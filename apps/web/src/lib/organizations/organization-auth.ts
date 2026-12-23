@@ -1,6 +1,7 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { getServerRenderAuth } from '@/lib/auth/server-render-auth';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
@@ -222,23 +223,32 @@ export async function getAuthorizedOrgContext(
     }
     presentedOrganizationId = await utsSignedOrganizationId(authorization);
   }
-  const auth: GetAuthResponse =
-    options.uts === undefined && options.resolvedAuth !== undefined
-      ? options.resolvedAuth
-      : await getUserFromAuthFn({
-          adminOnly: false,
-          requestMethod,
-          requestHeaders: options.requestHeaders,
-          // A signed organization binds the token to the path organization, as on the
-          // tRPC receiver. A personal token carries no organization: it reaches the
-          // route without one and the membership check below decides, again as there.
-          ...(utsScope !== undefined && {
-            uts: {
-              scope: utsScope,
-              ...(presentedOrganizationId !== undefined && { organizationId: id }),
-            },
-          }),
-        });
+  let auth: GetAuthResponse;
+  if (options.uts === undefined && options.resolvedAuth !== undefined) {
+    auth = options.resolvedAuth;
+  } else if (
+    options.uts === undefined &&
+    auditSurface === 'server-component' &&
+    getUserFromAuthOverride === undefined &&
+    options.requestHeaders === undefined
+  ) {
+    auth = await getServerRenderAuth();
+  } else {
+    auth = await getUserFromAuthFn({
+      adminOnly: false,
+      requestMethod,
+      requestHeaders: options.requestHeaders,
+      // A signed organization binds the token to the path organization, as on the
+      // tRPC receiver. A personal token carries no organization: it reaches the
+      // route without one and the membership check below decides, again as there.
+      ...(utsScope !== undefined && {
+        uts: {
+          scope: utsScope,
+          ...(presentedOrganizationId !== undefined && { organizationId: id }),
+        },
+      }),
+    });
+  }
   if (auth.authFailedResponse) {
     return {
       success: false,

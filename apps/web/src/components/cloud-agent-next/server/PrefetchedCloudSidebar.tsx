@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerRenderTRPCContext } from '@/lib/auth/server-render-auth';
 import { rootRouter } from '@/routers/root-router';
 import {
   createdOnPlatformForFilter,
@@ -58,7 +58,7 @@ async function prefetchSidebar(
   deadlineAt: number
 ): Promise<void> {
   const { platformFilter, projectFilter } = preferences ?? DEFAULT_SIDEBAR_PREFERENCES;
-  const ctx = await createTRPCContext();
+  const ctx = await getServerRenderTRPCContext();
   if (Date.now() >= deadlineAt) return;
   const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
   const filters = {

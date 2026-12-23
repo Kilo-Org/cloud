@@ -441,3 +441,85 @@ describe('createTRPCContext revoked-account admission', () => {
     );
   });
 });
+
+describe('createTRPCContext resolvedAuth', () => {
+  test('uses a resolved signed-in auth without another auth read', async () => {
+    const resolved = {
+      user: { id: 'resolved-user' },
+      authFailedResponse: null,
+    } as never;
+
+    const ctx = await createTRPCContext({
+      headersList: new Headers(),
+      resolvedAuth: resolved,
+    });
+
+    expect(ctx.user).toEqual({ id: 'resolved-user' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('uses a resolved failed auth and keeps the blocked mobile refusal', async () => {
+    const resolved = failedAuthResponse({
+      authorizationRefused: true,
+      refusalReason: 'account_blocked',
+    }) as never;
+
+    const error = await caught(
+      createTRPCContext({
+        headersList: new Headers({ 'x-kilo-client': 'mobile' }),
+        resolvedAuth: resolved,
+      })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect((error as TRPCError).cause).toBeInstanceOf(AccountBlockedError);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('ignores a resolved auth naming a blocked account', async () => {
+    mockedGetUserFromAuth.mockResolvedValue(
+      failedAuthResponse({ authorizationRefused: true, refusalReason: 'account_blocked' })
+    );
+    const resolved = {
+      user: {
+        id: 'blocked-user',
+        blocked_at: '2026-01-01T00:00:00.000Z',
+        blocked_reason: null,
+      },
+      authFailedResponse: null,
+    } as never;
+
+    const error = await caught(
+      createTRPCContext({
+        headersList: new Headers({ 'x-kilo-client': 'mobile' }),
+        resolvedAuth: resolved,
+      })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+  });
+
+  test('ignores resolvedAuth when a UTS scope is set', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'uts-user' },
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+    } as never);
+    const resolved = {
+      user: { id: 'resolved-user' },
+      authFailedResponse: null,
+    } as never;
+
+    const ctx = await createTRPCContext({
+      headersList: new Headers(),
+      resolvedAuth: resolved,
+      uts: { scope: 'kilo:session:read' } as never,
+    });
+
+    expect(ctx.user).toEqual({ id: 'uts-user' });
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+  });
+});

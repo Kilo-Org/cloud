@@ -11,7 +11,8 @@ import {
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerRenderTRPCContext } from '@/lib/auth/server-render-auth';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import {
   buildCliSessionWithRuntimeState,
@@ -94,7 +95,7 @@ function isExpectedSessionReadError(error: unknown): boolean {
  * is seeded with bounded tool previews rather than complete tool bodies.
  */
 async function readFirstPage(
-  context: Awaited<ReturnType<typeof createTRPCContext>>,
+  context: TRPCContext,
   loaded: AuthorizedCliSessionRow,
   organizationId: string | null,
   signal: AbortSignal
@@ -184,7 +185,7 @@ async function seedCachedTranscript(
   signal: AbortSignal
 ): Promise<void> {
   if (signal.aborted) return;
-  const context = await createTRPCContext();
+  const context = await getServerRenderTRPCContext();
   if (signal.aborted) return;
   const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId);
   if (signal.aborted || !loaded) return;

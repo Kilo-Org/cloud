@@ -8,7 +8,9 @@ const mockWorkspaces = jest.fn<Promise<unknown>, [unknown]>();
 const mockDetails = jest.fn();
 const mockPreferences = jest.fn();
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: async () => ({}) }));
+jest.mock('@/lib/auth/server-render-auth', () => ({
+  getServerRenderTRPCContext: async () => ({}),
+}));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: () => ({

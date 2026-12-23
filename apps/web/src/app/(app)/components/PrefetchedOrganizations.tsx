@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { toClientUser, type ClientUser } from '@/lib/user/client-user';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerRenderTRPCContext } from '@/lib/auth/server-render-auth';
 import { rootRouter } from '@/routers/root-router';
 import { SeedUserQuery } from './SeedUserQuery';
 
@@ -35,7 +35,7 @@ export async function PrefetchedOrganizations({ children }: { children: ReactNod
   // rejections that arrive after the deadline has already elapsed.
   const prefetch = (async () => {
     try {
-      const ctx = await createTRPCContext();
+      const ctx = await getServerRenderTRPCContext();
       // The deadline already elapsed while resolving context; skip firing an
       // orphaned organizations query now that SSR has moved on.
       if (timedOut) return;

@@ -7,7 +7,7 @@ import {
   hydrate,
 } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerRenderTRPCContext } from '@/lib/auth/server-render-auth';
 import * as Sentry from '@sentry/nextjs';
 import {
   ORGANIZATIONS_PREFETCH_TIMEOUT_MS,
@@ -19,7 +19,7 @@ import {
 // `SidebarUserFooter.test.ts` does.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: jest.fn() }));
+jest.mock('@/lib/auth/server-render-auth', () => ({ getServerRenderTRPCContext: jest.fn() }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
@@ -53,12 +53,12 @@ describe('PrefetchedOrganizations user seed', () => {
     'only seeds a resolved user: %s',
     async state => {
       const user = { id: 'user-1' };
-      const context = jest.mocked(createTRPCContext);
+      const context = jest.mocked(getServerRenderTRPCContext);
       if (state === 'context-failed')
         context.mockRejectedValueOnce(new Error('Transient context failure'));
       else
         context.mockResolvedValueOnce({ user: state === 'signed-out' ? null : user } as Awaited<
-          ReturnType<typeof createTRPCContext>
+          ReturnType<typeof getServerRenderTRPCContext>
         >);
       if (state === 'org-prefetch-failed') {
         jest.mocked(createTRPCOptionsProxy).mockImplementationOnce(() => {
@@ -100,10 +100,10 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
   it('renders without organizations data once the deadline elapses', async () => {
     jest.useFakeTimers();
     let rejectContext!: (error: Error) => void;
-    jest.mocked(createTRPCContext).mockReturnValueOnce(
+    jest.mocked(getServerRenderTRPCContext).mockReturnValueOnce(
       new Promise((_, reject) => {
         rejectContext = reject;
-      }) as ReturnType<typeof createTRPCContext>
+      }) as ReturnType<typeof getServerRenderTRPCContext>
     );
 
     const prefetch = PrefetchedOrganizations({
@@ -129,11 +129,11 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
 
   it('skips proxies and queries when context resolves after the deadline', async () => {
     jest.useFakeTimers();
-    let resolveContext!: (context: Awaited<ReturnType<typeof createTRPCContext>>) => void;
-    jest.mocked(createTRPCContext).mockReturnValueOnce(
+    let resolveContext!: (context: Awaited<ReturnType<typeof getServerRenderTRPCContext>>) => void;
+    jest.mocked(getServerRenderTRPCContext).mockReturnValueOnce(
       new Promise(resolve => {
         resolveContext = resolve;
-      }) as ReturnType<typeof createTRPCContext>
+      }) as ReturnType<typeof getServerRenderTRPCContext>
     );
 
     const prefetch = PrefetchedOrganizations({
@@ -144,7 +144,9 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
 
     // Context resolving after the deadline must not trigger an orphaned query.
-    resolveContext({ user: { id: 'user-1' } } as Awaited<ReturnType<typeof createTRPCContext>>);
+    resolveContext({ user: { id: 'user-1' } } as Awaited<
+      ReturnType<typeof getServerRenderTRPCContext>
+    >);
     await jest.advanceTimersByTimeAsync(0);
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
     expect(Sentry.captureException).not.toHaveBeenCalled();
@@ -152,9 +154,9 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
 
   it('queries organizations at most once when the prefetch fails', async () => {
     jest.useFakeTimers();
-    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+    jest.mocked(getServerRenderTRPCContext).mockResolvedValueOnce({
       user: { id: 'user-1' },
-    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    } as Awaited<ReturnType<typeof getServerRenderTRPCContext>>);
     const attempts = jest.fn().mockRejectedValue(new Error('Organization query failed'));
     jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
       organizations: {

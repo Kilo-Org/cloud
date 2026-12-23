@@ -22,8 +22,8 @@ const mockCreateTRPCContext = jest.fn<() => Promise<{ user: { id: string } }>>()
 
 jest.mock('next/server', () => ({ after: mockAfter }));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: () => mockCreateTRPCContext(),
+jest.mock('@/lib/auth/server-render-auth', () => ({
+  getServerRenderTRPCContext: () => mockCreateTRPCContext(),
 }));
 jest.mock('@/routers/cli-sessions-v2-router', () => ({
   loadAuthorizedCliSession: (...args: unknown[]) => mockLoadAuthorizedCliSession(...args),

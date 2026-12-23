@@ -6,7 +6,9 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -308,6 +310,14 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /** The request headers when the caller already read them for this request. */
+  headersList?: Headers;
+  /**
+   * An authentication result the caller already resolved for this request. Ignored when `uts`
+   * is set or the result names a blocked account, so UTS-scoped credentials and blocked-account
+   * refusals keep their own verification.
+   */
+  resolvedAuth?: GetAuthResponse;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -464,8 +474,23 @@ export function readContextAuth(opts: {
  * budget remains.
  */
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
-  const headersList = opts?.req?.headers ?? (await headers());
+  const headersList = opts?.req?.headers ?? opts?.headersList ?? (await headers());
   const startedAt = performance.now();
+  const resolvedAuth = opts?.resolvedAuth;
+  const useResolvedAuth =
+    opts?.uts === undefined &&
+    resolvedAuth !== undefined &&
+    (resolvedAuth.user === null || !isBlockedAccount(resolvedAuth.user));
+  const authResult =
+    resolvedAuth !== undefined && useResolvedAuth
+      ? resolvedAuth
+      : await readContextAuth({
+          headersList,
+          requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+          info: opts?.info,
+          startedAt,
+          uts: opts?.uts,
+        });
   const {
     user,
     deviceSessionId,
@@ -494,13 +519,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } = authResult;
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),

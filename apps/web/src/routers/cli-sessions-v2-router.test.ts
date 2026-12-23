@@ -1,7 +1,7 @@
 import React from 'react';
 import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
+import { getServerRenderTRPCContext } from '@/lib/auth/server-render-auth';
+import type * as ServerRenderAuth from '@/lib/auth/server-render-auth';
 import {
   createBearerCallerForUser,
   createCallerForUser,
@@ -102,9 +102,12 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
-  const actual = jest.requireActual<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
-  return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
+jest.mock('@/lib/auth/server-render-auth', () => {
+  const actual = jest.requireActual<typeof ServerRenderAuth>('@/lib/auth/server-render-auth');
+  return {
+    ...actual,
+    getServerRenderTRPCContext: jest.fn(actual.getServerRenderTRPCContext),
+  };
 });
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
@@ -1056,7 +1059,11 @@ describe('cli-sessions-v2-router', () => {
           try {
             if (surface === 'prefetch') {
               Object.assign(globalThis, { React });
-              jest.mocked(createTRPCContext).mockResolvedValueOnce({ user: regularUser });
+              jest
+                .mocked(getServerRenderTRPCContext)
+                .mockResolvedValueOnce({ user: regularUser } as Awaited<
+                  ReturnType<typeof getServerRenderTRPCContext>
+                >);
               const chat = PrefetchedCloudChat({ sessionId, organizationId: null, children: null });
               expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
               await jest.advanceTimersByTimeAsync(1_500);

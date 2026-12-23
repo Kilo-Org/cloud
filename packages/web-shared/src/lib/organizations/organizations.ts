@@ -1029,8 +1029,8 @@ export async function addSsoUserToOrganization(
 
   if (options?.tx) return join(options.tx);
   if (!webAuthorityEnabled()) return db.transaction(join);
-  // Avoid waiting on the authority fence for no-op sign-ins. Recheck under the
-  // membership lock after admission because membership or eligibility can change.
+  // Skip opening a Web authority writer transaction for no-op sign-ins. Recheck under
+  // the membership lock after admission because membership or eligibility can change.
   if (!(await db.transaction(canJoin))) return false;
   return withWebAuthorityWriter(join);
 }

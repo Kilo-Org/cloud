@@ -18,9 +18,9 @@ const subjectScopes = new Set(
 const heartbeatWindowMs = UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
 
 /**
- * Maximum outbox lag before global readiness fails closed. Matches the 1-minute
- * cron drain cadence so transient single-tick retries do not flap readiness while
- * a wedged drain still fails closed within one minute.
+ * Maximum unclaimed outbox age before global readiness fails closed. Matches
+ * the 1-minute cron drain cadence so freshly enqueued first-attempt rows stay
+ * non-blocking while an undrained queue fails closed within one minute.
  */
 export const WEB_AUTHORITY_OUTBOX_LAG_MS = 60_000;
 
@@ -48,11 +48,12 @@ export async function renewWebAuthorityReadiness(
 
 /**
  * Renews UTS web-authority readiness without blocking concurrent writers.
- * Global readiness fails closed on non-recovery dead outbox rows, outbox rows
- * overdue beyond `WEB_AUTHORITY_OUTBOX_LAG_MS`, or unsettled hold intents.
- * When called for a hold prepare (`allowed.subject`), readiness also requires
- * zero unretired outbox rows for that subject while unrelated subjects continue
- * writing unblocked.
+ * Global readiness fails closed on non-recovery dead outbox rows, retrying or
+ * backed-off rows, expired leases, unclaimed rows overdue beyond
+ * `WEB_AUTHORITY_OUTBOX_LAG_MS`, or unsettled hold intents. When called for a
+ * hold prepare (`allowed.subject`), readiness also requires zero unretired
+ * outbox rows (including `credential_recovery_required`) for that subject while
+ * unrelated subjects continue writing unblocked.
  */
 export async function withWebAuthorityReadiness<T>(
   signal: AbortSignal,

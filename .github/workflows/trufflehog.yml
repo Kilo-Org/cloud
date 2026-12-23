@@ -141,7 +141,11 @@ jobs:
             # HEAD^2 so TruffleHog's timestamp-ordered walker never truncates PR
             # commits when main has a newer timestamp than HEAD^2.
             head_ref=$(git rev-parse HEAD^2)
-            base=$(git merge-base HEAD^1 "$head_ref")
+            base=$(git merge-base HEAD^1 "$head_ref" 2>/dev/null || true)
+            if [ -z "$base" ] && [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags --quiet || true
+              base=$(git merge-base HEAD^1 "$head_ref" 2>/dev/null || true)
+            fi
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             base="$PR_BASE_SHA"
           else
@@ -165,7 +169,10 @@ jobs:
               --results verified,unknown \
               --exclude-paths .github/trufflehog-exclude-paths.txt
           else
-            # Fail closed: scan full history if base commit is unavailable.
+            # Fail closed: unshallow if needed and scan full history when base is unavailable.
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags --quiet || true
+            fi
             trufflehog git file://. \
               --no-update \
               --results=verified,unknown \

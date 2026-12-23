@@ -194,8 +194,7 @@ export function scanCommitRange(args) {
   const binaryPathsInBatch = new Set();
 
   const flushBatch = () => {
-    if (stagedCount === 0) return 0;
-    const status = runTrufflehogFilesystem(scanDir, args);
+    const status = stagedCount === 0 ? 0 : runTrufflehogFilesystem(scanDir, args);
     rmSync(scanDir, { recursive: true, force: true });
     stagedCount = 0;
     binaryPathsInBatch.clear();
@@ -223,6 +222,7 @@ export function scanCommitRange(args) {
       const raw = git(args.repoDir, [
         'diff-tree',
         '--root',
+        '--no-renames',
         '--no-commit-id',
         '--numstat',
         '-r',
@@ -243,10 +243,10 @@ export function scanCommitRange(args) {
           mkdirSync(scanDir, { recursive: true });
           target = join(scanDir, relPath);
         }
-        mkdirSync(dirname(target), { recursive: true });
         if (binary) {
           if (blobExistsAtCommit(args.repoDir, commit, relPath)) {
             const bytes = git(args.repoDir, ['show', `${commit}:${relPath}`], null);
+            mkdirSync(dirname(target), { recursive: true });
             writeFileSync(target, bytes);
             binaryPathsInBatch.add(relPath);
             stagedCount++;
@@ -260,10 +260,11 @@ export function scanCommitRange(args) {
             '--first-parent',
             commit,
             '--',
-            relPath,
+            `:(literal)${relPath}`,
           ]);
           const addedText = extractAddedDiffLines(patch);
           if (addedText.length > 0) {
+            mkdirSync(dirname(target), { recursive: true });
             appendFileSync(target, addedText);
             stagedCount++;
           }

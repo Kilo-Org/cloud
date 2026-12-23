@@ -25,11 +25,7 @@ export type ClassifierRunResult = {
   classification: ClassifierOutput;
 };
 
-export type ClassifierFailureStage =
-  | 'policy_denied'
-  | 'transport'
-  | `http_${number}`
-  | 'invalid_response';
+export type ClassifierFailureStage = 'transport' | `http_${number}` | 'invalid_response';
 
 export type ClassifierRunFailureMetadata = {
   cost: number | null;

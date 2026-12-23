@@ -10,26 +10,22 @@ import {
 
 type PermittedClassifier = { model: string; provider?: ClassifierRequestProvider };
 
-/** Throws when a policy forbids the classifier, so nothing sends the prompt. */
 function permittedClassifier(
   { classifierProvider, allowedClassifiers }: ClassifierPolicy,
   classifierModel: string
-): PermittedClassifier {
+): PermittedClassifier | null {
   const permitted = allowedClassifiers
     ? Object.hasOwn(allowedClassifiers, classifierModel) && allowedClassifiers[classifierModel]
     : { model: classifierModel, only: undefined };
-  if (!permitted) {
-    throw new ClassifierRunError('Policy does not allow the classifier model', {
-      cost: null,
-      classifierModel,
-      failureStage: 'policy_denied',
-    });
-  }
+  if (!permitted) return null;
   const { model, only } = permitted;
   return { model, provider: only ? { ...classifierProvider, only } : classifierProvider };
 }
 
-/** Classifies under the caller's policies. The outcome names the configured alias, which keys the cache. */
+/**
+ * Classifies under the caller's policies, or returns null without sending the prompt when they forbid
+ * the classifier. The result names the configured alias, which keys the cache.
+ */
 export async function classifyUnderPolicy(
   env: ClassifierEnv,
   input: NormalizedClassifierInput,
@@ -37,8 +33,10 @@ export async function classifyUnderPolicy(
   ctx: SecretsExecutionContext,
   policy: ClassifierPolicy,
   maxTotalMs?: number
-): Promise<ClassifierRunResult> {
-  const { model, provider } = permittedClassifier(policy, classifierModel);
+): Promise<ClassifierRunResult | null> {
+  const permitted = permittedClassifier(policy, classifierModel);
+  if (!permitted) return null;
+  const { model, provider } = permitted;
   if (model === classifierModel) {
     return await classifyNormalizedInput(env, input, model, ctx, provider, maxTotalMs);
   }
@@ -55,8 +53,4 @@ export async function classifyUnderPolicy(
       schemaIssueSummary,
     });
   }
-}
-
-export function isPolicyDenial(error: unknown): boolean {
-  return error instanceof ClassifierRunError && error.failureStage === 'policy_denied';
 }

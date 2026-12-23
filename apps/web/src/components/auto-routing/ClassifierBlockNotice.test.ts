@@ -19,7 +19,7 @@ afterAll(() => {
 
 describe('ClassifierBlockAlert', () => {
   it.each([
-    [{ reason: 'inference_region' } as const, 'cannot run in your inference region'],
+    [{ reason: 'inference_region' } as const, 'cannot be limited to an inference region'],
     [{ reason: 'openrouter_disabled' } as const, 'needs OpenRouter'],
     [{ reason: 'model_access', model: 'vendor/classifier' } as const, 'vendor/classifier'],
   ])('explains %j', (block, text) => {

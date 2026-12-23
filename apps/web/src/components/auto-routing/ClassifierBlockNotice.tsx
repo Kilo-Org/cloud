@@ -15,7 +15,7 @@ type ClassifierBlock = NonNullable<
 function BlockReason({ block }: { block: ClassifierBlock }) {
   switch (block.reason) {
     case 'inference_region':
-      return 'The classifier cannot run in your inference region.';
+      return 'The classifier cannot be limited to an inference region.';
     case 'openrouter_disabled':
       return 'The classifier needs OpenRouter, which is off in Advanced policies.';
     case 'model_access':

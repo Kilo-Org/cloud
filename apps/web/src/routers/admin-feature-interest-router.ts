@@ -40,6 +40,74 @@ const DetailInputSchema = z.object({
   offset: z.number().min(0).default(0),
 });
 
+// Feature-interest data is bounded to the last year so PostHog never scans full event history.
+export const FEATURE_INTEREST_LOOKBACK_DAYS = 365;
+export const FEATURE_INTEREST_CACHE_TTL_MS = 5 * 60 * 1000;
+export const FEATURE_INTEREST_CACHE_MAX_ENTRIES = 100;
+
+type FeatureInterestCacheEntry = { value: unknown; expiresAt: number };
+
+const featureInterestCache = new Map<string, FeatureInterestCacheEntry>();
+const featureInterestInFlight = new Map<string, Promise<unknown>>();
+let featureInterestCacheGeneration = 0;
+
+/** Clear cached and in-flight feature-interest results. */
+export function invalidateFeatureInterestCache() {
+  featureInterestCacheGeneration += 1;
+  featureInterestCache.clear();
+  featureInterestInFlight.clear();
+}
+
+function cachedFeatureInterest<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const cached = featureInterestCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh LRU position on a hit.
+      featureInterestCache.delete(key);
+      featureInterestCache.set(key, cached);
+      return Promise.resolve(cached.value as T);
+    }
+    featureInterestCache.delete(key);
+  }
+
+  const inFlight = featureInterestInFlight.get(key);
+  if (inFlight) return inFlight as Promise<T>;
+
+  const startGeneration = featureInterestCacheGeneration;
+  let started: Promise<T>;
+  try {
+    started = Promise.resolve(fn());
+  } catch (error) {
+    started = Promise.reject(error);
+  }
+  const promise: Promise<T> = started
+    .then(value => {
+      if (startGeneration === featureInterestCacheGeneration) {
+        if (
+          featureInterestCache.size >= FEATURE_INTEREST_CACHE_MAX_ENTRIES &&
+          !featureInterestCache.has(key)
+        ) {
+          const oldestKey = featureInterestCache.keys().next().value;
+          if (oldestKey !== undefined) featureInterestCache.delete(oldestKey);
+        }
+        featureInterestCache.set(key, {
+          value,
+          expiresAt: Date.now() + FEATURE_INTEREST_CACHE_TTL_MS,
+        });
+      }
+      return value;
+    })
+    .finally(() => {
+      if (featureInterestInFlight.get(key) === promise) {
+        featureInterestInFlight.delete(key);
+      }
+    });
+
+  featureInterestInFlight.set(key, promise);
+  return promise;
+}
+
 // Escape backslashes and single quotes so user input cannot alter the SQL literal boundary.
 // Also escape LIKE wildcards (% and _) so they are treated as literals, not pattern wildcards.
 // Wildcard escaping must come after backslash-doubling so the escape characters are correctly doubled.
@@ -47,184 +115,196 @@ const escapeHogQLStringLiteral = (value: string) =>
   value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/%/g, '\\%').replace(/_/g, '\\_');
 
 export const adminFeatureInterestRouter = createTRPCRouter({
-  list: adminProcedure.query(async () => {
-    // Match events containing 'early' or 'beta' to include all signup sources
-    const leaderboardQuery = `
-      SELECT
-        replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
-        count(DISTINCT properties.email) as unique_signups,
-        count(*) as total_signups
-      FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
-      GROUP BY feature
-      ORDER BY unique_signups DESC
-    `;
+  list: adminProcedure.query(() =>
+    cachedFeatureInterest('list', async () => {
+      // Match events containing 'early' or 'beta' to include all signup sources
+      const leaderboardQuery = `
+        SELECT
+          replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
+          count(DISTINCT properties.email) as unique_signups,
+          count(*) as total_signups
+        FROM events
+        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+        GROUP BY feature
+        ORDER BY unique_signups DESC
+      `;
 
-    // Match events containing 'early' or 'beta' to include all signup sources
-    const bySlugQuery = `
-      SELECT
-        properties.feature_slug as feature_slug,
-        count(DISTINCT properties.email) as unique_signups,
-        count(*) as total_signups
-      FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
-        AND properties.feature_slug IS NOT NULL
-      GROUP BY feature_slug
-      ORDER BY unique_signups DESC
-    `;
+      // Match events containing 'early' or 'beta' to include all signup sources
+      const bySlugQuery = `
+        SELECT
+          properties.feature_slug as feature_slug,
+          count(DISTINCT properties.email) as unique_signups,
+          count(*) as total_signups
+        FROM events
+        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+          AND properties.feature_slug IS NOT NULL
+        GROUP BY feature_slug
+        ORDER BY unique_signups DESC
+      `;
 
-    const [leaderboardResult, bySlugResult] = await Promise.all([
-      posthogQuery('feature_interest_leaderboard', leaderboardQuery),
-      posthogQuery('feature_interest_by_slug', bySlugQuery),
-    ]);
+      const [leaderboardResult, bySlugResult] = await Promise.all([
+        posthogQuery('feature_interest_leaderboard', leaderboardQuery),
+        posthogQuery('feature_interest_by_slug', bySlugQuery),
+      ]);
 
-    if (leaderboardResult.status === 'error') {
-      console.error('PostHog leaderboard query error:', leaderboardResult.error);
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch feature interest leaderboard',
-      });
-    }
+      if (leaderboardResult.status === 'error') {
+        console.error('PostHog leaderboard query error:', leaderboardResult.error);
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch feature interest leaderboard',
+        });
+      }
 
-    if (bySlugResult.status === 'error') {
-      console.error('PostHog by-slug query error:', bySlugResult.error);
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch feature interest by slug',
-      });
-    }
+      if (bySlugResult.status === 'error') {
+        console.error('PostHog by-slug query error:', bySlugResult.error);
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch feature interest by slug',
+        });
+      }
 
-    const leaderboard: FeatureInterestLeaderboard[] = (leaderboardResult.body.results ?? []).map(
-      (row: unknown[]) => ({
-        feature: String(row[0] ?? ''),
-        unique_signups: Number(row[1] ?? 0),
-        total_signups: Number(row[2] ?? 0),
-      })
-    );
+      const leaderboard: FeatureInterestLeaderboard[] = (leaderboardResult.body.results ?? []).map(
+        (row: unknown[]) => ({
+          feature: String(row[0] ?? ''),
+          unique_signups: Number(row[1] ?? 0),
+          total_signups: Number(row[2] ?? 0),
+        })
+      );
 
-    const bySlug: FeatureSlugLeaderboard[] = (bySlugResult.body.results ?? []).map(
-      (row: unknown[]) => ({
-        feature_slug: String(row[0] ?? ''),
-        unique_signups: Number(row[1] ?? 0),
-        total_signups: Number(row[2] ?? 0),
-      })
-    );
+      const bySlug: FeatureSlugLeaderboard[] = (bySlugResult.body.results ?? []).map(
+        (row: unknown[]) => ({
+          feature_slug: String(row[0] ?? ''),
+          unique_signups: Number(row[1] ?? 0),
+          total_signups: Number(row[2] ?? 0),
+        })
+      );
 
-    return { leaderboard, bySlug, leaderboardQuery, bySlugQuery };
-  }),
+      return { leaderboard, bySlug, leaderboardQuery, bySlugQuery };
+    })
+  ),
 
-  timeline: adminProcedure.input(TimelineInputSchema).query(async ({ input }) => {
+  timeline: adminProcedure.input(TimelineInputSchema).query(({ input }) => {
     const { weeks } = input;
 
-    // Match events containing 'early' or 'beta' to include all signup sources
-    const timelineQuery = `
-      SELECT
-        toStartOfWeek(timestamp, 1) as week_start,
-        replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
-        count(DISTINCT properties.email) as signups
-      FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
-        AND timestamp >= now() - INTERVAL ${weeks} WEEK
-      GROUP BY week_start, feature
-      ORDER BY week_start, signups DESC
-    `;
+    return cachedFeatureInterest(`timeline:${weeks}`, async () => {
+      // Match events containing 'early' or 'beta' to include all signup sources
+      const timelineQuery = `
+        SELECT
+          toStartOfWeek(timestamp, 1) as week_start,
+          replaceAll(arrayJoin(JSONExtractArrayRaw(properties, 'features')), '"', '') as feature,
+          count(DISTINCT properties.email) as signups
+        FROM events
+        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+          AND timestamp >= now() - INTERVAL ${weeks} WEEK
+        GROUP BY week_start, feature
+        ORDER BY week_start, signups DESC
+      `;
 
-    const result = await posthogQuery('feature_interest_timeline', timelineQuery);
+      const result = await posthogQuery('feature_interest_timeline', timelineQuery);
 
-    if (result.status === 'error') {
-      console.error('PostHog timeline query error:', result.error);
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch feature interest timeline',
-      });
-    }
+      if (result.status === 'error') {
+        console.error('PostHog timeline query error:', result.error);
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch feature interest timeline',
+        });
+      }
 
-    const timeline: FeatureInterestTimelineEntry[] = (result.body.results ?? []).map(
-      (row: unknown[]) => ({
-        week_start: String(row[0] ?? ''),
-        feature: String(row[1] ?? ''),
-        signups: Number(row[2] ?? 0),
-      })
-    );
+      const timeline: FeatureInterestTimelineEntry[] = (result.body.results ?? []).map(
+        (row: unknown[]) => ({
+          week_start: String(row[0] ?? ''),
+          feature: String(row[1] ?? ''),
+          signups: Number(row[2] ?? 0),
+        })
+      );
 
-    return { timeline, query: timelineQuery };
+      return { timeline, query: timelineQuery };
+    });
   }),
 
-  detail: adminProcedure.input(DetailInputSchema).query(async ({ input }) => {
+  detail: adminProcedure.input(DetailInputSchema).query(({ input }) => {
     const { slug, name: nameParam, limit, offset } = input;
 
-    // When 'name' is provided (from Feature Interest Leaderboard), search by features array
-    // When only slug is provided (from Signups by Feature Page), search by feature_slug property
-    const featureName = nameParam ?? slug;
+    const cacheKey = `detail:${JSON.stringify([slug, nameParam ?? null, limit, offset])}`;
 
-    const escapedValue = escapeHogQLStringLiteral(featureName);
-    const escapedSlug = escapeHogQLStringLiteral(slug);
+    return cachedFeatureInterest(cacheKey, async () => {
+      // When 'name' is provided (from Feature Interest Leaderboard), search by features array
+      // When only slug is provided (from Signups by Feature Page), search by feature_slug property
+      const featureName = nameParam ?? slug;
 
-    // Use LIKE for partial matching to capture all variations of feature names
-    const whereCondition = nameParam
-      ? `properties.features LIKE '%${escapedValue}%'`
-      : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
+      const escapedValue = escapeHogQLStringLiteral(featureName);
+      const escapedSlug = escapeHogQLStringLiteral(slug);
 
-    // Match events containing 'early' or 'beta' to include all signup sources
-    const usersQuery = `
-      SELECT
-        properties.email as email,
-        properties.name as name,
-        properties.company as company,
-        properties.role as role,
-        timestamp as signed_up_at
-      FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
-        AND ${whereCondition}
-      ORDER BY timestamp DESC
-      LIMIT ${limit}
-      OFFSET ${offset}
-    `;
+      // Use LIKE for partial matching to capture all variations of feature names
+      const whereCondition = nameParam
+        ? `properties.features LIKE '%${escapedValue}%'`
+        : `(properties.feature_slug = '${escapedSlug}' OR properties.features LIKE '%${escapedValue}%')`;
 
-    const countQuery = `
-      SELECT count(DISTINCT properties.email) as total
-      FROM events
-      WHERE (event LIKE '%early%' OR event LIKE '%beta%')
-        AND ${whereCondition}
-    `;
+      // Match events containing 'early' or 'beta' to include all signup sources
+      const usersQuery = `
+        SELECT
+          properties.email as email,
+          properties.name as name,
+          properties.company as company,
+          properties.role as role,
+          timestamp as signed_up_at
+        FROM events
+        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+          AND ${whereCondition}
+        ORDER BY timestamp DESC
+        LIMIT ${limit}
+        OFFSET ${offset}
+      `;
 
-    const [usersResult, countResult] = await Promise.all([
-      posthogQuery('feature_interest_users', usersQuery),
-      posthogQuery('feature_interest_count', countQuery),
-    ]);
+      const countQuery = `
+        SELECT count(DISTINCT properties.email) as total
+        FROM events
+        WHERE (event LIKE '%early%' OR event LIKE '%beta%')
+          AND timestamp >= now() - INTERVAL ${FEATURE_INTEREST_LOOKBACK_DAYS} DAY
+          AND ${whereCondition}
+      `;
 
-    if (usersResult.status === 'error') {
-      console.error('PostHog users query error:', usersResult.error);
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch feature interest users',
-      });
-    }
+      const [usersResult, countResult] = await Promise.all([
+        posthogQuery('feature_interest_users', usersQuery),
+        posthogQuery('feature_interest_count', countQuery),
+      ]);
 
-    if (countResult.status === 'error') {
-      console.error('PostHog count query error:', countResult.error);
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch feature interest count',
-      });
-    }
+      if (usersResult.status === 'error') {
+        console.error('PostHog users query error:', usersResult.error);
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch feature interest users',
+        });
+      }
 
-    const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
-      email: String(row[0] ?? ''),
-      name: String(row[1] ?? ''),
-      company: row[2] ? String(row[2]) : null,
-      role: row[3] ? String(row[3]) : null,
-      signed_up_at: String(row[4] ?? ''),
-    }));
+      if (countResult.status === 'error') {
+        console.error('PostHog count query error:', countResult.error);
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch feature interest count',
+        });
+      }
 
-    const total_count = Number((countResult.body.results?.[0] as unknown[])?.[0] ?? 0);
+      const users: FeatureSignupUser[] = (usersResult.body.results ?? []).map((row: unknown[]) => ({
+        email: String(row[0] ?? ''),
+        name: String(row[1] ?? ''),
+        company: row[2] ? String(row[2]) : null,
+        role: row[3] ? String(row[3]) : null,
+        signed_up_at: String(row[4] ?? ''),
+      }));
 
-    return {
-      feature: featureName,
-      users,
-      total_count,
-      usersQuery,
-      countQuery,
-    };
+      const total_count = Number((countResult.body.results?.[0] as unknown[])?.[0] ?? 0);
+
+      return {
+        feature: featureName,
+        users,
+        total_count,
+        usersQuery,
+        countQuery,
+      };
+    });
   }),
 });

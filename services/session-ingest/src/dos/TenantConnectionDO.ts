@@ -206,15 +206,12 @@ export class TenantConnectionDO extends DurableObject<Env> {
           incarnation: grant.incarnation,
         };
         const advertised = new Set(frame.sessionIds);
-        await releaseLiveRoster(db, {
-          ...target,
-          sessionIds: grant.claims.flatMap(({ sessionId }) =>
-            advertised.has(sessionId) ? [] : [sessionId]
-          ),
-        });
         const result = await claimLiveRoster(db, {
           ...target,
           sessionIds: frame.sessionIds,
+          releaseSessionIds: grant.claims.flatMap(({ sessionId }) =>
+            advertised.has(sessionId) ? [] : [sessionId]
+          ),
           leaseUntil: new Date(grant.expiresAt * 1000),
         });
         grant.claims = [...result.claimed];

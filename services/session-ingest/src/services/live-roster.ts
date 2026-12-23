@@ -1,8 +1,11 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
-import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { InterruptTarget } from '../types/tenant-roster';
+
+const sessionAlias = alias(cli_sessions_v2, 's');
 
 /**
  * A heartbeat is sent at least every 10 s. Three missed beats bound how long a
@@ -20,6 +23,11 @@ export type ClaimLiveRosterParams = LiveRosterTenant & {
   /** Server-issued incarnation of the socket; never a client-supplied id. */
   incarnation: string;
   sessionIds: readonly string[];
+  /**
+   * Claims this incarnation no longer advertises. Released in the same statement
+   * as the claims below; a session named in both lists is claimed, not released.
+   */
+  releaseSessionIds?: readonly string[];
   /**
    * The verified grant's expiry. The lease never outlives it, so a revoked or
    * expired credential cannot keep ownership alive past its own bound.
@@ -54,87 +62,135 @@ export async function claimLiveRoster(
   db: WorkerDb,
   params: ClaimLiveRosterParams
 ): Promise<ClaimLiveRosterResult> {
-  const sessionIds = [...new Set(params.sessionIds)];
-  if (sessionIds.length === 0) return { claimed: [], refused: [] };
+  const claimIds = [...new Set(params.sessionIds)];
+  const claimSet = new Set(claimIds);
+  const releaseIds = [...new Set(params.releaseSessionIds ?? [])].filter(
+    sessionId => !claimSet.has(sessionId)
+  );
+  if (claimIds.length === 0 && releaseIds.length === 0) return { claimed: [], refused: [] };
 
-  return db.transaction(async tx => {
-    const tenantFilter =
-      params.organizationId === null
-        ? isNull(cli_sessions_v2.organization_id)
-        : eq(cli_sessions_v2.organization_id, params.organizationId);
-    const memberFilter = activeOrganizationAccessSql(
-      cli_sessions_v2.organization_id,
-      params.kiloUserId
-    );
-    const claimable = or(
-      isNull(cli_sessions_v2.live_roster_claim_incarnation),
-      and(
-        eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation),
-        eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence)
-      ),
-      and(
-        sql`${cli_sessions_v2.live_roster_claim_incarnation} <> ${params.incarnation}`,
-        lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`)
-      )
-    );
-    const owned = and(
-      eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-      inArray(cli_sessions_v2.session_id, sessionIds),
-      tenantFilter,
-      memberFilter
-    );
+  const tenantFilter =
+    params.organizationId === null
+      ? sql`s.organization_id IS NULL`
+      : sql`s.organization_id = ${params.organizationId}`;
+  const memberFilter = activeOrganizationAccessSql(
+    // The CTE aliases the session table as `s` so the join can stay local.
+    sessionAlias.organization_id,
+    params.kiloUserId
+  );
+  const leaseAllows =
+    params.leaseUntil === undefined ? sql`true` : sql`${params.leaseUntil} > now()`;
+  const leaseExpiry =
+    params.leaseUntil === undefined
+      ? sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`
+      : sql`least(now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond'), ${params.leaseUntil})`;
 
-    // A new claim after a lease gap needs a fresh fence, even on the same socket.
-    await tx
-      .update(cli_sessions_v2)
-      .set({
-        live_roster_fence: sql`pg_catalog.gen_random_uuid()`,
-        live_roster_claim_incarnation: null,
-        live_roster_claim_fence: null,
-        live_roster_lease_expires_at: null,
-        updated_at: sql`${cli_sessions_v2.updated_at}`,
-      })
-      .where(
-        and(
-          owned,
-          claimable,
-          or(
-            isNull(cli_sessions_v2.live_roster_fence),
-            lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`)
+  // One statement locks the candidates in a deterministic order before reading
+  // their state, so a concurrent heartbeat cannot steal a live claim or record a
+  // stale fence, and reissue, claim and release share a single UPDATE. The
+  // Worker transaction bounds keep the row-lock wait finite.
+  // Session ID lists are bound once as arrays and expanded once in the
+  // `requested` CTE, so the statement stays small regardless of roster size.
+  const result = await db.transaction(tx =>
+    tx.execute<{
+      sessionId: string;
+      fence: string;
+      incarnation: string | null;
+    }>(sql`
+    WITH requested AS (
+      SELECT unnest(${sql.param(claimIds)}::text[]) AS session_id, TRUE AS is_claim, FALSE AS is_release
+      UNION ALL
+      SELECT unnest(${sql.param(releaseIds)}::text[]) AS session_id, FALSE AS is_claim, TRUE AS is_release
+    ),
+    candidates AS MATERIALIZED (
+      SELECT
+        b.session_id,
+        b.kilo_user_id,
+        b.live_roster_fence,
+        b.fresh_fence,
+        b.is_release AS release,
+        (
+          b.is_claim
+          AND b.claimable
+          AND (b.live_roster_fence IS NULL OR b.lease_expired)
+        ) AS reissue,
+        (
+          b.is_claim
+          AND b.claimable
+          AND ${leaseAllows}
+        ) AS claim
+      FROM (
+        SELECT
+          s.session_id,
+          s.kilo_user_id,
+          s.live_roster_fence,
+          r.is_claim,
+          r.is_release,
+          pg_catalog.gen_random_uuid() AS fresh_fence,
+          (s.live_roster_lease_expires_at <= now()) IS TRUE AS lease_expired,
+          (
+            s.live_roster_claim_incarnation IS NULL
+            OR (
+              s.live_roster_claim_incarnation = ${params.incarnation}
+              AND s.live_roster_claim_fence = s.live_roster_fence
+            )
+            OR (
+              s.live_roster_claim_incarnation <> ${params.incarnation}
+              AND s.live_roster_lease_expires_at <= now()
+            )
+          ) IS TRUE AS claimable
+        FROM ${cli_sessions_v2} AS s
+        JOIN requested r ON r.session_id = s.session_id
+        WHERE s.kilo_user_id = ${params.kiloUserId}
+          AND ${tenantFilter}
+          AND (
+            (r.is_claim AND ${memberFilter})
+            OR (
+              r.is_release
+              AND s.live_roster_claim_incarnation = ${params.incarnation}
+              AND s.live_roster_claim_fence = s.live_roster_fence
+            )
           )
-        )
-      );
+        ORDER BY s.session_id
+        FOR NO KEY UPDATE OF s
+      ) b
+    )
+    UPDATE ${cli_sessions_v2} AS s
+    SET
+      live_roster_fence = CASE
+        WHEN c.reissue OR c.release THEN c.fresh_fence
+        ELSE s.live_roster_fence
+      END,
+      live_roster_claim_incarnation = CASE
+        WHEN c.claim THEN ${params.incarnation}
+        ELSE NULL
+      END,
+      live_roster_claim_fence = CASE
+        WHEN c.claim THEN
+          CASE WHEN c.reissue THEN c.fresh_fence ELSE s.live_roster_fence END
+        ELSE NULL
+      END,
+      live_roster_lease_expires_at = CASE
+        WHEN c.claim THEN ${leaseExpiry}
+        ELSE NULL
+      END,
+      updated_at = s.updated_at
+    FROM candidates c
+    WHERE s.session_id = c.session_id
+      AND s.kilo_user_id = c.kilo_user_id
+      AND (c.reissue OR c.claim OR c.release)
+    RETURNING
+      s.session_id AS "sessionId",
+      s.live_roster_fence AS "fence",
+      s.live_roster_claim_incarnation AS "incarnation"
+    `)
+  );
 
-    // The claim records the row's current fence. A NULL fence is never written
-    // as a credential, and the fence can only change with the row's owner,
-    // tenant or lineage (trigger), so an older A claim cannot match B -> A.
-    const rows = await tx
-      .update(cli_sessions_v2)
-      .set({
-        live_roster_claim_incarnation: params.incarnation,
-        live_roster_claim_fence: sql`${cli_sessions_v2.live_roster_fence}`,
-        live_roster_lease_expires_at:
-          params.leaseUntil === undefined
-            ? sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`
-            : sql`least(now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond'), ${params.leaseUntil})`,
-        updated_at: sql`${cli_sessions_v2.updated_at}`,
-      })
-      .where(
-        and(
-          owned,
-          sql`${cli_sessions_v2.live_roster_fence} is not null`,
-          params.leaseUntil && sql`${params.leaseUntil} > now()`,
-          claimable
-        )
-      )
-      .returning({
-        sessionId: cli_sessions_v2.session_id,
-        fence: sql<string>`${cli_sessions_v2.live_roster_fence}`,
-      });
-
-    const claimedSet = new Set(rows.map(row => row.sessionId));
-    return { claimed: rows, refused: sessionIds.filter(sessionId => !claimedSet.has(sessionId)) };
-  });
+  const claimed = result.rows
+    .filter(row => row.incarnation === params.incarnation)
+    .map(row => ({ sessionId: row.sessionId, fence: row.fence }));
+  const claimedSet = new Set(claimed.map(row => row.sessionId));
+  return { claimed, refused: claimIds.filter(sessionId => !claimedSet.has(sessionId)) };
 }
 
 export type ReleaseLiveRosterParams = LiveRosterTenant & {

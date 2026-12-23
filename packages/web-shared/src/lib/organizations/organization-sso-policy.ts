@@ -464,8 +464,8 @@ export function isGrantBasedOrganizationCredential(
 /**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the
- * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in, so it
- * never takes the grant-based admission a workload or delegated bearer keeps.
+ * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in.
+ * Delegated workloads and service assertions keep their grant-based admission and are left as-is.
  */
 export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSsoContext>(
   ctx: T
@@ -473,7 +473,8 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
   if (
     ctx.userBearerFamily !== 'uts' ||
     signedOrganizationIdOf(ctx) !== undefined ||
-    ctx.utsInteractiveSso !== undefined
+    ctx.utsInteractiveSso !== undefined ||
+    isGrantBasedOrganizationCredential(ctx)
   ) {
     return ctx;
   }

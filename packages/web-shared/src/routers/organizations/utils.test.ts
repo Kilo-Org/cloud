@@ -2536,6 +2536,8 @@ describe('organization credential binding', () => {
 
     for (const ctx of [
       utsCtx(user, { signedOrganizationId: ssoOrganization.id }),
+      utsCtx(user, { credential: 'delegated_workload' }),
+      utsCtx(user, { credential: 'service_assertion' }),
       utsCtx(user, { userBearerFamily: undefined, credential: 'delegated_workload' }),
       utsCtx(user, { userBearerFamily: undefined, credential: 'service_assertion' }),
       utsCtx(user, { userBearerFamily: undefined, internalApiUse: true }),

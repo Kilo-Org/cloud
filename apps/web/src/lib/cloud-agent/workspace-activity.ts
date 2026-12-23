@@ -8,6 +8,82 @@ export const WORKSPACE_STALE_STATUS_MS = 3 * 60 * 60_000;
 export const WORKSPACE_FOLDER_LIMIT = 500;
 export const UNGROUPED_WORKSPACE_LIMIT = 50;
 
+export const WORKSPACE_ATTENTION_STATUSES = ['question', 'permission'] as const;
+export const WORKSPACE_RUNNING_STATUSES = ['busy', 'retry'] as const;
+export const WORKSPACE_ACTIVE_STATUSES = [
+  ...WORKSPACE_ATTENTION_STATUSES,
+  ...WORKSPACE_RUNNING_STATUSES,
+] as const;
+export const WORKSPACE_OPEN_RUN_STATUSES = ['queued', 'accepted'] as const;
+
+export type WorkspaceStatusKind = 'attention' | 'running' | 'failed' | 'idle';
+
+const attentionStatuses: ReadonlySet<string> = new Set(WORKSPACE_ATTENTION_STATUSES);
+const runningStatuses: ReadonlySet<string> = new Set(WORKSPACE_RUNNING_STATUSES);
+const activeStatuses: ReadonlySet<string> = new Set(WORKSPACE_ACTIVE_STATUSES);
+const openRunStatuses: ReadonlySet<string> = new Set(WORKSPACE_OPEN_RUN_STATUSES);
+
+export function isWorkspaceAttentionStatus(status: string | null | undefined): boolean {
+  return status != null && attentionStatuses.has(status);
+}
+
+export function isWorkspaceRunningStatus(status: string | null | undefined): boolean {
+  return status != null && runningStatuses.has(status);
+}
+
+export function isWorkspaceActiveStatus(status: string | null | undefined): boolean {
+  return status != null && activeStatuses.has(status);
+}
+
+export function isWorkspaceOpenRunStatus(status: string | null | undefined): boolean {
+  return status != null && openRunStatuses.has(status);
+}
+
+export function workspaceStatusKind(status: string | null | undefined): WorkspaceStatusKind {
+  if (isWorkspaceAttentionStatus(status)) return 'attention';
+  if (isWorkspaceRunningStatus(status)) return 'running';
+  if (isLatestRunFailureStatus(status)) return 'failed';
+  return 'idle';
+}
+
+export function workspaceStaleStatusCutoffIso(now = Date.now()): string {
+  return new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString();
+}
+
+export function isWorkspaceTimestampFresh(
+  timestamp: string | null | undefined,
+  now = Date.now()
+): boolean {
+  if (timestamp == null || timestamp === '') return false;
+  const observed = Date.parse(timestamp);
+  return Number.isFinite(observed) && now - observed < WORKSPACE_STALE_STATUS_MS;
+}
+
+export function isWorkspaceStatusStale(
+  status: string | null | undefined,
+  statusUpdatedAt: string | null | undefined,
+  fallbackUpdatedAt: string | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!isWorkspaceRunningStatus(status)) return false;
+  return !isWorkspaceTimestampFresh(statusUpdatedAt ?? fallbackUpdatedAt, now);
+}
+
+export function isActiveWorkspaceSessionStatus(
+  status: string | null | undefined,
+  statusUpdatedAt: string | null | undefined,
+  fallbackUpdatedAt: string | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!isWorkspaceActiveStatus(status)) return false;
+  if (isWorkspaceAttentionStatus(status)) return true;
+  return !isWorkspaceStatusStale(status, statusUpdatedAt, fallbackUpdatedAt, now);
+}
+
+export function workspaceStatusInSql(statuses: readonly string[]): string {
+  return statuses.map(status => `'${status.replaceAll("'", "''")}'`).join(', ');
+}
+
 export type WorkspaceSessionActivity = {
   sessionId: string;
   sessionStatus: string | null;
@@ -29,19 +105,28 @@ export function workspaceSessionStatus(
     return session.latestRunFailureKind;
   }
   if (
-    (session.sessionStatus === 'busy' || session.sessionStatus === 'retry') &&
-    now - Date.parse(session.sessionStatusUpdatedAt ?? session.updatedAt) >=
-      WORKSPACE_STALE_STATUS_MS
+    isWorkspaceStatusStale(
+      session.sessionStatus,
+      session.sessionStatusUpdatedAt,
+      session.updatedAt,
+      now
+    )
   )
     return null;
   return session.sessionStatus;
 }
 
 export function workspaceStatusPriority(status: string | null): number {
-  if (status === 'question' || status === 'permission') return 3;
-  if (status === 'busy' || status === 'retry') return 2;
-  if (isLatestRunFailureStatus(status)) return 1;
-  return 0;
+  switch (workspaceStatusKind(status)) {
+    case 'attention':
+      return 3;
+    case 'running':
+      return 2;
+    case 'failed':
+      return 1;
+    case 'idle':
+      return 0;
+  }
 }
 
 export function aggregateWorkspaceActivity(

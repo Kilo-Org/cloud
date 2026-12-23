@@ -98,7 +98,13 @@ const GROUPS: readonly GatewayGroup[] = [
             list="unavailable_models"
             title="Unavailable models"
             ordered={false}
-            description="Hide models from the catalog and block both direct and routed requests to them."
+            description={
+              <>
+                Hide models from the catalog and block both direct and routed requests to them.
+                Entries match exact IDs, so add each variant you want to block, such as{' '}
+                <code>:free</code>, separately.
+              </>
+            }
           />
         ),
       },

@@ -22,7 +22,6 @@ import {
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getVercelPricingMetadata } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-endpoint-pricing';
 import {
@@ -251,7 +250,7 @@ async function briefingPriceRates(
   const unavailable = await getUnavailableModelIds();
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   if (
-    isModelInUnavailableSet(unavailable, model) ||
+    unavailable.has(model) ||
     model.endsWith(':batch') ||
     (!extra && hasEndpointsMetadata && endpointsMetadata[model] === undefined)
   )

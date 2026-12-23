@@ -166,14 +166,6 @@ describe('briefing model pricing', () => {
     );
   });
 
-  it('refuses a variant of a model the gateway marks unavailable', async () => {
-    jest.mocked(getUnavailableModelIds).mockResolvedValue(new Set([aion.id]));
-
-    await expect(
-      briefingPriceBound(`${aion.id}:free`, 'Overnight activity', 2_000_000)
-    ).rejects.toThrow('model_not_allowed');
-  });
-
   it('refuses a priced catalog model the picker hides when a snapshot exists', async () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
       'vendor/listed': {

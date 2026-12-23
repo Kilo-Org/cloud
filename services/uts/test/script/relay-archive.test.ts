@@ -135,4 +135,73 @@ describe('readArchive', () => {
     expect(result.conflicts).toBe(0);
     expect(result.archived.get('uts:development:0')?.get(1)).toBe(batch.events[0]?.id);
   });
+
+  it('reads a strict legacy ArchivedBatchSchema envelope and counts its events', () => {
+    const root = makeRoot();
+    const envelope = {
+      batch,
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    };
+    writeBlob(root, 'probe-bucket', 'legacy-blob-id', envelope);
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/legacy.gz', blobId: 'legacy-blob-id' },
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(1);
+    expect(result.conflicts).toBe(0);
+    expect(result.archived.get('uts:development:0')?.get(1)).toBe(batch.events[0]?.id);
+  });
+
+  it('rejects malformed legacy ArchivedBatchSchema envelopes', () => {
+    const root = makeRoot();
+    const valid = { batch, prevHash: 'a'.repeat(64), hash: 'b'.repeat(64) };
+    const malformed = [
+      { batch, prevHash: 'a'.repeat(64) },
+      { batch, hash: 'b'.repeat(64) },
+      { ...valid, hash: 'b'.repeat(63) },
+      { ...valid, hash: 'g'.repeat(64) },
+      { ...valid, prevHash: 'A'.repeat(64) },
+      { ...valid, extra: true },
+      { ...valid, batch: { ...batch, toSeq: 2 } },
+    ];
+    malformed.forEach((value, index) => {
+      const blobId = `malformed-blob-${index}`;
+      writeBlob(root, 'probe-bucket', blobId, value);
+    });
+    writeMetadata(
+      root,
+      'fixture-r2-object.sqlite',
+      malformed.map((_, index) => ({
+        key: `streams/uts:development:0/batches/malformed-${index}.gz`,
+        blobId: `malformed-blob-${index}`,
+      }))
+    );
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(0);
+    expect(result.conflicts).toBe(0);
+    expect(result.archived.size).toBe(0);
+  });
+
+  it('skips legacy envelopes whose inner batch is not on a uts stream', () => {
+    const root = makeRoot();
+    const envelope = {
+      batch: { ...batch, stream: 'sts:production:0' },
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    };
+    writeBlob(root, 'probe-bucket', 'non-uts-blob-id', envelope);
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/sts:production:0/batches/non-uts.gz', blobId: 'non-uts-blob-id' },
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(0);
+    expect(result.archived.size).toBe(0);
+  });
 });

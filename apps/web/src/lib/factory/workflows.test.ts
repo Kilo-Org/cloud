@@ -215,6 +215,27 @@ describe('Factory workflow definitions', () => {
     unknownTransitionState.taskMachine.transitions[0].to = 'missing';
     expectIssuePaths(unknownTransitionState, ['taskMachine.transitions.0.to']);
 
+    const unknownTransitionSource = cloneWorkflow(quickFixWorkflow);
+    unknownTransitionSource.taskMachine.transitions.push({
+      id: 'ghost-start',
+      from: 'missing',
+      to: 'done',
+      conditions: [],
+      priority: 2,
+    });
+    const unknownTransitionSourceResult = parse(unknownTransitionSource);
+    expect(unknownTransitionSourceResult.success).toBe(false);
+    if (!unknownTransitionSourceResult.success) {
+      expect(unknownTransitionSourceResult.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ['taskMachine', 'transitions', 1, 'from'],
+          }),
+        ])
+      );
+    }
+    expectIssuePaths(unknownTransitionSource, ['taskMachine.transitions.1.from']);
+
     const unknownTransitionCondition = cloneWorkflow(prdDrivenWorkflow);
     unknownTransitionCondition.taskMachine.transitions[0].conditions = ['missing'];
     expect(parse(unknownTransitionCondition).success).toBe(false);

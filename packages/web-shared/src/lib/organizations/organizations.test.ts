@@ -2044,9 +2044,9 @@ describe('Organizations', () => {
             .where(eq(organizations.id, child.id));
           await addUserToOrganization(child.id, member.id, childFrom);
 
-          await expect(
-            updateUserRoleInOrganization(child.id, member.id, childTo)
-          ).resolves.toEqual({ success: true, updated: 'membership' });
+          await expect(updateUserRoleInOrganization(child.id, member.id, childTo)).resolves.toEqual(
+            { success: true, updated: 'membership' }
+          );
 
           expect(await roleOf(child.id, member.id)).toBe(childTo);
           await expect(authorityRows(member.id)).resolves.toEqual([]);

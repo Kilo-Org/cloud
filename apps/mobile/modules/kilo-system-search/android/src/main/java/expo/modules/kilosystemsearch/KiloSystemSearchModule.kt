@@ -681,24 +681,23 @@ private fun platformSchemaRequest(context: Context?): SetSchemaRequest {
     .addSchemas(platformSchema())
     .setSchemaTypeDisplayedBySystem(SCHEMA_TYPE, true)
     .setForceOverride(true)
-  // From API 35 the schema is additionally made publicly visible to the
-  // phone's own search surface. A surface without
-  // `READ_GLOBAL_APP_SEARCH_DATA` — the launcher's Google search holds none on
-  // the images seen here — can only read a foreign database the owner has
-  // named this way, and the platform honours the name only against the
-  // installed app (`VisibilityCheckerImpl` re-checks the named certificate
-  // against the installed package at query time). Google ships that app signed
-  // differently per image family — GMS release keys, OEM keys, the emulator's
-  // platform test key — so no single hardcoded certificate can name it, and
-  // the surface's own installed certificate is read instead. On a device
-  // without the surface the grant is simply not made.
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-    globalSearchSurfaceCertificate(context)?.let { certificate ->
-      builder.setPubliclyVisibleSchema(
-        SCHEMA_TYPE,
-        PackageIdentifier(GLOBAL_SEARCH_PACKAGE, certificate)
-      )
-    }
+  // The schema is readable only by the phone's own search surface. A surface
+  // without `READ_GLOBAL_APP_SEARCH_DATA` — the launcher's Google search holds
+  // none on the images seen here — can read a foreign database only when the
+  // owner names it with `setSchemaTypeVisibilityForPackage`, and the platform
+  // honours the name only against the installed app (`VisibilityCheckerImpl`
+  // re-checks the named certificate against the installed package at query
+  // time). Google ships that app signed differently per image family — GMS
+  // release keys, OEM keys, the emulator's platform test key — so no single
+  // hardcoded certificate can name it, and the surface's own installed
+  // certificate is read instead. On a device without the surface the grant is
+  // simply not made.
+  globalSearchSurfaceCertificate(context)?.let { certificate ->
+    builder.setSchemaTypeVisibilityForPackage(
+      SCHEMA_TYPE,
+      true,
+      PackageIdentifier(GLOBAL_SEARCH_PACKAGE, certificate)
+    )
   }
   return builder.build()
 }

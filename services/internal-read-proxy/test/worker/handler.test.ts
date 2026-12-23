@@ -21,6 +21,7 @@ import {
 } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
+import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
 describe('internal-read-proxy HTTP handler', () => {
@@ -1927,6 +1928,239 @@ describe('internal-read-proxy HTTP handler', () => {
         state.storage.kv.get(`feed_verified:${keepTok.summary.tokenId}`)
       )
     ).toBeUndefined();
+  });
+
+  it('short-circuits warm rate-window retries without ledger RPCs and resumes after the window resets', async () => {
+    const baseNow = Date.now();
+    const subject = 'admin-warm-rate-shortcircuit';
+    const authDeps = fakeAuthDeps({}, subject);
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const minted = await dbLedger.mint({
+      subject,
+      service: 'db',
+      name: 'WarmRateShortCircuit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted token');
+    const tokenHash = await sha256Hex(minted.token);
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const ledgerCalls: string[] = [];
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const real = env.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'authenticateAndConsumeRate') {
+                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAndConsumeRate(input);
+                };
+              }
+              if (prop === 'admitExecution') {
+                return async (input: Parameters<typeof real.admitExecution>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.admitExecution(input);
+                };
+              }
+              if (prop === 'authenticateAdmitAndConfirm') {
+                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAdmitAndConfirm(input);
+                };
+              }
+              if (prop === 'releaseConcurrencyLease') {
+                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.releaseConcurrencyLease(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof env.TOKEN_LEDGER_DO,
+    };
+    const query = async (atMs: number) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    // Warm the isolate token metadata with one successful query (consumes rate slot 1).
+    expect((await query(baseNow)).status).toBe(200);
+    // Consume the remaining 59 slots of the fixed per-minute window directly on the ledger.
+    for (let i = 0; i < 59; i += 1) {
+      const auth = await dbLedger.authenticateAndConsumeRate({
+        tokenHash,
+        service: 'db',
+        nowMs: baseNow,
+      });
+      expect(auth.status).toBe('ok');
+    }
+
+    ledgerCalls.length = 0;
+    const limited = await query(baseNow + 1_000);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(limited.headers.get('Retry-After')).toBe('59');
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm']);
+
+    ledgerCalls.length = 0;
+    const shortCircuited = await query(baseNow + 2_000);
+    expect(shortCircuited.status).toBe(429);
+    expect(await shortCircuited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 58 });
+    expect(shortCircuited.headers.get('Retry-After')).toBe('58');
+    expect(ledgerCalls).toEqual([]);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+
+    ledgerCalls.length = 0;
+    const recovered = await query(baseNow + 60_000);
+    expect(recovered.status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+  });
+
+  it('caches cold rate-limited deadlines, short-circuits retries, and evicts the entry on revocation', async () => {
+    const baseNow = Date.now();
+    const subject = 'admin-cold-rate-shortcircuit';
+    const authDeps = fakeAuthDeps({}, subject);
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const minted = await dbLedger.mint({
+      subject,
+      service: 'db',
+      name: 'ColdRateShortCircuit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted token');
+    const tokenHash = await sha256Hex(minted.token);
+    for (let i = 0; i < 60; i += 1) {
+      const auth = await dbLedger.authenticateAndConsumeRate({
+        tokenHash,
+        service: 'db',
+        nowMs: baseNow,
+      });
+      expect(auth.status).toBe('ok');
+    }
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const ledgerCalls: string[] = [];
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const real = env.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'authenticateAndConsumeRate') {
+                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAndConsumeRate(input);
+                };
+              }
+              if (prop === 'admitExecution') {
+                return async (input: Parameters<typeof real.admitExecution>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.admitExecution(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof env.TOKEN_LEDGER_DO,
+    };
+    const query = async (atMs: number) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    ledgerCalls.length = 0;
+    const limited = await query(baseNow + 1_000);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(limited.headers.get('Retry-After')).toBe('59');
+    expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
+
+    ledgerCalls.length = 0;
+    const shortCircuited = await query(baseNow + 2_000);
+    expect(shortCircuited.status).toBe(429);
+    expect(await shortCircuited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 58 });
+    expect(shortCircuited.headers.get('Retry-After')).toBe('58');
+    expect(ledgerCalls).toEqual([]);
+    expect(executeQuery).not.toHaveBeenCalled();
+
+    const revokeCtx = createExecutionContext();
+    const revokeRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensRevoke}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', tokenId: minted.summary.tokenId }),
+      }),
+      testEnv,
+      revokeCtx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(revokeCtx);
+    expect(revokeRes.status).toBe(200);
+
+    ledgerCalls.length = 0;
+    const revoked = await query(baseNow + 3_000);
+    expect(revoked.status).toBe(401);
+    expect(await revoked.json()).toEqual({ status: 'unauthorized' });
+    expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
   });
 });
 

@@ -1,7 +1,9 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -218,6 +220,14 @@ export function WorktreeChangesView({
   if (selected !== selectedPath) setSelectedPath(selected);
   const [mode, setMode] = useState<WorktreeFileViewMode>('diff');
   const [mobilePane, setMobilePane] = useState<'list' | 'diff'>('list');
+  const handleViewModeChange = useCallback(
+    (value: WorktreeChangesViewMode) => setViewMode(value),
+    [setViewMode]
+  );
+  const handleSelectFile = useCallback((path: string) => {
+    setSelectedPath(path);
+    setMobilePane('diff');
+  }, []);
   const { width: listWidth, startDrag } = useResizableSidebar(
     448,
     200,
@@ -257,12 +267,9 @@ export function WorktreeChangesView({
           worktreeId={worktreeId}
           open={open}
           viewMode={viewMode}
-          onViewModeChange={setViewMode}
+          onViewModeChange={handleViewModeChange}
           activePath={selected ?? undefined}
-          onSelectFile={path => {
-            setSelectedPath(path);
-            setMobilePane('diff');
-          }}
+          onSelectFile={handleSelectFile}
           activeTabRef={activeTabRef}
           commentCounts={commentCounts}
         />
@@ -523,16 +530,43 @@ function WorktreeChanges({
   }, [open, saved.isFetchedAfterMount, saved.isFetching, mutate]);
 
   const snapshot = saved.data?.snapshot;
-  const snapshotMeta = readWorktreeSnapshotMeta(snapshot);
-  const sections = groupWorktreeChangesByScope(snapshot?.files ?? []);
-  const messages = worktreeChangesMessages({
-    snapshot,
-    savedReadPending: saved.isPending,
-    savedReadFailed: saved.isError,
-    refreshPending: refresh.isPending,
-    refreshFailed: refresh.isError,
-    refreshStatus: refresh.data?.status,
-  });
+  const snapshotMeta = useMemo(() => readWorktreeSnapshotMeta(snapshot), [snapshot]);
+  const files = useMemo(() => snapshot?.files ?? [], [snapshot]);
+  const sections = useMemo(() => groupWorktreeChangesByScope(files), [files]);
+  const messages = useMemo(
+    () =>
+      worktreeChangesMessages({
+        snapshot,
+        savedReadPending: saved.isPending,
+        savedReadFailed: saved.isError,
+        refreshPending: refresh.isPending,
+        refreshFailed: refresh.isError,
+        refreshStatus: refresh.data?.status,
+      }),
+    [
+      snapshot,
+      saved.isPending,
+      saved.isError,
+      refresh.isPending,
+      refresh.isError,
+      refresh.data?.status,
+    ]
+  );
+  const layouts = useMemo(() => {
+    if (!snapshot) return [];
+    return sections.map(section => ({
+      section,
+      groups: viewMode === 'flat' ? groupWorktreeChangesByDirectory(section.files) : [],
+      tree: viewMode === 'tree' ? buildWorktreeChangesTree(section.files) : [],
+      repositoryGroups:
+        viewMode === 'flat'
+          ? (groupWorktreeChangesByRepository(snapshot, section.files)?.map(group => ({
+              ...group,
+              groups: groupWorktreeChangesByDirectory(group.files),
+            })) ?? null)
+          : null,
+    }));
+  }, [snapshot, sections, viewMode]);
 
   return (
     <Tabs
@@ -584,78 +618,68 @@ function WorktreeChanges({
         )}
         {(['flat', 'tree'] as const).map(layout => (
           <TabsContent key={layout} value={layout} className="m-0">
-            {snapshot &&
-              sections.map(section => {
-                const groups =
-                  layout === 'flat' ? groupWorktreeChangesByDirectory(section.files) : [];
-                const tree = layout === 'tree' ? buildWorktreeChangesTree(section.files) : [];
-                const repositoryGroups =
-                  layout === 'flat'
-                    ? groupWorktreeChangesByRepository(snapshot, section.files)
-                    : null;
-                return (
-                  <section key={section.label} aria-label={section.label} className="mb-3">
-                    <h2 className="flex items-center justify-between gap-2 px-2 py-2 text-xs font-medium">
-                      {section.label}
-                      <span className="text-muted-foreground font-mono tabular-nums">
-                        {section.files.length}
-                      </span>
-                    </h2>
-                    {section.files.length === 0 && snapshot.files.length > 0 && (
-                      <p className="text-muted-foreground px-2 pb-2 text-xs">No changes.</p>
-                    )}
-                    {layout === 'flat' &&
-                      (repositoryGroups ? (
-                        <div className="space-y-3">
-                          {repositoryGroups.map(group => (
-                            <section key={group.repoFullName} aria-label={group.repoFullName}>
-                              <h3
-                                className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs font-medium"
-                                title={`Changes since the merge base with ${group.baseRef}`}
-                              >
-                                <GitBranch aria-hidden="true" className="size-3 shrink-0" />
-                                <span className="min-w-0 flex-1 truncate">
-                                  {group.repoFullName}
-                                </span>
-                                <span className="text-muted-foreground shrink-0 font-mono font-normal tabular-nums">
-                                  {group.files.length}
-                                </span>
-                              </h3>
-                              {group.truncated && (
-                                <p className="text-muted-foreground px-2 text-xs">
-                                  Partial summary · some files omitted.
-                                </p>
-                              )}
-                              <ChangedFileGroups
-                                groups={groupWorktreeChangesByDirectory(group.files)}
-                                onSelectFile={onSelectFile}
-                                activePath={activePath}
-                                commentCounts={commentCounts}
-                              />
-                            </section>
-                          ))}
-                        </div>
-                      ) : (
-                        <ChangedFileGroups
-                          groups={groups}
-                          onSelectFile={onSelectFile}
-                          activePath={activePath}
-                          commentCounts={commentCounts}
-                        />
-                      ))}
-                    {layout === 'tree' && tree.length > 0 && (
-                      <ul aria-label="Changed files">
-                        <ChangedFileTree
-                          nodes={tree}
-                          onSelectFile={onSelectFile}
-                          activePath={activePath}
-                          commentCounts={commentCounts}
-                        />
-                      </ul>
-                    )}
-                  </section>
-                );
-              })}
+            {layout === viewMode &&
+              snapshot &&
+              layouts.map(({ section, groups, tree, repositoryGroups }) => (
+                <section key={section.label} aria-label={section.label} className="mb-3">
+                  <h2 className="flex items-center justify-between gap-2 px-2 py-2 text-xs font-medium">
+                    {section.label}
+                    <span className="text-muted-foreground font-mono tabular-nums">
+                      {section.files.length}
+                    </span>
+                  </h2>
+                  {section.files.length === 0 && snapshot.files.length > 0 && (
+                    <p className="text-muted-foreground px-2 pb-2 text-xs">No changes.</p>
+                  )}
+                  {layout === 'flat' &&
+                    (repositoryGroups ? (
+                      <div className="space-y-3">
+                        {repositoryGroups.map(group => (
+                          <section key={group.repoFullName} aria-label={group.repoFullName}>
+                            <h3
+                              className="flex min-w-0 items-center gap-2 px-2 py-1 text-xs font-medium"
+                              title={`Changes since the merge base with ${group.baseRef}`}
+                            >
+                              <GitBranch aria-hidden="true" className="size-3 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">{group.repoFullName}</span>
+                              <span className="text-muted-foreground shrink-0 font-mono font-normal tabular-nums">
+                                {group.files.length}
+                              </span>
+                            </h3>
+                            {group.truncated && (
+                              <p className="text-muted-foreground px-2 text-xs">
+                                Partial summary · some files omitted.
+                              </p>
+                            )}
+                            <ChangedFileGroups
+                              groups={group.groups}
+                              onSelectFile={onSelectFile}
+                              activePath={activePath}
+                              commentCounts={commentCounts}
+                            />
+                          </section>
+                        ))}
+                      </div>
+                    ) : (
+                      <ChangedFileGroups
+                        groups={groups}
+                        onSelectFile={onSelectFile}
+                        activePath={activePath}
+                        commentCounts={commentCounts}
+                      />
+                    ))}
+                  {layout === 'tree' && tree.length > 0 && (
+                    <ul aria-label="Changed files">
+                      <ChangedFileTree
+                        nodes={tree}
+                        onSelectFile={onSelectFile}
+                        activePath={activePath}
+                        commentCounts={commentCounts}
+                      />
+                    </ul>
+                  )}
+                </section>
+              ))}
           </TabsContent>
         ))}
       </div>

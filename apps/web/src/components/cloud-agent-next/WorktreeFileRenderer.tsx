@@ -1,6 +1,15 @@
 'use client';
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   getFiletypeFromFileName,
   getHighlighterOptions,
@@ -173,6 +182,18 @@ const markdownComponents = {
   ),
 };
 
+const markdownRemarkPlugins = [remarkGfm];
+
+const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+  return (
+    <div className="prose prose-sm prose-invert max-w-none p-4 break-words [&_pre]:whitespace-pre-wrap">
+      <ReactMarkdown skipHtml remarkPlugins={markdownRemarkPlugins} components={markdownComponents}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
 function prepareExpansionControls(node: HTMLElement) {
   const controls = node.shadowRoot?.querySelectorAll<HTMLElement>(
     '[data-expand-index] [data-expand-button], [data-expand-index] [data-unmodified-lines]'
@@ -212,7 +233,9 @@ function HighlightedWorktreeDiff({
   diffStyle: WorktreeDiffStyle;
 }) {
   const fileDiff = useMemo(() => ({ ...diff, lang }), [diff, lang]);
-  const reviewPostRender = reviewProps?.options?.onPostRender;
+  const reviewOptions = reviewProps?.options;
+  const reviewUnsafeCSS = reviewOptions?.unsafeCSS;
+  const reviewPostRender = reviewOptions?.onPostRender;
   const onPostRender = useCallback<
     NonNullable<NonNullable<WorktreeReviewDiffProps['options']>['onPostRender']>
   >(
@@ -222,23 +245,29 @@ function HighlightedWorktreeDiff({
     },
     [reviewPostRender]
   );
+  const unsafeCSS = useMemo(
+    () => [fileOptions.unsafeCSS, reviewUnsafeCSS].filter(Boolean).join('\n'),
+    [reviewUnsafeCSS]
+  );
+  const options = useMemo(
+    () => ({
+      ...fileOptions,
+      ...reviewOptions,
+      unsafeCSS,
+      diffStyle,
+      diffIndicators: 'none' as const,
+      hunkSeparators: 'line-info-basic' as const,
+      expandUnchanged: expanded,
+      onPostRender,
+    }),
+    [reviewOptions, unsafeCSS, diffStyle, expanded, onPostRender]
+  );
   return (
     <FileDiff
       key={JSON.stringify([diff.name, scope, revision, expanded])}
       fileDiff={fileDiff}
       {...reviewProps}
-      options={{
-        ...fileOptions,
-        ...reviewProps?.options,
-        unsafeCSS: [fileOptions.unsafeCSS, reviewProps?.options?.unsafeCSS]
-          .filter(Boolean)
-          .join('\n'),
-        diffStyle,
-        diffIndicators: 'none',
-        hunkSeparators: 'line-info-basic',
-        expandUnchanged: expanded,
-        onPostRender,
-      }}
+      options={options}
       disableWorkerPool
     />
   );
@@ -294,7 +323,8 @@ export default function WorktreeFileRenderer({
         : 'Preview Markdown';
   const highlighterKey = JSON.stringify([file.path, file.scope, file.revision]);
   const renderedDiff = parsed === null ? null : selectWorktreeRenderedDiff(parsed, expansion);
-  const needsHighlighter = parsed !== null && (parsed.hunks.length > 0 || expanded);
+  const needsHighlighter =
+    parsed !== null && viewMode !== 'preview' && (parsed.hunks.length > 0 || expanded);
   const [highlighter, setHighlighter] = useState<{
     key: string;
     result: WorktreeFileHighlighterResult;
@@ -322,11 +352,7 @@ export default function WorktreeFileRenderer({
             This saved file is empty.
           </p>
         ) : (
-          <div className="prose prose-sm prose-invert max-w-none p-4 break-words [&_pre]:whitespace-pre-wrap">
-            <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={markdownComponents}>
-              {file.content.text}
-            </ReactMarkdown>
-          </div>
+          <MarkdownPreview text={file.content.text} />
         );
     } else if (file.diff.status === 'omitted') {
       body = (

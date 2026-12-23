@@ -1,7 +1,9 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import type {
-  GetWorktreeChangesOutput,
-  WorktreeChangesSnapshot,
+import {
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  getWorktreeChangesOutputSchema,
+  type GetWorktreeChangesOutput,
+  type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   buildWorktreeChangesTree,
@@ -327,6 +329,46 @@ describe('saved worktree changes cache', () => {
     expect(preserveNewerWorktreeChanges({ snapshot }, { snapshot: incoming })).toEqual({
       snapshot,
     });
+  });
+
+  it('returns the validated previous snapshot by reference without re-parsing it', () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    const safeParse = jest.spyOn(getWorktreeChangesOutputSchema, 'safeParse');
+    try {
+      const previous = { snapshot };
+      expect(preserveNewerWorktreeChanges(previous, { snapshot })).toBe(previous);
+      expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toBe(previous);
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(safeParse.mock.calls.filter(([value]) => value === previous)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
+  });
+
+  it('normalizes and preserves a newer legacy previous snapshot', () => {
+    const legacy = {
+      schemaVersion: 1,
+      capturedAt: snapshot.capturedAt,
+      revision: snapshot.revision,
+      comparison: snapshot.comparison,
+      files: snapshot.files.map(({ revision: _revision, ...file }) => file),
+      truncated: snapshot.truncated,
+    };
+    const preserved = preserveNewerWorktreeChanges(
+      { snapshot: legacy },
+      { snapshot: { ...snapshot, revision: snapshot.revision - 1 } }
+    ).snapshot;
+    expect(preserved).toEqual(snapshot);
+    expect(preserved?.schemaVersion).toBe(WORKTREE_CHANGES_SCHEMA_VERSION);
+  });
+
+  it.each([
+    { snapshot: { ...snapshot, comparison: undefined } },
+    { snapshot: { ...snapshot, files: [{ path: 'src/a.ts' }] } },
+    { snapshot: { ...snapshot, capturedAt: 'not-a-date' } },
+  ])('falls back to incoming when the cached previous snapshot is malformed', previous => {
+    expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toEqual({ snapshot: null });
   });
 
   it('keeps the repositories of a multi-repository snapshot', () => {

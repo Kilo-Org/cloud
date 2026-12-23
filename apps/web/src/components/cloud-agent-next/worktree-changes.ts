@@ -1,5 +1,6 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import {
+  WORKTREE_CHANGES_SCHEMA_VERSION,
   getWorktreeChangesOutputSchema,
   worktreeFileIdentity,
   type GetWorktreeChangesOutput,
@@ -266,13 +267,40 @@ export function canOpenWorktreeChanges(
   return !isReadOnly && isControlPlaneSessionId(cloudAgentSessionId);
 }
 
+/**
+ * Validated cached snapshots by reference. Structural sharing sees the same
+ * `previous` object across updates, so validating each distinct object once
+ * keeps the full shape check without re-parsing the cached snapshot every time.
+ * Entries are reclaimed with their keys.
+ */
+const validatedWorktreeChanges = new WeakMap<object, GetWorktreeChangesOutput | null>();
+
+function parseCachedWorktreeChanges(value: unknown): GetWorktreeChangesOutput | null {
+  if (!value || typeof value !== 'object') return null;
+  const cached = validatedWorktreeChanges.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = getWorktreeChangesOutputSchema.safeParse(value);
+  let result: GetWorktreeChangesOutput | null = null;
+  if (parsed.success) {
+    const snapshot = (value as { snapshot: unknown }).snapshot;
+    const isCurrentSnapshot =
+      snapshot === null ||
+      (typeof snapshot === 'object' &&
+        snapshot !== null &&
+        (snapshot as { schemaVersion?: unknown }).schemaVersion ===
+          WORKTREE_CHANGES_SCHEMA_VERSION);
+    result = isCurrentSnapshot ? (value as GetWorktreeChangesOutput) : parsed.data;
+  }
+  validatedWorktreeChanges.set(value, result);
+  return result;
+}
+
 export function preserveNewerWorktreeChanges(
   previous: unknown,
   incoming: unknown
 ): GetWorktreeChangesOutput {
   const next = getWorktreeChangesOutputSchema.parse(incoming);
-  const current =
-    previous === undefined ? undefined : getWorktreeChangesOutputSchema.parse(previous);
+  const current = parseCachedWorktreeChanges(previous);
   if (
     current?.snapshot &&
     (!next.snapshot || current.snapshot.revision >= next.snapshot.revision)

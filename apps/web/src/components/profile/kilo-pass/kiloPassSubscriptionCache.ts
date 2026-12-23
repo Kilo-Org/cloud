@@ -13,6 +13,7 @@ export async function invalidateKiloPassSubscriptionCache(params: {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() }),
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getScheduledChange.queryKey() }),
+    queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getReferralRewardSummary.queryKey() }),
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getBillingHistory.queryKey({}) }),
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getCreditHistory.queryKey({}) }),
   ]);

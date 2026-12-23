@@ -18,6 +18,7 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateAllClaudeBillingPayerState } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
 import {
   ANTHROPIC_OAUTH_BETA,
   ANTHROPIC_VERSION,
@@ -118,6 +119,7 @@ export async function retireUnreferencedClaudeBillingPayer(
       )
     )
   );
+  invalidateAllClaudeBillingPayerState();
 }
 
 export type ClaudeBillingRemoval = {
@@ -223,6 +225,7 @@ export async function unlinkAndRemoveClaudeBillingGrant(
     });
 
     if (locked.kind === 'removed') {
+      invalidateAllClaudeBillingPayerState();
       return { unlink, unreferencedPayer: locked.unreferencedPayer };
     }
     if (unlinkAttempts >= MAX_CLAUDE_UNLINK_ATTEMPTS) {
@@ -370,6 +373,7 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         .update(claude_billing_connections)
         .set({ status: 'billing_unavailable' })
         .where(eq(claude_billing_connections.id, row.id));
+      invalidateAllClaudeBillingPayerState();
     }
   }
 }

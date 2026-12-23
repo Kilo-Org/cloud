@@ -20,6 +20,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
 import type { ConnectionConnector } from '../connector';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
+import { resetClaudeBillingPayerStateCacheForTest } from './payer-state-cache';
 import {
   buildClaudeBillingProvider,
   checkClaudeBilling,
@@ -75,6 +76,7 @@ function granted(
 }
 
 beforeEach(() => {
+  resetClaudeBillingPayerStateCacheForTest();
   jest.mocked(getGrantedClaudeBillingConnection).mockReset().mockResolvedValue(granted(row));
   jest.mocked(getClaudeOperatorToken).mockReset().mockResolvedValue('operator-token');
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
@@ -502,6 +504,7 @@ describe('Claude customer-billed routing', () => {
   it('tells the operator cause apart from the connection cause', async () => {
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
     const operatorResult = await checkClaudeBilling(input());
+    resetClaudeBillingPayerStateCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
     jest
       .mocked(getGrantedClaudeBillingConnection)

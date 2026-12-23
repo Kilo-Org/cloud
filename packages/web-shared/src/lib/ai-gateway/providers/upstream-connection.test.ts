@@ -12,6 +12,7 @@ import {
   UpstreamAddressUnverifiedError,
   upstreamDispatcherFor,
 } from './upstream-connection';
+import { clearUpstreamUrlPolicyCache, findUpstreamUrlViolation } from './upstream-url-policy';
 
 const mockResolve4 = jest.fn<Promise<string[]>, [string]>();
 let allowLoopbackForConcurrencyTest = false;
@@ -133,6 +134,49 @@ describe('lookupPinnedUpstreamAddress', () => {
 
     expect(calls).toEqual([[null, PUBLIC_IPV4, 4]]);
     expect(calls[0][1]).toBe(PUBLIC_IPV4);
+  });
+
+  it('shares checked host addresses with the URL policy cache hooks', async () => {
+    mockResolve4.mockResolvedValue([PUBLIC_IPV4]);
+    await expect(findUpstreamUrlViolation('https://pinned.example/v1')).resolves.toMatchObject({
+      allowed: true,
+      hostname: 'pinned.example',
+      addresses: [PUBLIC_IPV4],
+    });
+    expect(mockResolve4).toHaveBeenCalledTimes(1);
+
+    // The lookup answers from the check the URL policy stored, without another lookup.
+    expect(runLookup('pinned.example', { all: false })).toEqual([[null, PUBLIC_IPV4, 4]]);
+    expect(mockResolve4).toHaveBeenCalledTimes(1);
+
+    // Clearing through the URL policy hook drops the shared entry too.
+    clearUpstreamUrlPolicyCache();
+    mockResolve4.mockClear();
+    expect(await runLookupAsync('pinned.example', { all: false })).toEqual([
+      [null, PUBLIC_IPV4, 4],
+    ]);
+    expect(mockResolve4).toHaveBeenCalledWith('pinned.example');
+  });
+
+  it('answers URL policy checks from a connection pin and clears with the connection hook', async () => {
+    upstreamDispatcherFor('pinned.example', [PUBLIC_IPV4], checkExpiry());
+    mockResolve4.mockResolvedValue([PUBLIC_IPV6]);
+
+    await expect(findUpstreamUrlViolation('https://pinned.example/v1')).resolves.toMatchObject({
+      allowed: true,
+      hostname: 'pinned.example',
+      addresses: [PUBLIC_IPV4],
+    });
+    expect(mockResolve4).not.toHaveBeenCalled();
+
+    // Clearing through the connection hook drops the shared entry too.
+    clearUpstreamConnectionCache();
+    mockResolve4.mockResolvedValue([PUBLIC_IPV4]);
+    await expect(findUpstreamUrlViolation('https://pinned.example/v1')).resolves.toMatchObject({
+      allowed: true,
+      addresses: [PUBLIC_IPV4],
+    });
+    expect(mockResolve4).toHaveBeenCalledWith('pinned.example');
   });
 
   it('refreshes an expired pin from a fresh check instead of refusing', async () => {

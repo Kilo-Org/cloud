@@ -243,7 +243,7 @@ describe('prepareReviewPayload', () => {
           platform: 'bitbucket',
           integration_type: 'workspace_access_token',
           platform_installation_id: null,
-          platform_account_id: BITBUCKET_WORKSPACE_UUID,
+          platform_account_id: `{${BITBUCKET_WORKSPACE_UUID.toUpperCase()}}`,
           platform_account_login: 'review-workspace',
           repository_access: 'selected',
           repositories: [
@@ -1291,6 +1291,51 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(payload.sessionInput).not.toHaveProperty('sandboxAllocation');
+  });
+
+  it('rejects a suspended Bitbucket integration before preparing the payload', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, bitbucketIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform: 'bitbucket',
+          repo_full_name: BITBUCKET_REPO,
+          pr_url: `https://bitbucket.org/${BITBUCKET_REPO}/pull-requests/123`,
+          head_sha: BITBUCKET_HEAD_SHA,
+        })
+      )
+      .returning();
+
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: '2026-06-24T00:00:00.000Z' })
+      .where(eq(platform_integrations.id, bitbucketIntegration.id));
+    try {
+      await expect(
+        prepareReviewPayload({
+          reviewId: review.id,
+          owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+          agentConfig: {
+            config: {
+              ...baseAgentConfig,
+              repository_selection_mode: 'selected',
+              selected_repository_ids: [BITBUCKET_REPOSITORY_UUID],
+            },
+          },
+          platform: 'bitbucket',
+        })
+      ).rejects.toThrow(
+        'Bitbucket review requires its exact active organization Workspace Access Token integration'
+      );
+      expect(mockGenerateReviewPrompt).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(platform_integrations)
+        .set({ suspended_at: null })
+        .where(eq(platform_integrations.id, bitbucketIntegration.id));
+    }
   });
 
   it('rejects a Bitbucket review whose repo is not selected in the integration cache', async () => {

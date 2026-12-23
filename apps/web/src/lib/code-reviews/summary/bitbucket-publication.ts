@@ -1,13 +1,14 @@
 import 'server-only';
 
-import { z } from 'zod';
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   CachedBitbucketRepositorySchema,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  isEligibleBitbucketWorkspaceIntegration,
+  parseBitbucketWorkspaceIdentity,
+} from '@/lib/integrations/platforms/bitbucket/workspace-identity';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { fetchBitbucketCodeReviewSummaryFromTokenService } from '@/lib/integrations/platforms/bitbucket/token-service-client';
@@ -39,46 +40,6 @@ export type BitbucketReviewSummaryCompletionVerification =
   | { kind: 'published'; commentId: number }
   | { kind: 'missing' }
   | { kind: 'unknown'; reason: BitbucketReviewSummaryUnverifiedReason };
-
-const WorkspaceUuidSchema = z.string().uuid();
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[A-Za-z0-9_.-]+$/)
-  .refine(value => value !== '.' && value !== '..');
-
-type BitbucketWorkspaceIdentity = { uuid: string; slug: string };
-
-/** Bitbucket sends workspace UUIDs with braces; the broker takes the canonical form. */
-function canonicalWorkspaceUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = WorkspaceUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
-
-function isBitbucketWorkspaceIntegration(
-  integration: PlatformIntegration,
-  organizationId: string
-): boolean {
-  return (
-    integration.platform === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM &&
-    integration.integration_type === BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE &&
-    integration.owned_by_organization_id === organizationId &&
-    integration.owned_by_user_id === null &&
-    integration.integration_status === 'active' &&
-    integration.suspended_at === null &&
-    integration.auth_invalid_at === null
-  );
-}
-
-function workspaceIdentity(integration: PlatformIntegration): BitbucketWorkspaceIdentity | null {
-  const uuid = canonicalWorkspaceUuid(integration.platform_account_id);
-  const slug = integration.platform_account_login;
-  if (!uuid || !slug || !WorkspaceSlugSchema.safeParse(slug).success) return null;
-  return { uuid, slug };
-}
 
 /**
  * The review's repository identity from the integration's cached repository
@@ -184,10 +145,10 @@ async function verifyBitbucketReviewSummary(params: {
   const organizationId = params.review.owned_by_organization_id;
   if (!organizationId) return unknown('organization_unavailable');
 
-  if (!isBitbucketWorkspaceIntegration(params.integration, organizationId)) {
+  if (!isEligibleBitbucketWorkspaceIntegration(params.integration, organizationId)) {
     return unknown('integration_unavailable');
   }
-  const workspace = workspaceIdentity(params.integration);
+  const workspace = parseBitbucketWorkspaceIdentity(params.integration);
   if (!workspace) return unknown('workspace_unavailable');
 
   const repository = repositoryIdentity(params.integration, params.review);

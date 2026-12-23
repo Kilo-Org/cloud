@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
@@ -22,16 +21,11 @@ import { settleCodeReviewLedgerRow } from '@/lib/code-reviews/code-review-ledger
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import { getBitbucketCodeReviewerReadiness } from './workspace-access-token-repository-cache';
 import { fetchBitbucketPullRequestFromTokenService } from './token-service-client';
-
-const BitbucketSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
-const CanonicalUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => value === value.toLowerCase());
+import {
+  BitbucketWorkspaceSlugSchema,
+  isEligibleBitbucketWorkspaceIntegration,
+  parseBitbucketWorkspaceIdentity,
+} from './workspace-identity';
 
 type SelectedRepository = {
   uuid: string;
@@ -126,8 +120,8 @@ function parseBitbucketPullRequestUrl(value: string): ParsedBitbucketPullRequest
   const pullRequestId = Number(pullRequestIdSegment);
   if (
     pullRequestsSegment !== 'pull-requests' ||
-    !BitbucketSlugSchema.safeParse(workspaceSlug).success ||
-    !BitbucketSlugSchema.safeParse(repositorySlug).success ||
+    !BitbucketWorkspaceSlugSchema.safeParse(workspaceSlug).success ||
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success ||
     !Number.isSafeInteger(pullRequestId) ||
     pullRequestId <= 0
   ) {
@@ -143,13 +137,6 @@ function parseBitbucketPullRequestUrl(value: string): ParsedBitbucketPullRequest
     repositoryFullName: `${workspaceSlug}/${repositorySlug}`,
     pullRequestId,
   };
-}
-
-function normalizeBitbucketUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = CanonicalUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
 }
 
 function selectedRepositoryFromConfig(
@@ -177,7 +164,7 @@ function selectedRepositoryFromConfig(
     repositoryWorkspace !== workspaceSlug ||
     !repositorySlug ||
     extraSegment !== undefined ||
-    !BitbucketSlugSchema.safeParse(repositorySlug).success
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success
   ) {
     return null;
   }
@@ -201,21 +188,13 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .from(platform_integrations)
     .where(eq(platform_integrations.id, input.integrationId))
     .limit(1);
-  const currentWorkspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const currentWorkspaceSlug = BitbucketSlugSchema.safeParse(integration?.platform_account_login);
+  const currentWorkspace = integration ? parseBitbucketWorkspaceIdentity(integration) : null;
   if (
     !integration ||
-    integration.owned_by_organization_id !== input.organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    currentWorkspaceUuid !== input.workspaceUuid ||
-    !currentWorkspaceSlug.success ||
-    currentWorkspaceSlug.data !== input.workspaceSlug
+    !isEligibleBitbucketWorkspaceIntegration(integration, input.organizationId) ||
+    !currentWorkspace ||
+    currentWorkspace.uuid !== input.workspaceUuid ||
+    currentWorkspace.slug !== input.workspaceSlug
   ) {
     return null;
   }
@@ -236,7 +215,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
   const selectedRepository = selectedRepositoryFromConfig(
     integration.repositories,
     config.config,
-    currentWorkspaceSlug.data,
+    currentWorkspace.slug,
     input.repositoryUuid
   );
   return selectedRepository?.fullName === input.repositoryFullName ? selectedRepository : null;

@@ -219,6 +219,33 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
     expect(mockFetchBitbucketRepositoriesFromTokenService).not.toHaveBeenCalled();
   });
 
+  it('canonicalizes a braced uppercase workspace UUID in the cached repository identity', async () => {
+    await insertStaticIntegration(organization.id, user.id);
+    await db
+      .update(platform_integrations)
+      .set({ platform_account_id: `{${WORKSPACE_UUID.toUpperCase()}}` })
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+
+    await expect(
+      readCachedBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [
+        {
+          id: REPOSITORY_UUID,
+          workspaceUuid: WORKSPACE_UUID,
+          name: 'API',
+          fullName: 'acme/api',
+          private: true,
+          defaultBranch: 'main',
+        },
+      ],
+      syncedAt: CACHED_AT,
+    });
+  });
+
   it('treats a stored repository list longer than the maximum repository count as an absent cache', async () => {
     const tooLong = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_, index) => ({
       ...CACHED_REPOSITORY,

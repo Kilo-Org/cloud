@@ -45,7 +45,9 @@ function integration(overrides: Partial<PlatformIntegration> = {}): PlatformInte
     integration_status: 'active',
     suspended_at: null,
     auth_invalid_at: null,
-    platform_account_id: `{${workspaceUuid}}`,
+    platform_installation_id: null,
+    github_disconnected_at: null,
+    platform_account_id: `{${workspaceUuid.toUpperCase()}}`,
     platform_account_login: 'acme',
     repositories: [
       { id: repositoryUuid, name: 'widgets', full_name: 'acme/widgets', private: true },
@@ -233,6 +235,16 @@ describe('verifyBitbucketReviewSummaryForCompletion', () => {
     {
       name: 'a connection that needs reconnecting',
       value: integration({ auth_invalid_at: '2026-06-24T00:00:00.000Z' }),
+      reason: 'integration_unavailable',
+    },
+    {
+      name: 'a suspended integration',
+      value: integration({ suspended_at: '2026-06-24T00:00:00.000Z' }),
+      reason: 'integration_unavailable',
+    },
+    {
+      name: 'a disconnected GitHub integration row',
+      value: integration({ github_disconnected_at: '2026-06-24T00:00:00.000Z' }),
       reason: 'integration_unavailable',
     },
     {

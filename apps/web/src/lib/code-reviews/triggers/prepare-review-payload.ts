@@ -96,12 +96,12 @@ import {
 } from '../resolve-review-guidelines';
 import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
 import { getCurrentReviewSummaryForContext } from '../summary/history';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { PLATFORM } from '@/lib/integrations/core/constants';
+import { CachedBitbucketRepositoryListSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
-  CachedBitbucketRepositoryListSchema,
-} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+  isEligibleBitbucketWorkspaceIntegration,
+  parseBitbucketWorkspaceIdentity,
+} from '@/lib/integrations/platforms/bitbucket/workspace-identity';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
@@ -113,7 +113,6 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
 import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
-const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -269,26 +268,14 @@ export async function prepareReviewPayload(
         }
 
         const integration = await getIntegrationById(review.platform_integration_id, owner.id);
-        if (
-          !integration ||
-          integration.platform !== BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM ||
-          integration.integration_type !== BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE ||
-          integration.integration_status !== INTEGRATION_STATUS.ACTIVE ||
-          integration.auth_invalid_at !== null ||
-          integration.owned_by_organization_id !== owner.id ||
-          integration.owned_by_user_id !== null ||
-          integration.platform_installation_id !== null
-        ) {
+        if (!integration || !isEligibleBitbucketWorkspaceIntegration(integration, owner.id)) {
           throw new Error(
             'Bitbucket review requires its exact active organization Workspace Access Token integration'
           );
         }
 
-        const workspaceUuid = z.string().uuid().safeParse(integration.platform_account_id);
-        const workspaceSlug = BitbucketWorkspaceSlugSchema.safeParse(
-          integration.platform_account_login
-        );
-        if (!workspaceUuid.success || !workspaceSlug.success) {
+        const workspace = parseBitbucketWorkspaceIdentity(integration);
+        if (!workspace) {
           throw new Error('Bitbucket integration has invalid typed workspace identity');
         }
         if (
@@ -317,7 +304,7 @@ export async function prepareReviewPayload(
           !repositoryUuid.success ||
           !selectedRepositoryIds.includes(repositoryUuid.data) ||
           repositorySegments.length !== 2 ||
-          repositorySegments[0] !== workspaceSlug.data ||
+          repositorySegments[0] !== workspace.slug ||
           !repositorySlug.success ||
           review.repo_full_name !== cachedRepository.full_name
         ) {
@@ -345,7 +332,7 @@ export async function prepareReviewPayload(
         // forward-shaped `reviewAgents[0]` can never drift apart.
         const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
         const sessionInput: SessionInput = {
-          gitUrl: `https://bitbucket.org/${workspaceSlug.data}/${repositorySlug.data}.git`,
+          gitUrl: `https://bitbucket.org/${workspace.slug}/${repositorySlug.data}.git`,
           kilocodeOrganizationId: owner.id,
           prompt,
           mode: DEFAULT_CODE_REVIEW_MODE as 'code',
@@ -353,8 +340,8 @@ export async function prepareReviewPayload(
           variant: config.thinking_effort ?? undefined,
           upstreamBranch: review.head_ref,
           platform: PLATFORM.BITBUCKET,
-          bitbucketWorkspaceUuid: workspaceUuid.data,
-          bitbucketWorkspaceSlug: workspaceSlug.data,
+          bitbucketWorkspaceUuid: workspace.uuid,
+          bitbucketWorkspaceSlug: workspace.slug,
           bitbucketRepositoryUuid: repositoryUuid.data,
           bitbucketRepositorySlug: repositorySlug.data,
           bitbucketIntegrationId: integration.id,
@@ -382,7 +369,7 @@ export async function prepareReviewPayload(
           version,
           organizationId: owner.id,
           integrationId: integration.id,
-          workspaceUuid: workspaceUuid.data,
+          workspaceUuid: workspace.uuid,
           repositoryUuid: repositoryUuid.data,
           pullRequestId: review.pr_number,
         });

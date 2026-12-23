@@ -56,8 +56,12 @@ import {
   type BitbucketRepositoryCacheKey,
   type ParsedCachedBitbucketRepositories,
 } from './workspace-access-token-repository-cache-parse';
+import {
+  BitbucketWorkspaceSlugSchema,
+  canonicalizeBitbucketWorkspaceUuid,
+  type BitbucketWorkspaceIdentity,
+} from './workspace-identity';
 
-const WorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const InvalidationReasonSchema = z.enum(BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS);
 
 export const BitbucketWorkspaceAccessTokenRepositoryListResultSchema = z.discriminatedUnion(
@@ -103,15 +107,10 @@ type RefreshRepositoriesForMemberInput = {
   mint?: ForgeBrowserSession;
 };
 
-type WorkspaceIdentity = {
-  uuid: string;
-  slug: string;
-};
-
 type ParsedIntegration = NonNullable<Awaited<ReturnType<typeof loadParsedIntegration>>>;
 type RefreshableParsedIntegration = ParsedIntegration & {
   state: 'usable';
-  workspaceIdentity: WorkspaceIdentity;
+  workspaceIdentity: BitbucketWorkspaceIdentity;
   credential: NonNullable<ParsedIntegration['credential']>;
 };
 
@@ -222,7 +221,7 @@ function repositoriesHaveUniqueIdentity(
 
 async function loadCachedParsedRepositories(
   row: LoadedIntegration,
-  workspace: WorkspaceIdentity,
+  workspace: BitbucketWorkspaceIdentity,
   organizationId: string,
   connection: DrizzleConnection
 ): Promise<ParsedCachedBitbucketRepositories | null> {
@@ -244,6 +243,8 @@ async function loadCachedParsedRepositories(
   }
   const [followUp] = await connection
     .select({
+      workspaceUuid: platform_integrations.platform_account_id,
+      workspaceSlug: platform_integrations.platform_account_login,
       repositories: platform_integrations.repositories,
       repositoriesSyncedAt: platform_integrations.repositories_synced_at,
     })
@@ -257,13 +258,19 @@ async function loadCachedParsedRepositories(
         eq(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-        ),
-        eq(platform_integrations.platform_account_id, workspace.uuid),
-        eq(platform_integrations.platform_account_login, workspace.slug)
+        )
       )
     )
     .limit(1);
   if (followUp === undefined || followUp.repositoriesSyncedAt === null) return null;
+  const followUpWorkspaceSlug = BitbucketWorkspaceSlugSchema.safeParse(followUp.workspaceSlug);
+  if (
+    canonicalizeBitbucketWorkspaceUuid(followUp.workspaceUuid) !== workspace.uuid ||
+    !followUpWorkspaceSlug.success ||
+    followUpWorkspaceSlug.data !== workspace.slug
+  ) {
+    return null;
+  }
   if (
     !Array.isArray(followUp.repositories) ||
     followUp.repositories.length > BITBUCKET_MAX_REPOSITORY_ITEMS
@@ -314,11 +321,11 @@ async function parseIntegration(
 ) {
   const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
-  const workspaceUuid = z.uuid().safeParse(row.workspaceUuid);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(row.workspaceSlug);
-  const workspaceIdentity: WorkspaceIdentity | null =
-    workspaceUuid.success && workspaceSlug.success
-      ? { uuid: workspaceUuid.data, slug: workspaceSlug.data }
+  const workspaceUuid = canonicalizeBitbucketWorkspaceUuid(row.workspaceUuid);
+  const workspaceSlug = BitbucketWorkspaceSlugSchema.safeParse(row.workspaceSlug);
+  const workspaceIdentity: BitbucketWorkspaceIdentity | null =
+    workspaceUuid && workspaceSlug.success
+      ? { uuid: workspaceUuid, slug: workspaceSlug.data }
       : null;
   const workspace =
     metadata.success && workspaceIdentity
@@ -522,14 +529,14 @@ export type BitbucketWorkspaceAuthorizationSnapshot =
   | {
       status: 'reconnect_required';
       integrationId: string;
-      workspace: WorkspaceIdentity | null;
+      workspace: BitbucketWorkspaceIdentity | null;
       repositories: null;
       grantRow: BitbucketWorkspaceGrantSnapshotRow;
     }
   | {
       status: 'connected';
       integrationId: string;
-      workspace: WorkspaceIdentity;
+      workspace: BitbucketWorkspaceIdentity;
       repositories: BitbucketWorkspaceAccessTokenRepositoryListResult | null;
       grantRow: BitbucketWorkspaceGrantSnapshotRow;
     };
@@ -842,7 +849,7 @@ async function refreshRepositories({
         platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         isNull(platform_integrations.platform_installation_id),
-        eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),
+        sql`lower(${platform_integrations.platform_account_id}) IN (${workspaceIdentity.uuid}, ${`{${workspaceIdentity.uuid}}`})`,
         eq(platform_integrations.platform_account_login, workspaceIdentity.slug),
         previousCacheCondition,
         exists(currentCredential)

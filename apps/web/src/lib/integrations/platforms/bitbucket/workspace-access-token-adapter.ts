@@ -12,6 +12,10 @@ import {
   normalizeBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
+import {
+  BitbucketWorkspaceSlugSchema,
+  canonicalizeBitbucketWorkspaceUuid,
+} from './workspace-identity';
 
 const BITBUCKET_API_ORIGIN = 'https://api.bitbucket.org';
 const BITBUCKET_PROVIDER_TIMEOUT_MS = 10_000;
@@ -183,18 +187,6 @@ function hasNonVisibleAscii(value: string): boolean {
     if (code < 0x21 || code > 0x7e) return true;
   }
   return false;
-}
-
-function isValidBitbucketSlug(value: string): boolean {
-  return (
-    value.length <= 255 && /^[a-z0-9][a-z0-9_.-]*$/.test(value) && value !== '.' && value !== '..'
-  );
-}
-
-function normalizeBitbucketUuid(value: string): string | null {
-  const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const normalized = unbraced.toLowerCase();
-  return z.uuid().safeParse(normalized).success ? normalized : null;
 }
 
 function requireAccessTokenFormat(accessToken: string): void {
@@ -382,8 +374,8 @@ function normalizeDiscoveredWorkspace(payload: { uuid: string; slug: string }): 
   uuid: string;
   slug: string;
 } {
-  const uuid = normalizeBitbucketUuid(payload.uuid);
-  if (!uuid || !isValidBitbucketSlug(payload.slug)) {
+  const uuid = canonicalizeBitbucketWorkspaceUuid(payload.uuid);
+  if (!uuid || !BitbucketWorkspaceSlugSchema.safeParse(payload.slug).success) {
     throw new BitbucketWorkspaceAccessTokenError('workspace_discovery_failed');
   }
   return { uuid, slug: payload.slug };
@@ -417,13 +409,13 @@ function normalizeRepository(
   repository: BitbucketRepositoryPayload,
   workspace: { uuid: string; slug: string }
 ): BitbucketWorkspaceAccessTokenRepository {
-  const id = normalizeBitbucketUuid(repository.uuid);
-  const repositoryWorkspaceUuid = normalizeBitbucketUuid(repository.workspace.uuid);
+  const id = canonicalizeBitbucketWorkspaceUuid(repository.uuid);
+  const repositoryWorkspaceUuid = canonicalizeBitbucketWorkspaceUuid(repository.workspace.uuid);
   if (
     !id ||
     repositoryWorkspaceUuid !== workspace.uuid ||
     repository.workspace.slug !== workspace.slug ||
-    !isValidBitbucketSlug(repository.slug) ||
+    !BitbucketWorkspaceSlugSchema.safeParse(repository.slug).success ||
     repository.full_name !== `${workspace.slug}/${repository.slug}`
   ) {
     throw new BitbucketWorkspaceAccessTokenError('invalid_response');
@@ -511,7 +503,7 @@ export async function validateBitbucketWorkspaceAccessToken(
 ): Promise<BitbucketWorkspaceAccessTokenValidation> {
   requireAccessTokenFormat(input.accessToken);
   const expectedWorkspaceUuid = input.expectedWorkspaceUuid
-    ? normalizeBitbucketUuid(input.expectedWorkspaceUuid)
+    ? canonicalizeBitbucketWorkspaceUuid(input.expectedWorkspaceUuid)
     : undefined;
   if (input.expectedWorkspaceUuid && !expectedWorkspaceUuid) {
     throw new BitbucketWorkspaceAccessTokenError('workspace_mismatch');
@@ -554,12 +546,12 @@ export async function validateBitbucketWorkspaceAccessToken(
     throw new BitbucketWorkspaceAccessTokenError('invalid_response');
   }
 
-  const workspaceUuid = normalizeBitbucketUuid(workspacePayload.data.uuid);
+  const workspaceUuid = canonicalizeBitbucketWorkspaceUuid(workspacePayload.data.uuid);
   if (
     !workspaceUuid ||
     workspaceUuid !== discovered.workspace.uuid ||
     workspacePayload.data.slug !== discovered.workspace.slug ||
-    !isValidBitbucketSlug(workspacePayload.data.slug) ||
+    !BitbucketWorkspaceSlugSchema.safeParse(workspacePayload.data.slug).success ||
     (expectedWorkspaceUuid && workspaceUuid !== expectedWorkspaceUuid)
   ) {
     throw new BitbucketWorkspaceAccessTokenError('workspace_mismatch');

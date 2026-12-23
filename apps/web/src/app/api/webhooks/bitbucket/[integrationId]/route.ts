@@ -24,6 +24,12 @@ import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { fetchBitbucketPullRequestFromTokenService } from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import {
+  BitbucketWorkspaceSlugSchema,
+  canonicalizeBitbucketWorkspaceUuid,
+  isEligibleBitbucketWorkspaceIntegration,
+  parseBitbucketWorkspaceIdentity,
+} from '@/lib/integrations/platforms/bitbucket/workspace-identity';
+import {
   parseBitbucketWebhookSigningKeyring,
   verifyBitbucketWebhookSignature,
 } from '@/lib/integrations/platforms/bitbucket/webhook-signing';
@@ -59,11 +65,6 @@ const CanonicalUuidSchema = z
   .string()
   .uuid()
   .refine(value => value === value.toLowerCase());
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketWebhookPayloadSchema = z
   .object({
     repository: z.object({
@@ -99,13 +100,6 @@ type TransactionResult = {
   branchExclusionScope?: BranchExclusionScope;
 };
 
-function normalizeBitbucketUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = CanonicalUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
-
 function selectedRepositoryFromParsedConfig(
   integrationRepositories: unknown,
   config: z.infer<typeof CodeReviewAgentConfigSchema>,
@@ -128,7 +122,7 @@ function selectedRepositoryFromParsedConfig(
     repositoryWorkspace !== workspaceSlug ||
     !repositorySlug ||
     extraSegment !== undefined ||
-    !WorkspaceSlugSchema.safeParse(repositorySlug).success
+    !BitbucketWorkspaceSlugSchema.safeParse(repositorySlug).success
   ) {
     return null;
   }
@@ -174,21 +168,13 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .from(platform_integrations)
     .where(eq(platform_integrations.id, input.integrationId))
     .limit(1);
-  const currentWorkspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const currentWorkspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
+  const currentWorkspace = integration ? parseBitbucketWorkspaceIdentity(integration) : null;
   if (
     !integration ||
-    integration.owned_by_organization_id !== input.organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    currentWorkspaceUuid !== input.workspaceUuid ||
-    !currentWorkspaceSlug.success ||
-    currentWorkspaceSlug.data !== input.workspaceSlug
+    !isEligibleBitbucketWorkspaceIntegration(integration, input.organizationId) ||
+    !currentWorkspace ||
+    currentWorkspace.uuid !== input.workspaceUuid ||
+    currentWorkspace.slug !== input.workspaceSlug
   ) {
     return null;
   }
@@ -212,7 +198,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
   const selectedRepository = selectedRepositoryFromParsedConfig(
     integration.repositories,
     parsedConfig.data,
-    currentWorkspaceSlug.data,
+    currentWorkspace.slug,
     input.repositoryUuid
   );
   if (selectedRepository?.fullName !== input.repositoryFullName) return null;
@@ -278,21 +264,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   const integration = await getIntegrationById(integrationId.data);
   const organizationId = integration?.owned_by_organization_id;
-  const workspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
   if (
     !integration ||
     !organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    !workspaceUuid ||
-    !workspaceSlug.success
+    !isEligibleBitbucketWorkspaceIntegration(integration, organizationId)
   ) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+  const workspace = parseBitbucketWorkspaceIdentity(integration);
+  if (!workspace) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
@@ -314,8 +294,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ message: 'Code Reviewer disabled' }, { status: 200 });
   }
 
-  const hookUuid = normalizeBitbucketUuid(request.headers.get('x-hook-uuid'));
-  const requestUuid = normalizeBitbucketUuid(request.headers.get('x-request-uuid'));
+  const hookUuid = canonicalizeBitbucketWorkspaceUuid(request.headers.get('x-hook-uuid'));
+  const requestUuid = canonicalizeBitbucketWorkspaceUuid(request.headers.get('x-request-uuid'));
   const eventKey = request.headers.get('x-event-key');
   const signature = request.headers.get('x-hub-signature');
   if (!hookUuid || !requestUuid || !eventKey || !signature) {
@@ -333,7 +313,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   if (
     !verifyBitbucketWebhookSignature(rawBody, signature, keyring, {
       integrationId: integration.id,
-      workspaceUuid,
+      workspaceUuid: workspace.uuid,
     })
   ) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
@@ -351,16 +331,18 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
 
-  const payloadWorkspaceUuid = normalizeBitbucketUuid(payload.repository.workspace.uuid);
-  const repositoryUuid = normalizeBitbucketUuid(payload.repository.uuid);
-  if (payloadWorkspaceUuid !== workspaceUuid || !repositoryUuid) {
+  const payloadWorkspaceUuid = canonicalizeBitbucketWorkspaceUuid(
+    payload.repository.workspace.uuid
+  );
+  const repositoryUuid = canonicalizeBitbucketWorkspaceUuid(payload.repository.uuid);
+  if (payloadWorkspaceUuid !== workspace.uuid || !repositoryUuid) {
     return NextResponse.json({ error: 'Invalid workspace' }, { status: 400 });
   }
 
   const selectedRepository = selectedRepositoryFromConfig(
     integration.repositories,
     agentConfig.config,
-    workspaceSlug.data,
+    workspace.slug,
     repositoryUuid
   );
   if (!selectedRepository) {
@@ -369,7 +351,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   const identity: BitbucketWebhookIdentity = {
     integrationId: integration.id,
-    workspaceUuid,
+    workspaceUuid: workspace.uuid,
     repositoryUuid: selectedRepository.uuid,
     pullRequestNumber: payload.pullrequest.id,
   };
@@ -410,8 +392,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       organizationId,
       workspace: {
         integrationId: integration.id,
-        workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
       },
       repository: {
         repositoryUuid: selectedRepository.uuid,
@@ -472,8 +454,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const currentLifecycle = await selectedRepositoryFromCurrentLifecycleState(tx, {
         organizationId,
         integrationId: integration.id,
-        workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
         repositoryUuid: selectedRepository.uuid,
         repositoryFullName: selectedRepository.fullName,
       });

@@ -5,6 +5,7 @@ import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
 import {
   UPSTREAM_UNAVAILABLE,
+  assignRedactedProperty,
   hasCredentialPrefix,
   isSensitiveFieldKey,
   mapUpstreamStatus,
@@ -348,6 +349,55 @@ describe('redactSensitive', () => {
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
     expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toEqual({
       note: 'from [ip]',
+    });
+  });
+
+  it('assigns ordinary and colliding keys without Object.defineProperty', () => {
+    const out: Record<string, unknown> = {};
+    const suffix = new Map<string, number>();
+    const defineProperty = vi.spyOn(Object, 'defineProperty');
+    try {
+      assignRedactedProperty(out, 'constructor', 1, suffix);
+      assignRedactedProperty(out, 'toString', 2, suffix);
+      assignRedactedProperty(out, 'hasOwnProperty', 3, suffix);
+      assignRedactedProperty(out, '[email]', 4, suffix);
+      assignRedactedProperty(out, '[email]', 5, suffix);
+      expect(defineProperty).not.toHaveBeenCalled();
+    } finally {
+      defineProperty.mockRestore();
+    }
+    expect(out).toEqual({
+      constructor: 1,
+      toString: 2,
+      hasOwnProperty: 3,
+      '[email]': 4,
+      '[email]#2': 5,
+    });
+    for (const key of Object.keys(out)) {
+      expect(Object.getOwnPropertyDescriptor(out, key)).toEqual({
+        value: out[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  });
+
+  it('uses Object.defineProperty for __proto__ to keep it an own property', () => {
+    const out: Record<string, unknown> = {};
+    const defineProperty = vi.spyOn(Object, 'defineProperty');
+    try {
+      assignRedactedProperty(out, '__proto__', { note: 'value' }, new Map());
+      expect(defineProperty).toHaveBeenCalledOnce();
+    } finally {
+      defineProperty.mockRestore();
+    }
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(out, '__proto__')).toEqual({
+      value: { note: 'value' },
+      enumerable: true,
+      writable: true,
+      configurable: true,
     });
   });
 

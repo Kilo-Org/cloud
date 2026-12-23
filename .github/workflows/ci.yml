@@ -119,12 +119,13 @@ jobs:
       # scopes; merge_group and push runs never take this path.
       - name: Verify KWF verified commit scopes on PR
         id: kwf_verified
-        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && github.event.pull_request.base.ref == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
@@ -143,7 +144,7 @@ jobs:
           fi
           res=$(PR_BASE_SHA="$merge_base" node scripts/ci/verify-kwf-verified-pr.mjs)
           echo "$res"
-          echo "scopes=$(jq -c '.scopes // []' <<< "$res")" >> "$GITHUB_OUTPUT"
+          echo "scopes=$(jq -c 'if .verified == true then .scopes // [] else [] end' <<< "$res")" >> "$GITHUB_OUTPUT"
 
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
@@ -201,6 +202,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
           if [ "$SKIP_HEAVY" = "true" ]; then
             empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
@@ -223,6 +225,13 @@ jobs:
           # rows here.
           if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && jq -e '.dirs | index("apps/extension") != null' <<< "$affected" >/dev/null; then
             groups=$(jq -c '{typecheck_groups: ((.typecheck_groups + ["trpc"]) | unique), lint_groups: ((.lint_groups + ["trpc"]) | unique)}' <<< "$groups")
+          fi
+          # A KWF-verified PR commit covering both static scopes skips the
+          # shared trpc-checks job through empty group lists, so its `if` stays
+          # exactly the "either group selects trpc" predicate.
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] &&
+            jq -e 'index("package.json#typecheck") != null and index("package.json#lint") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+            groups=$(jq -c '{typecheck_groups: [], lint_groups: []}' <<< "$groups")
           fi
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
@@ -541,16 +550,7 @@ jobs:
   # built tree stays in the job; nothing is uploaded or downloaded.
   trpc-checks:
     needs: changes
-    if: >-
-      (
-        contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') ||
-        contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-      ) &&
-      !(
-        github.event_name == 'pull_request' &&
-        contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#typecheck') &&
-        contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#lint')
-      )
+    if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:

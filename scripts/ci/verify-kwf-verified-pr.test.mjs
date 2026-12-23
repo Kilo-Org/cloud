@@ -19,6 +19,7 @@ const baseEnv = {
   token: 'test-token',
   prAuthorLogin: 'kilo-kwf-publisher[bot]',
   prHeadRepo: 'Kilo-Org/cloud',
+  prBaseRef: 'main',
   prHeadSha: HEAD_SHA,
   prBaseSha: BASE_SHA,
   apiBase: 'https://api.github.test',
@@ -116,6 +117,8 @@ test('fails closed on non-canonical repo, fork PR, missing token, non-publisher 
     [{ prAuthorLogin: 'someone' }, 'non-publisher-author'],
     [{ prHeadRepo: 'fork/cloud' }, 'fork-head-repo'],
     [{ prHeadRepo: '' }, 'fork-head-repo'],
+    [{ prBaseRef: 'stacked' }, 'non-main-base'],
+    [{ prBaseRef: '' }, 'non-main-base'],
     [{ prHeadSha: 'not-a-sha' }, 'invalid-head-sha'],
     [{ prBaseSha: 'not-a-sha' }, 'invalid-base-sha'],
   ];

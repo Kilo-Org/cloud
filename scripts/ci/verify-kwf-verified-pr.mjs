@@ -100,6 +100,7 @@ export async function verifyKwfVerifiedPr(
     token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? '',
     prAuthorLogin = process.env.PR_AUTHOR_LOGIN ?? '',
     prHeadRepo = process.env.PR_HEAD_REPO ?? '',
+    prBaseRef = process.env.PR_BASE_REF ?? '',
     prHeadSha = process.env.PR_HEAD_SHA ?? '',
     prBaseSha = process.env.PR_BASE_SHA ?? '',
     apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
@@ -120,6 +121,9 @@ export async function verifyKwfVerifiedPr(
   }
   if (prHeadRepo !== CANONICAL_REPO) {
     return { verified: false, scopes: [], reason: 'fork-head-repo' };
+  }
+  if (prBaseRef !== 'main') {
+    return { verified: false, scopes: [], reason: 'non-main-base' };
   }
   if (!SHA_RE.test(prHeadSha)) {
     return { verified: false, scopes: [], reason: 'invalid-head-sha' };
@@ -182,6 +186,7 @@ export async function verifyKwfVerifiedPr(
     return { verified: false, scopes: [], reason: 'base-mismatch' };
   }
 
+  // patchSha is parsed for format validation and informational logging only.
   return {
     verified: true,
     reason: 'verified-kwf-commit',

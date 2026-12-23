@@ -422,7 +422,7 @@ function AddExistingOrgSection() {
             )}
           </div>
 
-          {(isSearching || (trimmedSearchQuery.length >= 2 && isSearchQueryDebouncing)) && (
+          {trimmedSearchQuery.length >= 2 && (isSearching || isSearchQueryDebouncing) && (
             <div className="text-muted-foreground py-4 text-sm">Searching...</div>
           )}
 

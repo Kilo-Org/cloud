@@ -6,6 +6,7 @@ import type OssSponsorshipPageComponent from './page';
 
 const mockSearchQueryStates: Array<{ query?: string; enabled?: boolean }> = [];
 const mockSearchOptionsCalls: Array<{ query?: string }> = [];
+let mockStaleSearchLoading = false;
 
 jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
@@ -23,7 +24,21 @@ jest.mock('@tanstack/react-query', () => ({
     if (options.queryKey?.[0] === 'oss-search') {
       mockSearchQueryStates.push({ enabled: options.enabled, query: options.input?.query });
     }
-    return { data: [], isLoading: false };
+    return {
+      data:
+        options.input?.query === 'acme'
+          ? [
+              {
+                id: 'org_1234567890',
+                name: 'Acme Corp',
+                plan: 'enterprise',
+                requireSeats: true,
+                suppressTrialMessaging: false,
+              },
+            ]
+          : [],
+      isLoading: options.input?.query === 'acme' && mockStaleSearchLoading,
+    };
   },
   useMutation: (options: { onSuccess?: (value?: unknown) => void }) => ({
     isPending: false,
@@ -96,6 +111,7 @@ describe('OssSponsorshipPage organization search', () => {
   beforeEach(async () => {
     mockSearchQueryStates.length = 0;
     mockSearchOptionsCalls.length = 0;
+    mockStaleSearchLoading = false;
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -147,7 +163,7 @@ describe('OssSponsorshipPage organization search', () => {
     act(() => root.render(createElement(Page)));
   }
 
-  it('debounces organization search until input settles and hides stale results when cleared', () => {
+  it('debounces organization search until input settles and hides stale results', () => {
     jest.useFakeTimers();
     try {
       render();
@@ -171,6 +187,7 @@ describe('OssSponsorshipPage organization search', () => {
       expect(mockSearchQueryStates.some(state => state.enabled)).toBe(false);
       expect(container.textContent).toContain('Searching...');
       expect(container.textContent).not.toContain('No organizations found matching');
+      expect(container.textContent).not.toContain('Acme Corp');
 
       act(() => {
         jest.advanceTimersByTime(299);
@@ -182,15 +199,39 @@ describe('OssSponsorshipPage organization search', () => {
       });
       expect(mockSearchOptionsCalls.at(-1)?.query).toBe('acme');
       expect(mockSearchQueryStates.at(-1)).toEqual({ enabled: true, query: 'acme' });
-      expect(container.textContent).toContain('No organizations found matching "acme"');
+      expect(container.textContent).toContain('Acme Corp');
+      expect(container.textContent).toContain('Add to OSS');
 
+      // Clearing below the minimum length while the previous query is still
+      // loading must hide both the stale rows and the Searching indicator.
+      mockStaleSearchLoading = true;
       setValue('a');
-      expect(mockSearchQueryStates.at(-1)?.enabled).toBe(false);
+      expect(mockSearchQueryStates.at(-1)).toEqual({ enabled: false, query: 'acme' });
       expect(container.textContent).not.toContain('No organizations found matching');
+      expect(container.textContent).not.toContain('Acme Corp');
+      expect(container.textContent).not.toContain('Searching...');
+      expect(container.textContent).toContain('Type at least 2 characters to search');
+
+      // A new debouncing query hides the previous query's results even while
+      // they are still returned as stale data.
+      setValue('acm');
+      expect(container.textContent).not.toContain('Acme Corp');
+      expect(container.textContent).toContain('Searching...');
+
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockSearchOptionsCalls.at(-1)?.query).toBe('acm');
+      expect(container.textContent).toContain('No organizations found matching "acm"');
+      expect(container.textContent).not.toContain('Acme Corp');
+      expect(container.textContent).not.toContain('Organization Name');
 
       setValue('   ');
       expect(mockSearchQueryStates.at(-1)?.enabled).toBe(false);
       expect(container.textContent).not.toContain('No organizations found matching');
+      expect(container.textContent).not.toContain('Acme Corp');
+      expect(container.textContent).not.toContain('Searching...');
+      expect(container.textContent).not.toContain('Type at least 2 characters to search');
     } finally {
       jest.useRealTimers();
     }

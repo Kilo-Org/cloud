@@ -1,17 +1,10 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command';
+import { Command, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
@@ -41,6 +34,29 @@ type RepositoryOption = {
   id: RepositoryId;
   full_name: string;
 };
+
+const REPOSITORY_PICKER_ITEM_HEIGHT = 44;
+const REPOSITORY_PICKER_VIEWPORT_HEIGHT = 256;
+const REPOSITORY_PICKER_OVERSCAN = 4;
+
+/**
+ * Half-open range of repository rows to mount for the fixed-height picker
+ * window. The mounted count stays proportional to the viewport, not the list.
+ */
+export function computeRepositoryPickerWindow(
+  repositoryCount: number,
+  scrollTop: number
+): { start: number; end: number } {
+  if (repositoryCount <= 0) return { start: 0, end: 0 };
+  const visibleCount = Math.ceil(REPOSITORY_PICKER_VIEWPORT_HEIGHT / REPOSITORY_PICKER_ITEM_HEIGHT);
+  const firstVisible = Math.floor(Math.max(0, scrollTop) / REPOSITORY_PICKER_ITEM_HEIGHT);
+  const start = Math.min(
+    Math.max(0, repositoryCount - 1),
+    Math.max(0, firstVisible - REPOSITORY_PICKER_OVERSCAN)
+  );
+  const end = Math.min(repositoryCount, start + visibleCount + REPOSITORY_PICKER_OVERSCAN * 2);
+  return { start, end };
+}
 
 type RepositoryOverrideSectionProps = {
   cards: RepositoryOverrideCardState[];
@@ -448,29 +464,99 @@ function AddRepositoryOverrideButton({
           Add repository override
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
-        <Command>
-          <CommandInput placeholder="Search repositories..." />
-          <CommandEmpty>No repositories match your search</CommandEmpty>
-          <CommandList className="max-h-64 overflow-auto">
-            <CommandGroup>
-              {repositories.map(repository => (
+      {open && !disabled && !noneLeft && (
+        <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
+          <AddRepositoryOverridePicker
+            repositories={repositories}
+            onSelect={onSelect}
+            onClose={() => setOpen(false)}
+          />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+function AddRepositoryOverridePicker({
+  repositories,
+  onSelect,
+  onClose,
+}: {
+  repositories: RepositoryOption[];
+  onSelect: (repository: RepositoryOption) => void;
+  onClose: () => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [search, setSearch] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredRepositories = useMemo(
+    () =>
+      normalizedSearch.length === 0
+        ? repositories
+        : repositories.filter(repository =>
+            repository.full_name.toLowerCase().includes(normalizedSearch)
+          ),
+    [normalizedSearch, repositories]
+  );
+  const windowRange = computeRepositoryPickerWindow(filteredRepositories.length, scrollTop);
+  const visibleRepositories = filteredRepositories.slice(windowRange.start, windowRange.end);
+
+  const handleSearchChange = useCallback((nextSearch: string) => {
+    setSearch(nextSearch);
+    setScrollTop(0);
+    const list = listRef.current;
+    if (list) list.scrollTop = 0;
+  }, []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const handleScroll = () => setScrollTop(list.scrollTop);
+    list.addEventListener('scroll', handleScroll, { passive: true });
+    return () => list.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  return (
+    <Command shouldFilter={false}>
+      <CommandInput placeholder="Search repositories..." onValueChange={handleSearchChange} />
+      <CommandList ref={listRef} className="max-h-64 overflow-auto">
+        {filteredRepositories.length === 0 ? (
+          <div className="py-6 text-center text-sm">No repositories match your search</div>
+        ) : (
+          <div
+            style={{
+              position: 'relative',
+              height: filteredRepositories.length * REPOSITORY_PICKER_ITEM_HEIGHT,
+            }}
+          >
+            {visibleRepositories.map((repository, offset) => {
+              const index = windowRange.start + offset;
+              return (
                 <CommandItem
                   key={repositoryIdKey(repository.id)}
                   value={repository.full_name}
                   onSelect={() => {
                     onSelect(repository);
-                    setOpen(false);
+                    onClose();
                   }}
-                  className="min-h-11 font-mono sm:min-h-9"
+                  className="font-mono"
+                  style={{
+                    position: 'absolute',
+                    top: index * REPOSITORY_PICKER_ITEM_HEIGHT,
+                    left: 4,
+                    right: 4,
+                    height: REPOSITORY_PICKER_ITEM_HEIGHT,
+                  }}
                 >
                   {repository.full_name}
                 </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+              );
+            })}
+          </div>
+        )}
+      </CommandList>
+    </Command>
   );
 }

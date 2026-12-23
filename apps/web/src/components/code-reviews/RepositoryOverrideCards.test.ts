@@ -13,6 +13,7 @@ import type { RepositoryId } from '@/lib/code-reviews/core/repository-id';
 
 const renderCounts = new Map<string, number>();
 let addButtonRenderCount = 0;
+let commandRenderCount = 0;
 
 function count(key: string) {
   renderCounts.set(key, (renderCounts.get(key) ?? 0) + 1);
@@ -99,28 +100,118 @@ jest.mock('@/components/ui/select', () => {
 });
 
 jest.mock('@/components/ui/popover', () => {
-  const Container = ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children);
+  const PopoverContext = React.createContext<{
+    open: boolean;
+    setOpen: (open: boolean) => void;
+  }>({ open: false, setOpen: () => {} });
   return {
-    Popover: Container,
-    PopoverContent: Container,
-    PopoverTrigger: Container,
+    Popover: ({
+      children,
+      open = false,
+      onOpenChange,
+    }: {
+      children?: React.ReactNode;
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+    }) => {
+      addButtonRenderCount += 1;
+      return createElement(
+        PopoverContext.Provider,
+        { value: { open, setOpen: next => onOpenChange?.(next) } },
+        children
+      );
+    },
+    PopoverContent: ({ children }: { children?: React.ReactNode }) =>
+      createElement('div', { 'data-testid': 'popover-content' }, children),
+    PopoverTrigger: ({ children, asChild }: { children?: React.ReactNode; asChild?: boolean }) => {
+      const context = React.useContext(PopoverContext);
+      if (asChild && React.isValidElement<{ onClick?: () => void }>(children)) {
+        return React.cloneElement(children, {
+          onClick: () => {
+            children.props.onClick?.();
+            context.setOpen(!context.open);
+          },
+        });
+      }
+      return createElement(
+        'button',
+        { type: 'button', onClick: () => context.setOpen(!context.open) },
+        children
+      );
+    },
   };
 });
 
 jest.mock('@/components/ui/command', () => {
-  const Container = ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children);
+  const Container = ({
+    children,
+    ...props
+  }: Record<string, unknown> & { children?: React.ReactNode }) =>
+    createElement('div', props, children);
+  const CommandList = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
+    ({ children, ...props }, ref) =>
+      createElement('div', { 'data-testid': 'command-list', ...props, ref }, children)
+  );
+  const CommandInput = ({
+    placeholder,
+    value,
+    onValueChange,
+  }: {
+    placeholder?: string;
+    value?: string;
+    onValueChange?: (value: string) => void;
+  }) => {
+    const [internalValue, setInternalValue] = React.useState(value ?? '');
+    return createElement('input', {
+      'data-testid': 'command-input',
+      placeholder,
+      value: value ?? internalValue,
+      onInput: (event: React.ChangeEvent<HTMLInputElement>) => {
+        const nextValue = event.currentTarget.value;
+        if (value === undefined) setInternalValue(nextValue);
+        onValueChange?.(nextValue);
+      },
+    });
+  };
   return {
-    Command: ({ children }: { children?: React.ReactNode }) => {
-      addButtonRenderCount += 1;
-      return createElement('div', null, children);
+    Command: ({
+      children,
+      shouldFilter,
+    }: {
+      children?: React.ReactNode;
+      shouldFilter?: boolean;
+    }) => {
+      commandRenderCount += 1;
+      return createElement(
+        'div',
+        { 'data-testid': 'command', 'data-should-filter': String(shouldFilter) },
+        children
+      );
     },
     CommandEmpty: Container,
     CommandGroup: Container,
-    CommandInput: Container,
-    CommandItem: Container,
-    CommandList: Container,
+    CommandInput,
+    CommandItem: ({
+      children,
+      value,
+      onSelect,
+      ...props
+    }: Record<string, unknown> & {
+      children?: React.ReactNode;
+      value?: string;
+      onSelect?: (value: string) => void;
+    }) =>
+      createElement(
+        'div',
+        {
+          role: 'option',
+          'data-value': value,
+          ...props,
+          onClick: () => onSelect?.(value ?? ''),
+        },
+        children
+      ),
+    CommandList,
   };
 });
 
@@ -340,6 +431,7 @@ describe('RepositoryOverrideSection', () => {
   beforeEach(() => {
     renderCounts.clear();
     addButtonRenderCount = 0;
+    commandRenderCount = 0;
     const dom = installDom();
     container = dom.container;
     cleanup = dom.cleanup;
@@ -366,6 +458,48 @@ describe('RepositoryOverrideSection', () => {
       : container.querySelector<HTMLElement>(`[data-testid="${testIdOrSelector}"]`);
     if (!element) throw new Error(`Element not found: ${testIdOrSelector}`);
     element.dispatchEvent(new Event('click', { bubbles: true }));
+  }
+
+  function buttonWithText(text: string) {
+    const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      candidate => candidate.textContent?.includes(text)
+    );
+    if (!button) throw new Error(`Button not found: ${text}`);
+    return button;
+  }
+
+  async function toggleAddPicker() {
+    await act(async () => {
+      buttonWithText('Add repository override').dispatchEvent(
+        new Event('click', { bubbles: true })
+      );
+    });
+    await flush();
+  }
+
+  function optionTexts() {
+    return Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).map(
+      option => option.textContent?.trim() ?? ''
+    );
+  }
+
+  async function scrollListTo(list: HTMLElement, top: number) {
+    await act(async () => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event('scroll'));
+    });
+    await flush();
+  }
+
+  async function typeInto(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (!setter) throw new Error('Input value setter not found');
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
   }
 
   it('skips unchanged cards on section rerender and updates only the changed card', async () => {
@@ -432,6 +566,111 @@ describe('RepositoryOverrideSection', () => {
 
     await render({ ...props });
     expect(addButtonRenderCount).toBe(initialAddRenders);
+  });
+
+  it('does not render the picker command until the popover opens', async () => {
+    const manyRepositories = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    const props = makeProps({ cards: [], repositories: manyRepositories });
+    await render(props);
+
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
+    expect(optionTexts()).toHaveLength(0);
+    expect(commandRenderCount).toBe(0);
+  });
+
+  it('mounts a bounded option window and reaches the last repository by scrolling', async () => {
+    const manyRepositories = Array.from({ length: 300 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    const props = makeProps({ cards: [], repositories: manyRepositories });
+    await render(props);
+    await toggleAddPicker();
+
+    const command = container.querySelector('[data-testid="command"]');
+    expect(command?.getAttribute('data-should-filter')).toBe('false');
+    const initialOptions = optionTexts();
+    expect(initialOptions.length).toBeGreaterThan(0);
+    expect(initialOptions.length).toBeLessThanOrEqual(20);
+    expect(initialOptions[0]).toBe(manyRepositories[0]?.full_name);
+
+    const list = container.querySelector<HTMLElement>('[data-testid="command-list"]');
+    if (!list) throw new Error('Command list missing');
+    await scrollListTo(list, 1_000_000);
+
+    const endOptions = optionTexts();
+    expect(endOptions.length).toBeGreaterThan(0);
+    expect(endOptions.length).toBeLessThanOrEqual(20);
+    expect(endOptions).toContain(manyRepositories[manyRepositories.length - 1]?.full_name);
+    expect(endOptions).not.toContain(manyRepositories[0]?.full_name);
+  });
+
+  it('filters the full repository list case-insensitively and resets on reopen', async () => {
+    const manyRepositories = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    const onAddRepository = jest.fn<AddHandler>();
+    const props = makeProps({
+      cards: [],
+      repositories: manyRepositories,
+      onAddRepository,
+    });
+    await render(props);
+    await toggleAddPicker();
+
+    const list = container.querySelector<HTMLElement>('[data-testid="command-list"]');
+    if (!list) throw new Error('Command list missing');
+    await scrollListTo(list, 1_000_000);
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="command-input"]');
+    if (!input) throw new Error('Command input missing');
+    await typeInto(input, 'REPO-199');
+    expect(optionTexts()).toEqual([manyRepositories[199]?.full_name]);
+    expect(list.scrollTop).toBe(0);
+
+    await typeInto(input, 'missing-repository-xyz');
+    expect(optionTexts()).toHaveLength(0);
+    expect(container.textContent).toContain('No repositories match your search');
+
+    await typeInto(input, 'ACME/REPO-199');
+    const option = container.querySelector<HTMLElement>('[role="option"]');
+    if (!option) throw new Error('Filtered repository option missing');
+    await act(async () => {
+      option.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(onAddRepository).toHaveBeenLastCalledWith(manyRepositories[199]);
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
+
+    await toggleAddPicker();
+    const reopenedInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="command-input"]'
+    );
+    expect(reopenedInput?.value).toBe('');
+    expect(optionTexts()).toContain(manyRepositories[0]?.full_name);
+  });
+
+  it('disables the trigger and unmounts the picker when disabled or out of options', async () => {
+    const manyRepositories = Array.from({ length: 50 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    await render(makeProps({ cards: [], repositories: manyRepositories }));
+    await toggleAddPicker();
+    expect(container.querySelector('[data-testid="command"]')).not.toBeNull();
+
+    await render(makeProps({ cards: [], repositories: manyRepositories, disabled: true }));
+    expect(buttonWithText('Add repository override').disabled).toBe(true);
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
+
+    await render(makeProps());
+    expect(buttonWithText('Add repository override').disabled).toBe(true);
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
   });
 
   it('passes the exact repository and updated values to keyed handlers', async () => {

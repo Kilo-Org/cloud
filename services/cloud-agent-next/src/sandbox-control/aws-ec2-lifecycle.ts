@@ -53,6 +53,8 @@ const allocationSchema = z.object({
   cleanStopDeleted: z.boolean().optional(),
   /** The stack proxy holds an egress grant for this allocation; it must be revoked to release. */
   granted: z.literal(true).optional(),
+  /** An egress grant may have been committed at the stack proxy and must be revoked to release. */
+  grantPending: z.literal(true).optional(),
 });
 
 export const awsEc2WorkspaceSchema = z.object({
@@ -323,11 +325,14 @@ export function createAwsEc2Lifecycle(deps: {
   }
   /** Revoke the grant before a stopped VM is retained or any VM is terminated. */
   async function releaseEgress(workspace: AwsEc2Workspace): Promise<AwsEc2Workspace | undefined> {
-    if (!workspace.allocation.granted) return workspace;
+    if (!workspace.allocation.granted && !workspace.allocation.grantPending) return workspace;
     if (!workspace.privateIp) throw new ProviderCreationError('invalid_configuration');
     if ((await deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })) === 'pending')
       return undefined;
-    return write({ ...workspace, allocation: { ...workspace.allocation, granted: undefined } });
+    return write({
+      ...workspace,
+      allocation: { ...workspace.allocation, granted: undefined, grantPending: undefined },
+    });
   }
   async function withdrawLaunch(workspace: AwsEc2Workspace, objects: AwsEc2ObjectStore) {
     if (workspace.allocation.document === undefined || workspace.allocation.document === 'revoked')
@@ -461,10 +466,16 @@ export function createAwsEc2Lifecycle(deps: {
     // The VM reads its launch document through the stack proxy, which serves only a granted address.
     if (!workspace.allocation.granted) {
       deps.assertLaunchActive?.();
+      if (!workspace.allocation.grantPending) {
+        workspace = await write({
+          ...workspace,
+          allocation: { ...workspace.allocation, grantPending: true },
+        });
+      }
       await deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: vm.privateIp });
       workspace = await write({
         ...workspace,
-        allocation: { ...workspace.allocation, granted: true },
+        allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
       });
     }
     if (deadlineAt <= now()) return undefined;
@@ -483,7 +494,7 @@ export function createAwsEc2Lifecycle(deps: {
   async function stop(workspace: AwsEc2Workspace, retainedRoot?: string): Promise<Readiness> {
     if (workspace.phase === 'retained') return 'ready';
     if (workspace.phase === 'destroying') return destroy(workspace);
-    if (workspace.allocation.granted && !workspace.privateIp)
+    if ((workspace.allocation.granted || workspace.allocation.grantPending) && !workspace.privateIp)
       throw new ProviderCreationError('invalid_configuration');
     if (retainedRoot === undefined && workspace.phase !== 'stopping')
       workspace = await write({ ...workspace, phase: 'stopping' });
@@ -545,7 +556,7 @@ export function createAwsEc2Lifecycle(deps: {
     const launchDocument = workspace.allocation.document;
     const [cleanStopResult, revokeResult, deleteLaunchResult] = await Promise.allSettled([
       awsStep(workspace, 'read_clean_stop', () => objects.cleanStopExists(stoppedKey), observed),
-      workspace.allocation.granted && workspace.privateIp
+      (workspace.allocation.granted || workspace.allocation.grantPending) && workspace.privateIp
         ? deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })
         : Promise.resolve<'revoked'>('revoked'),
       launchDocument !== undefined && launchDocument !== 'revoked'
@@ -568,6 +579,7 @@ export function createAwsEc2Lifecycle(deps: {
         ...workspace.allocation,
         cleanStop: cleanStopResult.value,
         granted: undefined,
+        grantPending: undefined,
         ...(launchDocument !== undefined && launchDocument !== 'revoked'
           ? { document: 'revoked' }
           : {}),

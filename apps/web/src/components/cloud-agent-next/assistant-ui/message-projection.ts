@@ -3,7 +3,8 @@ import type { PreparationAttempt, SessionCommit } from '@kilocode/cloud-agent-sd
 import { isAssistantInterruptError } from '../message-error';
 import { getVisibleAssistantParts, groupConversationMessages } from '../message-presentation';
 import { isMessageStreaming, isPartStreaming, type Part, type StoredMessage } from '../types';
-import { groupAssistantParts } from '../shared-transcript-presentation';
+import { groupAssistantParts, summarizeAgentWork } from '../shared-transcript-presentation';
+import { getToolActivity } from '../toolCardUtils';
 import { reconcileGroupIdentities } from './group-identity';
 import type {
   CloudMessagePresentation,
@@ -125,6 +126,7 @@ export function createCloudMessageProjector() {
       const sourceParts = parts.map(part => part.source);
       const visible =
         first.info.role === 'assistant' ? getVisibleAssistantParts(sourceParts) : sourceParts;
+      const visiblePartIndices = new Map(visible.map((part, index) => [part, index]));
       const segments = groupAssistantParts(visible, 'live');
       const segmentIds = reconcileGroupIdentities(
         segments.map(segment => segment.parts.map(part => part.id)),
@@ -138,10 +140,33 @@ export function createCloudMessageProjector() {
         messageIds: sources.map(source => source.info.id),
         sources,
         parts,
-        segments: segments.map((segment, index) => ({
-          ...segment,
-          id: segmentIds[index]?.id ?? '',
-        })),
+        segments: segments.map((segment, index) => {
+          const id = segmentIds[index]?.id ?? '';
+          const partIndices = segment.parts.map(part => {
+            const index = visiblePartIndices.get(part);
+            if (index === undefined) {
+              throw new Error(`Visible part ${part.id} missing from projected message`);
+            }
+            return index;
+          });
+          if (segment.type === 'chat') return { ...segment, id, partIndices };
+          const activePart = streaming ? segment.parts.findLast(isPartStreaming) : undefined;
+          const working = activePart !== undefined;
+          const summary = working ? summarizeAgentWork(segment.parts, true) : segment.summary;
+          return {
+            ...segment,
+            id,
+            partIndices,
+            scrollAnchorIds: segment.parts.map(part => part.id),
+            working,
+            summary,
+            activity: activePart
+              ? activePart.type === 'tool'
+                ? getToolActivity(activePart)
+                : 'Thinking'
+              : undefined,
+          };
+        }),
         displayTimestamp: last.info.time.created,
         isStreaming: streaming,
         deliveryState,

@@ -534,6 +534,135 @@ it('invalidates preparation and commit replacements independently', () => {
   expect(commitOnly.message.content[0]).toBe(prepOnly.message.content[0]);
 });
 
+it('projects visible part indices aligned with content and completed agent-work metadata', () => {
+  const hiddenStep: Part = {
+    id: 'step',
+    type: 'step-start',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+  };
+  const hiddenEmpty = text('empty', 'a', '   ');
+  const hiddenPlan: ToolPart = { ...tool('completed'), id: 'plan', tool: 'plan_enter' };
+  const workTool: ToolPart = {
+    id: 'work-tool',
+    type: 'tool',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    callID: 'call-work',
+    tool: 'bash',
+    state: {
+      status: 'completed',
+      input: { command: 'ls -la' },
+      output: 'ok',
+      metadata: {},
+      title: 'bash',
+      time: { start: 1000, end: 4000 },
+    },
+  };
+  const answer = text('answer', 'a', 'Done');
+  const [row] = createCloudMessageProjector()({
+    messages: [assistant('a', {}, [hiddenStep, hiddenEmpty, hiddenPlan, workTool, answer])],
+    isStreaming: false,
+  });
+  expect(row.message.content).toMatchObject([{ type: 'tool-call' }, { type: 'text' }]);
+  expect(row.presentation.segments).toHaveLength(2);
+  const [work, chat] = row.presentation.segments;
+  if (work.type !== 'agent-work' || chat.type !== 'chat') {
+    throw new Error('Expected agent-work followed by chat segment');
+  }
+  expect(work).toMatchObject({
+    type: 'agent-work',
+    partIndices: [0],
+    scrollAnchorIds: ['work-tool'],
+    working: false,
+    summary: 'Worked for 3s · 1 tool call',
+  });
+  expect(work.activity).toBeUndefined();
+  expect(chat).toMatchObject({ type: 'chat', partIndices: [1] });
+  expect(chat.parts.map(part => part.id)).toEqual(['answer']);
+});
+
+it('projects streaming tool activity and working summaries for agent-work segments', () => {
+  const hiddenStep: Part = {
+    id: 'step',
+    type: 'step-start',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+  };
+  const runningTool: ToolPart = {
+    id: 'running-tool',
+    type: 'tool',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    callID: 'call-running',
+    tool: 'bash',
+    state: { status: 'running', input: { command: 'ls -la' }, time: { start: 1 } },
+  };
+  const [row] = createCloudMessageProjector()({
+    messages: [assistant('a', { time: { created: 1 } }, [hiddenStep, runningTool])],
+    isStreaming: true,
+  });
+  expect(row.presentation.segments).toMatchObject([
+    {
+      type: 'agent-work',
+      partIndices: [0],
+      scrollAnchorIds: ['running-tool'],
+      working: true,
+      summary: 'Working · 1 tool call',
+      activity: 'bash: ls -la',
+    },
+  ]);
+});
+
+it('projects streaming reasoning as thinking activity with working summary', () => {
+  const hiddenStep: Part = {
+    id: 'step',
+    type: 'step-start',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+  };
+  const reasoning: Part = {
+    id: 'reasoning-stream',
+    type: 'reasoning',
+    sessionID: 'ses-fixture',
+    messageID: 'a',
+    text: 'Inspecting',
+    time: { start: 1 },
+  };
+  const [row] = createCloudMessageProjector()({
+    messages: [assistant('a', { time: { created: 1 } }, [hiddenStep, reasoning])],
+    isStreaming: true,
+  });
+  expect(row.presentation.segments).toMatchObject([
+    {
+      type: 'agent-work',
+      partIndices: [0],
+      scrollAnchorIds: ['reasoning-stream'],
+      working: true,
+      summary: 'Working · reasoning',
+      activity: 'Thinking',
+    },
+  ]);
+});
+
+it('retains segments across unchanged streaming updates and recomputes when streaming changes', () => {
+  const project = createCloudMessageProjector();
+  const source = assistant('a', { time: { created: 1 } }, [tool('running')]);
+  const initial = project({ messages: [source], isStreaming: true })[0];
+  const repeated = project({ messages: [source], isStreaming: true })[0];
+  expect(repeated).toBe(initial);
+  expect(repeated.presentation.segments).toBe(initial.presentation.segments);
+  expect(initial.presentation.segments[0]).toMatchObject({ working: true });
+
+  const stopped = project({ messages: [source], isStreaming: false })[0];
+  expect(stopped).not.toBe(initial);
+  expect(stopped.presentation.segments).not.toBe(initial.presentation.segments);
+  expect(stopped.presentation.segments[0]).toMatchObject({
+    working: false,
+    summary: '1 tool call',
+  });
+});
+
 it('projects reasoning with repeated unclosed HTML comment openers in linear time', () => {
   const reasoning: Part = {
     id: 'reasoning',

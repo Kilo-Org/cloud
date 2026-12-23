@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -128,6 +128,10 @@ function EnterpriseModelAccess({
 }) {
   const canEdit = canManageOrganization(useUserOrganizationRole());
   const updateOrganizationSettings = useUpdateOrganizationSettings();
+  // Mount the auto-routing tab lazily on first activation so it is not part of
+  // the initial render, but keep it mounted afterward so in-progress drafts in
+  // AutoRoutingModeCard survive tab switches.
+  const [autoRoutingTabMounted, setAutoRoutingTabMounted] = useState(false);
   const canEditLists = canEdit && !updateOrganizationSettings.isPending;
 
   const trpc = useTRPC();
@@ -496,7 +500,12 @@ function EnterpriseModelAccess({
 
   return (
     <>
-      <Tabs defaultValue="models">
+      <Tabs
+        defaultValue="models"
+        onValueChange={value => {
+          if (value === 'auto-routing') setAutoRoutingTabMounted(true);
+        }}
+      >
         <TabsList className="w-fit">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
@@ -560,7 +569,11 @@ function EnterpriseModelAccess({
           )}
         </TabsContent>
 
-        <TabsContent value="auto-routing" className="mt-6">
+        <TabsContent
+          value="auto-routing"
+          forceMount={autoRoutingTabMounted ? true : undefined}
+          className="mt-6 data-[state=inactive]:hidden"
+        >
           <OrganizationAutoRouting organizationId={organizationId} />
         </TabsContent>
 

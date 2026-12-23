@@ -215,9 +215,11 @@ export function isConnectionTicketFormat(ticket: string): boolean {
  * unnamed object id, so tickets avoid per-ticket cold SQLite Durable Object
  * provisioning while preserving the exact signed opaque wire format. Each shard
  * stores a per-secret keyed slot. The object id routes the consume, the expiry
- * bounds it, and the random secret authorizes it. The subscription marker is part
- * of the secret and MAC so an old parser or stripped capability cannot upgrade
- * the ticket.
+ * bounds it, and the random secret authorizes it. Newly minted tickets use the
+ * v2 secret-bound MAC (`signConnectionTicketV2`), while `verifyConnectionTicket`
+ * retains v1 fallback so in-flight pre-cutover tickets redeem cleanly. The
+ * subscription marker is part of the secret and MAC so an old parser or stripped
+ * capability cannot upgrade the ticket.
  */
 export async function createConnectionTicket(
   namespace: CreateConnectionTicketNamespace,
@@ -235,10 +237,11 @@ export async function createConnectionTicket(
   const id = namespace.idFromName(connectionTicketShardName(shard));
   const random = crypto.randomUUID();
   const secret = subscriptionOnly ? `subscription.${random}` : random;
-  const prefix = await signConnectionTicket(
+  const prefix = await signConnectionTicketV2(
     signingSecret,
     id.toString(),
     expiresAt,
+    secret,
     subscriptionOnly
   );
   return {

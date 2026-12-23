@@ -16,7 +16,12 @@ import type { Secrets, SecretsExecutionContext, SecretsValues } from './types';
  * A transport answer: the result, and the HTTP status the transport observed. A binding answer
  * carries no status, because no HTTP response produced it.
  */
-export type BundleAnswer = { result: BundleResult; httpStatus?: number };
+export type BundleAnswer = {
+  result: BundleResult;
+  httpStatus?: number;
+  /** Identity generation captured before the HTTP try that produced this answer. */
+  identityGeneration?: number;
+};
 
 /**
  * Sends one bundle request and returns the transport's validated answer; a transport error rejects.
@@ -31,6 +36,11 @@ export type BundleHooks = {
    * response: every 401, and again for a second verified refusal after retrying with a fresh token.
    */
   onIdentityRejected?: () => void;
+  /**
+   * Returns the client's current identity generation so the transport can capture it before
+   * acquiring an identity token for each HTTP try and attach it to `BundleAnswer`.
+   */
+  getIdentityGeneration?: () => number;
 };
 
 export type BundleTransport = (
@@ -177,11 +187,16 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * replaces it; a newer answer, even a success after an older attempt's denial, does.
    */
   let authoritativeAttemptId = 0;
+  /** Generation of the authoritative answer currently held in `cache`. */
+  let authoritativeGeneration = 0;
   /**
-   * An attempt whose verified identity refusal suspended the cache. Older attempts may not
-   * restore a bundle over it; this attempt itself may, when its retry succeeds.
+   * Monotonic counter incremented on every verified identity rejection. Each HTTP try captures
+   * this generation before acquiring its identity token; any `ok` or `not_modified` answer from
+   * an older generation is dropped, including higher-id overlapping attempts started before the
+   * rejection. Only a post-invalidation retry or new attempt started under the current generation
+   * may restore the cache.
    */
-  let suspendedAttemptId = 0;
+  let identityGeneration = 0;
   let cache: Cache = { phase: 'empty' };
   /**
    * Attempts still awaiting an answer, including timed-out ones whose success can still land.
@@ -190,9 +205,25 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    */
   let inFlight = 0;
 
-  function succeed(attempt: Attempt, bundle: CachedBundle): void {
-    if (attempt.id < suspendedAttemptId) return;
-    if (attempt.id <= authoritativeAttemptId) {
+  function isOlderThanAuthoritative(attempt: Attempt, generation: number): boolean {
+    return (
+      generation < authoritativeGeneration ||
+      (generation === authoritativeGeneration && attempt.id <= authoritativeAttemptId)
+    );
+  }
+
+  function succeed(attempt: Attempt, bundle: CachedBundle, generation: number): void {
+    if (generation < identityGeneration) {
+      if (
+        cache.phase === 'ready' &&
+        cache.fetch.state === 'running' &&
+        cache.fetch.attempt === attempt
+      ) {
+        cache = { ...cache, fetch: { state: 'idle' } };
+      }
+      return;
+    }
+    if (isOlderThanAuthoritative(attempt, generation)) {
       // An older overlapping attempt landed after a newer one confirmed a different ETag
       // (for example `not_modified` for the pre-rotation bundle). The newer answer is stale:
       // dispute the held copy so the next read revalidates instead of serving it fresh.
@@ -210,14 +241,25 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       return;
     }
     authoritativeAttemptId = attempt.id;
+    authoritativeGeneration = generation;
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
   }
 
-  /** Suspends the held bundle the moment a verified identity refusal lands for `attempt`. */
-  function suspendForIdentityRejection(attempt: Attempt): void {
-    if (attempt.id < authoritativeAttemptId || attempt.id < suspendedAttemptId) return;
-    suspendedAttemptId = attempt.id;
-    if (cache.phase !== 'ready') return;
+  /**
+   * Advances the identity generation and suspends the held bundle the moment a verified identity
+   * refusal lands for `attempt`. Returns whether this refusal was current (not already superseded
+   * by a newer authoritative answer or generation).
+   */
+  function suspendForIdentityRejection(attempt: Attempt, rejectedGeneration: number): boolean {
+    if (
+      rejectedGeneration < identityGeneration ||
+      rejectedGeneration < authoritativeGeneration ||
+      (rejectedGeneration === authoritativeGeneration && attempt.id < authoritativeAttemptId)
+    ) {
+      return false;
+    }
+    identityGeneration = rejectedGeneration + 1;
+    if (cache.phase !== 'ready') return true;
     cache = {
       phase: 'denied',
       error: new SecretUnavailableError('unavailable', {
@@ -228,6 +270,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       pendingAttempt: attempt,
     };
     for (const wake of waiters) wake();
+    return true;
   }
 
   function fail(
@@ -278,11 +321,11 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     );
   }
 
-  function apply(attempt: Attempt, outcome: Outcome): void {
+  function apply(attempt: Attempt, outcome: Outcome, generation: number): void {
     const at = Date.now();
     switch (outcome.kind) {
       case 'ok':
-        succeed(attempt, toCachedBundle(outcome.result, at));
+        succeed(attempt, toCachedBundle(outcome.result, at), generation);
         return;
       case 'not_modified': {
         const base = attempt.base;
@@ -302,21 +345,30 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
           return;
         }
         if (cache.phase === 'ready' && cache.bundle.etag !== base.etag) return;
-        succeed(attempt, {
-          ...base,
-          receivedAt: at,
-          stale: outcome.result.stale,
-          fetchedAt: outcome.result.fetchedAt,
-          confirmedByNotModified: true,
-        });
+        succeed(
+          attempt,
+          {
+            ...base,
+            receivedAt: at,
+            stale: outcome.result.stale,
+            fetchedAt: outcome.result.fetchedAt,
+            confirmedByNotModified: true,
+          },
+          generation
+        );
         return;
       }
       case 'denied':
         // A denial newer than every answer the cache holds wins even when an older attempt's
         // late success already landed; a denial older than the held answer is dropped. A success
-        // newer than this denial still replaces it.
-        if (attempt.id <= authoritativeAttemptId) return;
+        // newer than this denial still replaces it (for identity_rejected, only from a newer
+        // identity generation).
+        if (isOlderThanAuthoritative(attempt, generation)) return;
+        if (outcome.reason === 'identity_rejected' && generation >= identityGeneration) {
+          identityGeneration = generation + 1;
+        }
         authoritativeAttemptId = attempt.id;
+        authoritativeGeneration = generation;
         cache =
           outcome.reason === 'identity_rejected'
             ? {
@@ -333,8 +385,10 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       case 'pending_denial':
         // The identity source never confirmed the refused token was dropped, so the refusal may
         // lift. Keep the bundle unservable for one backoff, then try again with a fresh identity.
-        if (attempt.id <= authoritativeAttemptId) return;
+        if (isOlderThanAuthoritative(attempt, generation)) return;
+        if (generation >= identityGeneration) identityGeneration = generation + 1;
         authoritativeAttemptId = attempt.id;
+        authoritativeGeneration = generation;
         cache = {
           phase: 'denied',
           error: outcome.error,
@@ -384,20 +438,32 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       startedAt: at,
       base: cache.phase === 'ready' ? cache.bundle : null,
     };
+    let callGeneration = identityGeneration;
+    const hooks: BundleHooks = {
+      getIdentityGeneration: () => {
+        callGeneration = identityGeneration;
+        return callGeneration;
+      },
+      onIdentityRejected: () => {
+        if (suspendForIdentityRejection(attempt, callGeneration)) {
+          callGeneration = identityGeneration;
+        }
+      },
+    };
     inFlight++;
     const own: Owned = {
       attempt,
-      settled: requestBundle(transport, attempt.base?.etag, () =>
-        suspendForIdentityRejection(attempt)
-      ).then(outcome => {
-        inFlight--;
-        own.pending = false;
-        apply(attempt, outcome);
-        own.wake?.();
-        // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
-        // reaching 0 may end its wait for a first load.
-        for (const wake of waiters) wake();
-      }),
+      settled: requestBundle(transport, attempt.base?.etag, hooks, () => callGeneration).then(
+        ({ outcome, generation }) => {
+          inFlight--;
+          own.pending = false;
+          apply(attempt, outcome, generation);
+          own.wake?.();
+          // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
+          // reaching 0 may end its wait for a first load.
+          for (const wake of waiters) wake();
+        }
+      ),
       pending: true,
       wake: null,
     };
@@ -651,40 +717,46 @@ function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
 async function requestBundle(
   transport: BundleTransport,
   ifNoneMatch: string | undefined,
-  onIdentityRejected?: () => void
-): Promise<Outcome> {
+  hooks: BundleHooks,
+  fallbackGeneration: () => number
+): Promise<{ outcome: Outcome; generation: number }> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
   let raw: BundleResult | BundleAnswer;
   try {
-    raw = await transport(request, { onIdentityRejected });
+    raw = await transport(request, hooks);
   } catch (cause) {
+    const generation = fallbackGeneration();
     if (cause instanceof PendingIdentityDenialError) {
       return {
-        kind: 'pending_denial',
-        // STS refused an identity its source has not settled: the client asks again after a
-        // backoff, so this is transient and never the terminal `denied` code.
-        error: new SecretUnavailableError('unavailable', {
-          code: 'upstream_unavailable',
-          retryAfterSeconds: cause.retryAfterSeconds,
-          cause,
-        }),
-        retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+        outcome: {
+          kind: 'pending_denial',
+          // STS refused an identity its source has not settled: the client asks again after a
+          // backoff, so this is transient and never the terminal `denied` code.
+          error: new SecretUnavailableError('unavailable', {
+            code: 'upstream_unavailable',
+            retryAfterSeconds: cause.retryAfterSeconds,
+            cause,
+          }),
+          retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+        },
+        generation,
       };
     }
-    return { kind: 'transport_error', cause };
+    return { outcome: { kind: 'transport_error', cause }, generation };
   }
   const answer = 'result' in raw ? raw : { result: raw };
+  const generation = answer.identityGeneration ?? fallbackGeneration();
   // Transports validate their answer at their own boundary (the HTTP body and status, or the
   // RPC reply), so the client consumes the validated result without parsing it a second time.
   const result = answer.result;
   switch (result.status) {
     case 'ok':
-      return { kind: 'ok', result };
+      return { outcome: { kind: 'ok', result }, generation };
     case 'not_modified':
-      return { kind: 'not_modified', result };
+      return { outcome: { kind: 'not_modified', result }, generation };
     case 'denied':
-      return { kind: 'denied', reason: result.reason };
+      return { outcome: { kind: 'denied', reason: result.reason }, generation };
     case 'unavailable':
-      return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
+      return { outcome: { kind: 'unavailable', result, httpStatus: answer.httpStatus }, generation };
   }
 }

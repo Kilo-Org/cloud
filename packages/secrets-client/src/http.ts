@@ -78,6 +78,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
 
   const transport: BundleTransport = async (request, hooks?: BundleHooks) => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+    let tryGeneration = hooks?.getIdentityGeneration?.();
     const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
     if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
 
@@ -90,8 +91,18 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       identity,
       deadline,
       firstToken: token,
-      attempt: fresh =>
-        postBundle(fetchFn, url, request, fresh, deadline, hooks?.onIdentityRejected),
+      attempt: async fresh => {
+        const generation = tryGeneration;
+        const answer = await postBundle(
+          fetchFn,
+          url,
+          request,
+          fresh,
+          deadline,
+          hooks?.onIdentityRejected
+        );
+        return generation === undefined ? answer : { ...answer, identityGeneration: generation };
+      },
       classify: answer =>
         answer.result.status === 'denied' && answer.result.reason === 'identity_rejected'
           ? { kind: 'identity_rejected' }
@@ -99,6 +110,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
             ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
             : { kind: 'other' },
       freshToken: async () => {
+        tryGeneration = hooks?.getIdentityGeneration?.();
         const fresh = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
         if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
         return fresh;

@@ -212,6 +212,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   return createServiceTokens(
     async (request, hooks) => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
+      let tryGeneration = hooks?.getIdentityGeneration?.();
       const firstToken = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
       if (!firstToken) {
         throw new StsTransportError('configuration', 'STS identity token is empty');
@@ -227,7 +228,11 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         // Fires only on the contract-validated `identity_rejected` `classify` reads below:
         // every held token drops at once, before the retry under a fresh identity runs.
         onIdentityRejected: hooks?.onIdentityRejected,
-        attempt: token => mintWithToken(request, token, deadline),
+        attempt: async token => {
+          const generation = tryGeneration;
+          const answer = await mintWithToken(request, token, deadline);
+          return generation === undefined ? answer : { ...answer, identityGeneration: generation };
+        },
         classify: answer =>
           answer.result.status === 'identity_rejected'
             ? { kind: 'identity_rejected' }
@@ -235,6 +240,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
               ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
               : { kind: 'other' },
         freshToken: async () => {
+          tryGeneration = hooks?.getIdentityGeneration?.();
           const fresh = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
           if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
           return fresh;

@@ -25,7 +25,12 @@ import type {
  * A transport answer: the result, and the HTTP status the transport observed. A binding answer
  * carries no status, because no HTTP response produced it.
  */
-export type MintAnswer = { result: MintResult; httpStatus?: number };
+export type MintAnswer = {
+  result: MintResult;
+  httpStatus?: number;
+  /** Identity generation captured before the HTTP try that produced this answer. */
+  identityGeneration?: number;
+};
 
 export type MintHooks = {
   /**
@@ -35,6 +40,11 @@ export type MintHooks = {
    * for a validated STS `identity_rejected` answer, never for a bare HTTP 401/403.
    */
   onIdentityRejected?: () => void;
+  /**
+   * Returns the client's current identity generation so the transport can capture it before
+   * acquiring an identity token for each HTTP try and attach it to `MintAnswer`.
+   */
+  getIdentityGeneration?: () => number;
 };
 
 /**
@@ -182,6 +192,8 @@ type Entry = {
   fetch: Fetch;
   /** Id of the attempt whose answer (token or denial) the entry holds; an older one never replaces it. */
   appliedId: number;
+  /** Identity generation of the answer (token or denial) the entry holds. */
+  appliedGeneration: number;
   /** Whether a read was served `held` since it landed; only such a token renews in another's call. */
   readSinceMint: boolean;
 };
@@ -255,24 +267,30 @@ export function createServiceTokens(
   /** The attempt reads may still join; null once it is sent. */
   let open: Attempt | null = null;
   /**
-   * Attempts with an id below this ran under an identity STS has since rejected: a late
-   * issued token from them never lands. Other late answers still apply through their normal
-   * guards. The rejecting attempt itself stays at the boundary while its retry runs under a
-   * fresh identity, so a token that retry mints still lands.
+   * Monotonic counter incremented on every verified identity rejection. Each HTTP try captures
+   * this generation before acquiring its identity token; any `issued` outcome from an older
+   * generation is dropped, including sibling calls in the same `splitIntoCalls` batch and
+   * higher-id overlapping attempts started before the rejection. Only post-invalidation retries
+   * or new calls started under the current generation may publish tokens.
    */
-  let rejectedBeforeAttemptId = 0;
+  let identityGeneration = 0;
 
   /**
-   * Drops every held token: all of them were minted under the identity STS just rejected,
-   * whichever scope's renewal heard the refusal. Denied state is kept: a scope STS denies on
-   * policy grounds stays denied. `inclusive` also discards the rejecting attempt's own late
-   * answers, for a refusal that is final for that attempt.
+   * Advances the identity generation and drops every held token minted under `rejectedGeneration`
+   * or earlier: all of them were minted under the identity STS just rejected, whichever scope's
+   * renewal heard the refusal. Denied state is kept: a scope STS denies on policy grounds stays
+   * denied. Returns whether this rejection advanced the generation.
    */
-  function clearHeldForRejectedIdentity(attemptId: number, inclusive: boolean): void {
-    const cutoff = inclusive ? attemptId + 1 : attemptId;
-    if (cutoff > rejectedBeforeAttemptId) rejectedBeforeAttemptId = cutoff;
-    for (const entry of entries.values()) entry.held = null;
+  function clearHeldForRejectedIdentity(rejectedGeneration: number): boolean {
+    if (rejectedGeneration < identityGeneration) return false;
+    identityGeneration = rejectedGeneration + 1;
+    for (const entry of entries.values()) {
+      if (entry.held !== null && entry.appliedGeneration <= rejectedGeneration) {
+        entry.held = null;
+      }
+    }
     for (const wake of waiters) wake();
+    return true;
   }
 
   /**
@@ -297,6 +315,7 @@ export function createServiceTokens(
       denied: null,
       fetch: { state: 'idle' },
       appliedId: 0,
+      appliedGeneration: 0,
       readSinceMint: false,
     };
     entries.set(key, entry);
@@ -339,14 +358,26 @@ export function createServiceTokens(
     entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause, code } };
   }
 
-  function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
+  function apply(
+    entry: Entry,
+    attempt: Attempt,
+    outcome: CallOutcome,
+    generation: number,
+    at: number
+  ): void {
     if (outcome.kind === 'pending_denial') {
       // STS explicitly rejected the identity behind the held token: drop it now, then back
       // off like a transient failure so the next attempt mints under a fresh identity. An
       // older attempt's late pending denial never drops a newer answer's token.
-      if (attempt.id <= entry.appliedId) return;
+      if (
+        generation < entry.appliedGeneration ||
+        (generation === entry.appliedGeneration && attempt.id <= entry.appliedId)
+      ) {
+        return;
+      }
+      clearHeldForRejectedIdentity(generation);
       entry.appliedId = attempt.id;
-      clearHeldForRejectedIdentity(attempt.id, true);
+      entry.appliedGeneration = generation;
       entry.held = null;
       entry.denied = null;
       fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause, 'upstream_unavailable');
@@ -370,15 +401,28 @@ export function createServiceTokens(
       );
       return;
     }
-    if (outcome.kind === 'issued' && attempt.id < rejectedBeforeAttemptId) return;
-    if (attempt.id <= entry.appliedId) return;
+    if (outcome.kind === 'issued' && generation < identityGeneration) {
+      // This call was issued under an identity STS has since rejected: drop the token and clear
+      // our running fetch slot so a waiting read starts a fresh mint instead of hanging.
+      if (entry.fetch.state === 'running' && entry.fetch.attempt === attempt) {
+        entry.fetch = { state: 'idle' };
+      }
+      return;
+    }
+    if (
+      generation < entry.appliedGeneration ||
+      (generation === entry.appliedGeneration && attempt.id <= entry.appliedId)
+    ) {
+      return;
+    }
     entry.appliedId = attempt.id;
+    entry.appliedGeneration = generation;
     entry.fetch = { state: 'idle' };
     if (outcome.kind === 'denied') {
       // A whole-call identity refusal rejects the identity behind every held token, not
       // only this scope's: drop them all, but deny only the scopes of this call.
       if (outcome.reason === 'identity_rejected') {
-        clearHeldForRejectedIdentity(attempt.id, true);
+        clearHeldForRejectedIdentity(generation);
       }
       entry.held = null;
       entry.denied = { reason: outcome.reason, recheckAt: at + DENIED_RECHECK_MS };
@@ -402,11 +446,21 @@ export function createServiceTokens(
     const request: MintRequest = {
       tokens: batch.map(entry => ({ audience: entry.target.audience, scope: entry.target.scope })),
     };
-    const outcomes = await mint(transport, request, () =>
-      clearHeldForRejectedIdentity(attempt.id, false)
-    );
+    let callGeneration = identityGeneration;
+    const hooks: MintHooks = {
+      getIdentityGeneration: () => {
+        callGeneration = identityGeneration;
+        return callGeneration;
+      },
+      onIdentityRejected: () => {
+        if (clearHeldForRejectedIdentity(callGeneration)) {
+          callGeneration = identityGeneration;
+        }
+      },
+    };
+    const { outcomes, generation } = await mint(transport, request, hooks, () => callGeneration);
     const at = Date.now();
-    batch.forEach((entry, index) => apply(entry, attempt, outcomes[index], at));
+    batch.forEach((entry, index) => apply(entry, attempt, outcomes[index], generation, at));
     // Every waiting read looks at its entry again, whichever read owns the attempt.
     for (const wake of waiters) wake();
   }
@@ -785,64 +839,79 @@ export function createServiceTokens(
 async function mint(
   transport: MintTransport,
   request: MintRequest,
-  onIdentityRejected: () => void
-): Promise<CallOutcome[]> {
+  hooks: MintHooks,
+  fallbackGeneration: () => number
+): Promise<{ outcomes: CallOutcome[]; generation: number }> {
   const all = (outcome: CallOutcome) => request.tokens.map(() => outcome);
   let raw: MintResult | MintAnswer;
   try {
-    raw = await transport(request, { onIdentityRejected });
+    raw = await transport(request, hooks);
   } catch (cause) {
+    const generation = fallbackGeneration();
     if (cause instanceof PendingIdentityDenialError) {
-      return all({
-        kind: 'pending_denial',
-        cause,
-        retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
-      });
+      return {
+        outcomes: all({
+          kind: 'pending_denial',
+          cause,
+          retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+        }),
+        generation,
+      };
     }
     // A transport's validated `Retry-After` delays the next attempt like STS's own answer.
     const transportError = cause instanceof StsTransportError ? cause : null;
-    return all({
-      kind: 'failed',
-      retryAfterMs: (transportError?.retryAfterSeconds ?? 0) * 1000,
-      cause,
-      code: transportError?.code ?? 'upstream_unavailable',
-    });
+    return {
+      outcomes: all({
+        kind: 'failed',
+        retryAfterMs: (transportError?.retryAfterSeconds ?? 0) * 1000,
+        cause,
+        code: transportError?.code ?? 'upstream_unavailable',
+      }),
+      generation,
+    };
   }
   const answer = 'result' in raw ? raw : { result: raw };
+  const generation = answer.identityGeneration ?? fallbackGeneration();
   // Transports validate their answer at their own boundary (the HTTP body and status, or the
   // RPC reply), so the client consumes the validated result without parsing it a second time.
   const result = answer.result;
   switch (result.status) {
     case 'unavailable':
-      return all({
-        kind: 'failed',
-        retryAfterMs: result.retryAfterSeconds * 1000,
-        cause: new StsTransportError('upstream_unavailable', 'STS answered unavailable', {
-          status: answer.httpStatus,
-          retryAfterSeconds: result.retryAfterSeconds,
+      return {
+        outcomes: all({
+          kind: 'failed',
+          retryAfterMs: result.retryAfterSeconds * 1000,
+          cause: new StsTransportError('upstream_unavailable', 'STS answered unavailable', {
+            status: answer.httpStatus,
+            retryAfterSeconds: result.retryAfterSeconds,
+          }),
+          code: 'upstream_unavailable',
         }),
-        code: 'upstream_unavailable',
-      });
+        generation,
+      };
     case 'identity_rejected':
     case 'invalid_request':
-      return all({ kind: 'denied', reason: result.status });
+      return { outcomes: all({ kind: 'denied', reason: result.status }), generation };
     case 'ok':
-      return request.tokens.map((wanted, index): CallOutcome => {
-        const answer = result.tokens[index];
-        if (answer?.audience !== wanted.audience || answer.scope !== wanted.scope) {
-          return {
-            kind: 'failed',
-            retryAfterMs: 0,
-            cause: new StsTransportError(
-              'malformed_response',
-              'STS answered a token the client did not request at this position'
-            ),
-            code: 'malformed_response',
-          };
-        }
-        return answer.status === 'issued'
-          ? { kind: 'issued', token: answer }
-          : { kind: 'denied', reason: answer.reason };
-      });
+      return {
+        outcomes: request.tokens.map((wanted, index): CallOutcome => {
+          const item = result.tokens[index];
+          if (item?.audience !== wanted.audience || item.scope !== wanted.scope) {
+            return {
+              kind: 'failed',
+              retryAfterMs: 0,
+              cause: new StsTransportError(
+                'malformed_response',
+                'STS answered a token the client did not request at this position'
+              ),
+              code: 'malformed_response',
+            };
+          }
+          return item.status === 'issued'
+            ? { kind: 'issued', token: item }
+            : { kind: 'denied', reason: item.reason };
+        }),
+        generation,
+      };
   }
 }

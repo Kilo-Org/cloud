@@ -392,7 +392,7 @@ const firstSets = new WeakMap<PatternNode, CharSet>();
 const lastSets = new WeakMap<PatternNode, CharSet>();
 const allCharSets = new WeakMap<PatternNode, CharSet>();
 const consumers = new WeakMap<PatternNode, boolean>();
-const lookarounds = new WeakMap<PatternNode, boolean>();
+const branchingLookarounds = new WeakMap<PatternNode, boolean>();
 
 function canBeEmpty(node: PatternNode): boolean {
   const cached = emptiness.get(node);
@@ -540,32 +540,6 @@ function computeConsumesChars(node: PatternNode): boolean {
   }
 }
 
-/** Whether the node contains a lookaround that can be re-evaluated on backtracking. */
-function hasLookaround(node: PatternNode): boolean {
-  const cached = lookarounds.get(node);
-  if (cached !== undefined) return cached;
-  const found = computeHasLookaround(node);
-  lookarounds.set(node, found);
-  return found;
-}
-
-function computeHasLookaround(node: PatternNode): boolean {
-  switch (node.kind) {
-    case 'zero':
-    case 'atom':
-    case 'reference':
-      return false;
-    case 'lookaround':
-      return true;
-    case 'repeat':
-      return node.max > 0 && hasLookaround(node.body);
-    case 'alternation':
-      return node.branches.some(hasLookaround);
-    case 'sequence':
-      return node.items.some(hasLookaround);
-  }
-}
-
 /** Product of two repetition counts, saturated at Infinity. */
 function product(left: number, right: number): number {
   if (left === Infinity || right === Infinity) return Infinity;
@@ -612,11 +586,16 @@ function computeRepeatFactor(node: PatternNode): number {
         concatenatedRepeatFactor(node)
       );
     case 'alternation': {
-      const branchMax = node.branches.reduce(
-        (factor, branch) => Math.max(factor, repeatFactor(branch)),
-        1
-      );
-      return ambiguityIssue(node) !== null ? Math.max(branchMax, 2) : branchMax;
+      if (ambiguityIssue(node) !== null) {
+        let total = 0;
+        for (const branch of node.branches) {
+          const factor = repeatFactor(branch);
+          if (factor === Infinity) return Infinity;
+          total = Math.min(total + factor, Number.MAX_SAFE_INTEGER);
+        }
+        return Math.max(total, 2);
+      }
+      return node.branches.reduce((factor, branch) => Math.max(factor, repeatFactor(branch)), 1);
     }
     case 'repeat': {
       if (node.max === 0) return 1;
@@ -630,6 +609,32 @@ function computeRepeatFactor(node: PatternNode): number {
       }
       return power(inner, node.max);
     }
+  }
+}
+
+/** Whether the node contains a lookaround whose body can backtrack or nests a branching lookaround. */
+function hasBranchingLookaround(node: PatternNode): boolean {
+  const cached = branchingLookarounds.get(node);
+  if (cached !== undefined) return cached;
+  const found = computeHasBranchingLookaround(node);
+  branchingLookarounds.set(node, found);
+  return found;
+}
+
+function computeHasBranchingLookaround(node: PatternNode): boolean {
+  switch (node.kind) {
+    case 'zero':
+    case 'atom':
+    case 'reference':
+      return false;
+    case 'lookaround':
+      return repeatFactor(node.body) > 1 || hasBranchingLookaround(node.body);
+    case 'repeat':
+      return node.max > 0 && hasBranchingLookaround(node.body);
+    case 'alternation':
+      return node.branches.some(hasBranchingLookaround);
+    case 'sequence':
+      return node.items.some(hasBranchingLookaround);
   }
 }
 
@@ -647,9 +652,8 @@ function computeHasInternalAmbiguity(node: PatternNode): boolean {
     case 'zero':
     case 'atom':
     case 'reference':
-      return false;
     case 'lookaround':
-      return hasInternalAmbiguity(node.body);
+      return false;
     case 'alternation':
       return ambiguityIssue(node) !== null || node.branches.some(hasInternalAmbiguity);
     case 'sequence':
@@ -669,15 +673,33 @@ function concatenatedRepeatFactor(node: PatternNode): number {
   const items = node.items.filter(item => consumesChars(item) || repeatFactor(item) > 1);
   const one: number[] = [];
   const two: number[] = [];
+  const root: number[] = [];
+  const componentFactor: number[] = [];
+  const findRoot = (idx: number): number => {
+    let cur = idx;
+    while (root[cur] !== cur) {
+      const parent = root[cur];
+      if (parent === undefined) break;
+      cur = parent;
+    }
+    return cur;
+  };
+  const merge = (leftIndex: number, rightIndex: number) => {
+    const leftRoot = findRoot(leftIndex);
+    const rightRoot = findRoot(rightIndex);
+    if (leftRoot !== rightRoot) {
+      root[rightRoot] = leftRoot;
+      componentFactor[leftRoot] = Math.max(
+        componentFactor[leftRoot] ?? 0,
+        componentFactor[rightRoot] ?? 0
+      );
+    }
+  };
   let combined = 1;
-  let selfAmbiguous = 1;
-  let selfAmbiguousCount = 0;
   for (const [index, item] of items.entries()) {
     const factor = repeatFactor(item);
-    if (hasInternalAmbiguity(item) && factor > 1) {
-      selfAmbiguous = product(selfAmbiguous, factor);
-      selfAmbiguousCount++;
-    }
+    root.push(index);
+    componentFactor.push(hasInternalAmbiguity(item) && factor > 1 ? factor : 0);
     const itemAll = allChars(item);
     const itemFirst = firstSet(item);
     let bestOne = factor > 1 ? factor : 0;
@@ -688,18 +710,21 @@ function concatenatedRepeatFactor(node: PatternNode): number {
       const previous = items[left];
       if (previous === undefined) continue;
       const connected =
-        hasLookaround(previous) ||
-        hasLookaround(item) ||
+        (consumesChars(previous) && hasBranchingLookaround(item)) ||
         overlaps(lastSet(previous), afterPrevFirst) ||
         (overlaps(firstSet(previous), afterPrevFirst) &&
           overlaps(lastSet(previous), union([bridgeChars, itemAll])));
       if (connected) {
         const beforeTwo = two[left] ?? 0;
         const beforeOne = one[left] ?? 0;
-        if (beforeTwo > 0) bestTwo = Math.max(bestTwo, product(beforeTwo, factor));
+        if (beforeTwo > 0) {
+          bestTwo = Math.max(bestTwo, product(beforeTwo, factor));
+          merge(left, index);
+        }
         if (beforeOne > 0) {
           if (factor > 1) bestTwo = Math.max(bestTwo, product(beforeOne, factor));
           else bestOne = Math.max(bestOne, beforeOne);
+          merge(left, index);
         }
       }
       if (canBeEmpty(previous)) {
@@ -716,10 +741,22 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     }
     one.push(bestOne);
     two.push(bestTwo);
+    const itemRoot = findRoot(index);
+    componentFactor[itemRoot] = Math.max(componentFactor[itemRoot] ?? 0, bestTwo);
     combined = Math.max(combined, bestTwo);
   }
-  if (selfAmbiguousCount >= 2) {
-    combined = Math.max(combined, selfAmbiguous);
+  let independentProduct = 1;
+  let independentCount = 0;
+  for (let index = 0; index < items.length; index++) {
+    if (root[index] !== index) continue;
+    const factor = componentFactor[index] ?? 0;
+    if (factor > 1) {
+      independentProduct = product(independentProduct, factor);
+      independentCount++;
+    }
+  }
+  if (independentCount >= 2) {
+    combined = Math.max(combined, independentProduct);
   }
   concatenatedRepeatFactors.set(node, combined);
   return combined;

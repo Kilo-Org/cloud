@@ -40,6 +40,11 @@ describe('pattern safety', () => {
     '(?:\\uD83D\\uDE00\\uD83D\\uDE01|\\uD83D\\uDE00\\uD83D\\uDE02)+',
     'a?'.repeat(6),
     '^(\\d+-)?\\d+$',
+    '^(?=.*foo)[a-z]+$',
+    '^(?=.*[A-Z])[a-zA-Z0-9]+$',
+    '^(?=.*[a-z])(?=.*[0-9])[a-z0-9]{8,64}$',
+    '^[a-z]+(?:(?=x)[0-9]+)$',
+    '^(?:(?=a)[a-z]+)[0-9]+$',
   ])('accepts %s', pattern => {
     expect(patternSafetyIssue(pattern)).toBeNull();
   });
@@ -80,6 +85,14 @@ describe('pattern safety', () => {
     ['(?:a|aa)'.repeat(40) + 'b', PATTERN_ISSUE_MESSAGES.nested],
     ['(?:a|a)c'.repeat(7) + 'x', PATTERN_ISSUE_MESSAGES.nested],
     ['(?:ab|ab)cd'.repeat(7) + 'x', PATTERN_ISSUE_MESSAGES.nested],
+    [
+      `(?:${Array.from({ length: 40 }, () => 'a').join('|')})`.repeat(6) + 'b',
+      PATTERN_ISSUE_MESSAGES.nested,
+    ],
+    ['a?a?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
+    ['a{1,2}a{1,2}x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
+    ['(?:abc)?a(?:bca)?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
+    ['a+(?:(?=a+)c)', PATTERN_ISSUE_MESSAGES.nested],
     ['a?(?='.repeat(10) + 'b' + ')'.repeat(10), PATTERN_ISSUE_MESSAGES.nested],
     ['a?(?:(?='.repeat(30) + 'b' + '))'.repeat(30), PATTERN_ISSUE_MESSAGES.nested],
     ['(?=a+'.repeat(5) + 'b' + ')'.repeat(5), PATTERN_ISSUE_MESSAGES.nested],

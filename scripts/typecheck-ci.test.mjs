@@ -1768,16 +1768,10 @@ test('workspace-tests installs the workspace closure plus the root project', () 
   );
 });
 
-// The build job runs one Next production build, and that build's type check
-// reads the app's tsconfig include: the app sources and tests, the web-shared
-// sources, the ai-gateway sources one web test imports, and the sources of a
-// billing service two web tests import inside apps/web. A clean install of the
-// app and ai-gateway closures alone fails that check, because a project outside
-// the install scope gets no node_modules to resolve its own imports from. The
-// service imports @kilocode/organization-entitlement, so its dependents are
-// selected along with the two closures. The install step is the only step the
-// narrowing changes, and a measured job run puts the saving above a tenth of
-// the job's wall time.
+// The build job keeps the web workspace install and fast static build guards
+// (admin allowed networks validation + Git LFS pointer verification) in CI
+// while delegating the heavy Next.js production webpack/turbopack build to
+// Vercel preview and production deploys.
 const buildInstall = "pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo";
 
 test('the build job installs the web closure and validates fast build invariants', () => {

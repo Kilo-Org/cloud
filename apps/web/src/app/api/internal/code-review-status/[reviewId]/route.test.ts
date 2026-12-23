@@ -8516,4 +8516,71 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
   });
+
+  describe('request fan-out concurrency', () => {
+    it('starts the latest attempt read before the review read resolves', async () => {
+      const reviewLookup = Promise.withResolvers<CloudAgentCodeReview | null>();
+      const latestAttemptLookup = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+      const reviewLookupStarted = Promise.withResolvers<void>();
+      mockGetCodeReviewById.mockImplementation(() => {
+        reviewLookupStarted.resolve();
+        return reviewLookup.promise;
+      });
+      mockGetLatestCodeReviewAttempt.mockImplementation(() => latestAttemptLookup.promise);
+
+      const responsePromise = POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      try {
+        await reviewLookupStarted.promise;
+        // getCodeReviewById is still pending; the attempt read depends only on
+        // the review id and must already have started instead of queueing behind it.
+        expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
+      } finally {
+        reviewLookup.resolve(makeReview());
+        latestAttemptLookup.resolve(makeAttempt());
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('starts independent post-publication work while the gate check is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          cli_session_id: 'ses_overlap',
+          model: 'openai/gpt-5',
+          total_tokens_in: 10,
+          total_tokens_out: 5,
+        })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'found', commentId: 99, body: 'observed summary' },
+      });
+      const gateCheckStarted = Promise.withResolvers<void>();
+      const gateCheckRelease = Promise.withResolvers<void>();
+      mockUpdateCheckRun.mockImplementation(async () => {
+        gateCheckStarted.resolve();
+        await gateCheckRelease.promise;
+      });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({
+        commentId: 99,
+        body: 'observed summary',
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await gateCheckStarted.promise;
+        // While updateCheckRun (the gate check) is still pending, the reaction,
+        // usage aggregate and observed-comment read must already have started.
+        expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+        expect(mockGetSessionUsageFromBilling).toHaveBeenCalledTimes(1);
+        expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      } finally {
+        gateCheckRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+  });
 });

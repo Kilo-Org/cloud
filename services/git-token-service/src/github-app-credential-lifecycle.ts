@@ -534,7 +534,10 @@ export class GitHubAppCredentialLifecycle {
       .from(user_github_app_tokens)
       .where(eq(user_github_app_tokens.id, candidate.id))
       .limit(1);
-    if (!authorization) return 'transient_failure';
+    if (!authorization) {
+      this.invalidateRepoPushPermissionCache(candidate.id);
+      return 'transient_failure';
+    }
     if (authorization.revoked_at) return 'terminal_rejection';
     if (authorization.credential_source !== 'github_app') return 'refreshed';
     if (authorization.credential_version !== candidate.credential_version) {
@@ -612,7 +615,10 @@ export class GitHubAppCredentialLifecycle {
       .from(user_github_app_tokens)
       .where(eq(user_github_app_tokens.id, candidate.id))
       .limit(1);
-    if (!authorization) return 'transient_failure';
+    if (!authorization) {
+      this.invalidateRepoPushPermissionCache(candidate.id);
+      return 'transient_failure';
+    }
     if (authorization.revoked_at) return 'terminal_rejection';
     if (authorization.credential_source !== 'github_app') return 'refreshed';
     if (authorization.credential_version !== candidate.credential_version) {

@@ -257,7 +257,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           )
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
-          if (reloaded) this.invalidateRepoPushPermissionCache(reloaded.id);
+          this.invalidateRepoPushPermissionCache(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
         authorization = reloaded;
@@ -650,8 +650,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           )
         )
         .limit(1);
-      if (!reloaded && grantId !== undefined) return 'grant_not_bound';
+      if (!reloaded && grantId !== undefined) {
+        this.invalidateRepoPushPermissionCache(authorization.id);
+        return 'grant_not_bound';
+      }
       if (!reloaded || reloaded.revoked_at) {
+        this.invalidateRepoPushPermissionCache(authorization.id);
         return { connected: false, reason: 'not_connected' };
       }
       if (grantId === undefined && reloaded.connection_generation !== null) {

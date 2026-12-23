@@ -141,7 +141,7 @@ const sessionStateColumnsSql = sql`
 
 export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };
 
-/** One browser-session snapshot plus whether this statement spent the caller's assertion. */
+/** One browser-session snapshot plus whether this statement accepted the caller's assertion. */
 export type WebSessionStateWithProof = {
   state: BrowserSessionState | undefined;
   proofAccepted: boolean;
@@ -185,11 +185,12 @@ type SessionStateRow = {
 };
 
 /**
- * The browser-session snapshot and the assertion spend in one statement: the `proof` CTE
- * inserts the proof only where `consume` holds over the same snapshot, and the outer anchor
- * keeps one row (with `proof_accepted`) even when no session matches the handle. The raw row is
- * the boundary here: a present session's NOT NULL columns cannot be null, so one guard over
- * them narrows the row before the typed mapping below.
+ * The browser-session snapshot and the assertion spend (or read-only replay check) in one
+ * statement: the `proof` CTE inserts the proof only where `consume` holds over the same snapshot
+ * and `spend` is true, or only checks that the assertion was not spent when `spend` is false. The
+ * outer anchor keeps one row (with `proof_accepted`) even when no session matches the handle. The
+ * raw row is the boundary here: a present session's NOT NULL columns cannot be null, so one guard
+ * over them narrows the row before the typed mapping below.
  */
 async function sessionStateWithAssertion(
   db: UtsDb,
@@ -197,7 +198,8 @@ async function sessionStateWithAssertion(
   assertion: AssertionUse,
   consume: SQL,
   sessionSso?: OrgAuthority | null,
-  lockSubject = false
+  lockSubject = false,
+  spend = true
 ): Promise<WebSessionStateWithProof> {
   const subjectLock = lockSubject
     ? sql`,
@@ -214,6 +216,20 @@ async function sessionStateWithAssertion(
   const subjectLockedColumn = lockSubject
     ? sql`, coalesce((SELECT locked FROM subject_lock), true)::boolean AS subject_locked`
     : sql``;
+  const proof = spend
+    ? sql`
+      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
+      WHERE ${consume}
+      ON CONFLICT (jkt, jti) DO NOTHING
+      RETURNING jti`
+    : sql`
+      SELECT 1
+      WHERE ${consume}
+        AND NOT EXISTS (
+          SELECT 1 FROM uts.dpop_proofs
+          WHERE jkt = ${byteaParameter(assertion.jkt)} AND jti = ${assertion.jti}
+        )`;
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
       SELECT ${sessionStateColumnsSql}
@@ -221,13 +237,7 @@ async function sessionStateWithAssertion(
       INNER JOIN uts.accounts AS a ON a.id = bs.account_id
       WHERE bs.handle_hash = ${byteaParameter(handleHash)}
     ),
-    proof AS (
-      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
-      SELECT ${byteaParameter(assertion.jkt)}, ${assertion.jti}, ${assertion.expiresAt.toISOString()}
-      WHERE ${consume}
-      ON CONFLICT (jkt, jti) DO NOTHING
-      RETURNING jti
-    )${subjectLock}
+    proof AS (${proof})${subjectLock}
     SELECT s.*, EXISTS (SELECT 1 FROM proof) AS proof_accepted${subjectLockedColumn}
     FROM (SELECT 1) AS anchor
     LEFT JOIN state AS s ON true
@@ -343,6 +353,29 @@ export async function webSessionStateWithAssertion(
     sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
     sessionSso,
     lockSubject
+  );
+}
+
+/**
+ * The read-only mint preflight snapshot: it classifies the session and checks whether the client
+ * assertion was spent without inserting into `uts.dpop_proofs` or updating any row, so a failed
+ * signing call leaves the assertion and the single-use confirmation reusable for the retry.
+ */
+export async function preflightWebSessionStateWithAssertion(
+  db: UtsDb,
+  handleHash: Uint8Array,
+  assertion: AssertionUse,
+  sessionSso?: OrgAuthority | null,
+  lockSubject = false
+): Promise<WebSessionStateWithProof> {
+  return sessionStateWithAssertion(
+    db,
+    handleHash,
+    assertion,
+    sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
+    sessionSso,
+    lockSubject,
+    false
   );
 }
 

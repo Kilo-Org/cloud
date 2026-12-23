@@ -140,7 +140,7 @@ function truncatedJsonResponse(): Response {
   });
 }
 
-function erroredStreamResponse(error: Error): Response {
+function erroredStreamResponse(error: Error, status = 200): Response {
   let pulls = 0;
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -150,11 +150,15 @@ function erroredStreamResponse(error: Error): Response {
         else controller.error(error);
       },
     }),
-    { status: 200 }
+    { status }
   );
 }
 
-function stalledStreamResponse(input: { onStalled: () => void; onCancel: () => void }): {
+function stalledStreamResponse(input: {
+  onStalled: () => void;
+  onCancel: () => void;
+  status?: number;
+}): {
   response: Response;
   errorBody: (error: Error) => void;
 } {
@@ -173,7 +177,7 @@ function stalledStreamResponse(input: { onStalled: () => void; onCancel: () => v
         input.onCancel();
       },
     }),
-    { status: 200 }
+    { status: input.status ?? 200 }
   );
   return {
     response,
@@ -231,6 +235,58 @@ describe('publishSignedCommit response handling', () => {
     expect(outcome).toEqual({ kind: 'failed', reason: 'socket hang up', unknown: true });
     if (requestSignal === undefined) throw new Error('missing request signal');
     expect(getEventListeners(requestSignal, 'abort')).toHaveLength(0);
+  });
+
+  it('keeps a 403 GraphQL rejection definitive when reading the response body fails', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(erroredStreamResponse(new Error('socket hang up'), 403))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 403)',
+      unknown: false,
+    });
+  });
+
+  it('keeps a 429 branch-creation rejection definitive when reading the response body times out', async () => {
+    vi.useFakeTimers();
+    setupGit({ remoteHead: null });
+    const stalled = Promise.withResolvers<void>();
+    let cancelled = false;
+    const { response, errorBody } = stalledStreamResponse({
+      status: 429,
+      onStalled: () => stalled.resolve(),
+      onCancel: () => {
+        cancelled = true;
+      },
+    });
+    let requestSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return response;
+    }) as unknown as typeof fetch;
+
+    const pending = publish(fetchImpl);
+    await stalled.promise;
+    requestSignal?.addEventListener(
+      'abort',
+      () => {
+        errorBody(new Error('request timed out'));
+      },
+      { once: true }
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    const outcome = await pending;
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub could not create the branch: HTTP 429',
+      unknown: false,
+    });
+    expect(cancelled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('treats a response body timeout as an uncertain failure and cancels the reader', async () => {
@@ -453,8 +509,10 @@ describe('publishSignedCommit response handling', () => {
     expect(
       retryCalls.some(args => args[0] === 'update-ref' && args.includes(`refs/heads/${branch}`))
     ).toBe(true);
-    expect(
-      retryCalls.some(args => args[0] === 'update-ref' && args.includes(remoteSignedCommit))
-    ).toBe(true);
+    expect(retryCalls).toContainEqual([
+      'update-ref',
+      `refs/remotes/origin/${branch}`,
+      remoteSignedCommit,
+    ]);
   });
 });

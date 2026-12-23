@@ -344,7 +344,14 @@ async function requestGitHub(input: {
       body: JSON.stringify(input.body),
       signal,
     });
-    const text = await readResponseText(response, signal);
+    let text: string;
+    try {
+      text = await readResponseText(response, signal);
+    } catch (error) {
+      // A received 4xx status is a definitive rejection even when its body cannot be read.
+      if (!isUncertainStatus(response.status)) return { status: response.status, body: undefined };
+      throw error;
+    }
     if (text.trim() === '') {
       if (isSuccessStatus(response.status))
         return {

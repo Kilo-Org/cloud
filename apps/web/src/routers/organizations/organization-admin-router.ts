@@ -130,6 +130,7 @@ import {
   unbindDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 
 const OrganizationListInputSchema = z.object({
   page: z.number().int().min(1).default(1),
@@ -183,10 +184,6 @@ const OrganizationCreateInputSchema = z.object({
     .min(1, 'Organization name is required')
     .refine(hasVisibleText, 'Organization name is required'),
   parentOrganizationId: z.uuid().nullable().optional(),
-});
-
-const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
 });
 
 const UpdateCreatedByInputSchema = z.object({

@@ -480,6 +480,15 @@ describe('organization admin router', () => {
 
       expect(result.stripe_customer_id).toBe('cus_admin_details_test');
     });
+
+    it('normalizes an uppercased organization UUID', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const result = await caller.organizations.admin.getDetails({
+        organizationId: testOrganization.id.toUpperCase(),
+      });
+
+      expect(result.id).toBe(testOrganization.id);
+    });
   });
 
   describe('nullifyCredits', () => {

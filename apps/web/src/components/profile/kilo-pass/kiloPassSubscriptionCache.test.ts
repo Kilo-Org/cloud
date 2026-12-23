@@ -29,7 +29,7 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     expect(invalidatedKeys).toEqual([['state'], ['scheduledChange'], ['referralRewardSummary']]);
   });
 
-  test('invalidates billing and credit history when includeHistory is true', async () => {
+  test('invalidates only billing history when history is billing', async () => {
     const invalidatedKeys: unknown[] = [];
     const queryClient = {
       invalidateQueries: async (params: { queryKey: unknown }) => {
@@ -40,7 +40,29 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     await invalidateKiloPassSubscriptionCache({
       queryClient,
       trpc: createTrpc(),
-      includeHistory: true,
+      history: 'billing',
+    });
+
+    expect(invalidatedKeys).toEqual([
+      ['state'],
+      ['scheduledChange'],
+      ['referralRewardSummary'],
+      ['billingHistory', {}],
+    ]);
+  });
+
+  test('invalidates billing and credit history when history is all', async () => {
+    const invalidatedKeys: unknown[] = [];
+    const queryClient = {
+      invalidateQueries: async (params: { queryKey: unknown }) => {
+        invalidatedKeys.push(params.queryKey);
+      },
+    } as unknown as QueryClient;
+
+    await invalidateKiloPassSubscriptionCache({
+      queryClient,
+      trpc: createTrpc(),
+      history: 'all',
     });
 
     expect(invalidatedKeys).toEqual([
@@ -86,7 +108,7 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     expect(resolved).toBe(true);
   });
 
-  test('waits for every history invalidation to settle before resolving', async () => {
+  test('waits for every all-history invalidation to settle before resolving', async () => {
     let resolveCreditInvalidation: (() => void) | undefined;
     const pendingInvalidations = new Set<Promise<void>>();
     const queryClient = {
@@ -107,7 +129,7 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     const invalidation = invalidateKiloPassSubscriptionCache({
       queryClient,
       trpc: createTrpc(),
-      includeHistory: true,
+      history: 'all',
     }).then(() => {
       resolved = true;
     });

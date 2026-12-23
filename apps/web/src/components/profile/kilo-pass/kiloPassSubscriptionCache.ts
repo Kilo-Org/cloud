@@ -4,12 +4,14 @@ import type { useTRPC } from '@/lib/trpc/utils';
 
 type KiloPassTrpc = ReturnType<typeof useTRPC>;
 
+export type KiloPassHistoryInvalidation = 'none' | 'billing' | 'all';
+
 export async function invalidateKiloPassSubscriptionCache(params: {
   queryClient: QueryClient;
   trpc: KiloPassTrpc;
-  includeHistory?: boolean;
+  history?: KiloPassHistoryInvalidation;
 }): Promise<void> {
-  const { queryClient, trpc, includeHistory = false } = params;
+  const { queryClient, trpc, history = 'none' } = params;
 
   const invalidations = [
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() }),
@@ -17,9 +19,14 @@ export async function invalidateKiloPassSubscriptionCache(params: {
     queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getReferralRewardSummary.queryKey() }),
   ];
 
-  if (includeHistory) {
+  if (history === 'billing' || history === 'all') {
     invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getBillingHistory.queryKey({}) }),
+      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getBillingHistory.queryKey({}) })
+    );
+  }
+
+  if (history === 'all') {
+    invalidations.push(
       queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getCreditHistory.queryKey({}) })
     );
   }

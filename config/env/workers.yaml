@@ -595,6 +595,11 @@ vars:
     production: https://api.kilo.ai
     targets:
       - worker:auto-routing-benchmark
+  KILO_MCP_ORG_PENDING_INTERACTIONS:
+    description: Enable organization pending-interactions scope advertisement in kilo-mcp PRM.
+    production: 'on'
+    targets:
+      - worker:kilo-mcp
   KILO_OPENROUTER_BASE:
     description: Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`.
     production: http://localhost:3000/api
@@ -1358,6 +1363,16 @@ vars:
   UTS_MAIL_FROM:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`.
     production: Kilo Code <hi@app.kilocode.ai>
+    targets:
+      - worker:uts
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for MCP organization pending-interactions scope.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for mobile organization pending-interactions scope.
+    production: 'on'
     targets:
       - worker:uts
   UTS_PERSONAL_DOMAIN_SSO_MODE:

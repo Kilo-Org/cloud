@@ -72,6 +72,13 @@ Each object:
   on the id, so it also holds when an alarm starts the object. A refused object answers every call
   with `misconfigured`, a deploy error that no retry fixes;
 - publishes the public halves under `uts-token-<signer>-<RFC 7638 thumbprint>`;
+- keeps a second, separate set of `ES384` keys (KV record `oidc-es384-state`), published under
+  `uts-oidc-<signer>-<RFC 7638 thumbprint>` and rotated on the same schedule. They sign only the ID
+  and Logout Tokens of a client whose metadata document names
+  `id_token_signed_response_alg: ES384`; every other token is signed with a token key.
+  `publicKeys` returns them only to a caller that asks with `oidcAlgs`. The emergency removal of one
+  also drops it from the held keys of every key-set shard (`evictOidcKid`), because relying parties
+  read only the key set, never the revocation feed;
 - signs with `sign(claims)`: a compact JWS with header `alg: EdDSA`, `typ: at+jwt`, `kid`. It refuses
   a claim set with another issuer or environment, an `iat` more than 60 seconds from now, an `exp`
   at or before now, or an `exp` more than 1 hour ahead, the longest UTS token lifetime.
@@ -238,7 +245,7 @@ third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
 `UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
 that list and re-reads its browser session: it must be active and signed in with a passkey within
 10 minutes. The route parses `{kid}`
-(`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
+(`UtsSignerKidSchema`: a `uts-token-` or `uts-oidc-` key) and resolves the signer from it, then calls `removeKid` first: a
 `misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
 the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
 staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
@@ -311,7 +318,8 @@ when a check fails. Both stop their Workers when they end, also on SIGINT (exit 
 (exit 143).
 
 `scripts/keyset-e2e.ts` starts the mint and feed Workers under `wrangler dev`, in one persisted
-state directory, and runs the key-set proof: 36 keys with `Age` and `Kilo-Key-Set-Oldest-Age`
+state directory, and runs the key-set proof: 68 keys (32 token, 32 `ES384` OIDC and 4 feed keys;
+up to 102 right after a rotation) with `Age` and `Kilo-Key-Set-Oldest-Age`
 under 17 seconds and cache windows that end with the 24-hour hold, no private key part, RFC 8414
 metadata, a token signed through `/__dev/sign` that verifies with jose while a tampered one does
 not, every key-set shard storing the signers' keys (a reader Worker in one `wrangler dev` with the
@@ -1412,7 +1420,7 @@ that device session requires a recent proven sign-in or a passkey step-up. An ID
 | GitLab | OpenID Connect | S256 | required | `client_secret_post` | `openid email` | `email_verified` |
 | Discord | OAuth 2; `/users/@me` | S256 | no ID token | `client_secret_post` | `identify email` | `verified` |
 | LinkedIn | OpenID Connect | none offered | if present | `client_secret_post` | `openid profile email` | `email_verified` |
-| WorkOS SSO | WorkOS SSO API, `connection` set | none (confidential client) | no ID token | API key | none | the verified domain; links by email only in a domain that requires SSO (see below) |
+| WorkOS SSO | WorkOS SSO API, `connection` set | S256 | no ID token | API key | none | the verified domain; links by email only in a domain that requires SSO (see below) |
 
 ### Accounts and linking (design 5.2)
 
@@ -2086,10 +2094,16 @@ ends only browser and device sessions bound to `(provider_issuer, provider_clien
 with `sub` and no `sid` ends every browser session, device session, and active third-party grant
 family of the matching OpenAI account(s), denies all approved device codes (`status = 'denied'`),
 deletes issued first-party native authorization codes, ends active session-ingest runtime parents
-and sandbox grants, and advances the account's subject revocation cutoff. Valid tokens
-answer `200` (`Cache-Control: no-store`); invalid requests answer `400` without diagnostics (rate
-limited to 30 refusals/minute per anonymized IP per isolate); JWKS, store, or feed outages answer
-`503` with `Retry-After`.
+and sandbox grants, and advances the account's subject revocation cutoff. Both kinds of token also
+consume the matching unfinished OpenAI sign-ups, so their create card cannot start a session, and
+leave a 15-minute marker beside the receipts: a callback still running for that `sid`, or for a flow
+of that `sub` started before the logout, gets no session or create card and asks for a new sign-in.
+Valid tokens answer `200` (`Cache-Control: no-store`); invalid requests, including a bad signature under a
+known `kid`, answer `400` without diagnostics; JWKS, store, or feed outages answer `503` with
+`Retry-After`. An unknown `kid` refreshes the JWKS at most once per 30 seconds; inside that cooldown
+it answers `503` with the cooldown's remaining seconds in `Retry-After` and logs
+`jwks_refresh_cooldown`, not `jwks_unavailable`. The `400`s and the cooldown `503`s share one limit
+of 30 refusals/minute per anonymized IP per isolate.
 
 ## Shared Signals receiver (SSF 1.0, CAEP 1.0)
 

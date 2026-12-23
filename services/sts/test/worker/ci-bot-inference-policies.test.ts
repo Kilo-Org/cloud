@@ -42,6 +42,7 @@ const CASES: Case[] = [
     environment: 'review-bot',
     workflow: 'kilo-review.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilocode-publish-version',
@@ -51,6 +52,7 @@ const CASES: Case[] = [
     workflow: 'publish.yml',
     events: ['workflow_dispatch'],
     legacySubject: true,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-eval',

@@ -35,7 +35,24 @@ export const UTS_TOKEN_KID_PATTERN = /^uts-token-(\d{2})-[A-Za-z0-9_-]{43}$/;
  * value is not a UTS token `kid` or names a signer outside the key set.
  */
 export function signerOfTokenKid(kid: string): number | null {
-  const match = UTS_TOKEN_KID_PATTERN.exec(kid);
+  return signerOfKid(UTS_TOKEN_KID_PATTERN, kid);
+}
+
+/**
+ * The `kid` prefix of every relying-party (OIDC) signing key: ID and Logout Tokens of clients that
+ * opted in to `ES384`. No access-token verifier accepts a key under this prefix.
+ */
+export const UTS_OIDC_KID_PREFIX = 'uts-oidc-';
+/** Shape of a UTS OIDC `kid`: `uts-oidc-<signer, two digits>-<thumbprint>`. */
+export const UTS_OIDC_KID_PATTERN = /^uts-oidc-(\d{2})-[A-Za-z0-9_-]{43}$/;
+
+/** The signer an OIDC `kid` names, or null as `signerOfTokenKid` answers. */
+export function signerOfOidcKid(kid: string): number | null {
+  return signerOfKid(UTS_OIDC_KID_PATTERN, kid);
+}
+
+function signerOfKid(pattern: RegExp, kid: string): number | null {
+  const match = pattern.exec(kid);
   if (match === null) return null;
   const signer = Number(match[1]);
   return signer < UTS_SIGNER_COUNT ? signer : null;

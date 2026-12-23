@@ -20,22 +20,17 @@ import {
   accounts,
   dpopProofs,
   oidcTrustPolicies,
-  REVOKING_TOMBSTONE_OPERATIONS,
   revocations,
   subjectTombstones,
 } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
 import { base64url, sha256 } from '../token/credentials';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
-
-const revokingTombstoneOperationsSql = sql.join(
-  REVOKING_TOMBSTONE_OPERATIONS.map(operation => sql.raw(`'${operation}'`)),
-  sql`, `
-);
 
 export interface StoredOidcTrustPolicy {
   id: string;
@@ -797,20 +792,21 @@ export async function touchOidcPolicyAndConsumeReplay(
       select
         (${authorityFenceSql(input.botUserId, input.authorityVersion)}) as authority_fenced,
         (
-          exists (
-            select 1 from ${subjectTombstones} t
-            where t.subject = ${input.botUserId}
-              and (
-                t.reason = 'account_deleted'
-                or t.operation in (${revokingTombstoneOperationsSql})
-              )
-          )
+          ${serviceAccountRevokingTombstone(input.botUserId)}
           or exists (
             select 1 from ${revocations} r
             where r.subject_id = ${input.botUserId}
               and r.feed_expires_at > now()
               and (
-                r.kind = 'subject'
+                (
+                  r.kind = 'subject'
+                  and not exists (
+                    select 1 from ${subjectTombstones} u
+                    where u.subject = r.subject_id
+                      and u.operation = 'unblock'
+                      and u.created_at >= r.revoked_at
+                  )
+                )
                 or (
                   r.kind = 'blocked_account'
                   and not exists (
@@ -819,6 +815,12 @@ export async function touchOidcPolicyAndConsumeReplay(
                       and u.kind = 'unblocked_account'
                       and u.feed_expires_at > now()
                       and u.revoked_at >= r.revoked_at
+                  )
+                  and not exists (
+                    select 1 from ${subjectTombstones} u
+                    where u.subject = r.subject_id
+                      and u.operation = 'unblock'
+                      and u.created_at >= r.revoked_at
                   )
                 )
               )

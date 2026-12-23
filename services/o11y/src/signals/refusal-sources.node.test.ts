@@ -38,11 +38,12 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-const COMPLETE_BASELINE = {
+const COMPLETE_SOURCE_BASELINE = {
   startedAtMs: T0 - 30 * DAY,
   backfilledFromMs: T0 - 60 * DAY,
   backfillFailures: 0,
 };
+const COMPLETE_BASELINE = { ...COMPLETE_SOURCE_BASELINE, lastInvariantCompletedHourMs: null };
 const INCOMPLETE_BASELINE = {
   startedAtMs: T0,
   backfilledFromMs: T0,
@@ -108,12 +109,14 @@ function fakeClient(args: {
   return { client, calls };
 }
 
-function completeExtraBaselines(): Partial<Record<RefusalSourceId, typeof COMPLETE_BASELINE>> {
+function completeExtraBaselines(): Partial<
+  Record<RefusalSourceId, typeof COMPLETE_SOURCE_BASELINE>
+> {
   return {
-    kilo_audit: COMPLETE_BASELINE,
-    vercel_events: COMPLETE_BASELINE,
-    cloudflare_logpush: COMPLETE_BASELINE,
-    cloudflare_workers_uts: COMPLETE_BASELINE,
+    kilo_audit: COMPLETE_SOURCE_BASELINE,
+    vercel_events: COMPLETE_SOURCE_BASELINE,
+    cloudflare_logpush: COMPLETE_SOURCE_BASELINE,
+    cloudflare_workers_uts: COMPLETE_SOURCE_BASELINE,
   };
 }
 
@@ -1028,6 +1031,7 @@ describe('one-shot chronic delivery', () => {
         startedAtMs: T0,
         backfilledFromMs: T0 - REFUSAL_KEY_RETENTION_MS,
         backfillFailures: 0,
+        lastInvariantCompletedHourMs: null,
       },
       episodes: [],
       servedSightings: [],

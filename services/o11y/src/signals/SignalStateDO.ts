@@ -31,6 +31,7 @@ import {
   REFUSAL_SOURCE_BASELINE_ROW_IDS,
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
+  type RefusalBaselineRecord,
   type RefusalKeySighting,
   type RefusalSourceId,
   type ServedRouteSighting,
@@ -70,7 +71,7 @@ export type SignalRunCommit = {
   nowMs: number;
   baseline: SignalBaselineRecord;
   /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
-  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
+  sourceBaselines?: Partial<Record<RefusalSourceId, RefusalBaselineRecord>>;
   /** Episodes the run changed. */
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
@@ -155,7 +156,7 @@ export class SignalStateDO extends DurableObject<Env> {
   loadSignalState(): SignalStateSnapshot {
     const baselineRows = this.db.select().from(signalBaseline).all();
     const baseline = baselineRows.find(row => row.id === BASELINE_ROW_ID);
-    const sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>> = {};
+    const sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>> = {};
     for (const source of EXTRA_REFUSAL_SOURCE_IDS) {
       const row = baselineRows.find(
         candidate => candidate.id === REFUSAL_SOURCE_BASELINE_ROW_IDS[source]
@@ -187,6 +188,7 @@ export class SignalStateDO extends DurableObject<Env> {
               startedAtMs: baseline.started_at_ms,
               backfilledFromMs: baseline.backfilled_from_ms,
               backfillFailures: baseline.backfill_failures,
+              lastInvariantCompletedHourMs: baseline.last_invariant_completed_hour_ms,
             },
       ...(Object.keys(sourceBaselines).length === 0 ? {} : { sourceBaselines }),
       episodes,
@@ -241,6 +243,7 @@ export class SignalStateDO extends DurableObject<Env> {
         started_at_ms: commit.baseline.startedAtMs,
         backfilled_from_ms: commit.baseline.backfilledFromMs,
         backfill_failures: commit.baseline.backfillFailures,
+        last_invariant_completed_hour_ms: commit.baseline.lastInvariantCompletedHourMs,
       };
       this.db
         .insert(signalBaseline)

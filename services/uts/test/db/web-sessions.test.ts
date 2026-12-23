@@ -2116,3 +2116,75 @@ describe('a handle replaced by a step-up', () => {
     ).toBe('active');
   });
 });
+
+describe('dead original WorkOS connection on destructive BFF operations', () => {
+  it('refuses endAll and revokeDevice while leaving sibling sessions and device grants untouched, yet keeps single-session end working', async () => {
+    const { accountId, sessionId: ssoSessionId, handle: ssoHandle } = await webSession();
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.policy(orgId, 'optional');
+    const { selectedSsoActivation } = authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    authorityFixture.member(accountId, orgId, 'member');
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+           selected_sso_activation = $4
+       WHERE id = $1`,
+      [ssoSessionId, connection, workosOrg, selectedSsoActivation]
+    );
+    expect((await sessions.listDevices(handleInput(ssoHandle))).outcome).toBe('listed');
+
+    const siblingSessionId = await insertBrowserSession(owner, accountId);
+    const siblingHandle = token();
+    expect(
+      (await exchange(await issueWebCode(accountId, siblingSessionId), siblingHandle)).outcome
+    ).toBe('issued');
+
+    const deviceSession = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+         VALUES ($1, 'desktop', 'CLI', 'darwin', now(), '{passkey}') RETURNING id`,
+        [accountId]
+      )
+    ).rows[0].id;
+    const grantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, '{uts:pats.manage}',
+         now() + interval '1 day', now() + interval '7 days')`,
+      [grantId, accountId, deviceSession, randomBytes(32), randomBytes(32)]
+    );
+
+    authorityFixture.connectionStatus(connection, 'inactive');
+
+    expect(await sessions.endAll(handleInput(ssoHandle))).toEqual({ outcome: 'invalid_session' });
+    expect(await sessions.revokeDevice({ ...handleInput(ssoHandle), sid: grantId })).toEqual({
+      outcome: 'invalid_session',
+    });
+    expect(
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status::text FROM uts.browser_sessions WHERE id = $1',
+          [siblingSessionId]
+        )
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status::text FROM uts.refresh_grants WHERE id = $1',
+          [grantId]
+        )
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+
+    // Single-session sign-out stays unconditional so the user can always sign out the dead browser.
+    expect((await sessions.end(handleInput(ssoHandle))).outcome).toBe('ended');
+  });
+});

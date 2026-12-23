@@ -160,14 +160,15 @@ export type SignableIdTokenBaseClaims = z.infer<typeof SignableIdTokenBaseClaims
 /**
  * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
  * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
- * minted before UTS emitted it still verifies. `at_hash` is 32 base64url-encoded octets: the left
- * half of SHAKE256 (64-byte output) for `ML-DSA-87` or SHA-512 for `EdDSA` (OpenID Connect Token
- * Hash Algorithms, table 1).
+ * minted before UTS emitted it still verifies. `at_hash` is the base64url left half of the signing
+ * algorithm's hash: 32 octets of SHAKE256 (64-byte output) for `ML-DSA-87` or of SHA-512 for
+ * `EdDSA` (OpenID Connect Token Hash Algorithms, table 1), 24 octets of SHA-384 for `ES384` (OIDC
+ * Core 3.1.3.6).
  */
 export const SignableIdTokenClaimsSchema = z
   .strictObject({
     ...idTokenBaseShape,
-    at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    at_hash: z.string().regex(/^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{32})$/),
   })
   .refine(
     claims =>

@@ -323,13 +323,19 @@ export const OAuthErrorSchema = z.strictObject({
 /** RFC 6749 / RFC 9449 token type returned for issued access tokens. */
 export const TokenTypeSchema = z.enum(['Bearer', 'DPoP']);
 
+/** The scope of an issued token on the wire: a UTS scope, or the OIDC words of an OIDC scope. */
+export const TokenResponseScopeSchema = z.union([
+  UtsScopeSchema,
+  z.enum(['openid', 'openid email']),
+]);
+
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: TokenTypeSchema,
   expires_in: z.number().int().positive(),
   audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
+  scope: TokenResponseScopeSchema,
 });
 export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 
@@ -345,7 +351,7 @@ export const TokenResponseSchema = z
     access_token: z.string().min(1),
     token_type: TokenTypeSchema,
     expires_in: z.number().int().positive(),
-    scope: UtsScopeSchema,
+    scope: TokenResponseScopeSchema,
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
     refresh_token: z.string().min(1).optional(),
     refresh_token_expires_in: z.number().int().positive().optional(),

@@ -212,6 +212,49 @@ describe('OIDC OP Back-Channel Logout durable outbox sweeper', () => {
     expect(summary).toEqual({ claimed: 4, sent: 1, retried: 0, failed: 2, pruned: 0 });
   });
 
+  it('signs and sends no Logout Token for a client that asks for an unserved algorithm', async () => {
+    const settled: unknown[] = [];
+    let rounds = 0;
+    const outbox: BackchannelLogoutOutboxAccess = async work =>
+      work({
+        claim: async () =>
+          rounds++ > 0
+            ? []
+            : [
+                {
+                  id: 'row-unserved',
+                  claimId: 'claim-1',
+                  clientId: CLIENT_ID,
+                  subject: 'u1',
+                  sid: crypto.randomUUID(),
+                  backchannelLogoutUri: LOGOUT_URI,
+                  attempts: 0,
+                  createdAt: new Date(),
+                  clientActive: true,
+                  currentLogoutUri: LOGOUT_URI,
+                  idTokenAlgUnserved: true,
+                },
+              ],
+        settle: async (_claimed, outcome) => {
+          settled.push(outcome);
+          return { status: 'failed' };
+        },
+        prune: async () => 0,
+      });
+    const unexpected = async () => {
+      throw new Error('unexpected Logout Token');
+    };
+    await sweepBackchannelLogouts({
+      outbox,
+      config,
+      signLogoutToken: unexpected,
+      fetchImpl: unexpected,
+    });
+    expect(settled).toEqual([
+      { clientId: CLIENT_ID, status: 'refused', reason: 'id_token_alg_unserved' },
+    ]);
+  });
+
   it('retries transient 503 failures with backoff, succeeds on retry, and permanently fails 400/SSRF rows', async () => {
     const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
     const nowMs = 1_800_000_000_000;

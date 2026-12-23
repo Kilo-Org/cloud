@@ -1,5 +1,9 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  KILOCLAW_API_URL: 'https://claw.test',
+  KILOCLAW_API_URL: 'http://localhost:8795',
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsCallerToken: jest.fn().mockResolvedValue('test-platform-token'),
 }));
 
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
@@ -7,15 +11,18 @@ import { classifyKiloclawMarkError } from '@/lib/user/deletion-queue/handlers/ki
 
 const HMAC = 'resource-hmac';
 
-const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+const originalEnv = process.env;
 
 beforeEach(() => {
-  process.env.INTERNAL_API_SECRET = 'internal-test-secret';
+  process.env = { ...originalEnv };
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
+  delete process.env.KILO_STS_WORKLOAD;
 });
 
 afterEach(() => {
-  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
-  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  process.env = originalEnv;
 });
 
 describe('classifyKiloclawMarkError', () => {
@@ -55,7 +62,7 @@ describe('KiloClawInternalClient.destroy', () => {
     await client.destroy('user-1', 'instance-1', { reason: 'admin_request', signal });
 
     expect(fetchSpy).toHaveBeenCalledWith(
-      'https://claw.test/api/platform/destroy?instanceId=instance-1',
+      'http://localhost:8795/api/platform/destroy?instanceId=instance-1',
       expect.objectContaining({ method: 'POST', signal })
     );
     fetchSpy.mockRestore();

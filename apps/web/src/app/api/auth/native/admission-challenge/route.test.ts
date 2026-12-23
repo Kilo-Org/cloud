@@ -8,11 +8,14 @@ import { POST } from './route';
 
 const mockIssueAdmissionChallenge = jest.mocked(issueAdmissionChallenge);
 
-function createRequest(headers: Record<string, string>): Request {
+function createRequest(
+  headers: Record<string, string>,
+  body = JSON.stringify({ platform: 'ios' })
+): Request {
   return new Request('http://localhost:3000/api/auth/native/admission-challenge', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ platform: 'ios' }),
+    body,
   });
 }
 
@@ -20,6 +23,14 @@ describe('POST /api/auth/native/admission-challenge', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockIssueAdmissionChallenge.mockResolvedValue({ challenge: 'challenge-1', expiresIn: 120 });
+  });
+
+  it('rejects oversized JSON without issuing a challenge', async () => {
+    const response = await POST(createRequest({}, ' '.repeat(1024) + '{"platform":"ios"}'));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
   });
 
   it('issues the challenge for the platform-observed address', async () => {

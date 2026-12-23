@@ -283,7 +283,12 @@ describe('response cache', () => {
 });
 
 describe('in-memory state mirrors the production store', () => {
-  const baseline = { startedAtMs: T0, backfilledFromMs: T0, backfillFailures: 0 };
+  const baseline = {
+    startedAtMs: T0,
+    backfilledFromMs: T0,
+    backfillFailures: 0,
+    lastInvariantCompletedHourMs: null,
+  };
   function commit(state: ReplaySignalState, nowMs: number, extra: object = {}) {
     state.commit({
       nowMs,
@@ -381,19 +386,20 @@ const brokenRow = {
 /** A state whose baseline is complete and where `brokenRow`'s route worked a day ago. */
 function baselineCompleteState(): ReplaySignalState {
   const state = createReplaySignalState();
-  const baseline = {
+  const sourceBaseline = {
     startedAtMs: T0 - 30 * DAY,
     backfilledFromMs: T0 - 60 * DAY,
     backfillFailures: 0,
   };
+  const baseline = { ...sourceBaseline, lastInvariantCompletedHourMs: null };
   state.commit({
     nowMs: T0 - DAY,
     baseline,
     sourceBaselines: {
-      kilo_audit: baseline,
-      vercel_events: baseline,
-      cloudflare_logpush: baseline,
-      cloudflare_workers_uts: baseline,
+      kilo_audit: sourceBaseline,
+      vercel_events: sourceBaseline,
+      cloudflare_logpush: sourceBaseline,
+      cloudflare_workers_uts: sourceBaseline,
     },
     episodes: [],
     servedSightings: [
@@ -444,6 +450,7 @@ describe('replay tick', () => {
       startedAtMs: T0 - 30 * DAY,
       backfilledFromMs: T0 - 60 * DAY,
       backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
     };
     state.commit({
       nowMs: T0 - DAY,

@@ -2771,6 +2771,131 @@ describe('D1 batching and parallel reads', () => {
   });
 });
 
+describe('batched pair evidence slot filters', () => {
+  it('applies optional caseIds/reps filters across pairs with flat D1 parameter counts', async () => {
+    const { sqlite } = openPaidDatabase();
+    const validPayload = JSON.stringify({
+      result: { exitCode: 0, timedOut: false, unavailableModelId: null },
+    });
+    storeDraw(sqlite, {
+      runId: 'filter-draws',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.02,
+    });
+    storeDraw(sqlite, {
+      runId: 'filter-draws',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 1,
+      costUsd: 0.03,
+    });
+    storeDraw(sqlite, {
+      runId: 'filter-draws',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 0,
+      costUsd: 0.04,
+    });
+    storeDraw(sqlite, {
+      runId: 'filter-draws',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      costUsd: 0.05,
+    });
+    storePending(sqlite, {
+      runId: 'filter-pending-a',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'filter-pending-b',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/a',
+      variant: '',
+      caseId: 'case-b',
+      rep: 0,
+      payload: validPayload,
+    });
+    storePending(sqlite, {
+      runId: 'filter-pending-c',
+      startedAt: '2026-01-05T00:00:00.000Z',
+      model: 'vendor/b',
+      variant: '',
+      caseId: 'case-a',
+      rep: 0,
+      payload: validPayload,
+    });
+    const insertRun = sqlite.prepare(
+      `INSERT INTO benchmark_case_runs
+        (engine_identity, model, variant, rep, case_id, status, generation, platform_covered,
+          result_usable, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'running', 1, 0, 0, '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z')`
+    );
+    insertRun.run(ENGINE, 'vendor/a', '', 0, 'case-a');
+    insertRun.run(ENGINE, 'vendor/a', '', 1, 'case-a');
+    insertRun.run(ENGINE, 'vendor/a', '', 0, 'case-b');
+    insertRun.run(ENGINE, 'vendor/b', '', 0, 'case-a');
+
+    const { db, queries } = instrumentedPlanDb(sqlite);
+    const pairs = [
+      { model: 'vendor/a', variant: null },
+      { model: 'vendor/b', variant: null },
+    ];
+    const shared = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 3,
+      pairs,
+      minimumRevisions: {},
+      caseIds: ['case-a'],
+      reps: [0],
+    };
+    const draws = await readPairsStoredDraws(db, shared);
+    expect(draws.get(exactPairKey('vendor/a', null))).toEqual([
+      { case_id: 'case-a', rep: 0, cost_usd: 0.02 },
+    ]);
+    expect(draws.get(exactPairKey('vendor/b', null))).toEqual([
+      { case_id: 'case-a', rep: 0, cost_usd: 0.05 },
+    ]);
+    const pendings = await readPairsPendingOutputs(db, shared);
+    expect(pendings.get(exactPairKey('vendor/a', null))).toEqual([{ case_id: 'case-a', rep: 0 }]);
+    expect(pendings.get(exactPairKey('vendor/b', null))).toEqual([{ case_id: 'case-a', rep: 0 }]);
+    const runs = await readPairsOpenCaseRuns(db, {
+      engineIdentity: ENGINE,
+      pairs,
+      caseIds: ['case-a'],
+      reps: [0],
+      includePayers: false,
+    });
+    for (const key of [exactPairKey('vendor/a', null), exactPairKey('vendor/b', null)]) {
+      const found = (runs.get(key) ?? []).map(run => [run.case_id, run.rep]).sort();
+      expect(found).toEqual([['case-a', 0]]);
+    }
+    expect(queries).toHaveLength(3);
+    for (const query of queries) {
+      expect(query.params.length).toBeLessThanOrEqual(7);
+      expect(query.params.some(param => param === JSON.stringify(['case-a']))).toBe(true);
+      expect(query.params.some(param => param === JSON.stringify([0]))).toBe(true);
+    }
+  });
+});
+
 describe('stableStringify', () => {
   it('ignores object key order but preserves array order', () => {
     expect(stableStringify({ b: 1, a: [1, 2] })).toBe(stableStringify({ a: [1, 2], b: 1 }));

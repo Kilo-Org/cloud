@@ -3084,6 +3084,18 @@ describe('reaper', () => {
             .map(row => row.delete_cause)
       );
       expect(deleteCauses).toEqual([null]);
+      const storedZones = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ zones: string }>(
+              `SELECT zones FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+            )
+            .one().zones
+      );
+      expect(JSON.parse(storedZones)).toEqual([]);
+      const [mintedEvent] = await deployTokenEvents('minted');
+      expect(mintedEvent?.data.attributes.zones).toEqual([]);
       // Changing that script's narrowed group list moves the fingerprint: the next alarm
       // marks the token grant_withdrawn and deletes it.
       const changed: CloudflareDeployGrant = {
@@ -3103,6 +3115,90 @@ describe('reaper', () => {
         event => event.type === 'ai.kilo.sts.deploy_token.revoked'
       );
       expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
+  it('narrows zone resources, stored row, audit and fingerprint with zonesByScript', async () => {
+    const cloudflare = installFakes(github);
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const secondZone = MORE_ZONES[0];
+    const base: CloudflareDeployGrant = { ...grant, zones: [ZONE_ID, secondZone] };
+    const one: CloudflareDeployGrant = {
+      ...base,
+      zonesByScript: { bouncer: [ZONE_ID], 'bouncer-watch': [secondZone] },
+    };
+    const two: CloudflareDeployGrant = {
+      ...base,
+      zonesByScript: { bouncer: [secondZone], 'bouncer-watch': [ZONE_ID] },
+    };
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(base));
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+    expect(
+      deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG], 'bouncer')
+    ).not.toBe(deployGrantFingerprintSource(two, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG], 'bouncer'));
+    expect(
+      deployTokenPolicies(ACCOUNT_ID, one, {
+        scriptTags: [SCRIPT_TAG],
+        pins: TEST_PINS,
+        script: 'bouncer',
+      })
+    ).toContainEqual({
+      effect: 'allow',
+      permission_groups: [{ id: ROUTES_GROUP }],
+      resources: { [`com.cloudflare.api.account.zone.${ZONE_ID}`]: '*' },
+    });
+
+    const scripted = authority.policies.get('development', 'ci-deploy-scripted');
+    if (scripted === null) throw new Error('no scripted policy');
+    DeployTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) =>
+        workload === 'ci-deploy-scripted' && environment === 'development'
+          ? { ...scripted, dynamic: [one] }
+          : authority.policies.get(environment, workload),
+    };
+    try {
+      const minted = await getDeployTokenStub(env, config).mint({
+        environment: 'development',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          'ci-deploy-scripted'
+        ),
+        caller: {
+          workload: 'ci-deploy-scripted',
+          identity: 'github',
+          channel: 'http',
+          run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+        },
+        grant: one,
+        script: 'bouncer',
+        requestedAt: Date.now(),
+      });
+      if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+      const [create] = cloudflare.creates();
+      const body = create.body as { policies: CloudflareTokenPolicy[] };
+      const zonePolicy = body.policies.find(policy =>
+        policy.permission_groups.some(group => group.id === ROUTES_GROUP)
+      );
+      expect(zonePolicy?.resources).toEqual({
+        [`com.cloudflare.api.account.zone.${ZONE_ID}`]: '*',
+      });
+      const storedZones = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ zones: string }>(
+              `SELECT zones FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+            )
+            .one().zones
+      );
+      expect(JSON.parse(storedZones)).toEqual([ZONE_ID]);
+      const [mintedEvent] = await deployTokenEvents('minted');
+      expect(mintedEvent?.data.attributes.zones).toEqual([ZONE_ID]);
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }

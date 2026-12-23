@@ -66,7 +66,14 @@ export type VerifiedLogoutToken = {
 export type LogoutTokenVerification =
   | { ok: true; token: VerifiedLogoutToken }
   | { ok: false; kind: 'invalid'; reason: string }
-  | { ok: false; kind: 'unavailable'; reason: string };
+  | { ok: false; kind: 'unavailable'; reason: 'jwks_unavailable' }
+  | {
+      ok: false;
+      kind: 'unavailable';
+      reason: 'jwks_refresh_cooldown';
+      /** Seconds until an unknown `kid` can force the next refresh, 1 to 30. */
+      retryAfterSeconds: number;
+    };
 
 export type BackchannelLogoutResult =
   | { outcome: 'replayed'; feedEntries: FeedEntry[] }
@@ -90,6 +97,8 @@ export type JwksLoadResult = {
   keys: readonly JWK[];
   /** True when the key set was freshly fetched during this call (not served from cooldown cache). */
   refreshed: boolean;
+  /** Seconds left of the cooldown that suppressed a forced refresh. */
+  retryAfterSeconds?: number;
 };
 
 export type BackchannelLogoutJwksLoader = (
@@ -101,7 +110,10 @@ export type BackchannelLogoutDeps = {
   config: OpenAiBackchannelLogoutConfig;
   /** Null until the identity store is bound: valid tokens answer `503` so OpenAI retries. */
   store: BackchannelLogoutStore | null;
-  /** Per-isolate refusal windows (`REFUSALS_PER_MINUTE` `400`s/min per anonymized writer). */
+  /**
+   * Per-isolate refusal windows (`REFUSALS_PER_MINUTE` per anonymized writer): every `400`, and the
+   * `503` of an unknown `kid` inside the refresh cooldown, which an anonymous caller can force.
+   */
   refusals: Map<string, Window>;
   jwks?: BackchannelLogoutJwksLoader;
   nowSeconds?: () => number;
@@ -252,17 +264,22 @@ export async function readConfiguredJwks(
   if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
     return { keys: cached.keys, refreshed: false };
   }
-  if (forceRefresh) {
-    const lastForced = lastForceRefreshAt.get(jwksUrl);
-    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
-      return { keys: cached?.keys ?? [], refreshed: false };
-    }
-  }
+  // Before the cooldown: a failed forced refresh starts both, and it is an outage, not a refusal.
   const negativeUntil = negativeCache.get(jwksUrl);
   if (negativeUntil !== undefined && now < negativeUntil) {
     throw new JwksUnavailableError('jwks_negative_cache');
   }
-  if (forceRefresh) lastForceRefreshAt.set(jwksUrl, now);
+  if (forceRefresh) {
+    const lastForced = lastForceRefreshAt.get(jwksUrl);
+    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
+      return {
+        keys: cached?.keys ?? [],
+        refreshed: false,
+        retryAfterSeconds: Math.ceil((lastForced + JWKS_REFRESH_COOLDOWN_MS - now) / 1000),
+      };
+    }
+    lastForceRefreshAt.set(jwksUrl, now);
+  }
   try {
     const keys = await fetchJwksDocument(jwksUrl, fetcher);
     negativeCache.delete(jwksUrl);
@@ -286,7 +303,8 @@ function normalizeJwksResult(
  * Verifies one OpenAI OIDC Back-Channel Logout Token against the fixed issuer, client ID, and
  * configured JWKS. Distinguishes JWKS fetch failures and cooldown-suppressed refreshes
  * (`unavailable` -> 503) from invalid tokens or unknown signing keys in a freshly fetched key set
- * (`invalid` -> 400).
+ * (`invalid` -> 400). Only a `kid` missing from the cached key set forces a refresh: a signature
+ * that fails under a known `kid` is a forgery, never a rotation.
  */
 export async function verifyLogoutToken(
   rawToken: string,
@@ -320,11 +338,11 @@ export async function verifyLogoutToken(
     keys: readonly JWK[]
   ): Promise<
     | { status: 'verified'; payload: Record<string, unknown> }
-    | { status: 'retryable_key_miss'; reason: string }
+    | { status: 'unknown_kid'; reason: 'unknown_kid' }
     | { status: 'invalid'; reason: string }
   > => {
     const selected = selectValidRsaSigningKey(keys, kid);
-    if (selected === 'missing') return { status: 'retryable_key_miss', reason: 'unknown_kid' };
+    if (selected === 'missing') return { status: 'unknown_kid', reason: 'unknown_kid' };
     if (selected === 'invalid') return { status: 'invalid', reason: 'invalid_signing_key' };
     let publicKey: CryptoKey | Uint8Array;
     try {
@@ -348,7 +366,7 @@ export async function verifyLogoutToken(
       return { status: 'verified', payload };
     } catch (error) {
       if (error instanceof errors.JWSSignatureVerificationFailed) {
-        return { status: 'retryable_key_miss', reason: 'signature_invalid' };
+        return { status: 'invalid', reason: 'signature_invalid' };
       }
       return { status: 'invalid', reason: 'jwt_verify_failed' };
     }
@@ -361,7 +379,7 @@ export async function verifyLogoutToken(
     return { ok: false, kind: 'unavailable', reason: 'jwks_unavailable' };
   }
   let attempt = await verifyWithKeys(loaded.keys);
-  if (attempt.status === 'retryable_key_miss' && !loaded.refreshed) {
+  if (attempt.status === 'unknown_kid' && !loaded.refreshed) {
     try {
       loaded = normalizeJwksResult(await loadJwks(config.jwksUrl, true), true);
     } catch {
@@ -370,7 +388,14 @@ export async function verifyLogoutToken(
     if (!loaded.refreshed) {
       // Forced refresh was suppressed by cooldown; answer 503 so OpenAI retries after cooldown
       // instead of permanently dropping a rotated-key notification with 400.
-      return { ok: false, kind: 'unavailable', reason: 'jwks_refresh_cooldown' };
+      const cooldownSeconds = JWKS_REFRESH_COOLDOWN_MS / 1000;
+      const left = loaded.retryAfterSeconds ?? cooldownSeconds;
+      return {
+        ok: false,
+        kind: 'unavailable',
+        reason: 'jwks_refresh_cooldown',
+        retryAfterSeconds: Math.min(Math.max(left, 1), cooldownSeconds),
+      };
     }
     attempt = await verifyWithKeys(loaded.keys);
   }
@@ -459,9 +484,9 @@ function invalidRequest(): Response {
   return jsonResponse({ error: 'invalid_request' }, 400);
 }
 
-function unavailable(): Response {
+function unavailable(retryAfterSeconds: number = RETRY_AFTER_SECONDS): Response {
   return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-    'Retry-After': String(RETRY_AFTER_SECONDS),
+    'Retry-After': String(retryAfterSeconds),
   });
 }
 
@@ -485,16 +510,18 @@ export async function handleOpenAiBackchannelLogout(
   if (retryAfter !== null) {
     return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': String(retryAfter) });
   }
-  const response = await receiveLogoutToken(request, deps);
-  if (response.status === 400) {
+  const chargeRefusal = () => {
     windowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
-  }
+  };
+  const response = await receiveLogoutToken(request, deps, chargeRefusal);
+  if (response.status === 400) chargeRefusal();
   return response;
 }
 
 async function receiveLogoutToken(
   request: Request,
-  deps: BackchannelLogoutDeps
+  deps: BackchannelLogoutDeps,
+  chargeRefusal: () => void
 ): Promise<Response> {
   const body = await readMediaBody(request, 'form', MAX_BODY_BYTES);
   if (body.status !== 'ok') {
@@ -514,8 +541,11 @@ async function receiveLogoutToken(
   });
   if (!verification.ok) {
     if (verification.kind === 'unavailable') {
-      log({ outcome: 'jwks_unavailable', reason: verification.reason });
-      return unavailable();
+      // The reason is the outcome, so a forged `kid` never reads as a JWKS outage.
+      log({ outcome: verification.reason });
+      if (verification.reason === 'jwks_unavailable') return unavailable();
+      chargeRefusal();
+      return unavailable(verification.retryAfterSeconds);
     }
     log({ outcome: 'rejected', reason: verification.reason });
     return invalidRequest();

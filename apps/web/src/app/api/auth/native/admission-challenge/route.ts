@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { issueAdmissionChallenge, ChallengeRateLimitError } from '@/lib/auth/native-admission';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -19,13 +20,22 @@ import {
  * Response:
  *   200 { challenge: string, expiresIn: number }
  *   400 invalid request
+ *   413 body exceeds the byte limit
  *   429 rate limited
  *   503 a server secret could not be read; Retry-After
  */
 export const POST = withRestTiming(
   '/api/auth/native/admission-challenge',
   async (request: Request) => {
-    const body = await request.json().catch(() => undefined);
+    let body: unknown;
+    try {
+      body = await readBoundedJson(request, 1024);
+    } catch (error) {
+      if (error instanceof BoundedJsonTooLargeError) {
+        return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+      }
+      throw error;
+    }
     const validation = z.object({ platform: z.enum(['ios', 'android']) }).safeParse(body);
 
     if (!validation.success) {

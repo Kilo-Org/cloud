@@ -1368,6 +1368,12 @@ export const adminRouter = createTRPCRouter({
                 message: 'Block reason prefix is reserved for internal bot retirement',
               });
             }
+            if (input.blocked_reason.trim() === 'service-account-deleted') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason is reserved for service account deletion',
+              });
+            }
             if (current?.is_super_admin) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
@@ -1392,6 +1398,12 @@ export const adminRouter = createTRPCRouter({
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a retired internal bot user',
+              });
+            }
+            if (current?.blocked_reason === 'service-account-deleted') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a deleted service account',
               });
             }
             await tx

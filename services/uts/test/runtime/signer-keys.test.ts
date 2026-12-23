@@ -1,10 +1,11 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
   mintFeedRpcProof,
-  signerOfTokenKid,
+  signerOfPublicJwk,
   UTS_ENDPOINTS,
   UTS_SIGNER_COUNT,
   withRpcResult,
+  type SignerKeysRequest,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -65,6 +66,90 @@ describe('SignerKeys entrypoint reads', () => {
     const asked = await readSignerKeys(env.FEED_MINT, { feeds: true });
     if (asked.status !== 'answered') throw new Error(`answered ${asked.status}`);
     expect(asked.answer.feeds).toHaveLength(2);
+  });
+
+  it('leaves the ES384 OIDC keys out unless asked, so a feed Worker of the previous release accepts the answer', async () => {
+    const keyTypes = async (request: SignerKeysRequest) => {
+      const read = await readSignerKeys(env.FEED_MINT, request);
+      if (read.status !== 'answered') throw new Error(`answered ${read.status}`);
+      return read.answer.signers.map(entry =>
+        entry.status === 'ok' ? entry.keys.map(key => key.kty) : entry.status
+      );
+    };
+    const tokenKeysOnly = Array.from({ length: UTS_SIGNER_COUNT }, () => ['AKP', 'AKP']);
+    expect(await keyTypes({ feeds: true })).toEqual(tokenKeysOnly);
+    expect(await keyTypes({ feeds: true, oidcAlgs: false })).toEqual(tokenKeysOnly);
+    expect(await keyTypes({ feeds: true, oidcAlgs: true })).toEqual(
+      tokenKeysOnly.map(types => [...types, 'EC', 'EC'])
+    );
+  });
+
+  it('answers an isolate of the previous release, which asks a shard without options, with token keys only', async () => {
+    const keyTypes = async (options?: { oidcAlgs?: boolean }) => {
+      const read = await runInDurableObject(
+        getKeySetShardStub(env, config, 0),
+        async (instance: UtsKeySetDO) => await instance.signerKeys(options)
+      );
+      if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+      return new Set(
+        read.answer.signers.flatMap(entry =>
+          entry.status === 'ok' ? entry.keys.map(key => key.kty) : []
+        )
+      );
+    };
+    // The full read comes first, so the later answers come from a copy that holds the OIDC keys.
+    expect(await keyTypes({ oidcAlgs: true })).toEqual(new Set(['AKP', 'EC']));
+    expect(await keyTypes()).toEqual(new Set(['AKP']));
+    expect(await keyTypes({ oidcAlgs: false })).toEqual(new Set(['AKP']));
+  });
+
+  it('evicts an OIDC key only for an authorized caller, also from a read that still lists it', async () => {
+    const shard = getKeySetShardStub(env, config, 0);
+    await runInDurableObject(shard, async (instance: UtsKeySetDO) => {
+      const allKids = async () => {
+        const read = await instance.signerKeys({ oidcAlgs: true });
+        if (read.status !== 'ok') throw new Error(`answered ${read.status}`);
+        return read.answer.signers.flatMap(entry =>
+          entry.status === 'ok' ? entry.keys.map(key => key.kid) : []
+        );
+      };
+      const before = await allKids();
+      const oidcKid = before.find(kid => kid.startsWith('uts-oidc-'));
+      const tokenKid = before.find(kid => kid.startsWith('uts-token-'));
+      if (oidcKid === undefined || tokenKid === undefined) throw new Error('keys are missing');
+      const unauthorized = { status: 'refused', reason: 'unauthorized' };
+      expect(await instance.evictOidcKid(oidcKid)).toEqual(unauthorized);
+      expect(
+        await instance.evictOidcKid(oidcKid, fixtureRpcAuth('keyset', 'evictOidcKid', 1))
+      ).toEqual(unauthorized);
+      const auth = fixtureRpcAuth('keyset', 'evictOidcKid', 0);
+      expect(await instance.evictOidcKid(tokenKid, auth)).toEqual({
+        status: 'refused',
+        reason: 'invalid_kid',
+      });
+      expect(await allKids()).toEqual(before);
+
+      expect(await instance.evictOidcKid(oidcKid, auth)).toEqual({ status: 'evicted' });
+      const after = before.filter(kid => kid !== oidcKid);
+      expect(await allKids()).toEqual(after);
+      expect(await instance.signerKeys({ oidcAlgs: true })).toMatchObject({
+        answer: { evictedOidcKids: [oidcKid] },
+      });
+      // An earlier release asks without the option and gets no member it does not know.
+      const plain = await instance.signerKeys();
+      if (plain.status !== 'ok') throw new Error(`answered ${plain.status}`);
+      expect(plain.answer).not.toHaveProperty('evictedOidcKids');
+      // The signer still lists the key, as a read that was in flight at the removal does.
+      const later = Date.now() + SIGNER_KEYS_COPY_MS + 1_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      try {
+        expect(await allKids()).toEqual(after);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    // Its held keys carry a read time ahead of the clock, which would outrank later reads.
+    await runInDurableObject(shard, (_instance, state) => state.storage.deleteAll());
   });
 
   it('disposes an RPC result that fails validation', async () => {
@@ -224,15 +309,16 @@ describe('SignerKeys entrypoint reads', () => {
     for (const times of readTimes.values()) expect(times.size).toBeLessThanOrEqual(allowed);
   });
 
-  it('builds a key set of 32 keys: the current and next key of all 16 signers', async () => {
+  it('builds a key set of 64 keys: the current and next token and OIDC key of all 16 signers', async () => {
     const { keys } = await keySet();
-    expect(keys).toHaveLength(32);
+    expect(keys).toHaveLength(64);
     const perSigner = new Map<number | null, number>();
     for (const key of keys) {
-      const signer = signerOfTokenKid(key.kid);
+      const signer = signerOfPublicJwk(key);
       perSigner.set(signer, (perSigner.get(signer) ?? 0) + 1);
     }
-    expect([...perSigner.values()]).toEqual(Array.from({ length: UTS_SIGNER_COUNT }, () => 2));
+    expect([...perSigner.values()]).toEqual(Array.from({ length: UTS_SIGNER_COUNT }, () => 4));
+    expect(keys.filter(key => key.kty === 'EC')).toHaveLength(32);
   });
 
   it('refuses another caller and a binding without props, and the internet gets 404 for the old route path', async () => {
@@ -279,6 +365,7 @@ describe('SignerKeys entrypoint reads', () => {
     const before = await feedAnswer();
     const held = before.signers[9];
     if (held?.status !== 'ok') throw new Error('signer 9 has no keys');
+    expect(held.keys.filter(key => key.kty === 'EC')).toHaveLength(2);
     // Signer 9's object now holds signer 3's state, so it refuses to load: every read of it fails.
     const borrowed = await runInDurableObject(getSignerStub(env, config, 3), (_instance, object) =>
       object.storage.get('signer-state')

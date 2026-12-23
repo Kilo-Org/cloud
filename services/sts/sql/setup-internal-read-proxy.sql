@@ -30,8 +30,17 @@
 --   `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
 --   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
 --   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
---   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit
---   column-level `SELECT` grants excluding denylisted columns. Child partitions receive no
+--   `impact_advocate_reward_redemptions`, `impact_conversion_reports`, `platform_integrations`,
+--   `bouncer_credit_event_outbox`, `bouncer_usage_event_outbox`, `organization_audit_logs`,
+--   `security_audit_log`, `kiloclaw_admin_audit_logs`, `admin_action_audit_logs`,
+--   `analytics_event_outbox`, `spend_alert_deliveries`, `maintenance_window_notifications`,
+--   `kiloclaw_instances`, `contributor_champion_contributors`, `contributor_champion_events`,
+--   `model_eval_ingestions`, `blacklisted_domains_settings`, `cloud_agent_feedback`,
+--   `app_reported_messages`, `code_review_feedback_events`, `code_review_memory_proposals`,
+--   `security_findings`, `user_feedback`, `user_admin_notes`, `agent_environment_profile_instructions`,
+--   `agent_environment_profile_skills`, `agent_environment_profile_agents`,
+--   `agent_environment_profile_kilo_commands`), which receive explicit column-level `SELECT`
+--   grants excluding denylisted columns. Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -261,6 +270,10 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('kiloclaw_email_log'),
   ('deleted_user_email_tombstones'),
   ('blocked_openai_identities'),
+  -- Inbound email routing addresses and personal profile enrichment
+  ('kiloclaw_inbound_email_aliases'),
+  ('kiloclaw_inbound_email_reserved_aliases'),
+  ('enrichment_data'),
   -- Customer content: raw prompts/CLI output, bot messages/tool steps, and user-uploaded avatars
   ('kiloclaw_cli_runs'),
   ('cloud_agent_code_reviews'),
@@ -317,6 +330,7 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('credit_transactions', 'stripe_payment_id'),
   ('security_analysis_queue', 'claim_token'),
   ('cli_sessions_v2', 'public_id'),
+  ('cli_sessions_v2', 'briefing_excerpt'),
   ('anthropic_user_profile_deletions', 'user_profile_id'),
   ('security_advisor_scans', 'public_ip'),
   ('security_remediation_attempts', 'claim_token'),
@@ -326,7 +340,57 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('security_remediation_attempts', 'validation_evidence'),
   ('security_remediation_attempts', 'risk_notes'),
   ('agent_briefing_snapshots', 'facts'),
-  ('agent_briefing_snapshots', 'summary');
+  ('agent_briefing_snapshots', 'summary'),
+  -- Credentials and personal data in integration and delivery payloads.
+  ('platform_integrations', 'metadata'),
+  ('bouncer_credit_event_outbox', 'payload'),
+  ('bouncer_usage_event_outbox', 'payload'),
+  -- Audit text and unstructured fields can also include actor or target PII.
+  ('organization_audit_logs', 'actor_email'),
+  ('organization_audit_logs', 'actor_name'),
+  ('organization_audit_logs', 'message'),
+  ('organization_audit_logs', 'details'),
+  ('security_audit_log', 'actor_email'),
+  ('security_audit_log', 'actor_name'),
+  ('security_audit_log', 'before_state'),
+  ('security_audit_log', 'after_state'),
+  ('security_audit_log', 'metadata'),
+  ('kiloclaw_admin_audit_logs', 'actor_email'),
+  ('kiloclaw_admin_audit_logs', 'actor_name'),
+  ('kiloclaw_admin_audit_logs', 'message'),
+  ('kiloclaw_admin_audit_logs', 'metadata'),
+  ('admin_action_audit_logs', 'actor_email'),
+  ('admin_action_audit_logs', 'actor_name'),
+  ('admin_action_audit_logs', 'message'),
+  ('admin_action_audit_logs', 'metadata'),
+  ('analytics_event_outbox', 'distinct_id'),
+  ('spend_alert_deliveries', 'recipients'),
+  ('maintenance_window_notifications', 'recipient'),
+  ('kiloclaw_instances', 'admin_size_override'),
+  ('contributor_champion_contributors', 'manual_email'),
+  ('contributor_champion_events', 'github_author_email'),
+  ('model_eval_ingestions', 'promoted_by_email'),
+  ('blacklisted_domains_settings', 'updated_by_email'),
+  -- Customer content, including user-controlled keys in report signatures and feedback context.
+  ('cloud_agent_feedback', 'recent_messages'),
+  ('cloud_agent_feedback', 'feedback_text'),
+  ('app_reported_messages', 'message'),
+  ('app_reported_messages', 'signature'),
+  ('code_review_feedback_events', 'reply_excerpt'),
+  ('code_review_feedback_events', 'kilo_comment_excerpt'),
+  ('code_review_memory_proposals', 'proposed_markdown'),
+  ('code_review_memory_proposals', 'evidence'),
+  ('code_review_memory_proposals', 'rationale'),
+  ('security_findings', 'analysis'),
+  ('security_findings', 'raw_data'),
+  ('user_feedback', 'feedback_text'),
+  ('user_feedback', 'context_json'),
+  ('user_admin_notes', 'note_content'),
+  ('agent_environment_profile_instructions', 'content'),
+  ('agent_environment_profile_skills', 'raw_markdown'),
+  ('agent_environment_profile_skills', 'files'),
+  ('agent_environment_profile_agents', 'config'),
+  ('agent_environment_profile_kilo_commands', 'template');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
 DECLARE

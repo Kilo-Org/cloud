@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { UTS_KEYS_REVOKE_KID_SCOPE, UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UtsSignerKidSchema } from '@kilocode/uts-contracts';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
 import {
@@ -36,7 +36,7 @@ export const adminUtsSigningKeysRouter = createTRPCRouter({
     })
     .input(
       z.strictObject({
-        kid: UtsTokenKidSchema,
+        kid: UtsSignerKidSchema,
         reason: z.string().trim().min(1).max(500),
       })
     )

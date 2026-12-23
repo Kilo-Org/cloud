@@ -1,6 +1,5 @@
 import {
   KILO_WEB_CLIENT_ID,
-  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_LIVE_LIMIT,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
@@ -27,6 +26,7 @@ import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
+import { botKeyLivenessSql } from '../subjects/predicates';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 import { serviceAccountUnblocked } from '../subjects/service-account';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -49,7 +49,6 @@ import type {
 } from './store';
 
 const now = sql`now()`;
-const botLapse = sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`;
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
@@ -333,10 +332,14 @@ export async function createBotKey(
       (select count(*)::int from (
         select 1 from ${keys}
         where ${keys.orgId} = ${orgId}
-          and ${keys.status} <> 'revoked'
-          and ${keys.expiresAt} > ${now}
-          and (${keys.status} in ('active', 'kept')
-            or (${keys.status} = 'flagged' and ${keys.flaggedAt} > ${botLapse}))
+          and ${botKeyLivenessSql(
+            {
+              status: keys.status,
+              expiresAt: keys.expiresAt,
+              flaggedAt: keys.flaggedAt,
+            },
+            now
+          )}
         limit ${UTS_CREDENTIAL_LIVE_LIMIT}
       ) live) as live,
       (select count(*)::int from (
@@ -555,8 +558,14 @@ export async function keepBotKey(
     .where(
       and(
         eq(keys.id, keyId),
-        sql`${keys.flaggedAt} > clock_timestamp() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`,
-        sql`${keys.expiresAt} > clock_timestamp()`
+        botKeyLivenessSql(
+          {
+            status: keys.status,
+            expiresAt: keys.expiresAt,
+            flaggedAt: keys.flaggedAt,
+          },
+          sql`clock_timestamp()`
+        )
       )
     )
     .returning({ id: keys.id });

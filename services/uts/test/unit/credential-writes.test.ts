@@ -79,6 +79,7 @@ const state = {
   calls: [] as string[],
   quotaQueries: [] as { sql: string; params: unknown[] }[],
   patInserts: [] as { sql: string; params: unknown[] }[],
+  keepQueries: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown>) {
@@ -155,11 +156,13 @@ function selectBuilder(fields: Record<string, unknown>) {
 }
 
 function updateBuilder(table: unknown) {
+  let whereClause: unknown;
   const builder = {
     set() {
       return builder;
     },
-    where() {
+    where(clause: unknown) {
+      whereClause = clause;
       return builder;
     },
     returning(fields: Record<string, unknown>) {
@@ -170,6 +173,7 @@ function updateBuilder(table: unknown) {
           return Promise.resolve(state.revokeRows);
         }
         state.calls.push('update-key-keep');
+        state.keepQueries.push(compiled(whereClause));
         return Promise.resolve(state.keepRows);
       }
       if (table === personalAccessTokens) {
@@ -414,6 +418,7 @@ beforeEach(() => {
   state.calls = [];
   state.quotaQueries = [];
   state.patInserts = [];
+  state.keepQueries = [];
   audit.events = [];
 });
 
@@ -677,6 +682,18 @@ describe('keepBotKey', () => {
       'session',
       'update-key-keep',
     ]);
+  });
+
+  it('re-checks liveness with the post-lock wall clock so a key that lapsed while waiting is not kept', async () => {
+    await keepBotKey(db, botKeyActionInput, null);
+
+    expect(state.keepQueries).toHaveLength(1);
+    const [{ sql: query }] = state.keepQueries;
+    expect(query).toContain('"uts"."org_bot_keys"."status" <> \'revoked\'');
+    expect(query).toContain('"uts"."org_bot_keys"."expires_at" > clock_timestamp()');
+    expect(query).toContain(
+      '"uts"."org_bot_keys"."flagged_at" > clock_timestamp() - make_interval'
+    );
   });
 
   it('refuses a non-BFF caller before checking the original connection', async () => {

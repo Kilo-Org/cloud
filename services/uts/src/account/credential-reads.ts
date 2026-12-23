@@ -1,5 +1,5 @@
 import { KILO_WEB_CLIENT_ID, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
 import { authMethod } from '../db/tables';
@@ -15,11 +15,14 @@ import {
 } from '../db/schema';
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
-import { browserSessionLivenessSql, refreshGrantLivenessSql } from '../subjects/predicates';
+import {
+  botKeyLivenessSql,
+  browserSessionLivenessSql,
+  refreshGrantLivenessSql,
+} from '../subjects/predicates';
 import { originalConnectionLive } from '../subjects/selected-sso';
 
 const AuthMethods = z.array(z.enum(authMethod.enumValues)).nullable();
-const now = sql`now()`;
 type AuthMethod = (typeof deviceSessions.$inferSelect)['amr'][number];
 export type CredentialHolder = {
   amr: AuthMethod[] | null;
@@ -242,15 +245,11 @@ export async function readBotKeys(
   const keys = orgBotKeys;
   const live = and(
     eq(keys.orgId, input.orgId),
-    ne(keys.status, 'revoked'),
-    gt(keys.expiresAt, now),
-    or(
-      inArray(keys.status, ['active', 'kept']),
-      and(
-        eq(keys.status, 'flagged'),
-        gt(keys.flaggedAt, sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`)
-      )
-    )
+    botKeyLivenessSql({
+      status: keys.status,
+      expiresAt: keys.expiresAt,
+      flaggedAt: keys.flaggedAt,
+    })
   );
   const [row] = await db
     .with(session)

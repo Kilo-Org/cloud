@@ -1,6 +1,18 @@
 import { describe, expect, it } from '@jest/globals';
 import type { ModelOption } from './ModelCombobox';
-import { buildModelOptionGroups, getModelOptionKeywords } from './model-combobox-options';
+import {
+  buildModelListLayout,
+  buildModelOptionGroups,
+  computeVirtualWindowRange,
+  createModelSearchIndex,
+  filterModelSearchIndex,
+  getModelOptionKeywords,
+  groupIndexedModelOptions,
+  MODEL_OPTION_HEADING_HEIGHT,
+  MODEL_OPTION_OVERSCAN,
+  MODEL_OPTION_ROW_HEIGHT,
+} from './model-combobox-options';
+import { isFavoriteOption } from './model-favorites';
 
 describe('model combobox options', () => {
   it('groups CLI options by provider and searches provider/model names and exact ids', () => {
@@ -76,6 +88,158 @@ describe('model combobox options', () => {
       { id: 'favorites', heading: 'Favorites', models: [gatewayModel, providerModel] },
       { id: 'recommended', heading: 'Recommended', models: [otherGatewayModel] },
     ]);
+  });
+
+  it('precomputes keywords once and filters multi-token queries case-insensitively', () => {
+    let keywordReads = 0;
+    const makeModel = (id: string, name: string): ModelOption => {
+      const model = {
+        id,
+        name,
+        providerGroup: { id: 'anthropic-local', label: 'Anthropic Local' },
+        searchTerms: ['shared/model.id'],
+      };
+      const searchTerms = model.searchTerms;
+      Object.defineProperty(model, 'searchTerms', {
+        enumerable: true,
+        get() {
+          keywordReads += 1;
+          return searchTerms;
+        },
+      });
+      return model;
+    };
+    const workspaceModels = Array.from({ length: 25 }, (_, index) =>
+      makeModel(`remote-workspace-${index}`, `Workspace Claude ${index}`)
+    );
+    const internalModels = Array.from({ length: 25 }, (_, index) =>
+      makeModel(`remote-internal-${index}`, `Internal Model ${index}`)
+    );
+    const index = createModelSearchIndex([...workspaceModels, ...internalModels]);
+    expect(keywordReads).toBe(50);
+
+    const filtered = filterModelSearchIndex(index, '  WORKSPACE   claude  ');
+    expect(filtered.map(entry => entry.model.id)).toEqual(workspaceModels.map(model => model.id));
+    expect(keywordReads).toBe(50);
+
+    const layout = buildModelListLayout(groupIndexedModelOptions(filtered, []));
+    expect(layout.entries.filter(entry => entry.type === 'option')).toHaveLength(25);
+    expect(keywordReads).toBe(50);
+
+    const firstOption = layout.entries.find(entry => entry.type === 'option');
+    expect(firstOption?.type === 'option' && firstOption.keywords).toEqual(
+      expect.arrayContaining(['Workspace Claude 0', 'shared/model.id', 'Anthropic Local'])
+    );
+    expect(firstOption?.type === 'option' && firstOption.keywords).not.toContain(
+      'remote-workspace-0'
+    );
+  });
+
+  it('fuzzy-matches compact abbreviations and ignores separators', () => {
+    const models = [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+      { id: 'openai/gpt-5', name: 'GPT-5' },
+      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+    ] satisfies ModelOption[];
+    const index = createModelSearchIndex(models);
+    const idsFor = (query: string) =>
+      filterModelSearchIndex(index, query).map(entry => entry.model.id);
+
+    expect(idsFor('cs4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('sonnet4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('gpt5')).toEqual(['openai/gpt-5']);
+    expect(idsFor('gemini25')).toEqual(['google/gemini-2.5-pro']);
+    expect(idsFor('claude.sonnet')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('anthropic cs4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('cs4 gpt')).toEqual([]);
+    expect(idsFor('not-a-model')).toEqual([]);
+  });
+
+  it('fuzzy-matches generic search entries without a precomputed normalized index', () => {
+    expect(filterModelSearchIndex([{ searchText: 'claude sonnet 4' }], 'cs4')).toEqual([
+      { searchText: 'claude sonnet 4' },
+    ]);
+  });
+
+  it('derives favorite flags once during grouping without recomputing keywords', () => {
+    let keywordReads = 0;
+    const model = {
+      id: 'remote-model-0',
+      name: 'Claude Sonnet 4',
+      providerGroup: { id: 'kilo', label: 'Kilo' },
+      modelRef: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
+      overrideSource: 'cli-catalog' as const,
+      searchTerms: ['anthropic/claude-sonnet-4'],
+    } satisfies ModelOption;
+    Object.defineProperty(model, 'searchTerms', {
+      enumerable: true,
+      get() {
+        keywordReads += 1;
+        return ['anthropic/claude-sonnet-4'];
+      },
+    });
+    const favoriteIds = new Set(['remote:kilo:anthropic/claude-sonnet-4']);
+    const index = createModelSearchIndex([model]);
+    expect(keywordReads).toBe(1);
+
+    const groups = groupIndexedModelOptions(index, [], favoriteIds);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].id).toBe('favorites');
+    expect(groups[0].entries[0].isFavorite).toBe(isFavoriteOption(model, favoriteIds));
+    expect(groups[0].entries[0].isFavorite).toBe(true);
+    expect(keywordReads).toBe(1);
+  });
+
+  it('lays out headings and rows with cumulative offsets', () => {
+    const models = [
+      { id: 'openai/a', name: 'Model A' },
+      { id: 'openai/b', name: 'Model B' },
+    ] satisfies ModelOption[];
+    const layout = buildModelListLayout(
+      groupIndexedModelOptions(createModelSearchIndex(models), [])
+    );
+
+    expect(
+      layout.entries.map(entry => ({ type: entry.type, top: entry.top, height: entry.height }))
+    ).toEqual([
+      { type: 'heading', top: 0, height: MODEL_OPTION_HEADING_HEIGHT },
+      { type: 'option', top: MODEL_OPTION_HEADING_HEIGHT, height: MODEL_OPTION_ROW_HEIGHT },
+      {
+        type: 'option',
+        top: MODEL_OPTION_HEADING_HEIGHT + MODEL_OPTION_ROW_HEIGHT,
+        height: MODEL_OPTION_ROW_HEIGHT,
+      },
+    ]);
+    expect(layout.totalHeight).toBe(MODEL_OPTION_HEADING_HEIGHT + 2 * MODEL_OPTION_ROW_HEIGHT);
+  });
+
+  it('windows large catalogs to visible entries plus overscan and clamps the range', () => {
+    const models = Array.from({ length: 1000 }, (_, index) => ({
+      id: `provider/model-${index}`,
+      name: `Model ${index}`,
+    })) satisfies ModelOption[];
+    const layout = buildModelListLayout(
+      groupIndexedModelOptions(createModelSearchIndex(models), [])
+    );
+    const maxWindowSize = 2 * MODEL_OPTION_OVERSCAN + 8;
+
+    const top = computeVirtualWindowRange(layout.entries, 0, 256);
+    expect(top.start).toBe(0);
+    expect(top.end - top.start).toBeLessThanOrEqual(maxWindowSize);
+    expect(top.end - top.start).toBeLessThan(layout.entries.length / 10);
+
+    const middle = computeVirtualWindowRange(layout.entries, layout.totalHeight / 2, 256);
+    expect(middle.start).toBeGreaterThan(0);
+    expect(middle.end).toBeLessThan(layout.entries.length);
+    expect(middle.end - middle.start).toBeLessThanOrEqual(maxWindowSize);
+
+    const bottom = computeVirtualWindowRange(layout.entries, layout.totalHeight, 256);
+    expect(bottom.end).toBe(layout.entries.length);
+    expect(bottom.start).toBeGreaterThan(layout.entries.length - 20);
+    expect(bottom.end - bottom.start).toBeLessThanOrEqual(maxWindowSize);
+
+    expect(computeVirtualWindowRange(layout.entries, -100, 256)).toEqual(top);
+    expect(computeVirtualWindowRange([], 0, 256)).toEqual({ start: 0, end: 0 });
   });
 
   it('matches favorites through the remote:kilo alias and leaves other grouping unchanged', () => {

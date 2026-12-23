@@ -2,6 +2,7 @@ import {
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
+  type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
 import { ExternalLink } from '@/components/ui/icons';
@@ -47,14 +48,14 @@ const SEVERITY_KEYS = {
   high: 'securityAgent.sla.high',
   medium: 'securityAgent.sla.medium',
   low: 'securityAgent.sla.low',
-} satisfies Record<string, string>;
+} satisfies Record<SecuritySeverity, string>;
 
 const SEVERITY_TEXT_CLASS = {
   critical: 'text-destructive',
   high: 'text-warn',
   medium: 'text-muted-foreground',
   low: 'text-muted-foreground',
-} satisfies Record<string, string>;
+} satisfies Record<SecuritySeverity, string>;
 
 /** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
 function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {

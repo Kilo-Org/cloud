@@ -8,6 +8,7 @@ import {
   type InventoryCredentialValidator,
 } from '@/lib/coding-plans/credential-replacement-preflight';
 import {
+  CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
   CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
   createCodingPlanInventoryDataKey,
   sealCodingPlanInventoryCredential,
@@ -123,6 +124,7 @@ export async function markCredentialManuallyRevoked(inventoryKeyId: string): Pro
     .set({
       status: 'revoked',
       ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+      ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
       revoked_at: sql`now()`,
       revocation_attempt_count: sql`${coding_plan_key_inventory.revocation_attempt_count} + 1`,
       last_revocation_error: null,
@@ -174,8 +176,7 @@ export async function replaceManualCredentialRevocation(
         ...sealCodingPlanInventoryCredential(normalizedApiKey, dataKey),
         credential_fingerprint: replacementFingerprint,
         upstream_usage_id: nextUpstreamUsageId,
-        assigned_to_user_id: null,
-        assigned_at: null,
+        ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
         revocation_requested_at: null,
         revoked_at: null,
         revocation_attempt_count: sql`${coding_plan_key_inventory.revocation_attempt_count} + 1`,
@@ -209,6 +210,7 @@ export async function markCredentialManualRevocationFailed(
     .set({
       status: 'revocation_failed',
       ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+      ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
       revocation_attempt_count: sql`${coding_plan_key_inventory.revocation_attempt_count} + 1`,
       last_revocation_error: sanitizedReason,
     })
@@ -230,6 +232,7 @@ export async function requeueManualCredentialRevocation(inventoryKeyId: string):
     .set({
       status: 'revocation_pending',
       ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+      ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
       revocation_requested_at: sql`now()`,
       last_revocation_error: null,
     })

@@ -7,7 +7,10 @@ import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { byok_api_keys, coding_plan_key_inventory } from '@kilocode/db/schema';
 
-import { CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL } from '@/lib/coding-plans/inventory-credential-encryption';
+import {
+  CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
+  CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+} from '@/lib/coding-plans/inventory-credential-encryption';
 
 const logError = sentryLogger('coding-plan-subscription-lifecycle', 'error');
 
@@ -39,8 +42,6 @@ type CredentialRevocationInput = {
   installedByokKeyIds?: readonly string[];
   inventoryIds?: readonly string[];
   revokedAt?: string | SQL;
-  /** Account deletion detaches the erased user from the queued inventory row. */
-  clearAssignedToUserId?: boolean;
 };
 
 /**
@@ -52,12 +53,7 @@ export async function revokeCodingPlanCredentials(
   tx: DrizzleTransaction,
   input: CredentialRevocationInput
 ): Promise<void> {
-  const {
-    installedByokKeyIds = [],
-    inventoryIds = [],
-    revokedAt = sql`now()`,
-    clearAssignedToUserId = false,
-  } = input;
+  const { installedByokKeyIds = [], inventoryIds = [], revokedAt = sql`now()` } = input;
 
   const byokIds = [...new Set(installedByokKeyIds)];
   if (byokIds.length > 0) {
@@ -75,10 +71,10 @@ export async function revokeCodingPlanCredentials(
       .set({
         status: 'revocation_pending',
         ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+        ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
         revocation_requested_at: revokedAt,
         last_revocation_error: null,
         updated_at: sql`now()`,
-        ...(clearAssignedToUserId ? { assigned_to_user_id: null } : {}),
       })
       .where(inArray(coding_plan_key_inventory.id, inventoryIdsToQueue));
   }

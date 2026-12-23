@@ -47,6 +47,16 @@ export const CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL = {
 } as const;
 
 /**
+ * The current-assignment marker every transition out of `assigned` clears, so a
+ * revocation, termination, reassignment or replacement never leaves a former owner
+ * or assignment timestamp on the inventory row.
+ */
+export const CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT = {
+  assigned_to_user_id: null,
+  assigned_at: null,
+} as const;
+
+/**
  * Reads an inventory row's credential. Null when the credential was removed; a KMS failure
  * throws a `CredentialKmsError`.
  */

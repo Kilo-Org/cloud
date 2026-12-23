@@ -6,6 +6,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from './revocation';
+import { utsRpcAuthBucket } from './rpc-auth-bucket';
 import { UTS_SIGNER_KEYS_ENTRYPOINT } from './signer-keys';
 
 const FeedRpcOperationSchema = z.discriminatedUnion('entrypoint', [
@@ -59,7 +60,6 @@ export function readFeedRpcSecretKeys(
   return keys === undefined ? { status: 'absent' } : { status: 'configured', keys };
 }
 
-const BUCKET_MS = 30_000;
 const BUCKET_OFFSETS = [0, -1, 1] as const;
 
 const ProofSchema = z.string().regex(/^v2\.[A-Za-z0-9_-]{64}$/);
@@ -136,7 +136,7 @@ export async function mintFeedRpcProofWithKey(
 ): Promise<string> {
   const parsedTarget = FeedRpcTargetSchema.parse(target);
   if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
-  const tag = encodeBase64Url(await sign(key, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+  const tag = encodeBase64Url(await sign(key, parsedTarget, utsRpcAuthBucket(nowMs)));
   return `v2.${tag}`;
 }
 
@@ -163,7 +163,7 @@ export async function verifyFeedRpcProof(
   const parsedTarget = FeedRpcTargetSchema.safeParse(target);
   const parsedKeys = KeysSchema.safeParse(keys);
   if (!parsedTarget.success || !parsedKeys.success) return false;
-  const bucket = Math.floor(nowMs / BUCKET_MS);
+  const bucket = utsRpcAuthBucket(nowMs);
   try {
     const supplied = decodeBase64Url(proof.data.slice(3));
     for (const key of parsedKeys.data) {

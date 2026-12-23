@@ -636,6 +636,95 @@ describe('backfillUsageBatch', () => {
     }
   });
 
+  test.each([
+    ['direct', () => Object.assign(new Error('lock not available'), { code: '55P03' })],
+    [
+      'wrapped',
+      () =>
+        new Error('Drizzle query failed', {
+          cause: Object.assign(new Error('lock not available'), { code: '55P03' }),
+        }),
+    ],
+  ] as const)(
+    'pauses the backfill and copies nothing on a %s lock-unavailable index error',
+    async (_, makeError) => {
+      await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_08 PARTITION OF microdollar_usage_v2
+        FOR VALUES FROM ('2098-08-01 00:00:00+00') TO ('2098-09-01 00:00:00+00')`);
+      const telemetry = createBackfillTelemetry();
+      const execute = jest.spyOn(db, 'execute');
+      try {
+        await db.insert(microdollar_usage).values(usage());
+        jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+        jest.spyOn(telemetry, 'log').mockImplementation(event => {
+          if (event === 'index_start') execute.mockRejectedValueOnce(makeError());
+        });
+        expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+          status: 'unsafe',
+          stop: 'index_timeout',
+          code: '55P03',
+          batches: 0,
+          scanned: 0,
+          inserted: 0,
+        });
+        expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+          { paused: true, scanned: 0, inserted: 0 },
+        ]);
+        expect(await db.select().from(microdollar_usage_v2)).toHaveLength(0);
+        expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+      } finally {
+        execute.mockRestore();
+        await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_08`);
+      }
+    }
+  );
+
+  test('propagates an unexpected index catalog error without pausing or copying', async () => {
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_07 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-07-01 00:00:00+00') TO ('2098-08-01 00:00:00+00')`);
+    try {
+      await db.insert(microdollar_usage).values(usage());
+      jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+      await db.execute(
+        sql`CREATE INDEX microdollar_usage_v2_2098_07_org_numeric_created_at_idx ON microdollar_usage_v2_2098_07(cost)`
+      );
+      await expect(runUsageBackfill(db)).rejects.toThrow(
+        'Unexpected object at public.microdollar_usage_v2_2098_07_org_numeric_created_at_idx'
+      );
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { paused: false, scanned: 0, inserted: 0 },
+      ]);
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(0);
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_07`);
+    }
+  });
+
+  test('propagates a non-timeout PostgreSQL indexing error without pausing or copying', async () => {
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_06 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-06-01 00:00:00+00') TO ('2098-07-01 00:00:00+00')`);
+    const telemetry = createBackfillTelemetry();
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await db.insert(microdollar_usage).values(usage());
+      jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+      jest.spyOn(telemetry, 'log').mockImplementation(event => {
+        if (event === 'index_start') {
+          execute.mockRejectedValueOnce(
+            Object.assign(new Error('catalog lookup failed'), { code: '42P01' })
+          );
+        }
+      });
+      await expect(runUsageBackfill(db, telemetry)).rejects.toThrow('catalog lookup failed');
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { paused: false, scanned: 0, inserted: 0 },
+      ]);
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(0);
+    } finally {
+      execute.mockRestore();
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_06`);
+    }
+  });
+
   test('a competing index job yields; a conflicting index definition is not dropped', async () => {
     await db.transaction(async tx => {
       await tx.execute(

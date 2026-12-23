@@ -682,7 +682,24 @@ async function assertWorktreeSignedScopeAndSso(
   organizationId: string | null
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
+  if (organizationId === null) return;
+  // The worktree queries below only expose rows of a live organization the caller belongs to.
+  // Settle that membership before the live policy read so a missing, deleted or non-member
+  // organization keeps its existing empty/not-found answer, while an admitted member answers to
+  // the organization's live SSO policy.
+  const [membership] = await db
+    .select({ role: organization_memberships.role })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, ctx.user.id),
+        eq(organization_memberships.organization_id, organizationId),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
+  if (membership !== undefined) await assertOrganizationSso(ctx, organizationId);
 }
 
 /** Verify the user owns the session and still has access to its organization. */

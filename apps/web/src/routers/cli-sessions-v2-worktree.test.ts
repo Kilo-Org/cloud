@@ -8,6 +8,7 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   operation_ledgers,
   type CliSessionV2,
@@ -1994,6 +1995,47 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       expect((await readWorktree()).name).toBe('Owned org group');
     }
   );
+
+  it('enforces the live SSO policy for a member reading or renaming an SSO organization worktree', async () => {
+    const orgWorktreeId = newWorktreeId();
+    await insertSession({
+      cloud_agent_worktree_id: orgWorktreeId,
+      organization_id: ORGANIZATION_ID,
+      title: 'SSO organization first chat',
+    });
+    const caller = createCaller({ user });
+    await caller.renameWorktree({
+      worktreeId: orgWorktreeId,
+      organizationId: ORGANIZATION_ID,
+      name: 'SSO organization group',
+    });
+    await db.insert(organization_sso_domains).values({
+      organization_id: ORGANIZATION_ID,
+      domain: `worktree-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      await expect(
+        caller.worktreeDetails({ worktreeIds: [orgWorktreeId], organizationId: ORGANIZATION_ID })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      await expect(
+        caller.renameWorktree({
+          worktreeId: orgWorktreeId,
+          organizationId: ORGANIZATION_ID,
+          name: 'Renamed before SSO sign-in',
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ORGANIZATION_ID));
+    }
+  });
 
   it.each([false, true])(
     'refuses renames and hides deleting metadata (completed=%s)',

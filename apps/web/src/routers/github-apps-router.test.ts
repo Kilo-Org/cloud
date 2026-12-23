@@ -101,6 +101,8 @@ const mockEnsureOrganizationAccess =
       roles?: readonly OrganizationRole[]
     ) => Promise<OrganizationRole>
   >();
+const mockAssertOrganizationSso =
+  jest.fn<(ctx: unknown, organizationId: string) => Promise<void>>();
 const mockRequireOrganizationStaffAuthority =
   jest.fn<(ctx: { user: User }, organizationId: string) => Promise<unknown>>();
 const mockResolveOrganizationAccess = jest.fn<
@@ -183,7 +185,8 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
     // the boundary the router applies in production.
     assertSignedOrganizationTarget: actual.assertSignedOrganizationTarget,
     assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
-    assertOrganizationSso: actual.assertOrganizationSso,
+    assertOrganizationSso: (ctx: unknown, organizationId: string) =>
+      mockAssertOrganizationSso(ctx, organizationId),
     ensureOrganizationAccess: (
       ctx: { user: User },
       organizationId: string,
@@ -716,6 +719,7 @@ describe('githubAppsRouter organization install capability', () => {
       '9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55';
     process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
     mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockAssertOrganizationSso.mockResolvedValue(undefined);
     mockGetGitHubAppTypeForOrganization.mockResolvedValue('standard');
     mockCreateInstallState.mockResolvedValue('install-token');
     mockListIntegrations.mockResolvedValue([]);
@@ -975,6 +979,7 @@ describe('githubAppsRouter organization install capability', () => {
       code: 'UNAUTHORIZED',
     });
 
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
     expect(mockGetGitHubAppTypeForOrganization).not.toHaveBeenCalled();
     expect(mockCreateInstallState).not.toHaveBeenCalled();
   });
@@ -1034,6 +1039,25 @@ describe('githubAppsRouter organization install capability', () => {
     expect(mockCreateInstallState).toHaveBeenCalledWith(
       expect.objectContaining({ ownerId: organizationId })
     );
+  });
+
+  it('refuses to mint an install state when the organization live SSO policy rejects', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(caller.mintInstallState({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
+      organizationId,
+      organizationManageRoles
+    );
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
   });
 
   it('uninstalls the GitHub App upstream', async () => {

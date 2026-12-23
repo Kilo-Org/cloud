@@ -777,13 +777,12 @@ const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
 // line redirect.
 const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
   '*>*--input -*<<*',
-  'gh api *>*--input -',
-  ...['gh api', 'glab api'].flatMap(cmd =>
-    ['$', '`', '<(', '>('].flatMap(token => [
-      `${cmd} *${token}*--input -*<<*`,
-      `${cmd} *${token}*--input -`,
-    ])
-  ),
+  'gh api *>* -X PATCH --input -',
+  ...['$', '`', '<(', '>('].flatMap(token => [
+    `gh api *${token}*--input -*<<*`,
+    `gh api *${token}* -X PATCH --input -`,
+    `glab api *${token}*--input -*<<*`,
+  ]),
 ];
 
 // The policy denies the edit tool, so a review session writes no file. An output

@@ -5,12 +5,15 @@ import {
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
+  DEFAULT_INTERNAL_ASSERTION_MAX_LIFETIME_SECONDS,
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
+  SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
+  internalAssertionMaxLifetimeSeconds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -46,8 +49,8 @@ const boundedInternalServiceAudienceSet: ReadonlySet<string> = new Set(
 );
 
 const THIRTY_DAYS_IN_SECONDS = KILO_TOKEN_MAX_LIFETIME_SECONDS;
-const ONE_HOUR_IN_SECONDS = 60 * 60;
-const FIVE_MINUTES_IN_SECONDS = 5 * 60;
+const ONE_HOUR_IN_SECONDS = SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS;
+const FIVE_MINUTES_IN_SECONDS = DEFAULT_INTERNAL_ASSERTION_MAX_LIFETIME_SECONDS;
 
 export const TOKEN_EXPIRY = {
   thirtyDays: THIRTY_DAYS_IN_SECONDS,
@@ -111,8 +114,7 @@ export async function generateBoundedInternalServiceToken(
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
     throw new Error('Unsupported bounded internal service token audience');
   }
-  const maximumLifetime =
-    options.audience === SESSION_INGEST_AUDIENCE ? ONE_HOUR_IN_SECONDS : FIVE_MINUTES_IN_SECONDS;
+  const maximumLifetime = internalAssertionMaxLifetimeSeconds(options.audience);
   if (options.expiresIn > maximumLifetime) {
     throw new Error('Bounded internal service token lifetime exceeds its audience limit');
   }

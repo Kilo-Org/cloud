@@ -38,6 +38,8 @@ import {
   glanceableScopeRefreshRequestSchema,
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
+  NOTIFICATIONS_DISPATCH_PATH,
+  NOTIFICATIONS_GLANCEABLE_REFRESH_PATH,
   NOTIFICATION_PREFERENCE_COLUMNS,
   refreshGlanceableSessionsInputSchema,
   type RefreshGlanceableSessionsParams,
@@ -297,7 +299,7 @@ app.get(internalReceiver.metadataPath, c => {
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
-app.post('/internal/v1/dispatch', async c => {
+app.post(NOTIFICATIONS_DISPATCH_PATH, async c => {
   const inspection = inspectBearerScope(c.req.header('authorization') ?? null);
   // The scope hint only selects the verifier; admitSts still checks the exact scope and the
   // exact `ai-gateway` workload.
@@ -393,7 +395,7 @@ app.post('/internal/v1/dispatch', async c => {
 // the new card for as long as the current agent state does not change. Same
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
-app.post('/internal/v1/glanceable-refresh', async c => {
+app.post(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH, async c => {
   const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
   if (refusal !== null) return refusal;
 

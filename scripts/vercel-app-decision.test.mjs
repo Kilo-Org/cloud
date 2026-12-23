@@ -2,7 +2,8 @@
 // tests build throwaway git repositories, commit real two-commit diffs (a move,
 // a .gitattributes edit, a Markdown page, test-only edits) and run
 // scripts/vercel-app-decision.mjs, which in turn runs
-// scripts/affected-workspaces.mjs.
+// scripts/affected-workspaces.mjs. Each fixture writes a pnpm-workspace.yaml so
+// the detector discovers its workspaces without an installation.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -54,7 +55,7 @@ function fixture() {
   };
 
   git('init', '-q', '-b', 'main');
-  write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n  - apps/*\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
   for (const [path, manifest] of Object.entries(MANIFESTS)) {
     write(path, JSON.stringify(manifest, null, 2));
   }
@@ -274,11 +275,11 @@ test('a change the detector cannot attribute stages both', () =>
   }));
 
 test('a broken workspace listing stages the app', () =>
-  withFixture(({ write, commit, base, decide, directory }) => {
+  withFixture(({ write, commit, base, decide }) => {
     write('apps/web/src/page.ts', 'export const page = 3;\n');
     commit('web source');
-    // A missing workspace manifest leaves the detector without a workspace graph.
-    rmSync(join(directory, 'pnpm-workspace.yaml'));
+    // A malformed pnpm-workspace.yaml leaves the detector without a workspace graph.
+    write('pnpm-workspace.yaml', 'packages:\n  - [broken\n');
     const decision = decide('app', base);
     assert.equal(decision.deploy, true);
     assert.match(decision.reason, /detector failed/);

@@ -313,6 +313,17 @@ export function workspaceDirectories(root) {
   return [...dirs].sort();
 }
 
+// Every workspace directory from pnpm-workspace.yaml, expanded against the
+// checkout without asking pnpm to resolve the workspace graph. The detector,
+// scripts/lint-all.sh and scripts/ci/check-cache-key.mjs all read this one list,
+// so a workspace glob change applies to every consumer at once.
+export function workspaceDirs(root = process.cwd()) {
+  const result = workspaceDirectories(root);
+  if (result.length === 0) {
+    throw new Error('pnpm-workspace.yaml resolves no workspace directories');
+  }
+  return result;
+}
 function workspaces() {
   const root = process.cwd();
   return workspaceDirectories(root).map(dir => {
@@ -963,9 +974,6 @@ export function selectAffected({
     if (!scoped) return null;
     return targetClosures instanceof Map ? targetClosures.get(target) : targetClosures[target];
   };
-  const spreadFiles = changedFiles.filter(
-    file => !file.endsWith('.md') && !TEST_FILE.test(file) && !TEST_CONFIG.test(file)
-  );
   // Workspaces whose own test script runs their tests. The narrow below needs
   // it: without a test script no matrix row runs the workspace, so a reader's
   // runner may be the only one that does.
@@ -1326,40 +1334,7 @@ const scriptRoot = posix.dirname(posix.dirname(fileURLToPath(import.meta.url)));
 // Every workspace package name from the repository manifests, without asking
 // pnpm to resolve the workspace graph.
 function workspacePackageNames() {
-  const workspaceFile = readFileSync(`${scriptRoot}/pnpm-workspace.yaml`, 'utf8');
-  const patterns = [];
-  let inPackages = false;
-  for (const line of workspaceFile.split('\n')) {
-    if (/^packages:\s*$/.test(line)) {
-      inPackages = true;
-      continue;
-    }
-    if (!inPackages) continue;
-    if (!line.trim() || line.trimStart().startsWith('#')) continue;
-    if (/^\S/.test(line)) break;
-    const match = /^\s+-\s+(\S+)\s*$/.exec(line);
-    if (match) patterns.push(match[1].replace(/^['"]|['"]$/g, ''));
-  }
-  const dirs = new Set();
-  for (const pattern of patterns) {
-    if (pattern.endsWith('/*')) {
-      const parent = pattern.slice(0, -2);
-      let entries = [];
-      try {
-        entries = readdirSync(`${scriptRoot}/${parent}`);
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (existsSync(`${scriptRoot}/${parent}/${entry}/package.json`)) {
-          dirs.add(`${parent}/${entry}`);
-        }
-      }
-    } else if (existsSync(`${scriptRoot}/${pattern}/package.json`)) {
-      dirs.add(pattern);
-    }
-  }
-  return [...dirs]
+  return workspaceDirs(scriptRoot)
     .map(dir => JSON.parse(readFileSync(`${scriptRoot}/${dir}/package.json`, 'utf8')).name)
     .filter(Boolean);
 }

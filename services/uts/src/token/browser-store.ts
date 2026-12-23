@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   KILO_WEB_CLIENT_ID,
   STS_SECRET_CRUD_APPROVE_SCOPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type UtsDecisionBinding,
@@ -209,6 +210,9 @@ export async function mintBrowserToken(
       live.handleStepUpPurpose !== expectedPurpose
     ) {
       return { outcome: 'step_up_required' };
+    }
+    if (scope === UTS_KEYS_REVOKE_KID_SCOPE && input.revokeKid !== undefined) {
+      decisionBinding = { action: 'revoke_kid', kid: input.revokeKid };
     }
   }
   if (touch) {

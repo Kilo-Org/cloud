@@ -1,6 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { PERSONAL_RUNTIME_CONTROL_SCOPES, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1226,6 +1230,68 @@ describe('read and token', () => {
         .outcome
     ).toBe('step_up_required');
     expect((await auditRows(accountId)).length).toBe(before);
+  });
+
+  it('binds revoke_kid into decisionBinding after fresh staff step-up while keeping handle proof intact', async () => {
+    const kid = `uts-token-03-${'A'.repeat(43)}`;
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      revokeKid: kid,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: { action: 'revoke_kid', kid },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:sts:secret-crud.manage'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      revokeKid: kid,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
   });
 
   it('refuses an idle, expired or blocked session', async () => {

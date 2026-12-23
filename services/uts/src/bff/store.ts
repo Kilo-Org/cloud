@@ -104,6 +104,8 @@ export type MintInput = HandleInput & {
   inheritedMembership?: BrowserInheritedMembership;
   /** SHA-256 of the single-use secret-CRUD confirmation code (approve scope only). */
   confirmationCodeHash?: Uint8Array;
+  /** The signing-key kid to bind into `decision_binding` (`uts:keys.revoke-kid` scope only). */
+  revokeKid?: string;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
 };

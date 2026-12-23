@@ -30,6 +30,7 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+script_dir=$(cd "$(dirname "$0")" && pwd)
 group=""
 case "${1:-}" in
   --group) group="${2:?--group needs trpc, web, packages or services}" ;;
@@ -63,14 +64,12 @@ if in_group apps/web && affects apps/web; then
   lint_dirs+=(apps/web/src)
 fi
 
-# Resolve workspace directories using pnpm (handles glob expansion)
-workspace_dirs=$(pnpm ls --json -r --depth -1 2>/dev/null | node -e "
-  const pkgs = JSON.parse(require('fs').readFileSync('/dev/stdin','utf8'));
-  for (const p of pkgs) {
-    if (!p.path) continue;
-    const rel = require('path').relative(process.cwd(), p.path);
-    if (rel && rel !== '.') console.log(rel);
-  }
+# Resolve workspace directories directly from pnpm-workspace.yaml, the same
+# discovery the affected-workspaces detector uses. No pnpm subprocess, so a
+# workspace glob expands consistently across every consumer.
+workspace_dirs=$(DETECTOR="$script_dir/affected-workspaces.mjs" node --input-type=module -e "
+  const { workspaceDirs } = await import(process.env.DETECTOR);
+  for (const dir of workspaceDirs()) console.log(dir);
 ")
 
 while IFS= read -r pkg; do

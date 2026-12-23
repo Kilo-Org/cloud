@@ -115,6 +115,7 @@ function validateMobileDetect(mobile) {
     PR_OR_GROUP_BASE_SHA:
       '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
     PUSH_BEFORE_SHA: '${{ github.event.before }}',
+    MAIN_REUSED: '${{ steps.main_reuse.outputs.reused }}',
   });
   assert.ok(!detect.run.includes('${{'), 'mobile change detection must read event values from env');
   for (const fragment of mobilePathFragments) {
@@ -261,7 +262,7 @@ function readDetectOutput(output) {
 // Runs the detector's own shell against fixture change sets. `git` answers the
 // diffs and `node` answers the workspace selection, so the assertions read the
 // outputs GitHub receives instead of a paraphrase of the step.
-function runDetect(files, { base = 'resolved' } = {}) {
+function runDetect(files, { base = 'resolved', mainReused = 'false' } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-app-detect-'));
   try {
     const bin = join(work, 'bin');
@@ -311,6 +312,7 @@ function runDetect(files, { base = 'resolved' } = {}) {
         GITHUB_OUTPUT: output,
         DETECT_BASE: base,
         DETECT_FILES: files.join('\n'),
+        MAIN_REUSED: mainReused,
       },
     });
     return readDetectOutput(output);
@@ -457,6 +459,14 @@ for (const [name, files, expected] of [
     assert.deepEqual(runDetect(files), expected);
   });
 }
+
+test('mobile change detection stands down when a merge-queue run already verified the main tree', () => {
+  assert.deepEqual(runDetect(['apps/mobile/src/app/index.tsx'], { mainReused: 'true' }), {
+    mobile: 'false',
+    lint_only: 'false',
+    catalogs: 'false',
+  });
+});
 
 test('mobile change detection runs the suite when the base commit is unknown', () => {
   assert.deepEqual(runDetect(['tools/oxlint/anti-slop/index.ts'], { base: 'absent' }), {

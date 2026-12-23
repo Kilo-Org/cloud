@@ -1,6 +1,10 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { SignJWT } from 'jose';
-import { KILO_WEB_CLIENT_ID, audienceOfScope } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  audienceOfScope,
+} from '@kilocode/uts-contracts';
 import { mintFromRequestSession, type BrowserSessionSetup } from './browser-session';
 import type { AccountTokenTarget, KiloWebOutcome } from './kilo-web-client';
 
@@ -272,5 +276,90 @@ describe('mintFromRequestSession', () => {
         })
       ).resolves.toEqual(expected);
     }
+  });
+
+  test('checks revoke_kid decision_binding when present and allows unbound during rollout', async () => {
+    const kid = `uts-token-03-${'A'.repeat(43)}`;
+    const otherKid = `uts-token-03-${'B'.repeat(43)}`;
+    const target: AccountTokenTarget = { scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: kid };
+
+    const bound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        scope: UTS_KEYS_REVOKE_KID_SCOPE,
+        decision_binding: { action: 'revoke_kid', kid },
+      }),
+    });
+    expect(bound.kind).toBe('issued');
+
+    const unbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({ scope: UTS_KEYS_REVOKE_KID_SCOPE }),
+    });
+    expect(unbound.kind).toBe('issued');
+
+    const mismatched = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        scope: UTS_KEYS_REVOKE_KID_SCOPE,
+        decision_binding: { action: 'revoke_kid', kid: otherKid },
+      }),
+    });
+    expect(mismatched).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+  });
+
+  test('never coalesces concurrent mints across distinct revokeKid targets', async () => {
+    const kidA = `uts-token-03-${'A'.repeat(43)}`;
+    const kidB = `uts-token-03-${'B'.repeat(43)}`;
+    const mint = jest.fn(async (_handle: string, target: AccountTokenTarget) => ({
+      kind: 'ok' as const,
+      value: {
+        token: await token({
+          scope: UTS_KEYS_REVOKE_KID_SCOPE,
+          decision_binding: { action: 'revoke_kid', kid: target.revokeKid },
+        }),
+        sessionDeadline: DEADLINE,
+      },
+    }));
+    const setup = setupWith(mint as unknown as () => Promise<KiloWebOutcome<MintedToken>>);
+
+    const [a, b] = await Promise.all([
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: kidA },
+        setup,
+      }),
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: kidB },
+        setup,
+      }),
+    ]);
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(a.kind === 'issued' && a.claims.decision_binding).toEqual({
+      action: 'revoke_kid',
+      kid: kidA,
+    });
+    expect(b.kind === 'issued' && b.claims.decision_binding).toEqual({
+      action: 'revoke_kid',
+      kid: kidB,
+    });
   });
 });

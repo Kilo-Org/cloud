@@ -769,12 +769,16 @@ export function assignRedactedProperty(
     targetKey = `${key}#${suffix}`;
     nextSuffix.set(key, suffix + 1);
   }
-  Object.defineProperty(out, targetKey, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  if (targetKey === '__proto__') {
+    Object.defineProperty(out, targetKey, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return;
+  }
+  out[targetKey] = value;
 }
 
 /**

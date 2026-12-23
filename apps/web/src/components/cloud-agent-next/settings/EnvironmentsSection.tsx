@@ -215,7 +215,7 @@ export function EnvironmentsSection({
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="start">
-                {pickerOpen && active && (
+                {active && (
                   <AddEnvironmentPickerContent
                     organizationId={organizationId}
                     onSelect={openDraft}
@@ -297,38 +297,66 @@ function AddEnvironmentPickerContent({
   organizationId?: string;
   onSelect: (choice: EnvironmentRepositoryChoice) => void;
 }) {
-  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
+  const {
+    choices: repoChoices,
+    isLoading,
+    isError,
+    refetch,
+  } = useEnvironmentRepositoryChoices(organizationId);
   return (
     <Command>
       <CommandInput placeholder="Search repositories..." />
-      <CommandEmpty>No repositories match your search</CommandEmpty>
       <CommandList className="max-h-64 overflow-auto">
-        {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
-          const choices = repoChoices.filter(choice => choice.platform === platform);
-          if (choices.length === 0) return null;
-          return (
-            <CommandGroup
-              key={platform}
-              heading={
-                platform === 'github' ? 'GitHub' : platform === 'gitlab' ? 'GitLab' : 'Bitbucket'
-              }
-            >
-              {choices.map(choice => (
-                <CommandItem
-                  key={`${platform}:${choice.label}`}
-                  value={`${platform}:${choice.label}`}
-                  onSelect={() => onSelect(choice)}
-                  className="flex items-center gap-2"
+        {isLoading ? (
+          <div
+            role="status"
+            className="text-muted-foreground flex items-center justify-center gap-2 py-6 text-sm"
+          >
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            Loading repositories...
+          </div>
+        ) : isError && repoChoices.length === 0 ? (
+          <div role="alert" className="flex flex-col items-center gap-2 py-6 text-center">
+            <p className="text-destructive text-sm">Failed to load repositories.</p>
+            <Button type="button" variant="outline" size="sm" onClick={refetch}>
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <>
+            <CommandEmpty>No repositories match your search</CommandEmpty>
+            {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
+              const choices = repoChoices.filter(choice => choice.platform === platform);
+              if (choices.length === 0) return null;
+              return (
+                <CommandGroup
+                  key={platform}
+                  heading={
+                    platform === 'github'
+                      ? 'GitHub'
+                      : platform === 'gitlab'
+                        ? 'GitLab'
+                        : 'Bitbucket'
+                  }
                 >
-                  <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
-                  <span className="flex-1 truncate" title={choice.label}>
-                    {choice.label}
-                  </span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          );
-        })}
+                  {choices.map(choice => (
+                    <CommandItem
+                      key={`${platform}:${choice.label}`}
+                      value={`${platform}:${choice.label}`}
+                      onSelect={() => onSelect(choice)}
+                      className="flex items-center gap-2"
+                    >
+                      <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
+                      <span className="flex-1 truncate" title={choice.label}>
+                        {choice.label}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              );
+            })}
+          </>
+        )}
       </CommandList>
     </Command>
   );

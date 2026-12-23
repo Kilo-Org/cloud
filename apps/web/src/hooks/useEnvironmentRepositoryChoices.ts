@@ -11,12 +11,19 @@ export type EnvironmentRepositoryChoice = {
   repository: EnvironmentRepository;
 };
 
+export type EnvironmentRepositoryChoicesState = {
+  choices: EnvironmentRepositoryChoice[];
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => void;
+};
+
 /** The repositories the owner can put in an environment: every connected platform's list. */
 export function useEnvironmentRepositoryChoices(
   organizationId: string | undefined
-): EnvironmentRepositoryChoice[] {
+): EnvironmentRepositoryChoicesState {
   const trpc = useTRPC();
-  const { data: githubRepoData } = useQuery(
+  const github = useQuery(
     organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
@@ -24,7 +31,7 @@ export function useEnvironmentRepositoryChoices(
         })
       : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
   );
-  const { data: gitlabRepoData } = useQuery(
+  const gitlab = useQuery(
     organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
           organizationId,
@@ -32,27 +39,28 @@ export function useEnvironmentRepositoryChoices(
         })
       : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
   );
-  const { data: bitbucketRepoData } = useQuery({
+  const bitbucketEnabled = !!organizationId;
+  const bitbucket = useQuery({
     ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions({
       organizationId: organizationId ?? '',
       forceRefresh: false,
     }),
-    enabled: !!organizationId,
+    enabled: bitbucketEnabled,
   });
 
-  return useMemo(() => {
-    const github = (githubRepoData?.repositories ?? []).map(repo => ({
+  const choices = useMemo(() => {
+    const githubChoices = (github.data?.repositories ?? []).map(repo => ({
       platform: 'github' as const,
       label: repo.fullName,
       repository: { platform: 'github' as const, fullName: repo.fullName },
     }));
-    const gitlab = (gitlabRepoData?.repositories ?? []).map(repo => ({
+    const gitlabChoices = (gitlab.data?.repositories ?? []).map(repo => ({
       platform: 'gitlab' as const,
       label: repo.fullName,
       repository: { platform: 'gitlab' as const, projectPath: repo.fullName },
     }));
-    const bitbucket = (
-      bitbucketRepoData?.status === 'available' ? bitbucketRepoData.repositories : []
+    const bitbucketChoices = (
+      bitbucket.data?.status === 'available' ? bitbucket.data.repositories : []
     ).map(repo => ({
       platform: 'bitbucket' as const,
       label: repo.fullName,
@@ -63,6 +71,21 @@ export function useEnvironmentRepositoryChoices(
         repositoryUuid: String(repo.id),
       },
     }));
-    return [...github, ...gitlab, ...bitbucket];
-  }, [githubRepoData, gitlabRepoData, bitbucketRepoData]);
+    return [...githubChoices, ...gitlabChoices, ...bitbucketChoices];
+  }, [github.data, gitlab.data, bitbucket.data]);
+
+  const isLoading =
+    (github.isFetching && github.data === undefined) ||
+    (gitlab.isFetching && gitlab.data === undefined) ||
+    (bitbucketEnabled && bitbucket.isFetching && bitbucket.data === undefined);
+  const isError = github.isError || gitlab.isError || (bitbucketEnabled && bitbucket.isError);
+  const refetch = () => {
+    void Promise.all([
+      github.refetch(),
+      gitlab.refetch(),
+      ...(bitbucketEnabled ? [bitbucket.refetch()] : []),
+    ]);
+  };
+
+  return { choices, isLoading, isError, refetch };
 }

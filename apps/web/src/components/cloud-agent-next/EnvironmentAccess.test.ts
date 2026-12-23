@@ -92,7 +92,12 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
 }));
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
-  useEnvironmentRepositoryChoices: () => [],
+  useEnvironmentRepositoryChoices: () => ({
+    choices: [],
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+  }),
 }));
 
 jest.mock('@/components/ui/popover', () => {

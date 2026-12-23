@@ -6,7 +6,10 @@ import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
-import type { EnvironmentRepositoryChoice } from '@/hooks/useEnvironmentRepositoryChoices';
+import type {
+  EnvironmentRepositoryChoice,
+  EnvironmentRepositoryChoicesState,
+} from '@/hooks/useEnvironmentRepositoryChoices';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 Object.assign(globalThis, { React });
@@ -16,9 +19,16 @@ let nextCreatedId = 'env-created';
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockDetails: Record<string, EnvironmentResponse | undefined> = {};
 let mockRepoChoices: EnvironmentRepositoryChoice[] = [];
-const mockRepoChoiceHook = jest.fn<(organizationId?: string) => EnvironmentRepositoryChoice[]>(
-  () => mockRepoChoices
-);
+let mockRepoChoicesLoading = false;
+let mockRepoChoicesError = false;
+const mockRefetchRepoChoices = jest.fn();
+type RepoChoicesHook = (organizationId?: string) => EnvironmentRepositoryChoicesState;
+const mockRepoChoiceHook = jest.fn<RepoChoicesHook>(() => ({
+  choices: mockRepoChoices,
+  isLoading: mockRepoChoicesLoading,
+  isError: mockRepoChoicesError,
+  refetch: mockRefetchRepoChoices,
+}));
 let mockDetailErrorId: string | null = null;
 let mockListHasData = true;
 let mockListLoading = false;
@@ -383,6 +393,9 @@ beforeEach(() => {
   mockCreate.mockClear();
   mockUpdate.mockClear();
   mockDelete.mockClear();
+  mockRepoChoicesLoading = false;
+  mockRepoChoicesError = false;
+  mockRefetchRepoChoices.mockClear();
   mockRefetchList.mockClear();
   mockRefetchDetail.mockClear();
   mockRepoChoiceHook.mockClear();
@@ -861,6 +874,34 @@ describe('EnvironmentsSection inline detail pane', () => {
     const mounted = mount(renderSection(false));
     try {
       expect(mockRepoChoiceHook).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('shows a loading state instead of the empty message while repository choices load', () => {
+    mockRepoChoices = [];
+    mockRepoChoicesLoading = true;
+    const mounted = mount(renderSection(true));
+    try {
+      clickButton(mounted.container, 'Add environment');
+      expect(mounted.container.textContent).toContain('Loading repositories...');
+      expect(mounted.container.textContent).not.toContain('No repositories match your search');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('shows an error state and retries when repository choices fail to load', () => {
+    mockRepoChoices = [];
+    mockRepoChoicesError = true;
+    const mounted = mount(renderSection(true));
+    try {
+      clickButton(mounted.container, 'Add environment');
+      expect(mounted.container.textContent).toContain('Failed to load repositories.');
+      expect(mounted.container.textContent).not.toContain('No repositories match your search');
+      clickButton(mounted.container, 'Retry');
+      expect(mockRefetchRepoChoices).toHaveBeenCalledTimes(1);
     } finally {
       mounted.cleanup();
     }

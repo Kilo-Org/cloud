@@ -152,7 +152,7 @@ function installDom() {
       const rowPosition = Number(row?.getAttribute('data-rule-position') ?? 0);
       return makeRect(80, 50 + layoutOffsetY + rowPosition * layoutHeight + 10, 20, 20);
     }
-    if (tag === 'TD') return makeRect(100, 0, 100, layoutHeight);
+    if (tag === 'TD') return makeRect(100, 0, layoutWidth / 4, layoutHeight);
     return makeRect(0, 0, 0, 0);
   };
   const elementFromPoint = () => {
@@ -525,6 +525,8 @@ describe('PermissionPatternRulesTable', () => {
     if (!overlay) throw new Error('Drag overlay missing');
     expect(overlay.style.width).toBe('400px');
     expect(overlay.style.height).toBe('40px');
+    const initialColumns = overlay.style.gridTemplateColumns;
+    expect(initialColumns).toContain('100px');
 
     dom.setLayoutSize(500, 50);
     const view = dom.container.ownerDocument.defaultView ?? window;
@@ -533,12 +535,15 @@ describe('PermissionPatternRulesTable', () => {
     });
     expect(overlay.style.width).toBe('500px');
     expect(overlay.style.height).toBe('50px');
+    expect(overlay.style.gridTemplateColumns).not.toBe(initialColumns);
+    expect(overlay.style.gridTemplateColumns).toContain('125px');
 
     dom.rerender();
     const rerendered = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
     if (!rerendered) throw new Error('Drag overlay missing');
     expect(rerendered.style.width).toBe('500px');
     expect(rerendered.style.height).toBe('50px');
+    expect(rerendered.style.gridTemplateColumns).toContain('125px');
   });
 
   it('refreshes a queued drag frame destination when the viewport scrolls before it flushes', () => {

@@ -138,6 +138,12 @@ function measureDragBounds<RuleType extends PatternRule>(
 ) {
   const tableRect = table.getBoundingClientRect();
   const handleRect = handle.getBoundingClientRect();
+  const columns: string[] = [];
+  for (const cell of Array.from(tableRow.children)) {
+    if (cell.tagName === 'TD' || cell.tagName === 'TH') {
+      columns.push(`${cell.getBoundingClientRect().width}px`);
+    }
+  }
   const rowBounds: CachedRowBounds<RuleType>[] = Array.from(
     table.querySelectorAll<HTMLTableRowElement>('tr[data-rule-position]')
   ).map(target => {
@@ -147,6 +153,7 @@ function measureDragBounds<RuleType extends PatternRule>(
   });
   return {
     bounds: tableRow.getBoundingClientRect(),
+    columns: columns.join(' '),
     handleLeft: handleRect.left,
     tableBounds: {
       left: tableRect.left,
@@ -1067,6 +1074,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     if (!active) return;
     const previousWidth = active.bounds.width;
     const previousHeight = active.bounds.height;
+    const previousColumns = active.columns;
     const measured = measureDragBounds(
       active.table,
       active.tableRow,
@@ -1074,6 +1082,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       latest.current.rows
     );
     active.bounds = measured.bounds;
+    active.columns = measured.columns;
     active.handleLeft = measured.handleLeft;
     active.tableBounds = measured.tableBounds;
     active.rowBounds = measured.rowBounds;
@@ -1088,6 +1097,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       overlayRef.current.style.transform = dragTransform(active, offsetY);
       overlayRef.current.style.width = `${active.bounds.width}px`;
       overlayRef.current.style.height = `${active.bounds.height}px`;
+      overlayRef.current.style.gridTemplateColumns = active.columns;
     }
     const previous = dragPreviewRef.current;
     if (
@@ -1095,7 +1105,8 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       (destination !== previous.destination ||
         offsetY !== previous.offsetY ||
         active.bounds.width !== previousWidth ||
-        active.bounds.height !== previousHeight)
+        active.bounds.height !== previousHeight ||
+        active.columns !== previousColumns)
     ) {
       const next = { drag: active, destination, offsetY };
       dragPreviewRef.current = next;
@@ -1182,12 +1193,6 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       if (!tableRow || !table) return;
       handle.focus({ preventScroll: true });
       handle.setPointerCapture(event.pointerId);
-      const columns: string[] = [];
-      for (const cell of Array.from(tableRow.children)) {
-        if (cell.tagName === 'TD' || cell.tagName === 'TH') {
-          columns.push(`${cell.getBoundingClientRect().width}px`);
-        }
-      }
       const measured = measureDragBounds(table, tableRow, handle, latest.current.rows);
       drag.current = {
         pointerId: event.pointerId,
@@ -1200,7 +1205,6 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
         tableRow,
         handle,
         ...measured,
-        columns: columns.join(' '),
         portal: handle.ownerDocument.body,
       };
       stopDragListeners();

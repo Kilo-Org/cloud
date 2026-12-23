@@ -188,6 +188,53 @@ describe('admin.usageBackfill', () => {
     }
   });
 
+  test('blocks first-time activation from unconfigured while an index conflict exists', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const { admin: adminApi } = await createSessionCallerForUser(admin.id);
+    const caller = adminApi.usageBackfill;
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2099_05 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2099-05-01 00:00:00+00') TO ('2099-06-01 00:00:00+00')`);
+    try {
+      await db.execute(
+        sql`CREATE INDEX microdollar_usage_v2_2099_05_org_numeric_created_at_idx ON microdollar_usage_v2_2099_05(cost)`
+      );
+      await expect(caller.get()).resolves.toMatchObject({
+        state: 'blocked',
+        enabled: false,
+        indexConflict: true,
+      });
+      await expect(
+        caller.setEnabled({ enabled: true, expectedState: 'unconfigured' })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      await expect(
+        caller.setEnabled({ enabled: true, expectedState: 'blocked' })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(await db.select().from(checkpoint)).toEqual([]);
+      await caller.setEnabled({ enabled: false, expectedState: 'blocked' });
+      expect(await db.select().from(checkpoint)).toEqual([]);
+      const audit = await db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.action, 'usage_backfill.set_enabled'));
+      expect(audit).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            actor_id: admin.id,
+            outcome: 'failure',
+            target_id: null,
+            metadata: expect.objectContaining({
+              enabled: true,
+              expectedState: 'unconfigured',
+              errorCode: 'CONFLICT',
+            }),
+          }),
+        ])
+      );
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2099_05`);
+    }
+  });
+
   test('preserves the checkpoint across pause and resume and returns only ISO progress fields', async () => {
     const caller = await adminCaller();
     const [initial] = await db

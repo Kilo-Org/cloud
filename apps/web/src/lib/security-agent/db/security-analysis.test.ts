@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { inspect } from 'util';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { security_findings } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import type * as analysisDbModule from './security-analysis';
@@ -287,4 +288,31 @@ describe('enqueueBacklogFindings', () => {
     expect(serialized).toContain('admitted_config_revision');
     expect(serialized).toContain('7');
   });
+
+  it.each([
+    ['critical', 0],
+    ['high', 1],
+    ['medium', 2],
+    ['all', 3],
+  ] as const)(
+    'binds the expected severity threshold rank (%s -> %i) into the SQL filter',
+    async (autoAnalysisMinSeverity, expectedRank) => {
+      const mockExecute = jest.fn(async (_query: unknown) => ({ rows: [{ id: 'a' }] }));
+
+      await enqueueBacklogFindings({
+        owner: { userId: 'user-1' },
+        autoAnalysisMinSeverity,
+        tx: { execute: mockExecute } as never,
+        admittedConfigRevision: 7,
+      });
+
+      const { sql: text, params } = new PgDialect().sqlToQuery(
+        mockExecute.mock.calls[0]?.[0] as never
+      );
+      const match = text.match(/END\s*<=\s*\$(\d+)/);
+      expect(match).not.toBeNull();
+      const thresholdParam = params[Number(match![1]) - 1];
+      expect(thresholdParam).toBe(expectedRank);
+    }
+  );
 });

@@ -49,6 +49,7 @@ import {
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   startNativeTokenTelemetry,
   type NativeTokenTelemetry,
@@ -803,7 +804,11 @@ async function runNativeTokenExchange(
   // ── Steps 1-2: Admission gate and proof verification ─────────────────────
   // The raw body carries the proof: the passkey variant of the schema does not
   // declare it, yet every request must present one.
-  const admission = await verifyNativeAdmissionOrRefuse(body, { telemetry, recovery: true });
+  const admission = await verifyNativeAdmissionOrRefuse(body, {
+    telemetry,
+    recovery: true,
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
   if (!admission.ok) {
     return admission.response;
   }

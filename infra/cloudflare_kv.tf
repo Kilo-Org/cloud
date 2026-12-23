@@ -27,6 +27,10 @@ locals {
       title = "WEBHOOK_TOKEN_CACHE"
       id    = "955e2717898c4ebabfece28a6b107940"
     }
+    kilo_mcp_oauth_kv = {
+      title = "kilo-mcp-oauth-kv"
+      id    = "721f1acd452f4c7988319bfd36228500"
+    }
   }
 }
 

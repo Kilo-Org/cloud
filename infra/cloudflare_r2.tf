@@ -1,4 +1,4 @@
-# Exhaustive Cloudflare R2 buckets across Kilo-Org/cloud Workers
+# Exhaustive Cloudflare R2 buckets across Kilo-Org/cloud Workers and Vercel apps
 # (pages-assets lives in infra/cloudflare_pages.tf).
 # Every stateful resource MUST keep `lifecycle { prevent_destroy = true }`.
 
@@ -42,6 +42,22 @@ locals {
     }
     cloud_agent_runtime = {
       name         = "cloud-agent-runtime"
+      jurisdiction = "default"
+    }
+    kilocode_cli_sessions = {
+      name         = "kilocode-cli-sessions"
+      jurisdiction = "default"
+    }
+    ai_gateway_api_request_log = {
+      name         = "ai-gateway-api-request-log"
+      jurisdiction = "default"
+    }
+    ai_gateway_provider_metadata = {
+      name         = "ai-gateway-provider-metadata"
+      jurisdiction = "default"
+    }
+    webhook_events = {
+      name         = "webhook-events"
       jurisdiction = "default"
     }
   }

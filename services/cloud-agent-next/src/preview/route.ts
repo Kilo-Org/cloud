@@ -15,7 +15,11 @@ import {
   type PreviewClaims,
   type PreviewEntryClaims,
 } from '../auth.js';
-import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from '../secrets.js';
+import {
+  readCloudAgentNextSecret,
+  readCloudAgentStreamTicketSecret,
+  readOptionalCloudAgentNextSecret,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   withPreviewTransport,
@@ -637,10 +641,10 @@ export async function handlePreviewOpen(
       label = previewLabel(target.data.targetId, target.data.port);
     }
   } else {
-    const validated = validatePreviewEntryTicket(ticket, [
-      await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET', ctx),
-      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
-    ]);
+    const validated = validatePreviewEntryTicket(
+      ticket,
+      await readCloudAgentStreamTicketSecret(env, ctx)
+    );
     if (validated.success) {
       if (method === 'HEAD' && validated.claims.credential !== undefined)
         return entryResponse(405, 'Method not allowed');
@@ -699,19 +703,14 @@ async function handleEntry(
     claims = result.value;
   } else {
     if (selected !== null) return entryResponse(401, 'Preview ticket is missing or invalid');
-    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const streamTicketSecret = await readOptionalCloudAgentNextSecret(
-      env,
-      'CLOUD_AGENT_STREAM_TICKET_SECRET',
-      ctx
-    );
-    const ticket = validatePreviewEntryTicket(rawTicket, [streamTicketSecret, secret]);
+    const streamTicketSecret = await readCloudAgentStreamTicketSecret(env, ctx);
+    const ticket = validatePreviewEntryTicket(rawTicket, streamTicketSecret);
     if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     const previewSessionSecret =
       (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
-      secret;
+      (await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null));
     if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }

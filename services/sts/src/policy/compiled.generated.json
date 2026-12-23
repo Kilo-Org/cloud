@@ -992,6 +992,11 @@
             "scope": "account"
           },
           {
+            "id": "bf7481a1826f439697cb59a20b22293e",
+            "name": "Workers R2 Storage Write",
+            "scope": "account"
+          },
+          {
             "id": "28f4b596e7d643029c524985477ae49a",
             "name": "Workers Routes Write",
             "scope": "zone"

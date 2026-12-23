@@ -74,6 +74,53 @@ describe('narrowing a grant', () => {
   });
 });
 
+describe('selecting OIDC scopes with a resource audience', () => {
+  it('accepts the issuer audience for OIDC-only grants and explicit scope requests', () => {
+    expect(
+      selectTokenScopes([UTS_OPENID_EMAIL_SCOPE], { scopes: null, resources: ['uts'] })
+    ).toEqual({
+      outcome: 'ok',
+      scopes: [UTS_OPENID_EMAIL_SCOPE],
+      audiences: ['uts'],
+    });
+    expect(
+      selectTokenScopes([UTS_OPENID_SCOPE], { scopes: [UTS_OPENID_SCOPE], resources: ['uts'] })
+    ).toEqual({
+      outcome: 'ok',
+      scopes: [UTS_OPENID_SCOPE],
+      audiences: ['uts'],
+    });
+  });
+
+  it('keeps exact audience matching for gateway resources and gateway scopes', () => {
+    expect(
+      selectTokenScopes([UTS_OPENID_SCOPE], { scopes: null, resources: ['kilo-gateway'] })
+    ).toEqual({ outcome: 'invalid_target' });
+    expect(
+      selectTokenScopes([UTS_OPENID_SCOPE], {
+        scopes: [UTS_OPENID_SCOPE],
+        resources: ['kilo-gateway'],
+      })
+    ).toEqual({ outcome: 'invalid_target' });
+    expect(
+      selectTokenScopes([KILO_GATEWAY_INFERENCE_SCOPE], {
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        resources: ['uts'],
+      })
+    ).toEqual({ outcome: 'invalid_target' });
+    expect(
+      selectTokenScopes([UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE], {
+        scopes: [UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        resources: ['kilo-gateway'],
+      })
+    ).toEqual({
+      outcome: 'ok',
+      scopes: [UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+      audiences: ['uts', 'kilo-gateway'],
+    });
+  });
+});
+
 describe('unserved OIDC scope words', () => {
   it('do not count towards the scope limit beside openid', () => {
     expect(parseRequestedScopes('openid profile offline_access address phone', 1)).toEqual([

@@ -7,6 +7,8 @@ import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_ENDPOINTS,
+  UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
@@ -196,6 +198,41 @@ describe('request parameters', () => {
     expect(targetMismatch(['gateway:models.read'], ['gateway'])).toBe(false);
     expect(targetMismatch(['gateway:models.read'], ['gateway', 'mcp'])).toBe(true);
     expect(targetMismatch(['gateway:models.read', 'mcp:tools.call'], ['gateway'])).toBe(true);
+  });
+
+  it('accept OIDC scopes with the advertised issuer resource but not other mismatches', () => {
+    expect(targetMismatch([UTS_OPENID_SCOPE], ['uts'])).toBe(false);
+    expect(targetMismatch([UTS_OPENID_EMAIL_SCOPE], ['uts'])).toBe(false);
+    expect(targetMismatch([UTS_OPENID_SCOPE], ['gateway'])).toBe(true);
+    expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], ['uts'])).toBe(true);
+
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE],
+        ['https://uts.kiloapps.io', 'urn:kilo:service:uts'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_SCOPE], [UTS_ENDPOINTS.development.issuer], 'development')
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_EMAIL_SCOPE], ['https://ai-gateway.kilo.ai'], 'production')
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        ['https://uts.kiloapps.io'],
+        'production'
+      )
+    ).toBe(true);
   });
 
   it('parse each unique resource once and stop once distinct audiences exceed the cap', () => {

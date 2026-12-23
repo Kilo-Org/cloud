@@ -78,6 +78,15 @@ export const MAX_BROWSER_TOOL_CONSOLE_MESSAGES = 200;
  * the requests a model asks about are the recent ones. Oldest dropped first.
  */
 export const MAX_BROWSER_TOOL_NETWORK_REQUESTS = 200;
+/**
+ * Retired or observed document loader ids and detached frame ids one session
+ * remembers. Late events arrive shortly after a document or frame goes away,
+ * and pending navigation requests can name loaders that never commit, so a
+ * bounded window tracks them without growing with every navigation.
+ */
+const MAX_BROWSER_TOOL_RETIRED_ID_COUNT = 512;
+/** Documents whose frames' loader ids stay grouped so a restored document can reactivate them. */
+const MAX_BROWSER_TOOL_RETIRED_DOCUMENT_COUNT = 64;
 /** Text characters kept per console message, so one huge log line cannot dominate the buffer. */
 export const MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH = 4000;
 
@@ -626,7 +635,11 @@ export interface BrowserToolSession {
   /** Every download the session has seen, oldest first. */
   readonly downloads: () => readonly BrowserToolDownload[];
   readonly isAttached: () => boolean;
-  /** Every request the session has seen, including earlier documents. */
+  /**
+   * Requests the current document has seen. A main-frame navigation (including
+   * a bfcache restore) starts a new document and clears earlier documents'
+   * requests first; in-flight requests for the new document are kept.
+   */
   readonly networkRequests: () => BrowserNetworkRequest[];
   /**
    * Requests since the current page load: from the last main-frame `Document`
@@ -737,6 +750,7 @@ const logEntryAddedParamsSchema = z.object({
 });
 const requestWillBeSentParamsSchema = z.object({
   frameId: z.string().optional(),
+  loaderId: z.string().optional(),
   request: z.object({
     headers: jsonRecordSchema.optional(),
     method: z.string().optional(),
@@ -796,10 +810,12 @@ const frameLoadParamsSchema = z.object({ frameId: z.string() });
 const frameNavigatedParamsSchema = z.object({
   frame: z.object({
     id: z.string().optional(),
+    loaderId: z.string().optional(),
     parentId: z.string().optional(),
     securityOrigin: z.string().optional(),
     url: z.string().optional(),
   }),
+  type: z.string().optional(),
 });
 /**
  * Whether two top-level document origins are known to be the same origin. An
@@ -810,6 +826,21 @@ const sameDocumentOrigin = (previous: string | undefined, next: string | undefin
   previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
 const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
   origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+/** CDP reports an empty loader id for a worker-fetched request, so treat it as absent. */
+const normalizeLoaderId = (loaderId: string | undefined): string | undefined =>
+  loaderId === undefined || loaderId === '' ? undefined : loaderId;
+/** Canonical URL used to match a committed document request when CDP omits the frame's loader id. */
+const normalizeNetworkUrl = (url: string | undefined): string | undefined => {
+  if (url === undefined) {
+    return undefined;
+  }
+
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+};
 interface ScriptingTabNavigationResolution {
   readonly clearConsole: boolean;
   readonly nextOrigin: string | undefined;
@@ -1613,6 +1644,11 @@ const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
   return lines.join('\n');
 };
 
+interface MutableNetworkRequestMeta {
+  committed?: boolean;
+  loaderId?: string;
+}
+
 interface MutableNetworkRequest {
   failure?: string;
   finishedAt?: number;
@@ -1670,6 +1706,25 @@ export const createBrowserToolSession = ({
   // Listeners a live response interceptor registered for the pauses it must answer, one per armed interceptor.
   const fetchPauseListeners = new Set<(params: Record<string, unknown> | undefined) => void>();
   const networkById = new Map<string, MutableNetworkRequest>();
+  // Internal navigation metadata stays out of BrowserNetworkRequest values handed to callers.
+  const networkMetaById = new Map<string, MutableNetworkRequestMeta>();
+  // Loader ids and frame ids from documents that already navigated away or detached: their late requests are ignored.
+  const retiredLoaderIds = new Set<string>();
+  const retiredFrameIds = new Set<string>();
+  // Each frame's current committed document loader id, so a main-frame commit retires every frame it replaces.
+  const frameLoaderIds = new Map<string, string>();
+  // Loader ids seen on in-flight frame requests: a request can name a navigation that never commits, so these stay tracked without replacing the committed loader until a commit or detach retires them.
+  const observedFrameLoaderIds = new Map<string, Set<string>>();
+  // Loader ids, frame ids, and per-frame committed loaders that belonged to each replaced main-frame document, so a bfcache restore can reactivate them.
+  const retiredDocumentIds = new Map<
+    string,
+    {
+      readonly frameIds: Set<string>;
+      readonly frameLoaderIds: ReadonlyMap<string, string>;
+      readonly loaderIds: Set<string>;
+    }
+  >();
+  let mainFrameLoaderId: string | undefined = undefined;
   // Refs belong to a caller, not a tab: two side-panel conversations (or a workflow and a panel) must not invalidate each other's snapshots.
   const refsByCaller = new Map<string, Map<string, BrowserToolRefEntry>>();
   const defaultRefs = new Map<string, BrowserToolRefEntry>();
@@ -1788,6 +1843,13 @@ export const createBrowserToolSession = ({
     consoleMessagesSinceNavigation = 0;
     frameIdByExecutionContext.clear();
     networkById.clear();
+    networkMetaById.clear();
+    retiredLoaderIds.clear();
+    retiredFrameIds.clear();
+    frameLoaderIds.clear();
+    observedFrameLoaderIds.clear();
+    retiredDocumentIds.clear();
+    mainFrameLoaderId = undefined;
     mainFrameId = undefined;
     mainDocumentOrigin = undefined;
     childFrames.clear();
@@ -1932,6 +1994,7 @@ export const createBrowserToolSession = ({
     const created: MutableNetworkRequest = { requestId, url };
 
     networkById.set(requestId, created);
+    networkMetaById.set(requestId, {});
 
     while (networkById.size > MAX_BROWSER_TOOL_NETWORK_REQUESTS) {
       const oldestKey = networkById.keys().next().value;
@@ -1941,9 +2004,100 @@ export const createBrowserToolSession = ({
       }
 
       networkById.delete(oldestKey);
+      networkMetaById.delete(oldestKey);
     }
 
     return created;
+  };
+
+  const rememberBoundedId = (ids: Set<string>, value: string): void => {
+    ids.delete(value);
+    ids.add(value);
+
+    while (ids.size > MAX_BROWSER_TOOL_RETIRED_ID_COUNT) {
+      const oldest = ids.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      ids.delete(oldest);
+    }
+  };
+
+  const retireLoaderId = (loaderId: string | undefined): void => {
+    if (loaderId !== undefined) {
+      rememberBoundedId(retiredLoaderIds, loaderId);
+    }
+  };
+
+  // Records a request's loader id without replacing the frame's committed loader: a pending navigation request may never commit.
+  const rememberObservedFrameLoaderId = (frameId: string, loaderId: string): void => {
+    let observed = observedFrameLoaderIds.get(frameId);
+
+    if (observed === undefined) {
+      observed = new Set<string>();
+      observedFrameLoaderIds.set(frameId, observed);
+    }
+
+    rememberBoundedId(observed, loaderId);
+  };
+
+  const retireFrameLoaderIds = (frameId: string, keepLoaderId?: string): void => {
+    const committed = frameLoaderIds.get(frameId);
+
+    if (committed !== undefined && committed !== keepLoaderId) {
+      retireLoaderId(committed);
+    }
+
+    frameLoaderIds.delete(frameId);
+
+    const observed = observedFrameLoaderIds.get(frameId);
+
+    if (observed !== undefined) {
+      for (const loaderId of observed) {
+        if (loaderId !== keepLoaderId) {
+          retireLoaderId(loaderId);
+        }
+      }
+
+      observedFrameLoaderIds.delete(frameId);
+    }
+  };
+
+  // A committed navigation replaces a frame's own document loader ids; only then are the previous ones retired.
+  const commitFrameLoaderId = (frameId: string, loaderId: string | undefined): void => {
+    retireFrameLoaderIds(frameId, loaderId);
+
+    if (loaderId === undefined) {
+      return;
+    }
+
+    retiredLoaderIds.delete(loaderId);
+    frameLoaderIds.set(frameId, loaderId);
+  };
+
+  // Loader ids are globally unique, so a retired loader is ignored regardless of which frame id accompanies a late event (including no frame id, an old frame after a swap, or a detached frame).
+  const isRetiredLoader = (loaderId: string | undefined): boolean =>
+    loaderId !== undefined && retiredLoaderIds.has(loaderId);
+
+  const retireFrame = (frameId: string | undefined): void => {
+    if (frameId === undefined) {
+      return;
+    }
+
+    retireFrameLoaderIds(frameId);
+
+    for (const [requestId, request] of networkById) {
+      if (request.frameId === frameId) {
+        retireLoaderId(networkMetaById.get(requestId)?.loaderId);
+      }
+    }
+
+    // A main-frame detach belongs to the document being replaced; its loader retires above and the next frame navigation names the replacement.
+    if (frameId !== mainFrameId) {
+      rememberBoundedId(retiredFrameIds, frameId);
+    }
   };
 
   const handleRequestWillBeSent = (params: Record<string, unknown> | undefined): void => {
@@ -1954,7 +2108,29 @@ export const createBrowserToolSession = ({
     }
 
     const { frameId, request, requestId, timestamp, type } = parsed.data;
+    const loaderId = normalizeLoaderId(parsed.data.loaderId);
+
+    if (frameId !== undefined && retiredFrameIds.has(frameId)) {
+      return;
+    }
+
+    if (isRetiredLoader(loaderId)) {
+      return;
+    }
+
     const entry = getOrCreateNetworkRequest(requestId, request.url ?? '');
+
+    if (loaderId !== undefined) {
+      if (frameId !== undefined) {
+        rememberObservedFrameLoaderId(frameId, loaderId);
+      }
+
+      const meta = networkMetaById.get(requestId);
+
+      if (meta !== undefined) {
+        meta.loaderId = loaderId;
+      }
+    }
 
     if (request.url !== undefined) {
       entry.url = request.url;
@@ -1987,7 +2163,11 @@ export const createBrowserToolSession = ({
     }
 
     const { requestId, response, type } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, response.url ?? '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (response.url !== undefined) {
       entry.url = response.url;
@@ -2017,7 +2197,11 @@ export const createBrowserToolSession = ({
     }
 
     const { requestId, timestamp } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (timestamp !== undefined) {
       entry.finishedAt = timestamp;
@@ -2032,7 +2216,11 @@ export const createBrowserToolSession = ({
     }
 
     const { errorText, requestId, timestamp } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (errorText !== undefined) {
       entry.failure = errorText;
@@ -2146,6 +2334,12 @@ export const createBrowserToolSession = ({
     }
 
     const { frame } = parsed.data;
+    const frameLoaderId = normalizeLoaderId(frame.loaderId);
+
+    if (frame.id !== undefined) {
+      retiredFrameIds.delete(frame.id);
+    }
+
     // Read the outgoing document's origin before this event replaces the frame tree.
     const previousOrigin =
       mainDocumentOrigin ??
@@ -2160,6 +2354,10 @@ export const createBrowserToolSession = ({
 
     if (sessionId !== undefined) {
       // A child session's navigation replaces only its own documents; the tab's own document, refs and other sessions' worlds stay valid.
+      if (frame.id !== undefined) {
+        commitFrameLoaderId(frame.id, frameLoaderId);
+      }
+
       probeWorlds.invalidate(undefined, sessionId);
 
       return;
@@ -2168,15 +2366,224 @@ export const createBrowserToolSession = ({
     if (frame.parentId !== undefined) {
       // A subframe navigation replaces only that frame's document; the tab's own document and other frames' worlds stay valid.
       if (frame.id !== undefined) {
+        commitFrameLoaderId(frame.id, frameLoaderId);
         probeWorlds.invalidate(frame.id);
       }
 
       return;
     }
 
+    const previousMainFrameId = mainFrameId;
+    const previousMainFrameLoaderId =
+      mainFrameLoaderId ??
+      (mainFrameId === undefined ? undefined : frameLoaderIds.get(mainFrameId));
+
     if (frame.id !== undefined) {
       mainFrameId = frame.id;
     }
+
+    // A main-frame commit replaces the document's network boundary: keep only uncommitted requests that belong to this navigation, and mark them committed so a later non-Document navigation cannot reuse them. A back/forward cache restore made no request, so it never retains anything.
+    const isBackForwardCacheRestore = parsed.data.type === 'BackForwardCacheRestore';
+    const incomingLoaderId = frameLoaderId;
+    const incomingUrl = normalizeNetworkUrl(frame.url);
+    const retained = new Map<
+      string,
+      {
+        readonly meta: MutableNetworkRequestMeta | undefined;
+        readonly request: MutableNetworkRequest;
+      }
+    >();
+    const retiredCandidates = new Set<string>();
+    const urlFallbackCandidates: string[] = [];
+
+    for (const [requestId, request] of networkById) {
+      const meta = networkMetaById.get(requestId);
+      const isMainFrameRequest = request.frameId !== undefined && request.frameId === mainFrameId;
+      const isUncommitted = meta?.committed !== true;
+      const matchesLoaderId =
+        !isBackForwardCacheRestore &&
+        isUncommitted &&
+        incomingLoaderId !== undefined &&
+        meta?.loaderId === incomingLoaderId;
+
+      if (matchesLoaderId) {
+        retained.set(requestId, { meta, request });
+      } else {
+        if (
+          !isBackForwardCacheRestore &&
+          isUncommitted &&
+          incomingLoaderId === undefined &&
+          isMainFrameRequest &&
+          request.resourceType === 'Document' &&
+          request.failure === undefined &&
+          incomingUrl !== undefined &&
+          normalizeNetworkUrl(request.url) === incomingUrl &&
+          (meta?.loaderId === undefined || meta.loaderId !== mainFrameLoaderId)
+        ) {
+          urlFallbackCandidates.push(requestId);
+        }
+
+        if (meta?.loaderId !== undefined) {
+          retiredCandidates.add(meta.loaderId);
+        }
+      }
+    }
+
+    // Without a frame loader id, a single uncommitted, non-failed main-frame document for this URL is the only conservative URL match; ambiguous candidates are dropped.
+    if (urlFallbackCandidates.length === 1) {
+      const [requestId] = urlFallbackCandidates;
+
+      if (requestId !== undefined) {
+        const request = networkById.get(requestId);
+
+        if (request !== undefined) {
+          retained.set(requestId, { meta: networkMetaById.get(requestId), request });
+        }
+      }
+    }
+
+    let nextMainFrameLoaderId = incomingLoaderId;
+
+    if (nextMainFrameLoaderId === undefined) {
+      for (const { meta } of retained.values()) {
+        if (meta?.loaderId !== undefined) {
+          nextMainFrameLoaderId = meta.loaderId;
+          break;
+        }
+      }
+    }
+
+    if (
+      previousMainFrameLoaderId !== undefined &&
+      previousMainFrameLoaderId !== nextMainFrameLoaderId
+    ) {
+      retiredCandidates.add(previousMainFrameLoaderId);
+
+      for (const loaderId of retiredDocumentIds.get(previousMainFrameLoaderId)?.loaderIds ?? []) {
+        retiredCandidates.add(loaderId);
+      }
+    }
+
+    for (const loaderId of frameLoaderIds.values()) {
+      retiredCandidates.add(loaderId);
+    }
+
+    for (const observed of observedFrameLoaderIds.values()) {
+      for (const loaderId of observed) {
+        retiredCandidates.add(loaderId);
+      }
+    }
+
+    networkById.clear();
+    networkMetaById.clear();
+
+    for (const [requestId, { meta, request }] of retained) {
+      networkById.set(requestId, request);
+      networkMetaById.set(
+        requestId,
+        meta === undefined ? { committed: true } : { ...meta, committed: true }
+      );
+    }
+
+    for (const candidate of retiredCandidates) {
+      if (candidate !== nextMainFrameLoaderId) {
+        retireLoaderId(candidate);
+      }
+    }
+
+    // The new document owns only its own frame: frames the replaced document held retire their ids too, so late requests that carry an empty or unknown loader id cannot revive them.
+    const previousDocumentFrameIds = new Set<string>();
+    const retiredPreviousDocument =
+      previousMainFrameLoaderId === undefined
+        ? undefined
+        : retiredDocumentIds.get(previousMainFrameLoaderId);
+
+    for (const frameId of new Set([
+      ...frameLoaderIds.keys(),
+      ...observedFrameLoaderIds.keys(),
+      ...frameOrigins.keys(),
+      ...childFrames.keys(),
+      ...(retiredPreviousDocument?.frameIds ?? []),
+    ])) {
+      if (frameId !== mainFrameId) {
+        rememberBoundedId(previousDocumentFrameIds, frameId);
+        rememberBoundedId(retiredFrameIds, frameId);
+      }
+    }
+
+    if (previousMainFrameId !== undefined && previousMainFrameId !== mainFrameId) {
+      rememberBoundedId(previousDocumentFrameIds, previousMainFrameId);
+      rememberBoundedId(retiredFrameIds, previousMainFrameId);
+    }
+
+    // A restored document keeps its loaders, frames, and committed frame loaders active again, so its own late requests stay visible and a later subframe navigation or detach retires them.
+    let restoredFrameLoaderIds: ReadonlyMap<string, string> | undefined = undefined;
+
+    if (nextMainFrameLoaderId !== undefined) {
+      const restoredDocument = retiredDocumentIds.get(nextMainFrameLoaderId);
+
+      restoredFrameLoaderIds = restoredDocument?.frameLoaderIds;
+
+      retiredLoaderIds.delete(nextMainFrameLoaderId);
+
+      for (const loaderId of restoredDocument?.loaderIds ?? []) {
+        retiredLoaderIds.delete(loaderId);
+      }
+
+      for (const frameId of restoredDocument?.frameIds ?? []) {
+        retiredFrameIds.delete(frameId);
+      }
+    }
+
+    if (
+      previousMainFrameLoaderId !== undefined &&
+      previousMainFrameLoaderId !== nextMainFrameLoaderId
+    ) {
+      const documentLoaderIds = new Set<string>();
+      const previousDocumentFrameLoaderIds = new Map<string, string>();
+
+      for (const candidate of retiredCandidates) {
+        if (candidate !== nextMainFrameLoaderId) {
+          rememberBoundedId(documentLoaderIds, candidate);
+        }
+      }
+
+      for (const [frameId, loaderId] of frameLoaderIds) {
+        if (frameId !== previousMainFrameId) {
+          previousDocumentFrameLoaderIds.set(frameId, loaderId);
+        }
+      }
+
+      retiredDocumentIds.delete(previousMainFrameLoaderId);
+      retiredDocumentIds.set(previousMainFrameLoaderId, {
+        frameIds: previousDocumentFrameIds,
+        frameLoaderIds: previousDocumentFrameLoaderIds,
+        loaderIds: documentLoaderIds,
+      });
+
+      while (retiredDocumentIds.size > MAX_BROWSER_TOOL_RETIRED_DOCUMENT_COUNT) {
+        const oldestLoaderId = retiredDocumentIds.keys().next().value;
+
+        if (oldestLoaderId === undefined) {
+          break;
+        }
+
+        retiredDocumentIds.delete(oldestLoaderId);
+      }
+    }
+
+    frameLoaderIds.clear();
+    observedFrameLoaderIds.clear();
+
+    for (const [frameId, loaderId] of restoredFrameLoaderIds ?? []) {
+      frameLoaderIds.set(frameId, loaderId);
+    }
+
+    if (mainFrameId !== undefined && nextMainFrameLoaderId !== undefined) {
+      frameLoaderIds.set(mainFrameId, nextMainFrameLoaderId);
+    }
+
+    mainFrameLoaderId = nextMainFrameLoaderId;
 
     const nextOrigin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
 
@@ -2225,6 +2632,7 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    retiredFrameIds.delete(parsed.data.targetInfo.targetId);
     childFrames.set(parsed.data.targetInfo.targetId, {
       sessionId: parsed.data.sessionId,
       url: parsed.data.targetInfo.url ?? '',
@@ -2244,6 +2652,7 @@ export const createBrowserToolSession = ({
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);
       frameOrigins.delete(parsed.data.targetId);
+      retireFrame(parsed.data.targetId);
       // The target's flattened session may hold nested in-process frames too.
       probeWorlds.invalidate(undefined, parsed.data.sessionId);
       return;
@@ -2254,6 +2663,7 @@ export const createBrowserToolSession = ({
       if (frame.sessionId === parsed.data.sessionId) {
         childFrames.delete(frameId);
         frameOrigins.delete(frameId);
+        retireFrame(frameId);
         probeWorlds.invalidate(undefined, parsed.data.sessionId);
         return;
       }
@@ -2417,6 +2827,7 @@ export const createBrowserToolSession = ({
 
       if (detached.success) {
         frameOrigins.delete(detached.data.frameId);
+        retireFrame(detached.data.frameId);
         probeWorlds.invalidate(detached.data.frameId, source.sessionId);
       }
 

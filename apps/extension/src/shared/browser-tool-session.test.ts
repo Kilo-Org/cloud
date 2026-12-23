@@ -1465,6 +1465,789 @@ describe('browser tool session', () => {
     ]);
   });
 
+  it('drops prior-navigation requests on bfcache and non-Document main-frame navigations', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: { 'api-a': { body: '{"value":"prior-body"}' } },
+    });
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://prior.example/api' },
+      requestId: 'api-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { postData: 'field=1', url: 'https://prior.example/form' },
+      requestId: 'form-a',
+      type: 'Document',
+    });
+
+    // Subframe and child-session navigations leave the main frame's buffer alone.
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', parentId: 'main', url: 'https://prior.example/frame' },
+    });
+    debuggerApi.emitEvent(
+      7,
+      'Page.frameNavigated',
+      { frame: { id: 'child', url: 'https://prior.example/frame' } },
+      'child-session'
+    );
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'api-a',
+      'form-a',
+    ]);
+
+    // A bfcache restore emits Page.frameNavigated without a new Document request.
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+      type: 'BackForwardCacheRestore',
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+    expect(session.networkRequestsSinceLoad()).toStrictEqual([]);
+
+    const scope = { readableOrigins: ['https://granted.example'] };
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { part: 'body', requestId: 'api-a' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+
+    // Requests from the new page are then cleared by a non-Document navigation.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-b',
+      request: { url: 'https://granted.example/data' },
+      requestId: 'data-b',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://granted.example',
+        url: 'about:blank',
+      },
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+  });
+
+  it('keeps only the committed navigation requests on normal navigations', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-a', url: 'https://example.com/a' },
+    });
+    // An outgoing page beacon and the new page's document both arrive before commit.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://example.com/beacon' },
+      requestId: 'beacon-a',
+      type: 'Ping',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-b',
+      request: { url: 'https://example.com/b' },
+      requestId: 'doc-b',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-b',
+      request: { url: 'https://example.com/b/api' },
+      requestId: 'api-b',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-b', url: 'https://example.com/b' },
+    });
+
+    const requests = session.networkRequests();
+
+    expect(requests.map(request => request.requestId)).toStrictEqual(['doc-b', 'api-b']);
+    expect(requests[0]).not.toHaveProperty('loaderId');
+    expect(requests[0]).not.toHaveProperty('committed');
+
+    // Late events for the old document and for never-tracked requests are ignored.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://example.com/late' },
+      requestId: 'late-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'beacon-a',
+      response: { status: 200, url: 'https://example.com/beacon' },
+    });
+    debuggerApi.emitEvent(7, 'Network.loadingFinished', { requestId: 'beacon-a', timestamp: 2 });
+    debuggerApi.emitEvent(7, 'Network.loadingFailed', {
+      errorText: 'net::ERR_ABORTED',
+      requestId: 'never-seen',
+      timestamp: 3,
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'doc-b',
+      'api-b',
+    ]);
+
+    // Retained entries are committed: a loader-id-less navigation cannot reuse them.
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/b' },
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+  });
+
+  it('keeps an active frame loader when a navigation request does not commit', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-a', url: 'https://example.test/a' },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child',
+        loaderId: 'loader-child',
+        parentId: 'main',
+        url: 'https://example.test/frame',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://example.test/a/api' },
+      requestId: 'api-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child',
+      request: { url: 'https://example.test/frame/api' },
+      requestId: 'api-child',
+      type: 'XHR',
+    });
+    // Navigation requests that never emit Page.frameNavigated belong to the active frame without retiring its loader.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-next',
+      request: { url: 'https://example.test/next' },
+      requestId: 'next-doc',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child-next',
+      request: { url: 'https://example.test/next-frame' },
+      requestId: 'next-frame',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: { url: 'https://example.test/a/later' },
+      requestId: 'later-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child',
+      request: { url: 'https://example.test/frame/later' },
+      requestId: 'later-child',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'api-a',
+      'api-child',
+      'next-doc',
+      'next-frame',
+      'later-a',
+      'later-child',
+    ]);
+  });
+
+  it('matches an uncommitted document by normalized URL when the frame omits loaderId', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-a', url: 'https://example.com/a' },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://Example.com:443/next' },
+      requestId: 'doc-next',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://example.com/beacon' },
+      requestId: 'beacon',
+      type: 'Ping',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/next' },
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['doc-next']);
+  });
+
+  it('clears a failed same-URL document on a bfcache restore for scoped tools', async () => {
+    const { debuggerApi, session } = createSession({
+      responseBodies: { 'failed-post': { body: '{"value":"restored"}' } },
+    });
+    const scope = { readableOrigins: ['https://granted.example'] };
+    const noMatch = {
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-a',
+      request: {
+        method: 'POST',
+        postData: 'field=prior',
+        url: 'https://granted.example/restored',
+      },
+      requestId: 'failed-post',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.loadingFailed', {
+      errorText: 'net::ERR_ABORTED',
+      requestId: 'failed-post',
+      timestamp: 1,
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/restored',
+      },
+      type: 'BackForwardCacheRestore',
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
+    ).resolves.toStrictEqual(noMatch);
+    await expect(
+      session.callTool(
+        'kilo_browser_network_request',
+        { part: 'body', requestId: 'failed-post' },
+        scope
+      )
+    ).resolves.toStrictEqual(noMatch);
+  });
+
+  it('restricts loader-id-less URL fallback to a single pending document', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-a', url: 'https://example.com/a' },
+    });
+    // A frame loader id disables the URL fallback even when the request has none.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://example.com/with-loader' },
+      requestId: 'doc-no-request-loader',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-b', url: 'https://example.com/with-loader' },
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+
+    // A failed document is not a pending navigation eligible for the fallback.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: {
+        method: 'POST',
+        postData: 'field=prior',
+        url: 'https://example.com/failed',
+      },
+      requestId: 'doc-failed',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.loadingFailed', {
+      errorText: 'net::ERR_FAILED',
+      requestId: 'doc-failed',
+      timestamp: 1,
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/failed' },
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+
+    // Ambiguous same-URL pending documents are not guessed between.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://example.com/duplicate' },
+      requestId: 'doc-one',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      request: { url: 'https://example.com/duplicate' },
+      requestId: 'doc-two',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', url: 'https://example.com/duplicate' },
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+  });
+
+  it('ignores late requests for a retired main-frame loader across frame swaps', async () => {
+    const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'frame-old',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'frame-old',
+      loaderId: 'loader-a',
+      request: { url: 'https://prior.example/api' },
+      requestId: 'api-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'frame-old',
+      loaderId: 'loader-aux',
+      request: { url: 'https://prior.example/aux' },
+      requestId: 'aux-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'frame-new',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'frame-new',
+      loaderId: 'loader-b',
+      request: { url: 'https://granted.example/api' },
+      requestId: 'api-b',
+      type: 'XHR',
+    });
+
+    // Late events from the retired document arrive without a frame id or with the old frame id.
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-a',
+      request: { url: 'https://prior.example/late' },
+      requestId: 'late-no-frame',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'frame-old',
+      loaderId: 'loader-a',
+      request: { url: 'https://prior.example/late-old-frame' },
+      requestId: 'late-old-frame',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'frame-old',
+      loaderId: 'loader-aux',
+      request: { url: 'https://prior.example/late-aux' },
+      requestId: 'late-aux',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-no-frame' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-old-frame' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-aux' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+  });
+
+  it('keeps retired main-frame loaders rejected after many navigations', async () => {
+    const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-0',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+
+    for (let index = 1; index <= 40; index += 1) {
+      debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+        frame: {
+          id: 'main',
+          loaderId: `loader-${String(index)}`,
+          securityOrigin: 'https://granted.example',
+          url: `https://granted.example/${String(index)}`,
+        },
+      });
+    }
+
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-0',
+      request: { url: 'https://prior.example/delayed' },
+      requestId: 'late-0',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests()).toStrictEqual([]);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
+    await expect(
+      session.callTool('kilo_browser_network_request', { requestId: 'late-0' }, scope)
+    ).resolves.toStrictEqual({
+      error: 'No matching network request. List the network requests for the numbered list.',
+      ok: false,
+    });
+  });
+
+  it('ignores late requests for cleared subframe, frameless, and detached loaders', async () => {
+    const { debuggerApi, session } = createSession();
+    const scope = { readableOrigins: ['https://granted.example'] };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child',
+        loaderId: 'loader-child',
+        parentId: 'main',
+        url: 'https://prior.example/frame',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child',
+      request: { url: 'https://prior.example/frame/api' },
+      requestId: 'child-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-frameless',
+      request: { url: 'https://prior.example/beacon' },
+      requestId: 'frameless-a',
+      type: 'Ping',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: 'loader-b',
+      request: { url: 'https://granted.example/api' },
+      requestId: 'api-b',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'gone',
+        loaderId: 'loader-gone',
+        parentId: 'main',
+        url: 'https://granted.example/gone',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'gone', reason: 'remove' });
+
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child',
+      request: { url: 'https://prior.example/late-child' },
+      requestId: 'late-child',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: '',
+      request: { url: 'https://prior.example/late-child-worker' },
+      requestId: 'late-child-worker',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-frameless',
+      request: { url: 'https://prior.example/late-frameless' },
+      requestId: 'late-frameless',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-a',
+      request: { url: 'https://prior.example/late-main' },
+      requestId: 'late-main',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'gone',
+      loaderId: 'loader-gone',
+      request: { url: 'https://granted.example/late-gone' },
+      requestId: 'late-gone',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'gone',
+      loaderId: 'loader-gone-other',
+      request: { url: 'https://granted.example/late-gone-other' },
+      requestId: 'late-gone-other',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
+    await expect(
+      session.callTool('kilo_browser_network_requests', {}, scope)
+    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
+  });
+
+  it('treats an empty loader id as absent so worker requests stay visible after a navigation', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-a', url: 'https://example.com/a' },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: '',
+      request: { url: 'https://example.com/worker-a' },
+      requestId: 'worker-a',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'loader-b', url: 'https://example.com/b' },
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'main',
+      loaderId: '',
+      request: { url: 'https://example.com/worker-b' },
+      requestId: 'worker-b',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['worker-b']);
+  });
+
+  it('reactivates a restored document subframe loader after a bfcache restore', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child',
+        loaderId: 'loader-child',
+        parentId: 'main',
+        url: 'https://prior.example/frame',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+      type: 'BackForwardCacheRestore',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child',
+      loaderId: 'loader-child',
+      request: { url: 'https://prior.example/frame/restored' },
+      requestId: 'child-restored',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'child-restored',
+    ]);
+  });
+
+  it('retires a restored subframe loader when it commits or detaches again', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-commit',
+        loaderId: 'loader-child-commit',
+        parentId: 'main',
+        url: 'https://prior.example/frame-commit',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-detach',
+        loaderId: 'loader-child-detach',
+        parentId: 'main',
+        url: 'https://prior.example/frame-detach',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+      type: 'BackForwardCacheRestore',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-commit',
+        loaderId: 'loader-child-commit-next',
+        parentId: 'main',
+        url: 'https://prior.example/frame-commit-next',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child-detach', reason: 'remove' });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child-commit',
+      loaderId: 'loader-child-commit',
+      request: { url: 'https://prior.example/frame-commit/late' },
+      requestId: 'late-child-commit',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-child-detach',
+      request: { url: 'https://prior.example/frame-detach/late' },
+      requestId: 'late-child-detach',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child-commit',
+      loaderId: 'loader-child-commit-next',
+      request: { url: 'https://prior.example/frame-commit-next/live' },
+      requestId: 'live-child-commit',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'live-child-commit',
+    ]);
+  });
+
   it('hands the pending dialog to exactly one call and clears it on close', async () => {
     const { debuggerApi, session } = createSession();
 

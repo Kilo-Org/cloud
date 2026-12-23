@@ -449,11 +449,10 @@ export function createServiceTokens(
   }
 
   /** One STS call; never rejects. */
-  async function call(attempt: Attempt, batch: Entry[]): Promise<void> {
+  async function call(attempt: Attempt, batch: Entry[], initialGeneration: number): Promise<void> {
     const request: MintRequest = {
       tokens: batch.map(entry => ({ audience: entry.target.audience, scope: entry.target.scope })),
     };
-    const initialGeneration = identityGeneration;
     let lastCapturedGeneration = initialGeneration;
     let rejectedGeneration: number | null = null;
     let retryGeneration: number | null = null;
@@ -534,7 +533,8 @@ export function createServiceTokens(
     attempt.dispatched = true;
     const calls = splitIntoCalls(batch);
     coalesceRenewals(attempt, calls, Date.now());
-    await Promise.all(calls.map(tokens => call(attempt, tokens)));
+    const batchGeneration = identityGeneration;
+    await Promise.all(calls.map(tokens => call(attempt, tokens, batchGeneration)));
   }
 
   /**

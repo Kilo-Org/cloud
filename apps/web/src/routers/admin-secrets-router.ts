@@ -321,7 +321,10 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
     .input(SecretCrudExecuteWriteRequestSchema.extend({ value: NonBlankSecretValueSchema }))
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input);
+      // STS bounds the whole execute-write route (including settlement) inside this allowance.
+      const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input, {
+        timeoutMs: 25_000,
+      });
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.executed',

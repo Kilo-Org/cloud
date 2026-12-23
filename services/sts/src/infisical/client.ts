@@ -906,8 +906,18 @@ export class InfisicalClient {
   }
 
   /** Reads one folder's own rows (no recursion) for a single-target CRUD route. */
-  async readFolderForCrud(environmentSlug: string, folder: string): Promise<CrudFolderRead> {
-    return this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: true });
+  async readFolderForCrud(
+    environmentSlug: string,
+    folder: string,
+    deadlineMs?: number
+  ): Promise<CrudFolderRead> {
+    return this.performCrudRead({
+      folder,
+      recursive: false,
+      environmentSlug,
+      viewValues: true,
+      deadlineMs,
+    });
   }
 
   /**
@@ -1199,6 +1209,7 @@ export class InfisicalClient {
     key: string;
     value: string;
     operation: 'create' | 'update';
+    deadlineMs?: number;
   }): Promise<CrudWriteResult> {
     return this.crudMutation(params.operation === 'create' ? 'POST' : 'PATCH', params);
   }

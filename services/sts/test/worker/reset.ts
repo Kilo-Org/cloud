@@ -69,7 +69,12 @@ export async function resetDenialObject(stub: DurableObjectStub): Promise<void> 
 
 /** The approval ledger clears whole, so the per-requester active cap starts every test empty. */
 export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, ['secret_change_requests', 'approval_challenges', 'used_staff_jtis']);
+  await resetObject(stub, [
+    'secret_change_requests',
+    'approval_challenges',
+    'used_staff_jtis',
+    'secret_crud_audit_keys',
+  ]);
 }
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */

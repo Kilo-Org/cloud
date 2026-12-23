@@ -1104,6 +1104,11 @@ export type SecretCrudAuditRecord = {
   rejectedBySub?: string;
   /** The request's lifecycle status after the transition, when one exists. */
   status?: string;
+  /**
+   * Optional deduplication key for a Worker-side retry after an ambiguous RPC reply; the
+   * ledger records the key with the audit row but never surfaces it in the audit event.
+   */
+  idempotencyKey?: string;
 };
 
 function secretCrudActivity(record: SecretCrudAuditRecord): number {

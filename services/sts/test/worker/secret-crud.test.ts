@@ -1569,7 +1569,7 @@ describe('UTS staff token verification', () => {
 });
 
 describe('secret-crud serve flow', () => {
-  const NOW = Date.now();
+  let NOW = Date.now();
   let jtiCounter = 0;
   const staff = (sub: string, scope = 'sts:secret-crud'): StaffIdentity => ({
     sub,
@@ -1583,6 +1583,9 @@ describe('secret-crud serve flow', () => {
   // The ledger is shared across this file; clearing it per test keeps the DO's
   // per-requester active-request cap from counting another test's leftovers.
   beforeEach(async () => {
+    // Refresh the fixture clock so a long-running suite cannot leave the caller's timestamp
+    // behind the Durable Object's authoritative wall clock used for claim deadlines.
+    NOW = Date.now();
     SecretCrudDO.policyIndexOverride = policiesIndex;
     await resetSecretCrudObject(getSecretCrudStub(env, config));
   });

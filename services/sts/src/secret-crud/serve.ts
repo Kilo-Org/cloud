@@ -278,16 +278,29 @@ function disposingLedger(
 }
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
+/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
+const SETTLE_ATTEMPTS = 3;
+/** Bounded increasing backoff around settlement readback retries. */
+const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
+/**
+ * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
+ * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
+ * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
+ * call are bounded by the route deadline minus this window.
+ */
+const SETTLEMENT_RESERVE_MS = SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SETTLE_RETRY_DELAYS_MS[1];
 /**
  * Execute-write's whole-route budget — claim, shared read, write and settlement — inside
- * the BFF's default 20 s execute-write allowance.
+ * the BFF's 25 s execute-write allowance. Pre-mutation work keeps its 13 s budget and the
+ * remainder reserves settlement time.
  */
-const EXECUTE_WRITE_DEADLINE_MS = 18_000;
+const EXECUTE_WRITE_DEADLINE_MS = 13_000 + SETTLEMENT_RESERVE_MS;
 /**
  * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
- * and settlement — inside the BFF's 35 s delete-route allowance.
+ * and settlement — inside the BFF's 35 s delete-route allowance. Pre-mutation work keeps
+ * its 23 s budget and the remainder reserves settlement time.
  */
-const DELETE_GATE_DEADLINE_MS = 28_000;
+const DELETE_GATE_DEADLINE_MS = 23_000 + SETTLEMENT_RESERVE_MS;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
 const DELETE_TAIL_CONCURRENCY = 8;
 /**
@@ -301,11 +314,6 @@ const DELETE_EVIDENCE_WINDOW_MS = DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000;
 const ISOLATE_DRAIN_MARGIN_MS = 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
-
-/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
-const SETTLE_ATTEMPTS = 3;
-/** Bounded increasing backoff around settlement readback retries. */
-const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
 
 function settleRetryDelay(attempt: number): number {
   return SETTLE_RETRY_DELAYS_MS[Math.min(attempt, SETTLE_RETRY_DELAYS_MS.length - 1)];
@@ -347,10 +355,13 @@ async function settleExecuted(
   const { deadlineMs, ...settleParams } = params;
   const freshLedger = deps.freshLedger ?? (() => deps.ledger);
   const clock = deps.now ?? Date.now;
-  const deadlineExhausted = () => deadlineMs - clock() <= 0;
+  // Settling an already-applied mutation must get a bounded window even when upstream work
+  // consumed the route budget: never strand an applied change in `executing`.
+  const settlementDeadlineMs = Math.max(deadlineMs, clock() + SETTLEMENT_RESERVE_MS);
+  const deadlineExhausted = () => settlementDeadlineMs - clock() <= 0;
   const waitBeforeRetry = async (attempt: number): Promise<boolean> => {
     if (deadlineExhausted()) return false;
-    if (clock() + settleRetryDelay(attempt) >= deadlineMs) return false;
+    if (clock() + settleRetryDelay(attempt) >= settlementDeadlineMs) return false;
     await sleepBeforeSettleRetry(deps, attempt);
     return !deadlineExhausted();
   };
@@ -361,7 +372,7 @@ async function settleExecuted(
       try {
         const done = await withDeadline(
           Promise.resolve(ledger.markExecuted(settleParams)),
-          deadlineMs,
+          settlementDeadlineMs,
           clock
         );
         return done.ok
@@ -382,7 +393,7 @@ async function settleExecuted(
                 now: settleParams.now,
               })
             ),
-            deadlineMs,
+            settlementDeadlineMs,
             clock
           );
         } catch {
@@ -411,6 +422,13 @@ async function settleExecuted(
   return { kind: 'unavailable' };
 }
 
+class SecretCrudDeadlineError extends Error {
+  constructor() {
+    super('secret-crud deadline exceeded');
+    this.name = 'SecretCrudDeadlineError';
+  }
+}
+
 /**
  * Races `promise` against a route's shared deadline: an RPC that would outlast the budget
  * rejects instead, so no single hop can stretch the route past it. The underlying call may
@@ -422,13 +440,21 @@ async function withDeadline<T>(
   now: () => number
 ): Promise<T> {
   const remainingMs = deadlineMs - now();
-  if (remainingMs <= 0) throw new Error('secret-crud deadline exceeded');
+  if (remainingMs <= 0) {
+    // The caller already dispatched this operation; observe its eventual rejection so an
+    // abandoned RPC cannot surface as an unhandled rejection after the deadline answer.
+    void Promise.resolve(promise).then(
+      () => undefined,
+      () => undefined
+    );
+    throw new SecretCrudDeadlineError();
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       Promise.resolve(promise),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('secret-crud deadline exceeded')), remainingMs);
+        timer = setTimeout(() => reject(new SecretCrudDeadlineError()), remainingMs);
       }),
     ]);
   } finally {
@@ -671,6 +697,18 @@ async function auditServeOutcome(
     base.ticketRef = result.request.ticketRef;
     base.status = result.request.status;
   }
+  // A cached Durable Object stub may keep failing after a transport error; recreate it once
+  // and retry the audit RPC so post-mutation dev audit records are not dropped. If the retry
+  // still fails the caller fails closed with 503.
+  const withFreshLedgerRetry = async <T>(run: () => PromiseLike<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (error) {
+      if (deps.freshLedger === undefined) throw error;
+      auditCtx.ledger = deps.freshLedger();
+      return await run();
+    }
+  };
   if (auditedAction === undefined) {
     // Production routes: only refusals (and malformed calls) audit at this layer.
     if (
@@ -681,12 +719,15 @@ async function auditServeOutcome(
       return;
     }
     base.refusalReason = result.status === 'refused' ? result.reason : result.status;
-    if (base.requestId !== undefined && base.folder === undefined) {
-      const target = await auditCtx.ledger.target({
-        requestId: base.requestId,
-        staffSub: staff.sub,
-        now: (deps.now ?? Date.now)(),
-      });
+    const requestId = base.requestId;
+    if (requestId !== undefined && base.folder === undefined) {
+      const target = await withFreshLedgerRetry(() =>
+        auditCtx.ledger.target({
+          requestId,
+          staffSub: staff.sub,
+          now: (deps.now ?? Date.now)(),
+        })
+      );
       if (target !== null && !('reason' in target)) {
         base.folder = target.folder;
         base.key = target.key;
@@ -701,7 +742,9 @@ async function auditServeOutcome(
   } else if (result.status !== 'ok') {
     base.refusalReason = result.status;
   }
-  return auditCtx.ledger.recordAudit(base, true);
+  // Retrying after an ambiguous RPC failure must not append the same audit event twice.
+  base.idempotencyKey = crypto.randomUUID();
+  return withFreshLedgerRetry(() => auditCtx.ledger.recordAudit(base, true));
 }
 
 export async function serveSecretCrud(
@@ -725,18 +768,27 @@ export async function serveSecretCrud(
         }),
   };
   const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
-  const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
-  const auditRefusal = await auditServeOutcome(
-    path,
-    validated,
-    staff,
-    ledgerDeps,
-    result,
-    auditCtx
-  );
+  let result: SecretCrudResult;
+  try {
+    result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
+  } catch {
+    // An uncaught ledger Durable Object RPC failure is an availability error, never HTTP 500.
+    // Keep flowing through the audit pass so dev attempts still leave their failure record.
+    result = UNAVAILABLE;
+  }
+  let auditRefusal: void | { reason: 'not_configured' | 'not_staff' };
+  try {
+    auditRefusal = await auditServeOutcome(path, validated, staff, ledgerDeps, result, auditCtx);
+  } catch {
+    return UNAVAILABLE;
+  }
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
-  await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
+  try {
+    await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
+  } catch {
+    return UNAVAILABLE;
+  }
   return denied;
 }
 
@@ -923,6 +975,8 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       const deadlineMs = now() + EXECUTE_WRITE_DEADLINE_MS;
+      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
+      const attemptId = crypto.randomUUID();
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
       // syntax check never burns the slot or a direct claim).
@@ -933,16 +987,51 @@ async function serveSecretCrudRoutes(
       // value-equality oracle. The claim returns the approved target, so no separate
       // preview read is needed; not_found/not_staff/operation_mismatch/not_requester
       // surface from the claim itself.
-      const consumed = await deps.ledger.consumeSlot({
-        requestId: parsed.data.requestId,
-        requesterSub: staff.sub,
-        protocolVersion: 2,
-        ...(parsed.data.slotToken === undefined
-          ? {}
-          : { slotTokenHash: await sha256Hex(parsed.data.slotToken) }),
-        now: now(),
-      });
-      if (!consumed.ok) return refused(consumed.reason);
+      let consumed: Awaited<ReturnType<typeof deps.ledger.consumeSlot>>;
+      try {
+        consumed = await withDeadline(
+          Promise.resolve(
+            deps.ledger.consumeSlot({
+              requestId: parsed.data.requestId,
+              requesterSub: staff.sub,
+              protocolVersion: 2,
+              attemptId,
+              deadlineMs: mutationDeadlineMs,
+              ...(parsed.data.slotToken === undefined
+                ? {}
+                : { slotTokenHash: await sha256Hex(parsed.data.slotToken) }),
+              now: now(),
+            })
+          ),
+          mutationDeadlineMs,
+          now
+        );
+      } catch {
+        // The claim may have committed `executing` after this RPC timed out: mark only this
+        // attempt failed through a fresh stub so its per-key lock and quota are released.
+        try {
+          auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
+          await withDeadline(
+            Promise.resolve(
+              auditCtx.ledger.markFailed({
+                requestId: parsed.data.requestId,
+                requesterSub: staff.sub,
+                failureCode: 'execution_error',
+                attemptId,
+                now: now(),
+              })
+            ),
+            now() + 5_000,
+            now
+          );
+        } catch {
+          // Best effort: a stuck claim still fails once the executing grace passes.
+        }
+        return UNAVAILABLE;
+      }
+      if (!consumed.ok) {
+        return 'deadlineExceeded' in consumed ? UNAVAILABLE : refused(consumed.reason);
+      }
       const target = consumed.request;
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
       // so one approval can never be reused to probe /shared equality more than once.
@@ -950,15 +1039,19 @@ async function serveSecretCrudRoutes(
         ledger: deps.ledger,
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
+        attemptId,
         now,
       };
       let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
+      const mutationDeadlineExceeded = () => now() >= mutationDeadlineMs;
       try {
         // Re-run every gate at write time: policy may have changed since approval.
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
         if (!gate.ok) return await settleFailed(settlement, refused(gate.reason));
-        const shared = await client.readFolderForCrud(prodSlug, '/shared');
+        if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
+        const shared = await client.readFolderForCrud(prodSlug, '/shared', mutationDeadlineMs);
         if (shared.status !== 'fresh') return await settleFailed(settlement, UNAVAILABLE);
+        if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
         const valueCheck = checkProductionValue(deps.policies, {
           folder: target.folder,
           key: target.key,
@@ -977,14 +1070,22 @@ async function serveSecretCrudRoutes(
             duplicateOfShared: true,
           });
         }
-        const entitled = await deps.ledger.stillEntitled({
-          requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          now: now(),
-        });
+        if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
+        const entitled = await withDeadline(
+          Promise.resolve(
+            deps.ledger.stillEntitled({
+              requestId: parsed.data.requestId,
+              requesterSub: staff.sub,
+              now: now(),
+            })
+          ),
+          mutationDeadlineMs,
+          now
+        );
         // A refusal of the live claim already failed the row inside the ledger, so the key is
         // free again; a frozen or foreign claim has nothing this attempt may settle.
         if (!entitled.ok) return refused(entitled.reason);
+        if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
         mutationOutcome = 'unknown';
         const written = await client.writeSecretForCrud({
           environmentSlug: prodSlug,
@@ -992,6 +1093,7 @@ async function serveSecretCrudRoutes(
           key: target.key,
           value: parsed.data.value,
           operation: target.operation === 'create' ? 'create' : 'update',
+          deadlineMs: mutationDeadlineMs,
         });
         if (written.status === 'conflict' || written.status === 'not_found') {
           mutationOutcome = 'not_applied';
@@ -1031,9 +1133,10 @@ async function serveSecretCrudRoutes(
         };
       } catch {
         // Every post-claim error settles the row: uncertain outcomes fail, never hang.
-        auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
-        return settleFailed(
-          { ...settlement, ledger: auditCtx.ledger },
+        return await settleFailedFresh(
+          deps,
+          auditCtx,
+          settlement,
           UNAVAILABLE,
           'execution_error',
           mutationOutcome
@@ -1045,8 +1148,10 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       // One deadline and one settlement boundary for the whole gate: claim, scan,
-      // Axiom, every local tail and the DELETE all run inside both.
+      // Axiom, every local tail and the DELETE all run inside the reserved pre-mutation
+      // budget, leaving settlement a bounded window after the mutation.
       const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
+      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
       let claimed: Awaited<ReturnType<typeof deps.ledger.claimDelete>>;
       try {
@@ -1057,11 +1162,11 @@ async function serveSecretCrudRoutes(
               requesterSub: staff.sub,
               protocolVersion: 2,
               attemptId,
-              deadlineMs,
+              deadlineMs: mutationDeadlineMs,
               now: now(),
             })
           ),
-          deadlineMs,
+          mutationDeadlineMs,
           now
         );
       } catch {
@@ -1097,9 +1202,11 @@ async function serveSecretCrudRoutes(
         ledger: deps.ledger,
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
+        attemptId,
         now,
       };
       let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
+      const mutationDeadlineExceeded = () => now() >= mutationDeadlineMs;
       try {
         const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
@@ -1123,7 +1230,7 @@ async function serveSecretCrudRoutes(
         const scan = await client.scanForDelete({
           targetEnvironmentSlug: prodSlug,
           targetFolder: target.folder,
-          deadlineMs,
+          deadlineMs: mutationDeadlineMs,
           isReference: (environmentSlug, entry) =>
             valueReferencesSecret({
               entryEnvironmentSlug: environmentSlug,
@@ -1155,7 +1262,7 @@ async function serveSecretCrudRoutes(
         // once at deploy, so that one timestamp is also the shared silence clock for
         // producers retired before the per-producer stamp existed — read it for every
         // delete, not only `/shared`.
-        const known = await withDeadline(deps.knownWorkloads(), deadlineMs, now);
+        const known = await withDeadline(deps.knownWorkloads(), mutationDeadlineMs, now);
         if (known === null) return await release(refused('axiom_unavailable'));
         const indexedSinceMs = known.indexedSinceMs > 0 ? known.indexedSinceMs : null;
         let historical: string[] = [];
@@ -1181,7 +1288,7 @@ async function serveSecretCrudRoutes(
           // /shared scans every workload.
           ...(target.folder === '/shared' ? {} : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
-          deadlineMs,
+          deadlineMs: mutationDeadlineMs,
         });
         if (!axiom.ok) return await release(refused(axiom.reason));
         // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
@@ -1195,7 +1302,7 @@ async function serveSecretCrudRoutes(
         // so neither a dropped final batch nor a pruned prefix can slip between them.
         const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
         for (let at = 0; at < tailWorkloads.length; at += DELETE_TAIL_CONCURRENCY) {
-          if (now() > deadlineMs) return await release(refused('axiom_unavailable'));
+          if (mutationDeadlineExceeded()) return await release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
           const tails = await withDeadline(
             Promise.all(
@@ -1203,7 +1310,7 @@ async function serveSecretCrudRoutes(
                 deps.deliveryTail(workload, target.key, tailSinceMs, target.folder !== '/shared')
               )
             ),
-            deadlineMs,
+            mutationDeadlineMs,
             now
           );
           for (const [index, tail] of tails.entries()) {
@@ -1248,17 +1355,21 @@ async function serveSecretCrudRoutes(
               now: now(),
             })
           ),
-          deadlineMs,
+          mutationDeadlineMs,
           now
         );
         // As for a write: the ledger failed the claim with the refusal, so no release is owed.
         if (!entitled.ok) return refused(entitled.reason);
+        if (mutationDeadlineExceeded()) {
+          // No DELETE was dispatched: release the claim so the approved request can be retried.
+          return await release(UNAVAILABLE);
+        }
         mutationOutcome = 'unknown';
         const deleted = await client.deleteSecretForCrud({
           environmentSlug: prodSlug,
           folder: target.folder,
           key: target.key,
-          deadlineMs,
+          deadlineMs: mutationDeadlineMs,
         });
         if (deleted.status === 'not_found') {
           mutationOutcome = 'not_applied';
@@ -1291,10 +1402,19 @@ async function serveSecretCrudRoutes(
         if (settled.kind === 'refused') return refused(settled.reason);
         if (settled.kind === 'unavailable') return UNAVAILABLE;
         return { status: 'ok', request: settled.request };
-      } catch {
-        auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
-        return settleFailed(
-          { ...settlement, ledger: auditCtx.ledger },
+      } catch (error) {
+        if (
+          mutationOutcome === 'not_applied' &&
+          (error instanceof SecretCrudDeadlineError || mutationDeadlineExceeded())
+        ) {
+          // The pre-mutation budget was spent before any DELETE was dispatched: release the
+          // claim so the approved request stays retryable.
+          return await releaseFailedFresh(deps, auditCtx, settlement, UNAVAILABLE);
+        }
+        return await settleFailedFresh(
+          deps,
+          auditCtx,
+          settlement,
           UNAVAILABLE,
           'execution_error',
           mutationOutcome
@@ -1445,13 +1565,96 @@ async function serveSecretCrudRoutes(
   }
 }
 
+/**
+ * Settles a claimed execution as failed after an unexpected post-claim error. The cached ledger
+ * stub may be the one that failed, so every attempt refreshes it and a cleanup transport error
+ * never escapes into the outer route catch while the row is still `executing`.
+ */
+async function settleFailedFresh(
+  deps: SecretCrudDeps,
+  auditCtx: ServeAuditContext,
+  settlement: {
+    requestId: string;
+    requesterSub: string;
+    attemptId?: string;
+    now: () => number;
+  },
+  result: SecretCrudResult,
+  failureCode?: string,
+  mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
+): Promise<SecretCrudResult> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    } catch {
+      // Stub refresh failed: still try cleanup through the current stub.
+    }
+    try {
+      return await settleFailed(
+        { ...settlement, ledger: auditCtx.ledger },
+        result,
+        failureCode,
+        mutationOutcome
+      );
+    } catch {
+      // Retry once on another fresh stub; cleanup must not throw out of the route.
+    }
+  }
+  return UNAVAILABLE;
+}
+
+/**
+ * Releases a delete claim whose pre-mutation budget expired while no DELETE was dispatched.
+ * The cached ledger stub may be the one that failed, so every attempt refreshes it; a cleanup
+ * transport error never escapes into the outer route catch while the row is still `executing`.
+ */
+async function releaseFailedFresh(
+  deps: SecretCrudDeps,
+  auditCtx: ServeAuditContext,
+  settlement: {
+    requestId: string;
+    requesterSub: string;
+    now: () => number;
+  },
+  result: SecretCrudResult
+): Promise<SecretCrudResult> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    } catch {
+      // Stub refresh failed: still try the release through the current stub.
+    }
+    try {
+      const settled = await auditCtx.ledger.releaseExecution({
+        requestId: settlement.requestId,
+        requesterSub: settlement.requesterSub,
+        now: settlement.now(),
+      });
+      if (!settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')) {
+        return refused(settled.reason);
+      }
+      return result;
+    } catch {
+      // Retry once on another fresh stub; cleanup must not throw out of the route.
+    }
+  }
+  return UNAVAILABLE;
+}
+
 async function settleFailed(
   {
     ledger,
     requestId,
     requesterSub,
+    attemptId,
     now,
-  }: { ledger: SecretCrudLedger; requestId: string; requesterSub: string; now: () => number },
+  }: {
+    ledger: SecretCrudLedger;
+    requestId: string;
+    requesterSub: string;
+    attemptId?: string;
+    now: () => number;
+  },
   result: SecretCrudResult,
   failureCode: string = result.status === 'refused' ? result.reason : result.status,
   mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
@@ -1459,6 +1662,7 @@ async function settleFailed(
   const settled = await ledger.markFailed({
     requestId,
     requesterSub,
+    ...(attemptId === undefined ? {} : { attemptId }),
     failureCode: mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : failureCode,
     now: now(),
   });

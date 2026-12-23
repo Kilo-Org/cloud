@@ -481,6 +481,21 @@ describe('scoped workspace folder moves', () => {
     }
   );
 
+  it('rejects bulk worktree position updates for scoped authorities', async () => {
+    const folder = await createFolder();
+    const child = await insertWorkspaceSession();
+
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [{ worktreeId: child.worktreeId, position: 'a1' }],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await readWorktree(child.worktreeId)).toBeUndefined();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing child workspace before the transaction', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();

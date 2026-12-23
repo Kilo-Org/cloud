@@ -55,6 +55,10 @@ const mockToggleMutation: {
   mutate: mockMutate,
 };
 const mockPacingMutation = { isPending: false, mutate: mockSetPacing };
+const mockToggleOptions = jest.fn(
+  (_options: { onSuccess: (result: undefined, input: { enabled: boolean }) => void }) =>
+    mockToggleMutation
+);
 const mockPacingOptions = jest.fn(
   (_options: {
     onSettled: (result: undefined, error: { data: { code: string } } | null) => Promise<void>;
@@ -74,7 +78,7 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryOptions: () => ({ kind: 'status' }),
           queryKey: () => ['usage-backfill'],
         },
-        setEnabled: { mutationOptions: () => mockToggleMutation },
+        setEnabled: { mutationOptions: mockToggleOptions },
         setPacing: { mutationOptions: mockPacingOptions },
       },
     },
@@ -212,6 +216,22 @@ describe('UsageBackfillContent', () => {
     fill('backfill-interval', '500');
     expect(saveButton().disabled).toBe(false);
     expect(container.textContent).toContain('Up to 500,000 rows/min');
+  });
+
+  it('keeps a draft editable when the same operator pauses before saving', () => {
+    mockStatusQuery.data = { ...baseStatus(), state: 'running', enabled: true };
+    render();
+    fill('backfill-rows', '2000');
+    act(() => toggleSwitch().click());
+    act(() => mockToggleOptions.mock.calls[0][0].onSuccess?.(undefined, { enabled: false }));
+    mockStatusQuery.data = { ...baseStatus(), state: 'paused', enabled: false };
+    render();
+    act(() => saveButton().click());
+    expect(mockSetPacing).toHaveBeenCalledWith({
+      expected: { batchRows: 500, intervalMs: 5_000 },
+      expectedEnabled: false,
+      pacing: { batchRows: 2_000, intervalMs: 5_000 },
+    });
   });
 
   it('preserves the original pace across polls and reloads the latest settings after a conflict', async () => {

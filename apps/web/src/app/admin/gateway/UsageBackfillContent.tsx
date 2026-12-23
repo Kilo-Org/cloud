@@ -79,6 +79,9 @@ export function UsageBackfillContent() {
     client.invalidateQueries({ queryKey: trpc.admin.usageBackfill.get.queryKey() });
   const toggle = useMutation(
     trpc.admin.usageBackfill.setEnabled.mutationOptions({
+      onSuccess: (_, { enabled }) => {
+        setDraft(previous => previous && { ...previous, expectedEnabled: enabled });
+      },
       onSettled: invalidateStatus,
       onError: () =>
         toast.error('Could not change the backfill. Check the latest status and try again.'),

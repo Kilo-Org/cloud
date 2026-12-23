@@ -1,7 +1,7 @@
 'use client';
 
-import { useId, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Plus, Search } from 'lucide-react';
 import type {
   OrganizationGuardrailEnforcement,
@@ -25,15 +25,24 @@ import { AddMcpGuardrailDialog } from './AddMcpGuardrailDialog';
 import { McpGuardrailsCard, SkillGuardrailsCard } from './McpSkillGuardrailsCards';
 import { McpGuardrailsTable } from './McpGuardrailsTable';
 import { EditMcpGuardrailDialog } from './EditMcpGuardrailDialog';
-import { McpAuditLog } from './McpAuditLog';
+import { McpAuditLog, mcpConnectionsInfiniteQueryOptions } from './McpAuditLog';
 
 const ALL_TYPES = 'all';
 
 export function McpSkillGuardrailsSection({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const listQuery = useQuery(
     trpc.organizations.mcpGuardrails.list.queryOptions({ organizationId })
   );
+  const enforcementMcp = listQuery.data?.enforcement.mcp;
+
+  useEffect(() => {
+    if (enforcementMcp === 'off') return;
+    void queryClient.prefetchInfiniteQuery(
+      mcpConnectionsInfiniteQueryOptions(trpc, organizationId)
+    );
+  }, [queryClient, trpc, organizationId, enforcementMcp]);
 
   if (listQuery.isPending) {
     return (

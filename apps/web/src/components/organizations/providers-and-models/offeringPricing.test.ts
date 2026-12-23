@@ -247,4 +247,19 @@ describe('getLowestOfferingPricing', () => {
       completionPrice: 'Varies',
     });
   });
+
+  test('does not rank image models by prices that are not shown', () => {
+    const image = (price: string) => ({
+      pricing: {
+        prompt: '0.000001',
+        completion: '0.000002',
+        display_pricing: [{ kind: 'token', sku_label: 'Image Output', price }],
+      },
+      outputModalities: ['image'],
+    });
+    expect(getLowestOfferingPricing([image('0.00004'), image('0.00003')])).toEqual({
+      promptPrice: 'Varies',
+      completionPrice: 'Varies',
+    });
+  });
 });

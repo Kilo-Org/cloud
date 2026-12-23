@@ -330,18 +330,13 @@ export function ProvidersTab({
                           </TableRow>
                         );
                       })}
-                      {filteredProviderRows.length === 0 && (
-                        <TableRow>
-                          <TableCell
-                            colSpan={showDetails ? 8 : 7}
-                            className="text-muted-foreground text-center"
-                          >
-                            No matching providers
-                          </TableCell>
-                        </TableRow>
-                      )}
                     </TableBody>
                   </Table>
+                  {filteredProviderRows.length === 0 && (
+                    <p className="text-muted-foreground p-3 text-center text-sm">
+                      No matching providers
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

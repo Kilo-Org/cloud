@@ -76,8 +76,6 @@ export function ModelsTab({
 }) {
   const id = useId();
   const showEnabledProviders = scope === 'organization';
-  const columnCount =
-    3 + (showEnabledProviders ? 1 : 0) + (pricingByModelId ? 2 : 0) + (showDetails ? 1 : 0);
   const modelsToEnable = filteredModelRows
     .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
     .map(row => row.modelId);
@@ -240,7 +238,19 @@ export function ModelsTab({
                             {showEnabledProviders && checked && (
                               <span className={noEnabledProviders ? 'text-status-warning' : ''}>
                                 {' '}
-                                • {enabledProviderCount} enabled
+                                •{' '}
+                                {noEnabledProviders && (
+                                  <TriangleAlert
+                                    aria-hidden="true"
+                                    className="inline size-3.5 align-text-bottom"
+                                  />
+                                )}{' '}
+                                {enabledProviderCount} enabled
+                                {noEnabledProviders && (
+                                  <span className="sr-only">
+                                    : no enabled provider offers this model
+                                  </span>
+                                )}
                               </span>
                             )}
                             {pricing && (
@@ -313,18 +323,11 @@ export function ModelsTab({
                       </TableRow>
                     );
                   })}
-                  {filteredModelRows.length === 0 && (
-                    <TableRow>
-                      <TableCell
-                        colSpan={columnCount}
-                        className="text-muted-foreground text-center"
-                      >
-                        No matching models
-                      </TableCell>
-                    </TableRow>
-                  )}
                 </TableBody>
               </Table>
+              {filteredModelRows.length === 0 && (
+                <p className="text-muted-foreground p-3 text-center text-sm">No matching models</p>
+              )}
             </div>
           </div>
 

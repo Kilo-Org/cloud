@@ -44,10 +44,16 @@ export function getLowestOfferingPricing(
   const [first] = offerings;
   if (!first) return undefined;
 
-  // Prices per image, second or request cannot be ranked against token prices.
-  const comparable = offerings.every(
-    ({ price }) => isTokenPrice(price.promptPrice) && isTokenPrice(price.completionPrice)
-  );
+  // Prices per image, second or request cannot be ranked against token prices. The prices shown
+  // for image-only models can come from `display_pricing` instead of `prompt` and `completion`.
+  const comparable =
+    endpoints.every(
+      ({ outputModalities }) =>
+        !outputModalities.includes('image') || outputModalities.includes('text')
+    ) &&
+    offerings.every(
+      ({ price }) => isTokenPrice(price.promptPrice) && isTokenPrice(price.completionPrice)
+    );
   if (!comparable) {
     const same = offerings.every(
       ({ price }) =>

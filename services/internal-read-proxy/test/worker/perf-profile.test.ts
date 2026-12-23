@@ -13,10 +13,11 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { invalidateSentryProjectIdCache } from '../../src/perf-profile/client';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -291,6 +292,10 @@ function sentrySpansPayload(project: string): unknown {
 }
 
 describe('perf-profile IRP routes for kwf-scanner', () => {
+  beforeEach(() => {
+    invalidateSentryProjectIdCache();
+  });
+
   it('captures bounded CPU/heap pprof flamegraphs from allowlisted Workers with redaction and audit', async () => {
     const fetched: {
       body: { duration_ms: number; profile_type: 'cpu' | 'heap' };
@@ -470,6 +475,46 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(events[0]?.data.attributes.requestPreview).toBe(
       'traces.waterfall repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d'
     );
+  });
+
+  it('caches Sentry project IDs across trace waterfalls and invalidates them on span fetch failure', async () => {
+    let projectCalls = 0;
+    let failProjectId: string | null = null;
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname.endsWith('/projects/')) {
+        projectCalls += 1;
+        return Response.json([
+          { id: '5', slug: 'kilocode-web' },
+          { id: '6', slug: 'kilo-cloud-agent' },
+        ]);
+      }
+      const projectId = url.searchParams.get('project');
+      if (failProjectId === projectId) return new Response(null, { status: 500 });
+      const project = projectId === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
+      return Response.json(sentrySpansPayload(project));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+
+    const first = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(first.status).toBe(200);
+    expect(projectCalls).toBe(1);
+
+    const cached = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(cached.status).toBe(200);
+    expect(projectCalls).toBe(1);
+
+    failProjectId = '5';
+    const failed = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(failed.status).toBe(503);
+    expect(failed.body).toMatchObject({ status: 'unavailable' });
+
+    failProjectId = null;
+    const refetched = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(refetched.status).toBe(200);
+    expect(projectCalls).toBe(2);
   });
 
   it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {

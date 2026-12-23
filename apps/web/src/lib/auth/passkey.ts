@@ -912,7 +912,7 @@ export async function consumeSignInTicket(
         and(
           eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
           isNull(passkey_sign_in_tickets.consumed_at),
-          sql`${passkey_sign_in_tickets.expires_at} > NOW()`
+          sql`${passkey_sign_in_tickets.expires_at} > clock_timestamp()`
         )
       )
       .limit(1);
@@ -930,12 +930,12 @@ export async function consumeSignInTicket(
 
     const [row] = await tx
       .update(passkey_sign_in_tickets)
-      .set({ consumed_at: sql`NOW()` })
+      .set({ consumed_at: sql`clock_timestamp()` })
       .where(
         and(
           eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
           isNull(passkey_sign_in_tickets.consumed_at),
-          sql`${passkey_sign_in_tickets.expires_at} > NOW()`
+          sql`${passkey_sign_in_tickets.expires_at} > clock_timestamp()`
         )
       )
       .returning();

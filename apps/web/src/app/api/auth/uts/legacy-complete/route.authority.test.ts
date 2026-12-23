@@ -731,7 +731,9 @@ test('a no-account parked proof whose pepper rotates during settlement is refuse
 });
 
 test('an unnamed parked proof auto-linking by verified email refuses 409 when pepper rotates before settlement', async () => {
-  jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
+  const unnamedProof = { ...proof, user_id: null };
+  jest.mocked(readBrowserContinuation).mockResolvedValue(unnamedProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(unnamedProof);
   jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
   jest.mocked(findUserByEmail).mockResolvedValue(account);
   jest

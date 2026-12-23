@@ -228,6 +228,7 @@ export const developmentHandoff: AuthorizationHandoff = async (request, pending)
     accountId: DEV_ACCOUNT_ID,
     browserSessionId: null,
     authTime: new Date(),
+    provenAuthTime: new Date(),
     amr: ['passkey'] as const,
     orgId: pending.orgHint,
   };
@@ -374,6 +375,7 @@ async function localStackRequest(
           accountId: account,
           browserSessionId: null,
           authTime: new Date(),
+          provenAuthTime: new Date(),
           amr: ['passkey'],
           orgId: null,
           clientKind: 'first_party',

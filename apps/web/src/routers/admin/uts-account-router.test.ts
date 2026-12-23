@@ -190,7 +190,7 @@ async function insertUtsImportStepUpProofs(
   await db.insert(session_step_up_proofs).values(proofs);
 }
 
-it('enforces the pinned account, preserves the durable audit, and redacts both telemetry sinks', async () => {
+it('enforces superadmin access, preserves the durable audit, and redacts both telemetry sinks', async () => {
   const operator = await insertTestUser({
     is_admin: true,
     is_super_admin: true,
@@ -205,7 +205,6 @@ it('enforces the pinned account, preserves the durable audit, and redacts both t
     ...previous,
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_ACCOUNT_IMPORT_CANARY_ID: canary.id,
   };
   try {
     await withEnforcedAdminNetwork(async () => {
@@ -242,9 +241,6 @@ it('enforces the pinned account, preserves the durable audit, and redacts both t
       await expect(
         bearer.admin.utsAccount.importAccount({ userId: canary.id })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      await expect(
-        staff.admin.utsAccount.importAccount({ userId: operator.id })
-      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(utsAccountOperator.importAccount).not.toHaveBeenCalled();
 
       const accessEvents: AdminAccessEvent[] = [];

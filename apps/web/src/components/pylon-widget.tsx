@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import { useUser } from '@/hooks/useUser';
 
@@ -40,6 +40,7 @@ type PylonWidgetConfig = {
 
 const INITIAL_PYLON_CHAT_STATE: PylonChatState = { unreadCount: 0, isOpen: false };
 const PYLON_WIDGET_SCRIPT_ID = 'kilo-pylon-widget-script';
+const PYLON_BUBBLE_HIDDEN_STYLE_ID = 'kilo-pylon-bubble-hidden-style';
 const PYLON_BUBBLE_HIDDEN_CSS = `
 #pylon-chat-bubble,
 .PylonChat-bubbleFrameContainer {
@@ -66,15 +67,30 @@ async function fetchPylonIdentity(): Promise<PylonIdentity | null> {
 function usePylonWidgetConfig(): PylonWidgetConfig | null {
   const appId = process.env.NEXT_PUBLIC_PYLON_APP_ID;
   const { data: user } = useUser();
+  const queryClient = useQueryClient();
+  const userId = user?.id;
+  const previousUserId = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const previous = previousUserId.current;
+    previousUserId.current = userId;
+
+    if (!userId || (previous && previous !== userId)) {
+      queryClient.removeQueries({
+        queryKey: ['pylon-identity'],
+        predicate: query => query.queryKey[1] !== userId,
+      });
+    }
+  }, [queryClient, userId]);
 
   const { data: identity } = useQuery({
-    queryKey: ['pylon-identity', user?.id],
+    queryKey: ['pylon-identity', userId],
     queryFn: fetchPylonIdentity,
-    enabled: Boolean(appId && user?.id),
+    enabled: Boolean(appId && userId),
     staleTime: 5 * 60 * 1000,
   });
 
-  return appId && identity ? { appId, identity } : null;
+  return appId && userId && identity ? { appId, identity } : null;
 }
 
 function setPylonChatState(next: Partial<PylonChatState>) {
@@ -99,6 +115,44 @@ function subscribeToPylonChat(cb: () => void) {
   return () => {
     listeners.delete(cb);
   };
+}
+
+function invokePylonCommand(command: string, ...args: unknown[]) {
+  try {
+    window.Pylon?.(command, ...args);
+  } catch {
+    // Third-party widget failures must not prevent local teardown.
+  }
+}
+
+function ensureBubbleHiddenStyle() {
+  if (document.getElementById(PYLON_BUBBLE_HIDDEN_STYLE_ID)) {
+    return;
+  }
+
+  const style = document.createElement('style');
+  style.id = PYLON_BUBBLE_HIDDEN_STYLE_ID;
+  style.textContent = PYLON_BUBBLE_HIDDEN_CSS;
+  (document.head ?? document.documentElement).appendChild(style);
+}
+
+function shutdownPylon() {
+  invokePylonCommand('onShow', null);
+  invokePylonCommand('onHide', null);
+  invokePylonCommand('onChangeUnreadMessagesCount', null);
+  invokePylonCommand('hide');
+  invokePylonCommand('hideChatBubble');
+  invokePylonCommand('shutdown');
+
+  if (window.pylon) {
+    delete window.pylon.chat_settings;
+  }
+  document.getElementById(PYLON_WIDGET_SCRIPT_ID)?.remove();
+  document
+    .querySelectorAll('script[src^="https://widget.usepylon.com/widget/"]')
+    .forEach(script => script.remove());
+  delete window.Pylon;
+  setPylonChatState(INITIAL_PYLON_CHAT_STATE);
 }
 
 function configurePylonChatSettings(appId: string, identity: PylonIdentity) {
@@ -148,6 +202,7 @@ function ensurePylonScript(appId: string) {
 }
 
 function bootstrapPylon(appId: string, identity: PylonIdentity) {
+  ensureBubbleHiddenStyle();
   configurePylonChatSettings(appId, identity);
   ensurePylonQueue();
   ensurePylonScript(appId);
@@ -159,8 +214,8 @@ export function PylonWidget({ children }: PylonWidgetProps) {
 
   useEffect(() => {
     if (!config) {
+      shutdownPylon();
       setIsBootstrapped(false);
-      setPylonChatState(INITIAL_PYLON_CHAT_STATE);
       return;
     }
 
@@ -177,10 +232,7 @@ export function PylonWidget({ children }: PylonWidgetProps) {
     setIsBootstrapped(true);
 
     return () => {
-      window.Pylon?.('onShow', null);
-      window.Pylon?.('onHide', null);
-      window.Pylon?.('onChangeUnreadMessagesCount', null);
-      setPylonChatState(INITIAL_PYLON_CHAT_STATE);
+      shutdownPylon();
       setIsBootstrapped(false);
     };
   }, [config?.appId, config?.identity.email, config?.identity.emailHash, config?.identity.name]);
@@ -189,12 +241,7 @@ export function PylonWidget({ children }: PylonWidgetProps) {
     return null;
   }
 
-  return (
-    <>
-      <style dangerouslySetInnerHTML={{ __html: PYLON_BUBBLE_HIDDEN_CSS }} />
-      {isBootstrapped ? children : null}
-    </>
-  );
+  return isBootstrapped ? children : null;
 }
 
 export function usePylonChat() {

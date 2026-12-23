@@ -5,6 +5,8 @@ import {
   BotKeySummarySchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  CreateBotKeyRequestSchema,
+  CreateOidcTrustPolicyRequestSchema,
   CreatePatRequestSchema,
   OidcTrustPolicyListSchema,
   OidcTrustPolicySummarySchema,
@@ -184,6 +186,43 @@ describe('credential response schema rolling-deploy compatibility', () => {
         scope: 'kilo-gateway:inference',
         unknown_field: true,
       }).success
+    ).toBe(false);
+  });
+
+  it('validates service-account write inputs canonically while keeping stored reads tolerant', () => {
+    const canonical = `bot-sa-${ID}`;
+    for (const botUserId of ['bot-user-1', 'bot-sa-not-a-uuid', `bot-sa-${ID.replace('1', 'A')}`]) {
+      expect(
+        CreateBotKeyRequestSchema.safeParse({
+          name: 'key',
+          scope: 'kilo-gateway:inference',
+          bot_user_id: botUserId,
+        }).success
+      ).toBe(false);
+      expect(
+        CreateOidcTrustPolicyRequestSchema.safeParse({
+          name: 'policy',
+          bot_user_id: botUserId,
+          issuer: 'https://example.test',
+          subject_pattern: 'repo:example/*',
+        }).success
+      ).toBe(false);
+    }
+    expect(
+      CreateOidcTrustPolicyRequestSchema.safeParse({
+        name: 'policy',
+        bot_user_id: canonical,
+        issuer: 'https://example.test',
+        subject_pattern: 'repo:example/*',
+      }).success
+    ).toBe(true);
+    expect(OidcTrustPolicySummarySchema.parse(legacyPolicy).bot_user_id).toBe('bot-user-1');
+    expect(
+      OidcTrustPolicySummarySchema.safeParse({ ...legacyPolicy, bot_user_id: '' }).success
+    ).toBe(false);
+    expect(
+      OidcTrustPolicySummarySchema.safeParse({ ...legacyPolicy, bot_user_id: 'x'.repeat(129) })
+        .success
     ).toBe(false);
   });
 });

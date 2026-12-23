@@ -1,7 +1,6 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
+import { classifierTaxonomy } from './taxonomy';
 
 const TaxonomyValueSchema = z.object({
   id: z.string().min(1),
@@ -35,14 +34,9 @@ const TaxonomySchema = z.object({
   }),
 });
 
-async function readTaxonomy() {
-  const file = await readFile(join(__dirname, 'taxonomy.json'), 'utf8');
-  return TaxonomySchema.parse(JSON.parse(file));
-}
-
 describe('classifier taxonomy', () => {
-  it('defines the classifier output contract and required routing labels', async () => {
-    const taxonomy = await readTaxonomy();
+  it('defines the classifier output contract and required routing labels', () => {
+    const taxonomy = TaxonomySchema.parse(classifierTaxonomy);
 
     expect(taxonomy.taskTypes.map(value => value.id)).toEqual([
       'implementation',

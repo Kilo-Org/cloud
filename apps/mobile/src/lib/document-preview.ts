@@ -5,9 +5,11 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
+  getShareFailureKind,
   type MaterializedRemoteFile,
 } from '@/lib/share-remote-file';
 import { registerTempFile } from '@/lib/temp-file-registry';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 /** Cache directory shared with the session file-part text and share copies. */
 const CACHE_DIR_NAME = 'session-file-parts';
@@ -54,7 +56,13 @@ type DocumentPreviewTarget = {
   extension: string;
 };
 
-type DocumentPreviewOutcome = 'opened' | 'unavailable' | 'failed' | 'account-changed' | 'busy';
+type DocumentPreviewOutcome =
+  | 'opened'
+  | 'unavailable'
+  | 'file-unavailable'
+  | 'failed'
+  | 'account-changed'
+  | 'busy';
 
 /** The document preview target for a MIME, or null when the file keeps its text
  *  and share choices only. Media and text types return null. */
@@ -128,7 +136,10 @@ async function openRemoteDocument({
   }
   const epoch = currentAuthEpoch();
   const materialized = await materializePreviewCopy({ url, key, filename, target });
-  if (materialized === null) {
+  if (materialized === 'file-unavailable') {
+    return 'file-unavailable';
+  }
+  if (materialized === 'failed') {
     return 'failed';
   }
   // A download can outlast the account it started under; the copy belongs to
@@ -174,7 +185,9 @@ async function materializePreviewCopy({
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
-}): Promise<{ uri: string; owned: MaterializedRemoteFile | undefined } | null> {
+}): Promise<
+  { uri: string; owned: MaterializedRemoteFile | undefined } | 'failed' | 'file-unavailable'
+> {
   if (url.startsWith('file://')) {
     return { uri: url, owned: undefined };
   }
@@ -185,10 +198,11 @@ async function materializePreviewCopy({
           url,
           cacheDirectoryName: CACHE_DIR_NAME,
           cacheFilename: previewCacheFilename({ key, filename, target }),
+          isAllowedUrl: isAllowedArtifactUrl,
         });
     return { uri: owned.uri, owned };
-  } catch {
-    return null;
+  } catch (error) {
+    return getShareFailureKind(error) === 'file-unavailable' ? 'file-unavailable' : 'failed';
   }
 }
 

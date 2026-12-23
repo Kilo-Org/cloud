@@ -18,7 +18,7 @@ function makeNamespace() {
   return {
     stub,
     namespace: {
-      newUniqueId: vi.fn(() => OBJECT_ID),
+      idFromName: vi.fn<(name: string) => string>(() => OBJECT_ID),
       idFromString: vi.fn((id: string) => {
         if (!/^[0-9a-f]{64}$/.test(id)) throw new TypeError('Invalid Durable Object ID');
         return id;
@@ -44,12 +44,13 @@ function resolve(namespace: Namespace, ticket: string, now = Date.now()) {
 }
 
 describe('createConnectionTicket', () => {
-  it('builds a signed opaque ticket from a unique id and a secret, and keeps the id for the stub', async () => {
+  it('builds a signed opaque ticket from a named shard and a secret, and keeps the id for the stub', async () => {
     const { namespace, stub } = makeNamespace();
 
     const created = await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
 
-    expect(namespace.newUniqueId).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromName).toHaveBeenCalledTimes(1);
+    expect(namespace.idFromName.mock.calls[0]?.[0]).toMatch(/^ticket-shard-[0-7]$/);
     expect(created.ticket).toMatch(
       new RegExp(`^${OBJECT_ID}_[0-9a-f]+_[0-9a-f]{64}\\.[0-9a-f-]{36}$`)
     );
@@ -78,7 +79,20 @@ describe('createConnectionTicket', () => {
     const { namespace } = makeNamespace();
 
     await expect(createConnectionTicket(namespace as never, '', FUTURE, false)).rejects.toThrow();
-    expect(namespace.newUniqueId).not.toHaveBeenCalled();
+    expect(namespace.idFromName).not.toHaveBeenCalled();
+  });
+
+  it('spreads minting across the warm shard names', async () => {
+    const { namespace } = makeNamespace();
+
+    for (let index = 0; index < 64; index++) {
+      await createConnectionTicket(namespace as never, SIGNING_SECRET, FUTURE, false);
+    }
+
+    const shardNames = namespace.idFromName.mock.calls.map(call => call[0]);
+    expect(shardNames).toHaveLength(64);
+    expect(shardNames.every(name => /^ticket-shard-[0-7]$/.test(name))).toBe(true);
+    expect(new Set(shardNames).size).toBeGreaterThan(1);
   });
 });
 

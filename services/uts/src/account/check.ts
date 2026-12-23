@@ -21,12 +21,6 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
-import {
-  type AccountCanary,
-  accountCanaryAdmits,
-  accountCanaryRefused,
-  logAccountCanaryRefused,
-} from './canary';
 
 /** An account check names one subject or one email: no caller needs more. */
 const MAX_BODY_BYTES = 4 * 1024;
@@ -37,8 +31,7 @@ const MAX_BODY_BYTES = 4 * 1024;
  * - `/internal/accounts/check` with `AccountCheckRequestSchema` (`app_user_id`): whether UTS holds
  *   an account with exactly the given id. Reads the read replica (login `uts_reader`, the
  *   `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
- *   applied. Only this route consults the production account canary, admitting just the
- *   configured app user id.
+ *   applied.
  * - `/internal/accounts/email-exists` with `AccountEmailExistsRequestSchema` (`email`): whether the
  *   primary store holds an active or blocked account with that email.
  * - `/internal/accounts/email-reserved` with `AccountEmailReservedRequestSchema` (`app_user_id`,
@@ -108,8 +101,6 @@ export function primaryMailboxReservationCheck(
 
 export type AccountCheckDeps = {
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: whether the one configured app user id is the only one admitted. */
-  canary: AccountCanary;
   /** Null until the environment binds the read-replica config. */
   check: AccountCheckRead | null;
   emailExists?: AccountCheckRead;
@@ -174,10 +165,6 @@ export async function handleAccountCheckRequest(
     const parsed = AccountCheckRequestSchema.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     key = parsed.data.app_user_id;
-    if (!accountCanaryAdmits(deps.canary, key)) {
-      logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
-      return accountCanaryRefused();
-    }
   }
   return answerLookup(() => read(key));
 }

@@ -22,7 +22,6 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { utsAccountOperator } from './account-operator';
 import {
-  isUtsAccountCanary,
   loadUtsAccountSnapshot,
   loadWebAccountMirror,
   loadWebAccountMirrors,
@@ -40,24 +39,6 @@ jest.mock('./account-operator', () => ({
 
 beforeEach(() => invalidateUtsImportContinuityCache());
 afterEach(() => invalidateUtsImportContinuityCache());
-
-it('only enables the configured user on the production deployment and target', () => {
-  const env = {
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-    UTS_ACCOUNT_IMPORT_CANARY_ID: 'owned-fixture',
-  };
-  expect(isUtsAccountCanary('owned-fixture', env)).toBe(true);
-  expect(isUtsAccountCanary('another-user', env)).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_ENV: 'preview' })).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_TARGET_ENV: 'staging' })).toBe(false);
-  expect(
-    isUtsAccountCanary('owned-fixture', {
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    })
-  ).toBe(false);
-});
 
 it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {
   const user = await insertTestUserAndGoogleAuth({

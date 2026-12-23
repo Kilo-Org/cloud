@@ -28,7 +28,8 @@ export type NativeAdmissionEvaluationOptions = {
   /**
    * Treat an absent `admission` field as its own outcome instead of a
    * refusal, without rolling the admission window or counting it missing.
-   * OTP issuance uses this for zero-downtime rollout of shipped clients.
+   * OTP issuance keeps this permanently so proofless clients (such as
+   * GrapheneOS and other non-Play-Integrity Android builds) can still sign in.
    */
   allowAbsent?: boolean;
 };

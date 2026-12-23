@@ -17,7 +17,7 @@ import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
-import { sessionCookie } from '../session';
+import { replacedSession, sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
 import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
@@ -34,7 +34,6 @@ import {
   signInWithPasskeyAssertion,
   verifyStepUpAssertion,
 } from './assertion';
-import { stepUpPasskeyFilter } from './hardware';
 import { isStaffStepUpPurpose } from './step-up-purpose';
 
 /**
@@ -228,7 +227,6 @@ export async function handlePasskeyOptions(
         ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
           ? { expectedSessionId: body.expectedSessionId }
           : {}),
-        ...(ceremony === 'step_up' ? stepUpPasskeyFilter(deps.config) : {}),
       })
     );
     // A step-up for an account without a passkey names what the device page can offer: only a
@@ -302,7 +300,8 @@ async function verifySignIn(
     challenge,
     deps,
     requestNetwork(request),
-    await sha256(sessionToken)
+    await sha256(sessionToken),
+    await replacedSession(request)
   );
   if (result.outcome === 'temporarily_unavailable') {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);

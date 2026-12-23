@@ -15,7 +15,11 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
-import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
+import {
+  ensureMobileGrantRestored,
+  issueMobileWidgetGrant,
+  widgetGrantOwner,
+} from '@/lib/auth/uts-session';
 import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -217,6 +221,12 @@ async function configureHomeWidget(
   try {
     epoch = Math.max(epoch, module.getOperationEpoch() + 1);
     configurationEpoch = epoch;
+    // A lock drops the in-memory grant; after unlock the protected-data wakeup reaches here with
+    // nothing published. Adopt the stored grant again before reading its widget owner.
+    await ensureMobileGrantRestored();
+    if (superseded()) {
+      return;
+    }
     const key = widgetGrantOwner(context.userId, authEpoch);
     // An authoritative organization reconfirmation releases the native refusal
     // this scope's lost membership produced; unrelated refusals stay.

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
   return {
     captureException: vi.fn(),
     addBreadcrumb: vi.fn(),
+    ensureRestored: vi.fn(),
     issue: vi.fn(),
     owner: vi.fn(),
     revoke: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('@/lib/auth/uts-config', () => ({
   mobileUtsConfig: () => ({ environment: 'development' }),
 }));
 vi.mock('@/lib/auth/uts-session', () => ({
+  ensureMobileGrantRestored: mocks.ensureRestored,
   issueMobileWidgetGrant: mocks.issue,
   widgetGrantOwner: mocks.owner,
 }));
@@ -114,6 +116,7 @@ function configuredPayload(index: number): NativePayload {
 
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
+  mocks.ensureRestored.mockReset().mockResolvedValue(true);
   mocks.issue.mockReset();
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');

@@ -1,4 +1,4 @@
-import type { ReasoningPart } from './types';
+import { stripHtmlComments, type ReasoningPart } from './types';
 
 function formatReasoningDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -38,7 +38,7 @@ function plainTitle(value: string): string {
 }
 
 function visibleBody(value: string): string {
-  const withoutComments = value.replace(/<!--[\s\S]*?-->/g, '');
+  const withoutComments = stripHtmlComments(value);
   const openComment = withoutComments.indexOf('<!--');
   if (openComment === -1) return withoutComments.trim() ? value : '';
   const body = `${withoutComments.slice(0, openComment)}${withoutComments.slice(openComment + 4)}`;

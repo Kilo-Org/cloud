@@ -32,7 +32,6 @@ import {
   sessionHashOf,
   verifyStepUpAssertion,
 } from './passkey/assertion';
-import { stepUpPasskeyFilter } from './passkey/hardware';
 import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
@@ -332,7 +331,6 @@ export async function handleSecretCrudConfirmStart(
         target: `${canonical.folder}/${canonical.key}`,
         challengeHash: challenge.hash,
         rpId,
-        ...stepUpPasskeyFilter(deps.config),
       })
     );
     if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);

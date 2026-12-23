@@ -17,6 +17,9 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
@@ -53,6 +56,17 @@ jest.mock('@/lib/code-indexing/milvus', () => {
 const milvusDeletes = () =>
   jest.requireMock<{ __milvusDeletes: MilvusDelete[] }>('@/lib/code-indexing/milvus')
     .__milvusDeletes;
+
+const createRootCaller = createCallerFactory(rootRouter);
+
+/** Test-only caller bound to a real user row and a legacy signed organization claim. */
+async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createRootCaller({ user, signedOrganizationId });
+}
 
 const CUTOFF = new Date('2026-01-01T00:00:00.000Z');
 const OLD = '2025-12-01T00:00:00.000Z';
@@ -472,6 +486,99 @@ describe('code index delete authorization', () => {
 
     expect(await manifestFiles(member.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('refuses a legacy organization-scoped credential when organizationId is omitted or null', async () => {
+    const caller = await createSignedCallerForUser(member.id, organization.id);
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    };
+
+    await expect(
+      caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.codeIndexing.deleteBeforeDate({ organizationId: null, beforeDate: CUTOFF })
+    ).rejects.toMatchObject(refusal);
+  });
+
+  test('never falls through to the personal code index for a legacy organization-scoped credential', async () => {
+    await insertTestUser({
+      id: ALLOWLISTED_USER_ID,
+      google_user_email: `code-index-signed-allowlisted-${randomUUID().slice(0, 8)}@example.com`,
+    });
+    await insertManifestRow({
+      organizationId: ALLOWLISTED_USER_ID,
+      kiloUserId: ALLOWLISTED_USER_ID,
+      projectId: 'me/local',
+      filePath: 'src/personal.ts',
+      createdAt: OLD,
+    });
+
+    try {
+      const caller = await createSignedCallerForUser(ALLOWLISTED_USER_ID, organization.id);
+      await expect(
+        caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(await manifestFiles(ALLOWLISTED_USER_ID)).toEqual(['src/personal.ts']);
+      expect(milvusDeletes()).toHaveLength(0);
+    } finally {
+      await db
+        .delete(code_indexing_manifest)
+        .where(eq(code_indexing_manifest.organization_id, ALLOWLISTED_USER_ID));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, ALLOWLISTED_USER_ID));
+    }
+  });
+
+  test('refuses a legacy organization-scoped credential naming another organization before membership lookup', async () => {
+    await insertManifestRow({
+      organizationId: otherOrganization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/other',
+      filePath: 'src/other.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createSignedCallerForUser(member.id, organization.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: otherOrganization.id,
+        projectId: 'acme/other',
+        filePaths: ['src/other.ts'],
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(await manifestFiles(otherOrganization.id)).toEqual(['src/other.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('keeps a matching legacy organization-scoped credential working case-insensitively', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/case.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createSignedCallerForUser(member.id, organization.id.toUpperCase());
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths: ['src/case.ts'],
+      })
+    ).resolves.toEqual({ success: true, deletedFiles: 1 });
+
+    expect(await manifestFiles(organization.id)).toEqual([]);
   });
 
   test('keeps per-file deletes available to organization members', async () => {

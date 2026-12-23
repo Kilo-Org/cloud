@@ -36,6 +36,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { organization_sso_domains, organizations, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { ensureHasValidStytch } from '@/lib/user';
 import {
   acceptOrganizationInvite,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
@@ -44,6 +45,7 @@ import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/b
 import {
   browserSessionSetup,
   completeBrowserSignIn,
+  resetBrowserSessionReadCacheForTest,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -56,6 +58,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
+import { acceptInviteAction } from './actions';
 import AcceptInvitePage from './page';
 
 const TOKEN = 'invite-token';
@@ -63,15 +66,22 @@ const SIGN_IN_URL = '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvi
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const READ_PATH = '/account/browser-sessions/read';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SAME_ORIGIN_HEADERS = {
+  host: 'example.test',
+  origin: 'https://example.test',
+  'sec-fetch-site': 'same-origin',
+};
 
 let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
 
 beforeEach(async () => {
   Object.assign(globalThis, { React });
+  resetBrowserSessionReadCacheForTest();
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   mockRedirect.mockClear();
+  jest.mocked(ensureHasValidStytch).mockReset();
   jest
     .mocked(acceptOrganizationInvite)
     .mockReset()
@@ -142,6 +152,10 @@ function requestWith(headers: Record<string, string>) {
   mockHeaders.mockResolvedValue(new Headers(headers));
 }
 
+function sameOriginRequestWith(cookie: string) {
+  requestWith({ ...SAME_ORIGIN_HEADERS, cookie });
+}
+
 function legacySession(user: User, provenance: { authProvider: string; sso?: string }) {
   mockGetServerSession.mockResolvedValue({
     user: { id: user.id },
@@ -158,32 +172,264 @@ function renderPage() {
   return AcceptInvitePage({ params: Promise.resolve({ token: TOKEN }) });
 }
 
+function acceptInvite() {
+  return acceptInviteAction(TOKEN, null, new FormData());
+}
+
 function utsReads() {
   return uts.calls.filter(call => call.path === READ_PATH).length;
 }
+
+describe('the invitation GET page is a read-only confirmation', () => {
+  test('renders the signed-in account without accepting the invitation', async () => {
+    const user = await insertTestUser();
+    requestWith({ cookie: await signInThroughUts(user) });
+
+    const page = await renderPage();
+
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(ensureHasValidStytch).not.toHaveBeenCalled();
+    expect(page.props).toEqual({
+      token: TOKEN,
+      callbackPath: '/users/accept-invite/invite-token',
+      userId: user.id,
+      email: user.google_user_email,
+    });
+  });
+
+  test('unauthenticated requests redirect to sign-in', async () => {
+    requestWith({});
+
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+  });
+
+  test('a UTS outage propagates instead of rendering a confirmation', async () => {
+    const { member, signIn } = await ssoMember();
+    const cookie = await signInThroughUts(member, signIn);
+    requestWith({ cookie });
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+
+    await expect(renderPage()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+  });
+});
+
+describe('acceptInviteAction rejects submissions without same-origin proof', () => {
+  test.each([
+    ['missing Origin and Sec-Fetch-Site', { host: 'example.test' }],
+    [
+      'a cross-site Origin',
+      { host: 'example.test', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    ],
+    [
+      'a cross-site Origin without Fetch Metadata',
+      { host: 'example.test', origin: 'https://evil.example' },
+    ],
+    [
+      'a same-site Origin',
+      { host: 'example.test', origin: 'https://example.test', 'sec-fetch-site': 'same-site' },
+    ],
+    [
+      'a matching Origin contradicted by Fetch Metadata',
+      { host: 'example.test', origin: 'https://example.test', 'sec-fetch-site': 'cross-site' },
+    ],
+    [
+      'a cross-site Origin contradicted by Fetch Metadata',
+      { host: 'example.test', origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+    ],
+    [
+      'an Origin for the old synthetic host on another Host',
+      {
+        host: 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'https://example.test',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'an Origin whose scheme differs from x-forwarded-proto',
+      {
+        host: 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'http://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'an HTTP Origin for an HTTPS host without x-forwarded-proto',
+      {
+        host: 'app.kilo.ai',
+        origin: 'http://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'an Origin matching host instead of the forwarded host',
+      {
+        host: 'internal:3000',
+        'x-forwarded-host': 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'https://internal:3000',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+  ])('%s is rejected before reading the session', async (_case, headers) => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    uts.calls.length = 0;
+    requestWith({ ...headers, cookie });
+
+    await expect(acceptInvite()).rejects.toThrow(/same-origin/i);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(ensureHasValidStytch).not.toHaveBeenCalled();
+    expect(utsReads()).toBe(0);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+});
 
 describe('an invite rejected after UTS sign-in', () => {
   test.each([
     [ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED, true],
     ['Invitation is for a different email address', false],
     ['Invitation has expired', false],
-  ])('uses the acceptance reason to select the sign-in action', async (error, requireSso) => {
+  ])('returns the acceptance reason and user for the error view', async (error, requiresSso) => {
     const user = await insertTestUser();
-    requestWith({ cookie: await signInThroughUts(user) });
+    sameOriginRequestWith(await signInThroughUts(user));
     jest.mocked(acceptOrganizationInvite).mockResolvedValue({ success: false, error });
 
-    const page = await renderPage();
-    const card = page.props.children;
-    const button = card.props.children[2];
-    expect(button.props).toEqual({
-      callbackPath: '/users/accept-invite/invite-token',
-      requireSso,
-      expectedUserId: user.id,
+    await expect(acceptInvite()).resolves.toEqual({
+      status: 'error',
+      requiresSso,
+      userId: user.id,
     });
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: undefined,
       ssoSourceOrganizationId: undefined,
     });
+    expect(ensureHasValidStytch).not.toHaveBeenCalled();
+  });
+});
+
+describe('a successful acceptance', () => {
+  test('marks the user as Stytch-valid and redirects to the organization', async () => {
+    const user = await insertTestUser();
+    sameOriginRequestWith(await signInThroughUts(user));
+    jest.mocked(acceptOrganizationInvite).mockResolvedValue({
+      success: true,
+      organizationId: 'org-123',
+    } as never);
+
+    await expect(acceptInvite()).rejects.toThrow('NEXT_REDIRECT:/organizations/org-123');
+    expect(ensureHasValidStytch).toHaveBeenCalledWith(user.id);
+  });
+
+  test.each([
+    [
+      'a production host and Origin',
+      {
+        host: 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'https://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'a forwarded host and Origin',
+      {
+        host: 'internal:3000',
+        'x-forwarded-host': 'app.kilo.ai',
+        'x-forwarded-proto': 'https',
+        origin: 'https://app.kilo.ai',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'a loopback HTTP host and Origin without x-forwarded-proto',
+      {
+        host: '127.0.0.1:3000',
+        origin: 'http://127.0.0.1:3000',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+    [
+      'a private-network HTTP host and Origin without x-forwarded-proto in development',
+      {
+        host: '192.168.1.20:3000',
+        origin: 'http://192.168.1.20:3000',
+        'sec-fetch-site': 'same-origin',
+      },
+    ],
+  ])('accepts a same-origin submission from %s', async (_case, headers) => {
+    const user = await insertTestUser();
+    requestWith({ ...headers, cookie: await signInThroughUts(user) });
+    jest.mocked(acceptOrganizationInvite).mockResolvedValue({
+      success: true,
+      organizationId: 'org-123',
+    } as never);
+
+    await expect(acceptInvite()).rejects.toThrow('NEXT_REDIRECT:/organizations/org-123');
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: undefined,
+      ssoSourceOrganizationId: undefined,
+    });
+  });
+
+  test('accepts an HTTP custom host and Origin matching the configured app URL without x-forwarded-proto', async () => {
+    const user = await insertTestUser();
+    const env = process.env as Record<string, string | undefined>;
+    const previousOverride = env.APP_URL_OVERRIDE;
+    const previousBrowserSessions = env.UTS_BROWSER_SESSIONS;
+    env.APP_URL_OVERRIDE = 'http://app.example.test:8080';
+    env.UTS_BROWSER_SESSIONS = 'off';
+    try {
+      legacySession(user, { authProvider: 'workos' });
+      requestWith({
+        host: 'app.example.test:8080',
+        origin: 'http://app.example.test:8080',
+        'sec-fetch-site': 'same-origin',
+        cookie: 'next-auth.session-token=x',
+      });
+      jest.mocked(acceptOrganizationInvite).mockResolvedValue({
+        success: true,
+        organizationId: 'org-123',
+      } as never);
+
+      await expect(acceptInvite()).rejects.toThrow('NEXT_REDIRECT:/organizations/org-123');
+      expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+        provider: 'workos',
+        ssoSourceOrganizationId: undefined,
+      });
+    } finally {
+      if (previousOverride === undefined) delete env.APP_URL_OVERRIDE;
+      else env.APP_URL_OVERRIDE = previousOverride;
+      if (previousBrowserSessions === undefined) delete env.UTS_BROWSER_SESSIONS;
+      else env.UTS_BROWSER_SESSIONS = previousBrowserSessions;
+    }
+  });
+
+  test('keeps HTTPS as the fallback for an unknown private-network host in production', async () => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    const env = process.env as Record<string, string | undefined>;
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'production';
+    try {
+      uts.calls.length = 0;
+      requestWith({
+        host: '192.168.1.20:3000',
+        origin: 'http://192.168.1.20:3000',
+        'sec-fetch-site': 'same-origin',
+        cookie,
+      });
+
+      await expect(acceptInvite()).rejects.toThrow(/same-origin/i);
+      expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+      expect(utsReads()).toBe(0);
+    } finally {
+      if (previousNodeEnv === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = previousNodeEnv;
+    }
   });
 });
 
@@ -200,10 +446,10 @@ describe.each([
 
   test('gives its provenance as before and a UTS cookie is ignored', async () => {
     const user = await insertTestUser();
-    requestWith({ cookie: 'kilo-web-session=ignored; next-auth.session-token=x' });
+    sameOriginRequestWith('kilo-web-session=ignored; next-auth.session-token=x');
     legacySession(user, { authProvider: 'workos', sso: 'org-1' });
 
-    await renderPage();
+    await acceptInvite();
     expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: 'workos',
@@ -213,10 +459,10 @@ describe.each([
   });
 
   test('no session redirects to sign-in before any acceptance', async () => {
-    requestWith({});
+    sameOriginRequestWith('');
     mockGetServerSession.mockResolvedValue(null);
 
-    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    await expect(acceptInvite()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
     expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
@@ -224,10 +470,11 @@ describe.each([
   test('a bearer-only request cannot accept a browser invitation', async () => {
     const user = await insertTestUser();
     requestWith({
+      ...SAME_ORIGIN_HEADERS,
       authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: 3600 })}`,
     });
 
-    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    await expect(acceptInvite()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
     expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
@@ -238,7 +485,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
     const { member, organization, signIn } = await ssoMember();
     const other = await insertTestUser();
     const cookie = await signInThroughUts(member, signIn);
-    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    sameOriginRequestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(other, { authProvider: 'workos', sso: 'org-of-another-cookie' });
     uts.calls.length = 0;
     // Any later read of the session fails; only the admitting read may decide provenance.
@@ -249,7 +496,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
       return uts.fetch(input, init);
     });
 
-    await renderPage();
+    await acceptInvite();
     expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(member.id, TOKEN, {
       provider: 'workos',
@@ -262,10 +509,10 @@ describe('UTS browser sessions on: one browser read decides account and provenan
   test('a UTS session that signed in without SSO gives no provenance, whatever NextAuth cookie the browser holds', async () => {
     const user = await insertTestUser();
     const cookie = await signInThroughUts(user);
-    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    sameOriginRequestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(user, { authProvider: 'workos', sso: 'org-of-a-nextauth-cookie' });
 
-    await renderPage();
+    await acceptInvite();
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: undefined,
       ssoSourceOrganizationId: undefined,
@@ -275,9 +522,9 @@ describe('UTS browser sessions on: one browser read decides account and provenan
 
   test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
     const user = await insertTestUser();
-    requestWith({ cookie: await scopedNextAuthSessionCookie(user, 'workos', 'org-1') });
+    sameOriginRequestWith(await scopedNextAuthSessionCookie(user, 'workos', 'org-1'));
 
-    await renderPage();
+    await acceptInvite();
     expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: 'workos',
@@ -292,6 +539,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
       'a bearer of one account with a NextAuth SSO session of another',
       async (bearer, browser) => {
         return {
+          ...SAME_ORIGIN_HEADERS,
           authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
           cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
         };
@@ -303,19 +551,20 @@ describe('UTS browser sessions on: one browser read decides account and provenan
         legacySession(browser, { authProvider: 'workos', sso: 'org-of-the-cookie' });
         const { member, signIn } = await ssoMember();
         return {
+          ...SAME_ORIGIN_HEADERS,
           authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
           cookie: `${await signInThroughUts(member, signIn)}; next-auth.session-token=x`,
         };
       },
     ],
-    ['no session at all', async () => ({})],
+    ['no session at all', async () => ({ ...SAME_ORIGIN_HEADERS })],
   ])('%s is sent to sign-in before any acceptance', async (_, request) => {
     const bearer = await insertTestUser();
     const browser = await insertTestUser();
     requestWith(await request(bearer, browser));
     uts.calls.length = 0;
 
-    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    await expect(acceptInvite()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
     expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     expect(utsReads()).toBe(0);
   });
@@ -323,11 +572,11 @@ describe('UTS browser sessions on: one browser read decides account and provenan
   test('a UTS outage is the retry page, never an acceptance or a sign-in redirect', async () => {
     const { member, signIn } = await ssoMember();
     const cookie = await signInThroughUts(member, signIn);
-    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    sameOriginRequestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(member, { authProvider: 'workos', sso: 'org-of-the-cookie' });
     uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
 
-    await expect(renderPage()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+    await expect(acceptInvite()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
     expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     expect(mockRedirect).not.toHaveBeenCalled();
     expect(mockGetServerSession).not.toHaveBeenCalled();

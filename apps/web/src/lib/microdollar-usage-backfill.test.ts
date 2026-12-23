@@ -1,0 +1,715 @@
+import { randomUUID } from 'node:crypto';
+import { beforeEach, describe, expect, test } from '@jest/globals';
+import { eq, sql } from 'drizzle-orm';
+import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
+import {
+  bouncer_usage_event_outbox,
+  kilocode_users,
+  microdollar_usage,
+  microdollar_usage_metadata,
+  microdollar_usage_v2,
+  microdollar_usage_v2_backfill,
+  organizations,
+  usage_hourly_late_arrivals,
+  usage_model,
+} from '@kilocode/db/schema';
+import {
+  createDeletionInProgressBlockedReason,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas';
+import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
+import { collectReplicationHealth } from '@/lib/replication-health';
+import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
+import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
+
+jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
+  grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
+}));
+
+const start = '2025-03-01T00:00:00Z';
+const end = '2025-03-02T00:00:00Z';
+const measures = {
+  cost: 4_000_000_001,
+  input_tokens: 101,
+  output_tokens: 27,
+  cache_write_tokens: 11,
+  cache_hit_tokens: 37,
+  has_error: true,
+};
+
+// Insert legacy-only fixtures to represent rows predating the dual writer.
+function usage() {
+  return { id: randomUUID(), created_at: start, kilo_user_id: 'missing', ...measures };
+}
+
+async function runFinalBatch(scanned: number, inserted = scanned) {
+  expect(await backfillUsageBatch(db)).toMatchObject({ status: 'complete', scanned, inserted });
+}
+
+describe('backfillUsageBatch', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
+  });
+
+  test('operator activation covers the entire reset day, excluding the next UTC midnight', async () => {
+    await db
+      .delete(microdollar_usage_v2_backfill)
+      .where(eq(microdollar_usage_v2_backfill.singleton, true));
+    const result = await db.execute(sql`
+      INSERT INTO microdollar_usage_v2_backfill DEFAULT VALUES
+      RETURNING end_at = '2026-12-23T00:00:00Z'::timestamptz AS correct_cutoff
+    `);
+    expect(result.rows).toEqual([{ correct_cutoff: true }]);
+  });
+
+  test('stays idle before operator activation and after completion, then extends from the exclusive end', async () => {
+    const checkpoint = eq(microdollar_usage_v2_backfill.singleton, true);
+    await db.delete(microdollar_usage_v2_backfill).where(checkpoint);
+    await db.insert(microdollar_usage).values([usage(), { ...usage(), created_at: end }]);
+    expect(await runUsageBackfill(db)).toEqual({ status: 'unconfigured' });
+    expect(await db.select().from(microdollar_usage_v2)).toHaveLength(0);
+    await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
+    await runFinalBatch(1);
+    expect(await runUsageBackfill(db)).toEqual({ status: 'complete' });
+    await db
+      .update(microdollar_usage_v2_backfill)
+      .set({
+        end_at: '2025-03-03T00:00:00Z',
+        last_started_at: null,
+      })
+      .where(checkpoint);
+    await runFinalBatch(1);
+    expect(await db.select().from(microdollar_usage_v2)).toHaveLength(2);
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { scanned: 2, inserted: 2 },
+    ]);
+  });
+
+  test('joins metadata by id alone and normalizes bounded dictionary keys without changing the source', async () => {
+    const model = '🌍'.repeat(256);
+    const provider = 'p'.repeat(256);
+    const project = 'j'.repeat(256);
+    const session = '🪐'.repeat(500);
+    const machine = 'm'.repeat(500);
+    const full = {
+      ...usage(),
+      model: `${model}1`,
+      requested_model: `${model}2`,
+      provider: `${provider}1`,
+      inference_provider: 'inference',
+      project_id: `${project}1`,
+      cache_discount: 99,
+    };
+    const nearby = { ...usage(), requested_model: model };
+    const empty = usage();
+    const bare = usage();
+    const details = {
+      client_request_id: 'request',
+      status_code: 429,
+      mode_id: 73,
+      picked_model_id: 17,
+      routing_outcome: 2,
+      market_cost: 123,
+      non_inference_cost: 10,
+      streamed: false,
+      is_user_byok: true,
+      latency: 2.5,
+    };
+    await db.insert(microdollar_usage).values([full, nearby, empty, bare]);
+    await db.insert(microdollar_usage_metadata).values([
+      {
+        ...details,
+        id: full.id,
+        created_at: end,
+        session_id: `${session}1`,
+        parent_session_id: `${session}2`,
+        machine_id: `${machine}1`,
+        routing_candidate_count: 3,
+      },
+      { id: nearby.id, created_at: start, parent_session_id: session, status_code: 200 },
+      {
+        id: empty.id,
+        created_at: null,
+        status_code: 201,
+        session_id: '',
+        parent_session_id: '',
+        machine_id: '',
+      },
+      { id: randomUUID(), created_at: start, session_id: 'orphan' },
+    ]);
+    const source = () => db.select().from(microdollar_usage).orderBy(microdollar_usage.id);
+    const metadata = () =>
+      db.select().from(microdollar_usage_metadata).orderBy(microdollar_usage_metadata.id);
+    const originals = await source();
+    const originalMetadata = await metadata();
+
+    // Different timestamp, null timestamp and missing metadata each need an ID probe.
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'complete',
+      scanned: 4,
+      inserted: 4,
+      metadata_fallbacks: 3,
+      total_scanned: 4,
+      total_inserted: 4,
+    });
+    const rows = await db.select().from(microdollar_usage_v2);
+    expect(rows).toHaveLength(4);
+    const copied = rows.find(row => row.id === full.id);
+    expect(copied).toMatchObject({ ...measures, ...details });
+    expect(rows.find(row => row.id === nearby.id)).toMatchObject({
+      status_code: 200,
+      model_id: null,
+      requested_model_id: copied?.model_id,
+      session_numeric_id: null,
+      parent_session_numeric_id: copied?.session_numeric_id,
+    });
+    for (const [id, status_code] of [
+      [empty.id, 201],
+      [bare.id, null],
+    ] as const) {
+      expect(rows.find(row => row.id === id)).toMatchObject({
+        ...measures,
+        status_code,
+        model_id: null,
+        provider_id: null,
+        project_id: null,
+        session_numeric_id: null,
+        parent_session_numeric_id: null,
+        machine_numeric_id: null,
+      });
+    }
+    const keys = await db.execute(sql`
+      SELECT m.usage_model AS model, p.usage_provider AS provider, i.usage_provider AS inference,
+             j.usage_project AS project, s.session_id AS session, d.machine_id AS machine
+      FROM microdollar_usage_v2 v
+      JOIN microdollar_usage u USING (id, created_at)
+      JOIN usage_model m ON m.usage_model_id = v.model_id AND v.model_id = v.requested_model_id
+      JOIN usage_provider p ON p.usage_provider_id = v.provider_id
+      JOIN usage_provider i ON i.usage_provider_id = v.inference_provider_id
+      JOIN usage_project j ON j.usage_project_id = v.project_id
+      JOIN usage_session s ON s.session_numeric_id = v.session_numeric_id
+        AND v.session_numeric_id = v.parent_session_numeric_id
+      JOIN usage_machine d ON d.machine_numeric_id = v.machine_numeric_id
+      WHERE v.id = ${full.id}
+    `);
+    expect(keys.rows).toEqual([
+      { model, provider, inference: 'inference', project, session, machine },
+    ]);
+    expect(await source()).toEqual(originals);
+    expect(await metadata()).toEqual(originalMetadata);
+  });
+
+  test('retains only live accounts and exact organization bots without repeating billing or delivery', async () => {
+    const [org, otherOrg, deletedOrg] = await db
+      .insert(organizations)
+      .values([
+        { name: 'Live', microdollars_used: 123 },
+        { name: 'Other' },
+        { name: 'Deleted', deleted_at: end },
+      ])
+      .returning();
+    const user = await insertTestUser({ id: 'oauth/live', microdollars_used: 456 });
+    const deleted = await insertTestUser({ blocked_reason: createSoftDeletedBlockedReason() });
+    const deleting = await insertTestUser({
+      blocked_reason: createDeletionInProgressBlockedReason(),
+    });
+    const anon = await insertTestUser({ id: 'anon:shadow' });
+    const bot = await insertTestUser({ id: `org-bot-key:${org.id}` });
+    const otherBot = await insertTestUser({ id: `org-bot-key:${otherOrg.id}` });
+    const malformedBot = await insertTestUser({ id: `${bot.id}:suffix` });
+    // Even if the anonymous or bot id exists as a user, never attribute it to that person.
+    const cases = [
+      [user.id, null, user.user_numeric_id, null],
+      [user.id, org.id, user.user_numeric_id, org.organization_numeric_id],
+      [user.id, deletedOrg.id, null, null],
+      [user.id, randomUUID(), null, null],
+      ['missing', org.id, null, null],
+      [deleted.id, org.id, null, null],
+      [deleting.id, org.id, null, null],
+      [anon.id, org.id, null, null],
+      [bot.id, org.id, null, org.organization_numeric_id],
+      [otherBot.id, otherOrg.id, null, otherOrg.organization_numeric_id],
+      [bot.id, null, null, null],
+      [malformedBot.id, org.id, null, null],
+      [otherBot.id, org.id, null, null],
+      [`org-bot-key:${deletedOrg.id}`, deletedOrg.id, null, null],
+    ] as const;
+    const inputs = cases.map(([kilo_user_id, organization_id]) => ({
+      ...usage(),
+      kilo_user_id,
+      organization_id,
+    }));
+    await db.insert(microdollar_usage).values(inputs);
+    await runFinalBatch(cases.length);
+    const rows = await db.select().from(microdollar_usage_v2);
+    for (const [index, [, , user_numeric_id, organization_numeric_id]] of cases.entries()) {
+      expect(rows.find(row => row.id === inputs[index].id)).toMatchObject({
+        user_numeric_id,
+        organization_numeric_id,
+      });
+    }
+    expect(await db.select().from(kilocode_users).where(eq(kilocode_users.id, user.id))).toEqual([
+      user,
+    ]);
+    expect(await db.select().from(organizations).where(eq(organizations.id, org.id))).toEqual([
+      org,
+    ]);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
+    expect(await db.select().from(bouncer_usage_event_outbox)).toEqual([]);
+  });
+
+  test('resumes inside a microsecond tie, crosses an empty gap and stops at the exclusive end', async () => {
+    const tied = '2025-03-01T00:00:00.123456Z';
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${tied}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 501) n
+    `);
+    await db.insert(microdollar_usage).values([
+      { ...usage(), created_at: '2025-02-28T23:59:59.999999Z' },
+      {
+        ...usage(),
+        created_at: '2025-03-01T00:00:00.123457Z',
+        id: '00000000-0000-0000-0000-000000000000',
+      },
+      { ...usage(), created_at: '2025-03-01T23:59:59.999999Z' },
+      { ...usage(), created_at: end },
+    ]);
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'copied',
+      scanned: 500,
+      inserted: 500,
+    });
+    const checkpoint = await db.execute(sql`
+      SELECT cursor_at = ${tied}::timestamptz AND cursor_id = (
+        SELECT id FROM microdollar_usage WHERE created_at = ${tied} ORDER BY id OFFSET 499 LIMIT 1
+      ) AS exact FROM microdollar_usage_v2_backfill
+    `);
+    expect(checkpoint.rows).toEqual([{ exact: true }]);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(3);
+    const result = await db.execute(sql`
+      SELECT scanned::int, inserted::int, cursor_at = end_at AS finished,
+        (SELECT count(*)::int FROM microdollar_usage_v2) AS total,
+        (SELECT count(*)::int FROM microdollar_usage_v2 JOIN microdollar_usage USING (id, created_at)
+         WHERE created_at >= ${start} AND created_at < ${end}) AS matched
+      FROM microdollar_usage_v2_backfill
+    `);
+    expect(result.rows).toEqual([
+      { scanned: 503, inserted: 503, finished: true, total: 503, matched: 503 },
+    ]);
+  });
+
+  test('preserves overlapping dual writes and fills a delayed legacy row on replay', async () => {
+    const user = await insertTestUser();
+    const existing = { ...usage(), kilo_user_id: user.id, model: 'shared' };
+    const live = { ...usage(), model: 'shared' };
+    await db.transaction(async tx => {
+      await tx.insert(microdollar_usage).values(existing);
+      await mirrorInsertedUsage(tx, [existing.id]);
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: createSoftDeletedBlockedReason() })
+      .where(eq(kilocode_users.id, user.id));
+    await db.insert(microdollar_usage).values({ ...usage(), model: 'shared' });
+    const sequence = () => db.execute(sql`SELECT last_value FROM usage_model_usage_model_id_seq`);
+    const initial = await sequence();
+    await db.transaction(async tx => {
+      await tx.insert(microdollar_usage).values(live);
+      await mirrorInsertedUsage(tx, [live.id]);
+      // A second connection passes this timestamp before the live transaction commits.
+      await runFinalBatch(2, 1);
+    });
+    const delayed = { ...usage(), model: 'shared' };
+    await db.insert(microdollar_usage).values(delayed);
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET cursor_at = ${start}, cursor_id = NULL, last_started_at = NULL`
+    );
+    await runFinalBatch(4, 1);
+    const rows = await db.select().from(microdollar_usage_v2);
+    expect(rows).toHaveLength(4);
+    expect(rows.find(row => row.id === existing.id)?.user_numeric_id).toBe(user.user_numeric_id);
+    expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([live.id, delayed.id]));
+    const [model] = await db.select().from(usage_model);
+    expect(new Set(rows.map(row => row.model_id))).toEqual(new Set([model.usage_model_id]));
+    expect((await sequence()).rows).toEqual(initial.rows);
+  });
+
+  test('rolls back the ledger and dictionary if checkpointing fails, then retries the same batch', async () => {
+    await db.insert(microdollar_usage).values({ ...usage(), model: 'new' });
+    await db.execute(
+      sql`ALTER TABLE microdollar_usage_v2_backfill ADD CONSTRAINT reject_progress CHECK (scanned = 0)`
+    );
+    try {
+      await expect(backfillUsageBatch(db)).rejects.toMatchObject({ cause: { code: '23514' } });
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE microdollar_usage_v2_backfill DROP CONSTRAINT reject_progress`
+      );
+    }
+    expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+    expect(await db.select().from(usage_model)).toEqual([]);
+    await runFinalBatch(1);
+  });
+
+  test('yields to a reset and never resurrects a row deleted while copying', async () => {
+    const removed = usage();
+    await db.insert(microdollar_usage).values([removed, usage()]);
+    await db.transaction(async tx => {
+      await deleteUsageRows(tx, eq(microdollar_usage.id, removed.id));
+      expect(await backfillUsageBatch(db)).toEqual({ status: 'busy' });
+    });
+    await runFinalBatch(1);
+    expect((await db.select().from(microdollar_usage_v2))[0].id).not.toBe(removed.id);
+  });
+
+  test('a sales demo can replace already copied history behind the cursor without a rewind', async () => {
+    const owner = await insertTestUser();
+    const [org] = await db.insert(organizations).values({ name: 'Rewritten demo' }).returning();
+    const cursor = '2025-04-06T00:00:00Z';
+    await db.execute(sql`
+      UPDATE microdollar_usage_v2_backfill SET end_at = '2025-04-07T00:00:00Z'
+    `);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (id, created_at, kilo_user_id, organization_id, cost,
+        input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+      SELECT gen_random_uuid(), ${cursor}, ${owner.id}, ${org.id}, 1, 1, 0, 0, 0
+      FROM generate_series(1,500)
+    `);
+    expect(await backfillUsageBatch(db)).toMatchObject({ status: 'copied', inserted: 500 });
+    await db.transaction(async tx => {
+      expect(await deleteUsageRows(tx, eq(microdollar_usage.organization_id, org.id))).toEqual({
+        deleted: 500,
+      });
+      await populateSalesDemoUsage(tx, {
+        organization: org,
+        actorUser: owner,
+        memberIds: [owner.id],
+        now: new Date('2025-04-05T12:00:00Z'),
+      });
+      expect(await backfillUsageBatch(db)).toEqual({ status: 'busy' });
+    });
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(0);
+    const { rows } = await db.execute(sql`
+      SELECT count(*)::int AS total, count(*) FILTER (WHERE u.id IS NULL OR v.id IS NULL
+        OR v.organization_numeric_id IS DISTINCT FROM ${org.organization_numeric_id}
+        OR u.cost IS DISTINCT FROM v.cost OR u.created_at >= ${cursor})::int AS mismatches
+      FROM microdollar_usage u FULL JOIN microdollar_usage_v2 v USING(id, created_at)
+    `);
+    expect(rows[0].total).toBeGreaterThan(0);
+    expect(rows[0].mismatches).toBe(0);
+  });
+
+  test('honors the shared pace, a concurrent checkpoint lock and the settle delay', async () => {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SELECT FROM microdollar_usage_v2_backfill FOR UPDATE`);
+      expect(await backfillUsageBatch(db)).toEqual({ status: 'busy' });
+    });
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = now()`);
+    expect(await backfillUsageBatch(db)).toMatchObject({ status: 'throttled' });
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET end_at = now()`);
+    expect(await backfillUsageBatch(db)).toEqual({ status: 'unsettled' });
+  });
+
+  test('a completed checkpoint is terminal even if it was also paused', async () => {
+    await db.execute(
+      sql`UPDATE microdollar_usage_v2_backfill SET cursor_at = end_at, paused = true`
+    );
+    expect(await runUsageBackfill(db)).toEqual({ status: 'complete' });
+    expect(await backfillUsageBatch(db)).toEqual({ status: 'complete' });
+  });
+
+  function healthyReplicas() {
+    return {
+      healthy: true,
+      timestamp: end,
+      walSenders: [],
+      slots: [],
+      disabledReplicas: [],
+      errors: [],
+      replicas: KNOWN_READ_REPLICA_NAMES.map(name => ({
+        name,
+        status: 'ok' as const,
+        in_recovery: true,
+        replay_lsn: '0/1',
+        receive_lsn: '0/1',
+        receive_replay_gap_bytes: '0',
+        last_xact_replay_timestamp: end,
+        replay_delay_seconds: 0.1,
+        error: null,
+      })),
+    };
+  }
+
+  test('indexes one existing leaf per healthy tick before copying, even on a populated partition', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.insert(microdollar_usage).values(usage());
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_12 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-12-01 00:00:00+00') TO ('2099-01-01 00:00:00+00')`);
+    try {
+      await db.execute(sql`INSERT INTO microdollar_usage_v2 (id, created_at, organization_numeric_id,
+        cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
+        VALUES (gen_random_uuid(), '2098-12-01 00:00:00+00', 123, 1, 0, 0, 0, 0)`);
+      const first = await runUsageBackfill(db);
+      expect(first).toMatchObject({
+        status: 'indexing',
+        action: 'create',
+        partition: 'microdollar_usage_v2_2098_12',
+      });
+      if (!('remaining' in first) || typeof first.remaining !== 'number') {
+        throw new Error('Expected index phase');
+      }
+      for (let remaining = first.remaining; remaining > 0; remaining--) {
+        expect(await runUsageBackfill(db)).toMatchObject({
+          status: 'indexing',
+          remaining: remaining - 1,
+        });
+      }
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { scanned: 0, inserted: 0 },
+      ]);
+      const telemetry = createBackfillTelemetry();
+      const events = jest.spyOn(telemetry, 'log');
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'complete',
+        inserted: 1,
+      });
+      expect(events).toHaveBeenCalledWith(
+        'replication',
+        expect.objectContaining({
+          replicas: expect.arrayContaining([
+            expect.objectContaining({ replayDelaySeconds: 0.1, replayGapBytes: 0 }),
+          ]),
+        })
+      );
+      expect(events).toHaveBeenCalledWith(
+        'vacuum',
+        expect.objectContaining({
+          partitions: expect.arrayContaining([
+            expect.objectContaining({
+              partition: 'microdollar_usage_v2_2098_12',
+              insertsSinceVacuum: expect.any(Number),
+            }),
+          ]),
+        })
+      );
+      expect(events).toHaveBeenCalledWith(
+        'batch',
+        expect.objectContaining({
+          batch: 1,
+          scanned: 1,
+          inserted: 1,
+          metadataFallbacks: 1,
+          batchMs: expect.any(Number),
+          executionRowsPerSecond: expect.any(Number),
+        })
+      );
+      expect(telemetry.context).toMatchObject({
+        totalScanned: 1,
+        totalInserted: 1,
+        cursorAt: telemetry.context.endAt,
+      });
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(2);
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_12`);
+    }
+  }, 30_000);
+
+  test('honors a pause during the health probe and latches a cancelled index build', async () => {
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_09 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-09-01 00:00:00+00') TO ('2098-10-01 00:00:00+00')`);
+    const telemetry = createBackfillTelemetry();
+    const execute = jest.spyOn(db, 'execute');
+    const events = jest.spyOn(telemetry, 'log').mockImplementation(event => {
+      if (event === 'index_start') {
+        execute.mockRejectedValueOnce(Object.assign(new Error('Cancelled'), { code: '57014' }));
+      }
+    });
+    try {
+      jest
+        .mocked(collectReplicationHealth)
+        .mockImplementationOnce(async () => {
+          await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
+          return healthyReplicas();
+        })
+        .mockResolvedValue(healthyReplicas());
+      expect(await runUsageBackfill(db, telemetry)).toEqual({ status: 'paused' });
+      expect(events).not.toHaveBeenCalledWith('index_start', expect.anything());
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'index_timeout',
+        code: '57014',
+      });
+      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    } finally {
+      execute.mockRestore();
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_09`);
+    }
+  });
+
+  test('a competing index job yields; a conflicting index definition is not dropped', async () => {
+    await db.transaction(async tx => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended('usage_v2_organization_indexes', 0))`
+      );
+      expect(await prepareUsageOrganizationIndex(db)).toEqual({ status: 'busy' });
+    });
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_11 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-11-01 00:00:00+00') TO ('2098-12-01 00:00:00+00')`);
+    try {
+      await db.execute(
+        sql`CREATE INDEX microdollar_usage_v2_2098_11_org_numeric_created_at_idx ON microdollar_usage_v2_2098_11(cost)`
+      );
+      await expect(prepareUsageOrganizationIndex(db)).rejects.toThrow('Unexpected object');
+      const { rows } = await db.execute(
+        sql`SELECT to_regclass('public.microdollar_usage_v2_2098_11_org_numeric_created_at_idx') IS NOT NULL AS retained`
+      );
+      expect(rows).toEqual([{ retained: true }]);
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_11`);
+    }
+  });
+
+  test('estimates remaining work at the scheduled rate, not the burst SQL rate', async () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.cursorAt = start;
+    telemetry.context.endAt = end;
+    expect(await backfillEstimate(db, telemetry, 5000)).toMatchObject({
+      rowsPerSecond: 5000 / 60,
+      estimatedRemainingRows: expect.any(Number),
+      estimatedCompletionAt: expect.any(String),
+    });
+  });
+
+  test('skips the optional ETA when planning cannot lock the source', async () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.cursorAt = start;
+    telemetry.context.endAt = end;
+    await db.transaction(async tx => {
+      await tx.execute(sql`LOCK TABLE microdollar_usage IN ACCESS EXCLUSIVE MODE`);
+      expect(await backfillEstimate(db, telemetry, 500)).toMatchObject({
+        estimateUnavailable: true,
+        estimateCode: '55P03',
+      });
+    });
+  });
+
+  test('reports the failed phase and last committed cursor without logging bound values', () => {
+    const telemetry = createBackfillTelemetry();
+    telemetry.context.phase = 'copy';
+    telemetry.context.cursorAt = start;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      telemetry.failure(
+        new Error('sensitive SQL and parameters', {
+          cause: { code: '55P03', detail: 'sensitive detail' },
+        })
+      );
+      const line = error.mock.calls[0][0];
+      expect(line).not.toContain('sensitive');
+      expect(JSON.parse(String(line))).toMatchObject({
+        type: 'microdollar_usage_backfill',
+        event: 'summary',
+        runId: telemetry.context.runId,
+        phase: 'copy',
+        status: 'failed',
+        code: '55P03',
+        cursorAt: start,
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  test('cleans up an interrupted concurrent build before retrying it on a later tick', async () => {
+    const partition = 'microdollar_usage_v2_2098_10';
+    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_10 PARTITION OF microdollar_usage_v2
+      FOR VALUES FROM ('2098-10-01 00:00:00+00') TO ('2098-11-01 00:00:00+00')`);
+    try {
+      await db.transaction(async tx => {
+        // Hold a writer open so PostgreSQL creates an invalid catalog entry but cannot
+        // finish the first concurrent scan before the build session times out.
+        await tx.execute(sql`LOCK TABLE microdollar_usage_v2_2098_10 IN ROW EXCLUSIVE MODE`);
+        const builder = await db.$client.connect();
+        try {
+          await builder.query(`SET statement_timeout = '500ms'`);
+          await expect(
+            builder.query(`CREATE INDEX CONCURRENTLY microdollar_usage_v2_2098_10_org_numeric_created_at_idx
+            ON public.microdollar_usage_v2_2098_10 (organization_numeric_id, created_at)
+            WHERE organization_numeric_id IS NOT NULL`)
+          ).rejects.toMatchObject({ code: '57014' });
+        } finally {
+          builder.release(true);
+        }
+      });
+      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
+        status: 'indexing',
+        action: 'discard_invalid',
+        partition,
+      });
+      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
+        status: 'indexing',
+        action: 'create',
+        partition,
+      });
+    } finally {
+      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_10`);
+    }
+  });
+
+  test('distinguishes a disabled replica from failed probes and pauses the copy', async () => {
+    const health = healthyReplicas();
+    const disabledReplicas = [health.replicas[0].name];
+    jest.mocked(collectReplicationHealth).mockResolvedValueOnce({
+      ...health,
+      replicas: health.replicas.slice(1),
+      disabledReplicas,
+    });
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      status: 'unsafe',
+      stop: 'replica_disabled',
+    });
+    expect(events).toHaveBeenCalledWith(
+      'replication',
+      expect.objectContaining({
+        healthy: true,
+        safeToCopy: false,
+        expectedReplicas: health.replicas.length - 1,
+        disabledReplicas,
+      })
+    );
+    expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+  });
+
+  test.each(['lag', 'backlog', 'missing'] as const)(
+    'latches a replication stop (%s) until manually resumed',
+    async reason => {
+      await db.insert(microdollar_usage).values(usage());
+      const health = healthyReplicas();
+      const badHealth = structuredClone(health);
+      if (reason === 'lag') badHealth.replicas[0].replay_delay_seconds = 5;
+      if (reason === 'backlog') badHealth.replicas[0].receive_replay_gap_bytes = '33554432';
+      if (reason === 'missing') badHealth.replicas.pop();
+      jest
+        .mocked(collectReplicationHealth)
+        .mockResolvedValueOnce(badHealth)
+        .mockResolvedValue(health);
+      expect(await runUsageBackfill(db)).toMatchObject({ status: 'unsafe', stop: 'replication' });
+      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+      expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+      await runFinalBatch(1);
+    }
+  );
+});

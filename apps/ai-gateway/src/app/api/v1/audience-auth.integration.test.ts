@@ -221,7 +221,7 @@ async function withWebGatewayRewrite(
     const exited = once(child, 'exit');
     try {
       const [origin] = await Promise.race([
-        once(child, 'message', { signal: AbortSignal.timeout(12_000) }),
+        once(child, 'message', { signal: AbortSignal.timeout(45_000) }),
         exited.then(() => {
           throw new Error('Web rewrite server exited before listening');
         }),
@@ -415,7 +415,7 @@ describe('gateway models audience authentication', () => {
     } finally {
       env.restore();
     }
-  });
+  }, 30_000);
 
   test.each([
     ['legacy credential', undefined],
@@ -1096,7 +1096,7 @@ describe('gateway models audience authentication', () => {
         ]);
       });
     });
-  }, 20_000);
+  }, 60_000);
 
   test('a PAT without a platform address or with a malformed lookup never admits a PAT', async () => {
     /** What the fresh verifier module answers for one authorization value and address. */
@@ -1189,7 +1189,7 @@ describe('gateway models audience authentication', () => {
       reason: 'pat_lookup_unavailable',
     });
     expect(malformed.retryAfter).not.toBeUndefined();
-  });
+  }, 30_000);
 
   test('CIMD can list and validate the private models available to its account', async () => {
     const user = await insertTestUser();

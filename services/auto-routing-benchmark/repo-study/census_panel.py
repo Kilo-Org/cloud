@@ -109,7 +109,7 @@ def prepare(out, prior_panel, modern_panel_path, *, rows=None, cfg=None, preregi
     manifest = {"schema": "census-candidate-order-v1", "config_sha256": study.digest(effective), "inputs": inputs,
                 "dataset": cfg["dataset"], "dataset_revision": cfg["dataset_revision"], "dataset_split": cfg["dataset_split"],
                 "source_rows_sha256": study.digest(rows), "seed": cfg["seed"], "families": families,
-                "tasks": [{**{key: row[key] for key in modern.PUBLIC_FIELDS}, "family": row["family"], "split": "census", "selection_hash": modern.rank(cfg, "task", row["instance_id"]), "fixture_sha256": study.digest(row)} for row in tasks],
+                "tasks": [{**study.public_task_fields(row), "family": row["family"], "split": "census", "selection_hash": modern.rank(cfg, "task", row["instance_id"]), "fixture_sha256": study.digest(row)} for row in tasks],
                 "eligibility_rejections": rejected, "implementation_hashes": implementation_hashes(),
                 "algorithm": "SHA256 canonical JSON [seed,kind,value]; every eligible family and all its eligible tasks, frozen before any readiness lookup; up to the configured maximum ready tasks per family, stopping at the target task count", "outcomes_used": False}
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -479,7 +479,7 @@ def freeze_panel(out):
     for row in selected:
         image = study.load(out / "images" / f"{row['instance_id']}.json")
         license = study.load(out / "licenses" / f"{row['instance_id']}.json")
-        public.append({**{key: row[key] for key in modern.PUBLIC_FIELDS}, "family": row["family"], "split": "census", "fixture_sha256": study.digest(row), "license_sha256": study.digest(license), "image_digest": image["digest"], "image_id": image["id"]})
+        public.append({**study.public_task_fields(row), "family": row["family"], "split": "census", "fixture_sha256": study.digest(row), "license_sha256": study.digest(license), "image_digest": image["digest"], "image_id": image["id"]})
     panel = {"schema": cfg["schema"], "config_sha256": study.digest(cfg), "dataset": cfg["dataset"], "dataset_revision": cfg["dataset_revision"], "dataset_source_url": modern.source_url(cfg), "dataset_license": "CC-BY-4.0", "harness_revision": cfg["harness_revision"], "seed": cfg["seed"], "tasks": public,
              "selection": {"candidates_sha256": study.digest(manifest), "readiness_progress_sha256": study.digest(progress), "preregistration_sha256": manifest["inputs"]["preregistration_sha256"], "panel_amendment_sha256": manifest["inputs"]["panel_amendment_sha256"], "families": state["families"], "implementation_hashes": implementation_hashes(), "outcomes_used": False, "replacement_rule": manifest["algorithm"]}, "limitations": cfg["limitations"]}
     frozen = {"schema": "census-panel-freeze-v1", "panel_sha256": study.digest(panel), "candidates_sha256": study.digest(manifest), "readiness_progress_sha256": study.digest(progress), "implementation_hashes": implementation_hashes(), "task_evidence": evidence, "preregistration_sha256": manifest["inputs"]["preregistration_sha256"], "panel_amendment_sha256": manifest["inputs"]["panel_amendment_sha256"], "paid_inference_authorized": False}

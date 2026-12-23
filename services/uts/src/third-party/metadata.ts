@@ -95,7 +95,7 @@ export function clientMetadataFetchBudget(
 
 /** Host names of private name spaces, which never name a public client. */
 const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
-const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai'];
+const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai', 'kilosessions.ai', 'kilo-sts.dev'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */
 const DOMAIN_NAME =
@@ -415,6 +415,8 @@ export function backchannelLogoutUrlProblem(uri: string): limits.ClientIdProblem
   } catch {
     return 'not a URL';
   }
+  // Percent-encoding can lengthen the canonical form past the bound the raw one passed.
+  if (url.href.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
   if (url.protocol !== 'https:') return 'not HTTPS';
   if (url.username !== '' || url.password !== '') return 'carries credentials';
   if (uri.includes('#')) return 'has a query or fragment';
@@ -423,7 +425,9 @@ export function backchannelLogoutUrlProblem(uri: string): limits.ClientIdProblem
 
 /**
  * Extracts and re-validates `backchannel_logout_uri` from a stored third-party client metadata
- * document, failing closed (`null`) if absent or unsafe.
+ * document, failing closed (`null`) if absent or unsafe. The answer is the URL parser's canonical
+ * form (lower-case scheme and host, no backslashes or percent-encoded host), so the outbox groups
+ * receivers by the host `fetch` connects to.
  */
 export function backchannelLogoutUriOfDocument(document: unknown): string | null {
   if (
@@ -434,7 +438,8 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
     return null;
   }
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
-  return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
+  if (typeof uri !== 'string' || backchannelLogoutUrlProblem(uri) !== null) return null;
+  return new URL(uri).href;
 }
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */

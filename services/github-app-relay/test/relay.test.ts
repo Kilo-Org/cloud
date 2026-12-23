@@ -1569,4 +1569,45 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs[0]?.reason).toBeNull();
     }
   );
+
+  it.each([
+    [
+      403,
+      { message: 'You have exceeded a secondary rate limit.' },
+      undefined,
+      60_000,
+      'secondary_rate_limit',
+    ],
+    [429, {}, '45', 45_000, 'rate_limit'],
+  ] as const)(
+    'forwards GitHub revoke %s error details so STS classifies rate limits and backoff',
+    async (status, body, retryAfter, expectedWait, expectedCause) => {
+      const { relay, logs } = setup(
+        async () =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: {
+              'content-type': 'application/json',
+              ...(retryAfter === undefined ? {} : { 'retry-after': retryAfter }),
+            },
+          }),
+        { now: () => STS_NOW }
+      );
+      await using server = createRelayServer(relay);
+      const relayUrl = await listenLoopback(server);
+      const tokens = new GithubAppTokens(
+        `${relayUrl}${STS_GITHUB_APP_RELAY.prefix}`,
+        (input, init) => fetch(input, init),
+        { token: async () => await stsMintToken(production), invalidate: () => undefined }
+      );
+      expect(await tokens.revokeInstallationTokenWithOutcome(INSTALLATION_TOKEN)).toEqual({
+        status: 'unavailable',
+        retryAfterMs: expectedWait,
+        httpStatus: status,
+        cause: expectedCause,
+      });
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.reason).toBeNull();
+    }
+  );
 });

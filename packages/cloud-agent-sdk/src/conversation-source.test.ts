@@ -272,7 +272,12 @@ describe('versioned native conversation sources', () => {
           event: {
             id: 'evt_reasoning',
             type: 'session.reasoning.ended',
-            data: { sessionID: session.id, assistantMessageID: message.id, ordinal: 0 },
+            data: {
+              sessionID: session.id,
+              assistantMessageID: message.id,
+              ordinal: 0,
+              text: 'Summarizing',
+            },
           },
         })
       ).events[0]
@@ -489,6 +494,32 @@ describe('versioned native conversation sources', () => {
     expect(reader.read(raw)).toEqual([]);
   });
 
+  it('rejects malformed native text and reasoning payloads without throwing', () => {
+    const reader = createConversationSourceReader();
+    const emit = (type: string, data: Record<string, unknown>) =>
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal: 0, ...data },
+          },
+        })
+      ).events;
+
+    expect(emit('session.text.delta', { delta: 1 })).toEqual([]);
+    expect(emit('session.text.delta', {})).toEqual([]);
+    expect(emit('session.text.ended', {})).toEqual([]);
+    expect(emit('session.text.done', {})).toEqual([]);
+    expect(emit('session.reasoning.ended', { text: 2 })).toEqual([]);
+    expect(emit('session.reasoning.done', { text: 2 })).toEqual([]);
+    expect(emit('session.text.started', {})).toEqual([
+      expect.objectContaining({ type: 'message.part.updated' }),
+    ]);
+  });
+
   it('ignores late deltas after a completed projected snapshot', () => {
     const sourceReader = createConversationSourceReader();
     sourceReader.observeProjected([
@@ -536,6 +567,57 @@ describe('versioned native conversation sources', () => {
       expect.objectContaining({
         type: 'message.part.updated',
         part: expect.objectContaining({ id: `${assistant.id}_000001` }),
+      }),
+    ]);
+  });
+
+  it('accepts .done as an alias for .ended terminal text and reasoning events', () => {
+    const read = (startType: string, terminalType: string) => {
+      const reader = createConversationSourceReader();
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_start_${startType}`,
+            type: startType,
+            created: 10,
+            data: { sessionID: session.id, assistantMessageID: 'msg_alias', ordinal: 0 },
+          },
+        })
+      );
+      return reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_terminal_${terminalType}`,
+            type: terminalType,
+            created: 30,
+            data: {
+              sessionID: session.id,
+              assistantMessageID: 'msg_alias',
+              ordinal: 0,
+              text: 'final',
+            },
+          },
+        })
+      ).events;
+    };
+    expect(read('session.text.started', 'session.text.done')).toEqual(
+      read('session.text.started', 'session.text.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual(
+      read('session.reasoning.started', 'session.reasoning.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({
+          type: 'reasoning',
+          text: 'final',
+          time: { start: 10, end: 30 },
+        }),
       }),
     ]);
   });

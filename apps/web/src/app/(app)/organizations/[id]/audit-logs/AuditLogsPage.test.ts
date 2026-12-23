@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+
+type QueryOptions = { enabled?: boolean } & Record<string, unknown>;
+type QueryResult = { data?: unknown; isLoading: boolean; error: unknown };
+
+let mockEffectiveRole: OrganizationRole = 'owner';
+let mockQueryResults: Record<string, QueryResult> = {};
+const mockAuditLogsListQueryOptions = jest.fn((input: object) => ({
+  ...input,
+  queryKey: ['auditLogs.list'],
+}));
+const mockAuditLogsSummaryQueryOptions = jest.fn((input: object) => ({
+  ...input,
+  queryKey: ['auditLogs.getSummary'],
+}));
+const mockUseQuery = jest.fn((options: QueryOptions): QueryResult => {
+  const key = (options.queryKey as string[] | undefined)?.[0];
+  return mockQueryResults[key ?? ''] ?? { data: undefined, isLoading: false, error: null };
+});
+const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => ({
+  data: { plan: 'enterprise' },
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    organizations: {
+      auditLogs: {
+        list: { queryOptions: mockAuditLogsListQueryOptions },
+        getSummary: { queryOptions: mockAuditLogsSummaryQueryOptions },
+      },
+    },
+  }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (...args: [QueryOptions]) => mockUseQuery(...args),
+}));
+jest.mock('@/components/organizations/OrganizationContextWrapper', () => ({
+  useEffectiveOrganizationRole: () => ({ userRole: mockEffectiveRole }),
+}));
+jest.mock('@/app/api/organizations/hooks', () => ({
+  useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
+}));
+jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
+  OrganizationByPageLayout: () => null,
+}));
+jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
+  OrganizationPageHeader: () => null,
+}));
+jest.mock('@/components/organizations/audit-logs/AuditLogsTable', () => ({
+  AuditLogsTable: () => null,
+}));
+jest.mock('@/components/organizations/audit-logs/AuditLogsPagination', () => ({
+  AuditLogsPagination: () => null,
+  useAuditLogsPagination: () => ({
+    currentPage: { before: undefined, after: undefined },
+    currentPageNumber: 1,
+    goNext: jest.fn(),
+    goPrevious: jest.fn(),
+    reset: jest.fn(),
+  }),
+}));
+jest.mock('@/components/organizations/audit-logs/useAuditLogsFilters', () => ({
+  useAuditLogsFilters: () => ({
+    filters: {},
+    setFilter: jest.fn(),
+    clearFilters: jest.fn(),
+  }),
+}));
+jest.mock('@/components/ui/alert', () => ({
+  Alert: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', { 'data-testid': 'alert' }, children),
+  AlertDescription: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+}));
+
+async function loadComponents() {
+  const pageModule = await import('./page');
+  const auditLogsModule = await import('./AuditLogsPage');
+  return { page: pageModule.default, AuditLogsPage: auditLogsModule.AuditLogsPage };
+}
+
+describe('AuditLogsPage', () => {
+  beforeEach(() => {
+    mockEffectiveRole = 'owner';
+    mockQueryResults = {};
+    mockAuditLogsListQueryOptions.mockClear();
+    mockAuditLogsSummaryQueryOptions.mockClear();
+    mockUseQuery.mockClear();
+    mockUseOrganizationWithMembers.mockClear();
+  });
+
+  it('passes organization.plan from OrganizationByPageLayout to AuditLogsPage', async () => {
+    const { page } = await loadComponents();
+
+    const element = (await page({
+      params: Promise.resolve({ id: 'org-1' }),
+    })) as React.ReactElement<{
+      render: (args: {
+        role: OrganizationRole;
+        organization: { id: string; plan: string };
+      }) => React.ReactNode;
+    }>;
+    const renderResult = element.props.render({
+      role: 'owner',
+      organization: { id: 'org-1', plan: 'enterprise' },
+    });
+
+    const child = renderResult as React.ReactElement<{
+      organizationId: string;
+      role: OrganizationRole;
+      organizationPlan: string;
+    }>;
+    expect(child.props.organizationId).toBe('org-1');
+    expect(child.props.role).toBe('owner');
+    expect(child.props.organizationPlan).toBe('enterprise');
+  });
+
+  it('enables audit log queries immediately for enterprise owners', async () => {
+    const { AuditLogsPage } = await loadComponents();
+
+    renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'enterprise',
+      })
+    );
+
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+    expect(mockAuditLogsListQueryOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1' })
+    );
+    const enabledByKey = new Map(
+      mockUseQuery.mock.calls.map(([options]) => [
+        (options.queryKey as string[])[0],
+        options.enabled,
+      ])
+    );
+    expect(enabledByKey.get('auditLogs.list')).toBe(true);
+    expect(enabledByKey.get('auditLogs.getSummary')).toBe(true);
+  });
+
+  it('keeps queries disabled for enterprise non-owners', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockEffectiveRole = 'member';
+
+    const html = renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'member',
+        organizationPlan: 'enterprise',
+      })
+    );
+
+    expect(mockUseQuery.mock.calls.every(([options]) => options.enabled === false)).toBe(true);
+    expect(html).toContain('permission to view audit logs.');
+  });
+
+  it('keeps queries disabled for non-enterprise owners', async () => {
+    const { AuditLogsPage } = await loadComponents();
+
+    const html = renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'pro',
+      })
+    );
+
+    expect(mockUseQuery.mock.calls.every(([options]) => options.enabled === false)).toBe(true);
+    expect(html).toContain('permission to view audit logs.');
+  });
+});

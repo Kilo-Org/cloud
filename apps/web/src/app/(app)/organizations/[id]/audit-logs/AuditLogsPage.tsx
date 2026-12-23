@@ -1,5 +1,6 @@
 'use client';
 
+import React from 'react';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import { AuditLogsTable } from '@/components/organizations/audit-logs/AuditLogsTable';
 import {
@@ -13,24 +14,23 @@ import { useQuery } from '@tanstack/react-query';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertTriangle } from 'lucide-react';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 
 type Props = {
   organizationId: string;
   role: OrganizationRole;
+  organizationPlan: string;
 };
 
-export function AuditLogsPage({ organizationId, role }: Props) {
+export function AuditLogsPage({ organizationId, role, organizationPlan }: Props) {
   const trpc = useTRPC();
   const pagination = useAuditLogsPagination();
   const { filters, setFilter, clearFilters } = useAuditLogsFilters({
     onFiltersChange: pagination.reset,
   });
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
 
   // Check if user can view audit logs based on role testing and organization settings
-  const canViewAuditLogs = currentRole === 'owner' && organizationData?.plan === 'enterprise';
+  const canViewAuditLogs = currentRole === 'owner' && organizationPlan === 'enterprise';
 
   // Fetch audit logs
   const auditLogsQuery = useQuery({

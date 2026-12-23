@@ -1,3 +1,4 @@
+import React from 'react';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { AuditLogsPage } from './AuditLogsPage';
 
@@ -10,7 +11,11 @@ export default async function OrganizationAuditLogsPage({
     <OrganizationByPageLayout
       params={params}
       render={({ role, organization }) => (
-        <AuditLogsPage organizationId={organization.id} role={role} />
+        <AuditLogsPage
+          organizationId={organization.id}
+          role={role}
+          organizationPlan={organization.plan}
+        />
       )}
     />
   );

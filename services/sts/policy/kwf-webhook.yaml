@@ -1,5 +1,7 @@
-# The KWF webhook receiver verifies inbound GitHub webhook deliveries with its shared secret and
-# authenticates incident intake deliveries (Axiom, o11y, Sentry).
+# The KWF webhook receiver verifies inbound GitHub webhook deliveries with its shared secret,
+# authenticates incident intake deliveries (Axiom, o11y, Sentry), and mints short-lived
+# `kilo-kwf-gh-runner` installation tokens for GCP Spot GitHub Actions runner registration on
+# `Kilo-Org/cloud`.
 workload: kwf-webhook
 environments: [production]
 identity:
@@ -12,3 +14,11 @@ secrets:
   - KWF_O11Y_INTAKE_TOKEN
   - KWF_SENTRY_INTAKE_SECRET
 scopes: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-kwf-gh-runner
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions: write
+      organization_self_hosted_runners: write
+    maxPerHour: 120

@@ -67,6 +67,15 @@ describe('organization-only GitHub App permission classification', () => {
     expect(
       isOrganizationOnlyGithubAppPermissions({ members: 'read', organization_plan: 'read' })
     ).toBe(true);
+    expect(
+      isOrganizationOnlyGithubAppPermissions({ organization_self_hosted_runners: 'write' })
+    ).toBe(true);
+    expect(
+      isOrganizationOnlyGithubAppPermissions({
+        actions: 'write',
+        organization_self_hosted_runners: 'write',
+      })
+    ).toBe(false);
     expect(isOrganizationOnlyGithubAppPermissions({})).toBe(false);
     expect(isOrganizationOnlyGithubAppPermissions({ metadata: 'read' })).toBe(false);
     expect(isOrganizationOnlyGithubAppPermissions({ members: 'read', metadata: 'read' })).toBe(
@@ -103,6 +112,7 @@ describe('STS GitHub App relay installations', () => {
     );
     expect(Object.keys(STS_GITHUB_APP_RELAY_INSTALLATIONS).sort()).toEqual([
       'kilo-env-sync',
+      'kilo-kwf-gh-runner',
       'kilo-maintainer',
       'kilo-release-committer',
       'kwf-publisher',
@@ -139,6 +149,22 @@ describe('STS GitHub App relay installations', () => {
       appSlug: 'kilo-env-sync',
       clientId: 'Iv23liK0dGlXXpZVIpAB',
       installationId: 193648583,
+    });
+  });
+
+  it('pins kilo-kwf-gh-runner to the live kilo-kwf-gh-runner App identity', () => {
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-gh-runner',
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      installationId: 196514838,
+    });
+    expect(stsGithubAppRelayInstallationByClientId('Iv23li0082Ov52Kq90Dt')).toEqual({
+      name: 'kilo-kwf-gh-runner',
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-gh-runner',
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      installationId: 196514838,
     });
   });
 });

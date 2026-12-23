@@ -40,8 +40,10 @@ export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
  * The GitHub Apps STS may call through `services/github-app-relay`, by the name a policy uses:
  * the write-capable Kilo Maintainer App, the strictly read-only KWF App, and the KWF publisher
  * App (write only under the pinned cap in `services/sts/src/policy/schema.ts`), plus the
- * `kilo-release-committer` App (`contents` only, pinned to its release workflow) and the
- * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow). `clientId` is
+ * `kilo-release-committer` App (`contents` only, pinned to its release workflow), the
+ * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow), and the
+ * `kilo-kwf-gh-runner` App (`actions` and `organization_self_hosted_runners` only, pinned to
+ * `kwf-webhook` on `Kilo-Org/cloud`). `clientId` is
  * the App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
  * installation reply it validates, so a key for one App can never mint for another.
  */
@@ -75,6 +77,12 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     appSlug: 'kilo-env-sync',
     clientId: 'Iv23liK0dGlXXpZVIpAB',
     installationId: 193648583,
+  },
+  'kilo-kwf-gh-runner': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-kwf-gh-runner',
+    clientId: 'Iv23li0082Ov52Kq90Dt',
+    installationId: 196514838,
   },
 } as const;
 

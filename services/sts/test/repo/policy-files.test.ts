@@ -373,7 +373,7 @@ describe('policy files', () => {
     }
   });
 
-  it('grants kwf-incident-tick only contents and deployments read tokens on cloud and kwf-webhook none', () => {
+  it('grants kwf-incident-tick only contents and deployments read tokens on cloud and kwf-webhook only kilo-kwf-gh-runner on cloud', () => {
     const policies = loadPolicies(shippedPolicySources());
     const tick = policies.get('production', 'kwf-incident-tick');
     const webhook = policies.get('production', 'kwf-webhook');
@@ -391,7 +391,19 @@ describe('policy files', () => {
     for (const grant of tickGrants) {
       expect(Object.values(grant.permissions).every(level => level === 'read')).toBe(true);
     }
-    expect(githubAppTokenGrants(webhook)).toEqual([]);
+    expect(webhook.secrets).not.toContain('KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY');
+    expect(githubAppTokenGrants(webhook)).toEqual([
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-kwf-gh-runner',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: {
+          actions: 'write',
+          organization_self_hosted_runners: 'write',
+        },
+        maxPerHour: 120,
+      },
+    ]);
   });
 
   it('grants kwf-e2e-runner read-only actions, contents, deployments, and pull_requests tokens on cloud', () => {

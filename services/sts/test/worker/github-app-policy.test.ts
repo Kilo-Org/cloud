@@ -1254,4 +1254,142 @@ ${permissions}
       )
     ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
   });
+
+  it('pins kilo-kwf-gh-runner to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-gh-runner',
+      privateKeySecret: 'KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-gh-runner',
+      clientId: 'Iv23li0082Ov52Kq90Dt',
+      installationId: 196514838,
+    });
+    expect(MINTING_SECRET_NAMES).toContain('KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY');
+  });
+
+  it('admits kilo-kwf-gh-runner only for production kwf-webhook on Kilo-Org/cloud with actions and organization_self_hosted_runners only', () => {
+    const runnerPolicy = (
+      overrides: {
+        workload?: string;
+        environments?: string;
+        email?: string;
+        subject?: string;
+        installation?: string;
+        repositories?: string;
+        permissions?: string;
+        maxPerHour?: number;
+        extraGrantLines?: string;
+        secrets?: string;
+      } = {}
+    ) => `
+workload: ${overrides.workload ?? 'kwf-webhook'}
+environments: ${overrides.environments ?? '[production]'}
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${overrides.email ?? 'kwf-webhook@kilocode.iam.gserviceaccount.com'}
+  subject: '${overrides.subject ?? '106228513654147855689'}'
+secrets: ${overrides.secrets ?? '[]'}
+dynamic:
+  - grant: github-app-token
+    installation: ${overrides.installation ?? 'kilo-kwf-gh-runner'}
+    repositories: ${overrides.repositories ?? '[Kilo-Org/cloud]'}
+    permissions:
+${overrides.permissions ?? '      actions: write\n      organization_self_hosted_runners: write'}
+    maxPerHour: ${String(overrides.maxPerHour ?? 120)}
+${overrides.extraGrantLines ?? ''}`;
+
+    // Happy path: write or read on actions + organization_self_hosted_runners, up to 120/hr.
+    expect(problems(runnerPolicy())).toEqual([]);
+    expect(
+      problems(
+        runnerPolicy({
+          permissions: '      actions: read\n      organization_self_hosted_runners: read',
+        })
+      )
+    ).toEqual([]);
+
+    // Identity pins: wrong workload, service account, subject, or non-production environment.
+    for (const bad of [
+      { workload: 'kwf-publisher' },
+      { email: 'other@kilocode.iam.gserviceaccount.com' },
+      { subject: '105242345012212103847' },
+      { environments: '[development]' },
+      { environments: '[production, development]' },
+    ]) {
+      expect(problems(runnerPolicy(bad))).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is only for the production kwf-webhook gcp-oidc workload`
+      );
+    }
+
+    // A github-oidc workload cannot use kilo-kwf-gh-runner or write organization_self_hosted_runners.
+    const githubAttempt = problems(
+      policy(
+        grant(`    installation: kilo-kwf-gh-runner
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions: write
+      organization_self_hosted_runners: write
+    maxPerHour: 4`)
+      )
+    );
+    expect(githubAttempt).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is only for the production kwf-webhook gcp-oidc workload`
+    );
+    expect(githubAttempt).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission organization_self_hosted_runners at write can outlive the token`
+    );
+
+    // Repository pin: strictly Kilo-Org/cloud alone.
+    expect(problems(runnerPolicy({ repositories: '[Kilo-Org/bouncer]' }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is limited to Kilo-Org/cloud`
+    );
+    expect(
+      problems(runnerPolicy({ repositories: '[Kilo-Org/cloud, Kilo-Org/bouncer]' }))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is limited to Kilo-Org/cloud`
+    );
+
+    // Permission cap: every permission other than actions / organization_self_hosted_runners is refused.
+    for (const [name, level] of [
+      ['administration', 'write'],
+      ['contents', 'read'],
+      ['contents', 'write'],
+      ['workflows', 'write'],
+      ['secrets', 'write'],
+    ] as const) {
+      expect(
+        problems(
+          runnerPolicy({
+            permissions: `      actions: write\n      organization_self_hosted_runners: write\n      ${name}: ${level}`,
+          })
+        )
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner holds ${name} at no access only`
+      );
+    }
+
+    // Limits: capped at 120/hr and no maxPerRun on gcp-oidc.
+    expect(problems(runnerPolicy({ maxPerHour: 121 }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy allows at most 120 mints per hour`
+    );
+    expect(problems(runnerPolicy({ extraGrantLines: '    maxPerRun: 2\n' }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy names no run, so it cannot set maxPerRun`
+    );
+
+    // Another installation on kwf-webhook cannot hold write permissions.
+    expect(problems(runnerPolicy({ installation: 'kilo-maintainer', maxPerHour: 60 }))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds organization_self_hosted_runners at read only`
+    );
+
+    // Minting key cannot be granted as a bundle secret.
+    expect(
+      problems(runnerPolicy({ secrets: '[KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY]' }))
+    ).toContain(
+      'secret KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
+  });
 });

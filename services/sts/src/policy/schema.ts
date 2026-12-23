@@ -892,6 +892,35 @@ function isPinnedKiloEnvSyncPolicy(policy: Policy): boolean {
 }
 
 /**
+ * Hard pin for `kilo-kwf-gh-runner`: only the production `kwf-webhook` GCP workload
+ * (`kwf-webhook@kilocode.iam.gserviceaccount.com`, subject `106228513654147855689`) may mint
+ * installation tokens for `kilo-kwf-gh-runner`, strictly on `Kilo-Org/cloud` with `actions`
+ * (`read`/`write`) and `organization_self_hosted_runners` (`read`/`write`) only (zero repo
+ * `administration`, `contents`, `workflows`, or other permissions).
+ */
+export const KWF_GH_RUNNER_WORKLOAD = 'kwf-webhook';
+export const KWF_GH_RUNNER_SERVICE_ACCOUNT_EMAIL = 'kwf-webhook@kilocode.iam.gserviceaccount.com';
+export const KWF_GH_RUNNER_GCP_SUBJECT = '106228513654147855689';
+export const KWF_GH_RUNNER_REPOSITORY = 'Kilo-Org/cloud';
+export const KWF_GH_RUNNER_MAX_PER_HOUR_CEILING = 120;
+export const KWF_GH_RUNNER_ALLOWED_PERMISSIONS: readonly string[] = [
+  'actions',
+  'organization_self_hosted_runners',
+];
+
+export function isPinnedKwfGhRunnerIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    policy.workload === KWF_GH_RUNNER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_GH_RUNNER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_GH_RUNNER_GCP_SUBJECT
+  );
+}
+
+/**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
  * no grant may ask for it. Reads of these names are allowed.
@@ -1286,11 +1315,13 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
  * permissions) is the one way a policy off `main` holds it. A Vercel deployment or GCP workload
  * holds the grant read-only, in production alone (an installation token can write where the App is
- * installed, and a preview deployment runs any pull request's code), and names no run. The sole
- * exception is the `kwf-publisher` GCP workload on the `kwf-publisher` installation, capped to
- * `KWF_PUBLISHER_PERMISSION_CAPS`; `kwf-readonly` never holds a write on any identity. No grant may
- * hold a permission whose write level can mint or grant a credential that outlives the one-hour
- * token, and every list is explicit (the schema refuses a wildcard).
+ * installed, and a preview deployment runs any pull request's code), and names no run. The only
+ * exceptions are the `kwf-publisher` GCP workload on `kwf-publisher` (capped to
+ * `KWF_PUBLISHER_PERMISSION_CAPS`) and the `kwf-webhook` GCP workload on `kilo-kwf-gh-runner`
+ * (capped to `Kilo-Org/cloud` with `actions` and `organization_self_hosted_runners` only);
+ * `kwf-readonly` never holds a write on any identity. No other grant may hold a permission whose
+ * write level can mint or grant a credential that outlives the one-hour token, and every list is
+ * explicit (the schema refuses a wildcard).
  */
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
@@ -1301,6 +1332,8 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     entry.installation === 'kwf-publisher' && isPinnedKwfDepsBumpIdentity(policy);
   const isKwfReadonlyFleetGrant =
     entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
+  const isKwfGhRunnerGrant =
+    entry.installation === 'kilo-kwf-gh-runner' && isPinnedKwfGhRunnerIdentity(policy);
   if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
     problems.push(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD} github-oidc workloads`
@@ -1371,6 +1404,33 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       } else if (level !== 'write' && level !== 'read') {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync holds actions_variables at read or write only`
+        );
+      }
+    }
+  }
+  if (entry.installation === 'kilo-kwf-gh-runner') {
+    if (
+      !isKwfGhRunnerGrant ||
+      policy.environments.length !== 1 ||
+      policy.environments[0] !== 'production'
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is only for the production ${KWF_GH_RUNNER_WORKLOAD} gcp-oidc workload`
+      );
+    }
+    if (entry.repositories.length !== 1 || entry.repositories[0] !== KWF_GH_RUNNER_REPOSITORY) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner is limited to ${KWF_GH_RUNNER_REPOSITORY}`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (!KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name)) {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner holds ${name} at no access only`
+        );
+      } else if (level !== 'read' && level !== 'write') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-kwf-gh-runner holds ${name} at read or write only`
         );
       }
     }
@@ -1447,7 +1507,9 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
       : isKwfPublisherGrant
         ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
-        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+        : isKwfGhRunnerGrant
+          ? KWF_GH_RUNNER_MAX_PER_HOUR_CEILING
+          : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
     if (entry.maxPerHour > maxAllowedPerHour) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy allows at most ${String(maxAllowedPerHour)} mints per hour`
@@ -1456,7 +1518,8 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (
         level === 'write' &&
-        !(isKwfPublisherGrant && KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name))
+        !(isKwfPublisherGrant && KWF_PUBLISHER_WRITE_PERMISSIONS.includes(name)) &&
+        !(isKwfGhRunnerGrant && KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name))
       ) {
         problems.push(
           `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`

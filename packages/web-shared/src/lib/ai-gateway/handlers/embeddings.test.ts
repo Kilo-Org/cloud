@@ -1761,6 +1761,29 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  it('starts organization model-policy resolution before the balance read completes', async () => {
+    setUserAuth({ data_collection: 'allow' });
+    let balanceReadCompleted = false;
+    let decisionStartedBeforeBalanceRead = false;
+    mockedGetBalanceAndOrgSettings.mockImplementation(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      balanceReadCompleted = true;
+      return { balance: 1000, settings: { data_collection: 'allow' }, plan: 'enterprise' };
+    });
+    mockedResolveModelDecision.mockImplementation(async () => {
+      decisionStartedBeforeBalanceRead = !balanceReadCompleted;
+      return allowedModelDecision;
+    });
+    jest.mocked(decide).mockResolvedValue(null);
+
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(decisionStartedBeforeBalanceRead).toBe(true);
+    expect(mockedResolveModelDecision).toHaveBeenCalledTimes(1);
+  });
+
   describe('bouncer wiring', () => {
     function verdict(fields: Partial<DecideResponse>): DecideResponse {
       return { enforced: false, flags: [], spendWatch: false, ...fields } as DecideResponse;

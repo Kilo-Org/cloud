@@ -289,6 +289,11 @@ type KiloPassCaller = {
     cursor: string | null;
   }>;
   getReferralRewardSummary: () => Promise<{
+    subscriptionContext: {
+      status: string;
+      cadence: KiloPassCadence;
+      cancelAtPeriodEnd: boolean;
+    } | null;
     totals: {
       totalRewards: number;
       pendingRewards: number;
@@ -6263,6 +6268,7 @@ describe('kiloPassRouter', () => {
       const result = await caller.kiloPass.getReferralRewardSummary();
 
       expect(result).toEqual({
+        subscriptionContext: null,
         totals: {
           totalRewards: 0,
           pendingRewards: 0,
@@ -6278,6 +6284,153 @@ describe('kiloPassRouter', () => {
         },
         rewards: [],
       });
+    });
+
+    it('projects subscription context for every subscription state without calling Stripe', async () => {
+      const stripeMock = getStripeMock();
+      const cases: Array<{
+        name: string;
+        subscription: Parameters<typeof insertSubscription>[0] | null;
+        expected: {
+          status: string;
+          cadence: KiloPassCadence;
+          cancelAtPeriodEnd: boolean;
+        } | null;
+      }> = [
+        {
+          name: 'none',
+          subscription: null,
+          expected: null,
+        },
+        {
+          name: 'active monthly',
+          subscription: {
+            kiloUserId: '',
+            stripeSubscriptionId: 'sub_test_referral_active_monthly',
+            tier: KiloPassTier.Tier19,
+            cadence: KiloPassCadence.Monthly,
+            status: 'active',
+            cancelAtPeriodEnd: false,
+          },
+          expected: {
+            status: 'active',
+            cadence: KiloPassCadence.Monthly,
+            cancelAtPeriodEnd: false,
+          },
+        },
+        {
+          name: 'active yearly',
+          subscription: {
+            kiloUserId: '',
+            stripeSubscriptionId: 'sub_test_referral_active_yearly',
+            tier: KiloPassTier.Tier49,
+            cadence: KiloPassCadence.Yearly,
+            status: 'active',
+            cancelAtPeriodEnd: false,
+          },
+          expected: {
+            status: 'active',
+            cadence: KiloPassCadence.Yearly,
+            cancelAtPeriodEnd: false,
+          },
+        },
+        {
+          name: 'paused',
+          subscription: {
+            kiloUserId: '',
+            stripeSubscriptionId: 'sub_test_referral_paused',
+            tier: KiloPassTier.Tier19,
+            cadence: KiloPassCadence.Monthly,
+            status: 'paused',
+            cancelAtPeriodEnd: false,
+          },
+          expected: {
+            status: 'paused',
+            cadence: KiloPassCadence.Monthly,
+            cancelAtPeriodEnd: false,
+          },
+        },
+        {
+          name: 'canceling',
+          subscription: {
+            kiloUserId: '',
+            stripeSubscriptionId: 'sub_test_referral_canceling',
+            tier: KiloPassTier.Tier19,
+            cadence: KiloPassCadence.Monthly,
+            status: 'active',
+            cancelAtPeriodEnd: true,
+          },
+          expected: {
+            status: 'active',
+            cadence: KiloPassCadence.Monthly,
+            cancelAtPeriodEnd: true,
+          },
+        },
+        {
+          name: 'ended',
+          subscription: {
+            kiloUserId: '',
+            stripeSubscriptionId: 'sub_test_referral_ended',
+            tier: KiloPassTier.Tier19,
+            cadence: KiloPassCadence.Monthly,
+            status: 'canceled',
+            cancelAtPeriodEnd: false,
+          },
+          expected: {
+            status: 'canceled',
+            cadence: KiloPassCadence.Monthly,
+            cancelAtPeriodEnd: false,
+          },
+        },
+      ];
+
+      for (const [index, testCase] of cases.entries()) {
+        const user = await insertTestUser({
+          google_user_email: `kilo-pass-referral-context-${index}@example.com`,
+        });
+        if (testCase.subscription) {
+          await insertSubscription({
+            ...testCase.subscription,
+            kiloUserId: user.id,
+          });
+        }
+
+        const caller = await createCallerForUser(user.id);
+        const result = await caller.kiloPass.getReferralRewardSummary();
+
+        expect(result.subscriptionContext).toEqual(testCase.expected);
+      }
+
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+      expect(stripeMock.subscriptions.list).not.toHaveBeenCalled();
+    });
+
+    it('derives subscription context within a bounded number of database queries', async () => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-referral-query-count@example.com',
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_referral_query_count',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const { result, queryCount } = await measureQueryCount(() =>
+        caller.kiloPass.getReferralRewardSummary()
+      );
+
+      expect(result.subscriptionContext).toEqual({
+        status: 'active',
+        cadence: KiloPassCadence.Monthly,
+        cancelAtPeriodEnd: false,
+      });
+      expect(queryCount).toBe(3);
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+      expect(stripeMock.subscriptions.list).not.toHaveBeenCalled();
     });
 
     it('summarizes pending, applied, history, and cap-reached Kilo Pass rewards', async () => {

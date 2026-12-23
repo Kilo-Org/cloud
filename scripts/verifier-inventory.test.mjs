@@ -597,6 +597,12 @@ const EXCEPTIONS = {
       'const issuer = issuerForPolicyIdentity(policy.identity);',
     ],
   },
+  'services/audit-relay/src/dos/capability-auth.ts': {
+    reason:
+      'Audit relay internal Durable Object RPC HMAC capability check (same-worker callers only, keyed by AUDIT_RELAY_DO_CAPABILITY_SECRET); not a phase 4 external resource verifier',
+    signals: { primitive: 1 },
+    pins: ['audit-relay-do-v1', 'AUDIT_RELAY_DO_CAPABILITY_SECRET'],
+  },
   'services/sts/src/infisical/webhook.ts': {
     reason: 'STS: Infisical webhook signature',
     signals: { primitive: 1 },

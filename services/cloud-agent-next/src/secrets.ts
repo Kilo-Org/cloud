@@ -164,7 +164,7 @@ export async function readOptionalCloudAgentNextSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string | undefined> {
   const value = await readCloudAgentNextSecret(env, name, ctx).catch(() => undefined);
-  return value !== undefined && value.length > 0 ? value : undefined;
+  return value !== undefined && /\S/.test(value) ? value : undefined;
 }
 
 /**

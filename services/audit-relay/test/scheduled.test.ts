@@ -419,7 +419,7 @@ it('does not replay a page-capable check on a retryable object error', async () 
     ...env,
     AUDIT_VERIFIER,
   });
-  expect(check).toHaveBeenCalledExactlyOnceWith(stream);
+  expect(check).toHaveBeenCalledExactlyOnceWith(stream, undefined);
   expect(logs.events()).toContain('audit_relay.hole_check_failed');
 });
 

@@ -305,6 +305,13 @@ const SidebarPromoEligibilityOutputSchema = z.object({
 });
 
 const KiloPassReferralRewardSummaryOutputSchema = z.object({
+  subscriptionContext: z
+    .object({
+      status: KiloPassSubscriptionStatusSchema,
+      cadence: KiloPassCadenceSchema,
+      cancelAtPeriodEnd: z.boolean(),
+    })
+    .nullable(),
   totals: z.object({
     totalRewards: z.number(),
     pendingRewards: z.number(),
@@ -1573,7 +1580,7 @@ export const kiloPassRouter = createTRPCRouter({
   getReferralRewardSummary: baseProcedure
     .output(KiloPassReferralRewardSummaryOutputSchema)
     .query(async ({ ctx }) => {
-      const [rewardRows, capRows] = await Promise.all([
+      const [rewardRows, capRows, subscription] = await Promise.all([
         db
           .select({
             id: impact_referral_rewards.id,
@@ -1616,6 +1623,7 @@ export const kiloPassRouter = createTRPCRouter({
               eq(impact_referral_reward_decisions.outcome, ImpactReferralDecisionOutcome.Granted)
             )
           ),
+        getKiloPassStateForUser(readDb, ctx.user.id),
       ]);
 
       const rewards = rewardRows.map(row => ({
@@ -1644,6 +1652,13 @@ export const kiloPassRouter = createTRPCRouter({
       const grantedRewards = capRows[0]?.grantedRewards ?? 0;
 
       return {
+        subscriptionContext: subscription
+          ? {
+              status: subscription.status,
+              cadence: subscription.cadence,
+              cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+            }
+          : null,
         totals: {
           totalRewards: rewards.length,
           pendingRewards: pendingRewards.length,

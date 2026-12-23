@@ -794,57 +794,34 @@ test('the required mobile test check passes skips and rejects failures', t => {
   }
 });
 
-test('the required test result denies a missing ACL or PQC guard check or invalid dependency results', () => {
+test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (acl, pqc, results, aclNeeded = 'true') =>
+  const aggregate = (guards, results, mainReused = 'false') =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
-        BROWSER_ACL_NEEDED: aclNeeded,
-        BROWSER_ACL_RESULT: acl,
-        PQC_CRYPTO_GUARD_RESULT: pqc,
+        MAIN_REUSED: mainReused,
+        REPO_GUARDS_RESULT: guards,
         RESULTS: results,
       },
     }).status;
 
-  assert.equal(aggregate('success', 'success', '["success","skipped"]'), 0);
-  assert.equal(
-    aggregate('skipped', 'success', '["success","skipped"]', 'false'),
-    0,
-    'a skipped ACL check passes when no ACL input changed'
-  );
-  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
-    assert.notEqual(aggregate(acl, 'success', '["success","skipped"]'), 0, `ACL result ${acl}`);
-  }
-  for (const needed of ['', 'unexpected']) {
-    assert.notEqual(
-      aggregate('skipped', 'success', '["success","skipped"]', needed),
-      0,
-      `skipped ACL fails closed when BROWSER_ACL_NEEDED=${JSON.stringify(needed)}`
-    );
-  }
-  for (const acl of ['failure', 'cancelled', '']) {
-    assert.notEqual(
-      aggregate(acl, 'success', '["success","skipped"]', 'false'),
-      0,
-      `ACL result ${acl} fails even when not needed`
-    );
-  }
-  for (const pqc of ['skipped', 'failure', 'cancelled', '']) {
-    assert.notEqual(aggregate('success', pqc, '["success","skipped"]'), 0, `PQC result ${pqc}`);
+  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  assert.equal(aggregate('skipped', '["skipped"]', 'true'), 0);
+  for (const guards of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
   for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
-    assert.notEqual(aggregate('success', 'success', results), 0, `dependency results ${results}`);
+    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
 });
 
 test('path-gated jobs run only when their changed inputs need them', () => {
-  const acl = ciJobs['browser-acl'];
-  assert.equal(acl.needs, 'changes');
-  assert.equal(
-    acl.if,
-    "needs.changes.outputs.main_reused != 'true' && needs.changes.outputs.browser_acl == 'true'"
-  );
+  const guards = ciJobs['repo-guards'];
+  assert.equal(guards.needs, 'changes');
+  assert.equal(guards.if, "needs.changes.outputs.main_reused != 'true'");
+  const aclStep = guards.steps.find(step => step.name === 'Check browser table privileges');
+  assert.equal(aclStep?.if, "needs.changes.outputs.browser_acl == 'true'");
   const firewall = ciJobs['vercel-firewall-rules'];
   assert.equal(firewall.needs, 'changes');
   assert.match(

@@ -127,6 +127,25 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
         600
       )
     ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    // Expired uts_start rows do not count toward the per-generation live cap (8).
+    await db.insert(web_browser_continuations).values({
+      proof_hash: hash(`expired-${randomUUID()}`),
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'uts_start',
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    for (let i = 0; i < 7; i++) {
+      await expect(
+        storeBrowserContinuation(`cap-${i}-${randomUUID()}`, authority, { kind: 'uts_start' }, 600)
+      ).resolves.toBe(true);
+    }
+    const excess = `excess-${randomUUID()}`;
+    await expect(
+      storeBrowserContinuation(excess, authority, { kind: 'uts_start' }, 600)
+    ).resolves.toBe(false);
+    expect(await readBrowserContinuation(excess, 'uts_start')).toBeUndefined();
   });
 
   test('consumeBrowserContinuation sign_out_facts claims idle reservation, rejects live reservation without deleting, protects rotated end_all, and serializes concurrent double consume', async () => {

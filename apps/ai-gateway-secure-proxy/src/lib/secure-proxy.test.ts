@@ -106,6 +106,60 @@ describe('handleSecureProxyRequest', () => {
     expect(headers.get('authorization')).toBe('Bearer upstream-key');
   });
 
+  it('strips body tracestate when the incoming traceparent is valid and tracestate is absent', async () => {
+    const fetchMock = mockUpstream(new Response('{"ok":true}', { status: 200 }));
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions',
+            headers: {
+              authorization: 'Bearer upstream-key',
+              'x-custom': 'value',
+              TraceState: 'body=should-be-stripped',
+            },
+          },
+        },
+        { traceparent }
+      )
+    );
+
+    const { headers } = onlyFetchCall(fetchMock);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBeNull();
+    expect(headers.get('authorization')).toBe('Bearer upstream-key');
+    expect(headers.get('x-custom')).toBe('value');
+  });
+
+  it('strips body tracestate when the incoming traceparent is valid and tracestate is malformed', async () => {
+    const fetchMock = mockUpstream(new Response('{"ok":true}', { status: 200 }));
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions',
+            headers: {
+              authorization: 'Bearer upstream-key',
+              'x-custom': 'value',
+              tracestate: 'body=should-be-stripped',
+            },
+          },
+        },
+        { traceparent, tracestate: 'b'.repeat(513) }
+      )
+    );
+
+    const { headers } = onlyFetchCall(fetchMock);
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBeNull();
+    expect(headers.get('authorization')).toBe('Bearer upstream-key');
+    expect(headers.get('x-custom')).toBe('value');
+  });
+
   it('drops trace headers entirely when the incoming traceparent is malformed', async () => {
     const fetchMock = mockUpstream(new Response('{"ok":true}', { status: 200 }));
 

@@ -8,6 +8,7 @@ function createTrpc() {
     kiloPass: {
       getState: { queryKey: () => ['state'] },
       getScheduledChange: { queryKey: () => ['scheduledChange'] },
+      getReferralRewardSummary: { queryKey: () => ['referralRewardSummary'] },
       getBillingHistory: { queryKey: (input: {}) => ['billingHistory', input] },
       getCreditHistory: { queryKey: (input: {}) => ['creditHistory', input] },
     },
@@ -15,7 +16,7 @@ function createTrpc() {
 }
 
 describe('invalidateKiloPassSubscriptionCache', () => {
-  test('invalidates the canonical subscription, scheduled change, billing, and credit queries', async () => {
+  test('invalidates subscription, schedule, referral summary, billing, and credits', async () => {
     const invalidatedKeys: unknown[] = [];
     const queryClient = {
       invalidateQueries: async (params: { queryKey: unknown }) => {
@@ -28,6 +29,7 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     expect(invalidatedKeys).toEqual([
       ['state'],
       ['scheduledChange'],
+      ['referralRewardSummary'],
       ['billingHistory', {}],
       ['creditHistory', {}],
     ]);
@@ -59,7 +61,7 @@ describe('invalidateKiloPassSubscriptionCache', () => {
     });
 
     await Promise.resolve();
-    expect(pendingInvalidations.size).toBe(4);
+    expect(pendingInvalidations.size).toBe(5);
     expect(resolved).toBe(false);
 
     resolveCreditInvalidation?.();

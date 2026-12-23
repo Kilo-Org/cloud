@@ -14,6 +14,7 @@ import {
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
 import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
+import { assertDoCapability } from './capability-auth';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -151,7 +152,7 @@ export class StreamDO extends DurableObject<Env> {
     // per lane on cold initialisation only, never trusting a counter a crash could strand.
     void ctx.blockConcurrencyWhile(async () => {
       if (
-        (await this.hasLegacyWork()) ||
+        (await this.#hasLegacyWork()) ||
         ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
           (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
       ) {
@@ -160,8 +161,8 @@ export class StreamDO extends DurableObject<Env> {
           await this.ctx.storage.setAlarm(Date.now());
         }
       } else {
-        const expiryWake = await this.earliestRetentionWake();
-        if (expiryWake !== null) await this.armAt(expiryWake);
+        const expiryWake = await this.#earliestRetentionWake();
+        if (expiryWake !== null) await this.#armAt(expiryWake);
       }
     });
   }
@@ -174,42 +175,43 @@ export class StreamDO extends DurableObject<Env> {
    * optional so previous-build fixtures keep calling it bare; when supplied it must name this
    * object, and a misrouted call changes and marks nothing.
    */
-  resumeLegacyDrain(stream?: string): Promise<void> {
-    return this.serialiseDrain(async () => {
+  async resumeLegacyDrain(stream?: string, capability?: string): Promise<void> {
+    await assertDoCapability(this.env, 'StreamDO', 'resumeLegacyDrain', stream ?? '', capability);
+    return this.#serialiseDrain(async () => {
       if (stream !== undefined) {
-        if (!this.ownsStream(stream)) {
+        if (!this.#ownsStream(stream)) {
           console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
           return;
         }
-        await this.noteStream(stream);
+        await this.#noteStream(stream);
       }
-      if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
-      if (await this.hasLegacyWork()) {
+      if (!(await this.#registerCustodyStreams())) throw new Error('custody_registration_failed');
+      if (await this.#hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
-        await this.serialiseBackupState(async () => {
+        await this.#serialiseBackupState(async () => {
           const scheduled = await this.ctx.storage.getAlarm();
           if (scheduled === null || isStalePastAlarm(scheduled)) {
             await this.ctx.storage.setAlarm(Date.now());
           }
         });
       } else {
-        const expiryWake = await this.earliestRetentionWake();
-        if (expiryWake !== null) await this.armAt(expiryWake);
-        await this.noteDrainedIfDone();
+        const expiryWake = await this.#earliestRetentionWake();
+        if (expiryWake !== null) await this.#armAt(expiryWake);
+        await this.#noteDrainedIfDone();
       }
     });
   }
 
   async alarm(): Promise<void> {
-    await this.serialiseDrain(async () => {
+    await this.#serialiseDrain(async () => {
       // Before any storage mutation, re-arm the safety net: the alarm that woke this run is
       // already consumed, so a kill or failed sweep must not strand remaining custody.
       let watchdogDue: number | null = null;
-      if (await this.hasLegacyWork()) {
+      if (await this.#hasLegacyWork()) {
         watchdogDue = Date.now() + LEGACY_DRAIN_WATCHDOG_MS;
-        await this.armAt(watchdogDue);
+        await this.#armAt(watchdogDue);
       }
-      const registered = await this.registerCustodyStreams();
+      const registered = await this.#registerCustodyStreams();
       let pendingWake: number | null = null;
       let laneDue: number | null = null;
       let backupDue: number | null = null;
@@ -220,7 +222,7 @@ export class StreamDO extends DurableObject<Env> {
       try {
         // Sweep expired retained pending rows before the lanes, so an expired row is purged
         // rather than delivered.
-        const pendingSweep = await this.sweepRetainedPending();
+        const pendingSweep = await this.#sweepRetainedPending();
         const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
         const stored = await this.ctx.storage.get<Partial<LegacyCursor>>(LEGACY_CURSOR_KEY);
         const cursor: LegacyCursor = {
@@ -232,21 +234,21 @@ export class StreamDO extends DurableObject<Env> {
         cursor.next = firstLane === 'pending' ? 'hot' : 'pending';
         await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
         const runPending = (): Promise<DrainLane> =>
-          this.drainLane<PendingRow>(
+          this.#drainLane<PendingRow>(
             'pending',
             PENDING_PREFIX,
             cursor,
             deadline,
-            (key, row) => this.deliverPendingRow(key, row, parkedExpiries),
-            () => this.clearPendingBookkeeping()
+            (key, row) => this.#deliverPendingRow(key, row, parkedExpiries),
+            () => this.#clearPendingBookkeeping()
           );
         const runHot = (): Promise<DrainLane> =>
-          this.drainLane<HotStoreGap>(
+          this.#drainLane<HotStoreGap>(
             'hot',
             HOT_COPY_PREFIX,
             cursor,
             deadline,
-            (key, row) => this.deliverHotRow(key, row),
+            (key, row) => this.#deliverHotRow(key, row),
             () =>
               Promise.all([
                 this.ctx.storage.delete(HOT_STATE_KEY),
@@ -267,12 +269,12 @@ export class StreamDO extends DurableObject<Env> {
         const dues: number[] = [];
         if (pendingSweep.more) {
           pendingWake = Date.now();
-          await this.mergePendingSweepExpiry(parkedExpiries);
+          await this.#mergePendingSweepExpiry(parkedExpiries);
         } else {
           // Always re-read the post-lane expiry so rows parked during delivery get a wake even
           // when the sweep saw no unexpired rows. On truncation the sweep's exact earliest plus
           // rows parked this run cover whatever the bounded listing could not see.
-          const pendingAfter = await this.earliestPendingExpiry();
+          const pendingAfter = await this.#earliestPendingExpiry();
           const expiries = [
             ...(pendingAfter.truncated ? [pendingSweep.next] : []),
             pendingAfter.next,
@@ -286,7 +288,7 @@ export class StreamDO extends DurableObject<Env> {
         if (lanes.some(lane => lane.failed)) dues.push(Date.now() + LEGACY_DRAIN_RETRY_MS);
         if (lanes.some(lane => lane.remaining)) dues.push(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
         laneDue = dues.length > 0 ? Math.min(...dues) : null;
-        if (laneDue !== null) await this.armAt(laneDue);
+        if (laneDue !== null) await this.#armAt(laneDue);
         settled = true;
       } finally {
         // The backup lane is retention only and runs even when a drain lane threw, so a stuck
@@ -294,13 +296,13 @@ export class StreamDO extends DurableObject<Env> {
         const retained = await this.ctx.storage.get<backup.BackupCounters>(
           backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
         );
-        backupDue = await backup.drain(this.backupContext(), retained);
-        if (backupDue !== null) await this.armAt(backupDue);
+        backupDue = await backup.drain(this.#backupContext(), retained);
+        if (backupDue !== null) await this.#armAt(backupDue);
       }
       if (settled && watchdogDue !== null && !activeLegacyWork) {
         // The run purged or drained everything the legacy watchdog was protecting: replace its
         // wake with any remaining retention expiry, or no wake at all.
-        await this.serialiseBackupState(async () => {
+        await this.#serialiseBackupState(async () => {
           if ((await this.ctx.storage.getAlarm()) !== watchdogDue) return;
           const remaining = [pendingWake, backupDue].filter(
             (wake): wake is number => wake !== null
@@ -309,14 +311,14 @@ export class StreamDO extends DurableObject<Env> {
           else await this.ctx.storage.deleteAlarm();
         });
       }
-      if (registered) await this.noteDrainedIfDone();
+      if (registered) await this.#noteDrainedIfDone();
     });
   }
 
   /** Persists newly parked expiries into an in-progress sweep so its completion wake sees them. */
-  private async mergePendingSweepExpiry(expiries: number[]): Promise<void> {
+  async #mergePendingSweepExpiry(expiries: number[]): Promise<void> {
     if (expiries.length === 0) return;
-    await this.serialiseBackupState(async () => {
+    await this.#serialiseBackupState(async () => {
       const saved = await this.ctx.storage.get<PendingSweepCursor>(PENDING_SWEEP_KEY);
       if (saved === undefined) return;
       const earliest = Math.min(...expiries);
@@ -332,7 +334,7 @@ export class StreamDO extends DurableObject<Env> {
    * A malformed row or one missing `admittedAt` asks for an immediate wake so the first sweep
    * stamps or removes it instead of inventing an unpersisted deadline.
    */
-  private async earliestPendingExpiry(): Promise<{ next: number | null; truncated: boolean }> {
+  async #earliestPendingExpiry(): Promise<{ next: number | null; truncated: boolean }> {
     const now = Date.now();
     const [pending, parked] = await Promise.all([
       this.ctx.storage.list<Partial<PendingRow>>({
@@ -372,9 +374,9 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** Earliest retention expiry across every retained raw-payload lane in this object. */
-  private async earliestRetentionWake(): Promise<number | null> {
+  async #earliestRetentionWake(): Promise<number | null> {
     const [pending, backupExpiry] = await Promise.all([
-      this.earliestPendingExpiry(),
+      this.#earliestPendingExpiry(),
       backup.earliestBackupExpiry(this.ctx.storage),
     ]);
     if (pending.truncated || backupExpiry.truncated) return Date.now();
@@ -388,9 +390,9 @@ export class StreamDO extends DurableObject<Env> {
    * `admittedAt` are stamped with now so they receive a bounded deadline on first sweep. Returns
    * the cursor continuation (immediate wake) or the earliest remaining expiry.
    */
-  private async sweepRetainedPending(): Promise<{ next: number | null; more: boolean }> {
+  async #sweepRetainedPending(): Promise<{ next: number | null; more: boolean }> {
     const now = Date.now();
-    return this.serialiseBackupState(async () => {
+    return this.#serialiseBackupState(async () => {
       const storage = this.ctx.storage;
       const saved = await storage.get<PendingSweepCursor>(PENDING_SWEEP_KEY);
       let nextExpiry = saved?.nextExpiry ?? null;
@@ -499,20 +501,20 @@ export class StreamDO extends DurableObject<Env> {
     });
   }
 
-  private backupContext(): backup.BackupContext {
+  #backupContext(): backup.BackupContext {
     return {
       storage: this.ctx.storage,
       bucket: this.env.AUDIT_ARCHIVE,
-      ownsStream: name => this.ownsStream(name),
+      ownsStream: name => this.#ownsStream(name),
       noteStream: async name => {
-        await this.registerCustody(name);
+        await this.#registerCustody(name);
       },
-      serialiseState: work => this.serialiseBackupState(work),
+      serialiseState: work => this.#serialiseBackupState(work),
       backoffMs,
     };
   }
 
-  private serialiseDrain<T>(work: () => Promise<T>): Promise<T> {
+  #serialiseDrain<T>(work: () => Promise<T>): Promise<T> {
     const run = this.drainTail.then(work, work);
     this.drainTail = run.then(
       () => undefined,
@@ -521,7 +523,7 @@ export class StreamDO extends DurableObject<Env> {
     return run;
   }
 
-  private serialiseBackupState<T>(work: () => Promise<T>): Promise<T> {
+  #serialiseBackupState<T>(work: () => Promise<T>): Promise<T> {
     const run = this.backupStateTail.then(work, work);
     this.backupStateTail = run.then(
       () => undefined,
@@ -540,7 +542,7 @@ export class StreamDO extends DurableObject<Env> {
    * its cursor wraps to the first key, where those rows are retried. A row counts delivered
    * only once `deliver` has removed it; everything else stays exactly as stored.
    */
-  private async drainLane<Row extends { stream: string }>(
+  async #drainLane<Row extends { stream: string }>(
     lane: LegacyLane,
     prefix: string,
     cursor: LegacyCursor,
@@ -595,14 +597,14 @@ export class StreamDO extends DurableObject<Env> {
    * both sinks and the row is deleted; any failure or invalid row stays exactly as stored for
    * the retry wake.
    */
-  private async deliverPendingRow(
+  async #deliverPendingRow(
     key: string,
     row: PendingRow,
     parkedExpiries: number[]
   ): Promise<boolean> {
     const now = Date.now();
     if (!row || typeof row !== 'object') {
-      await this.purgeRetainedPendingRow(key, row, null, now);
+      await this.#purgeRetainedPendingRow(key, row, null, now);
       return true;
     }
     const admittedAt =
@@ -610,15 +612,15 @@ export class StreamDO extends DurableObject<Env> {
     // A pending row beyond the sweep page must still expire before delivery: never write a
     // row past its retention window to a permanent sink.
     if (admittedAt !== null && now >= admittedAt + ARCHIVE_RETENTION_MS) {
-      await this.purgeRetainedPendingRow(key, row, admittedAt, now);
+      await this.#purgeRetainedPendingRow(key, row, admittedAt, now);
       return true;
     }
-    const batch = await this.validPendingBatch(key, row);
+    const batch = await this.#validPendingBatch(key, row);
     if (batch === null) return false;
-    await this.noteStream(row.stream);
+    await this.#noteStream(row.stream);
     try {
       const { archive } = await deliverBatch(this.env, batch);
-      await this.removePendingRow(key, row);
+      await this.#removePendingRow(key, row);
       console.log(
         JSON.stringify({
           event: 'audit_relay.legacy_pending_delivered',
@@ -640,7 +642,7 @@ export class StreamDO extends DurableObject<Env> {
           const parked: PendingRow = admittedAt === null ? { ...row, admittedAt: now } : row;
           await this.ctx.storage.put(pendingParkedKey(row.fromSeq), parked);
           parkedExpiries.push((admittedAt ?? now) + ARCHIVE_RETENTION_MS);
-          await this.removePendingRow(key, row);
+          await this.#removePendingRow(key, row);
         } catch (parkError) {
           console.error(
             JSON.stringify({
@@ -682,7 +684,7 @@ export class StreamDO extends DurableObject<Env> {
    * range, and that batch's canonical hash must equal the digest stored with the row. An invalid
    * row is logged and kept byte for byte, never delivered and never dropped.
    */
-  private async validPendingBatch(key: string, row: PendingRow): Promise<AuditBatch | null> {
+  async #validPendingBatch(key: string, row: PendingRow): Promise<AuditBatch | null> {
     const invalid = (reason: string): null => {
       console.error(
         JSON.stringify({
@@ -723,7 +725,7 @@ export class StreamDO extends DurableObject<Env> {
     if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
       return invalid('identity');
     }
-    if (!this.ownsStream(row.stream)) return invalid('identity');
+    if (!this.#ownsStream(row.stream)) return invalid('identity');
     if ((await sha256Hex(canonicalJson(batch))) !== row.digest) return invalid('digest');
     return batch;
   }
@@ -732,7 +734,7 @@ export class StreamDO extends DurableObject<Env> {
    * Removes one delivered row and its accounting in one atomic write. Only the row's own key is
    * deleted: R2 objects are evidence and are never deleted by this drain.
    */
-  private async removePendingRow(key: string, row: PendingRow): Promise<void> {
+  async #removePendingRow(key: string, row: PendingRow): Promise<void> {
     const counters = (await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY)) ?? {
       rows: 0,
       bytes: 0,
@@ -750,7 +752,7 @@ export class StreamDO extends DurableObject<Env> {
    * Purges one retained pending row past its window (or a malformed non-object entry) together
    * with its accounting and logs only metadata.
    */
-  private async purgeRetainedPendingRow(
+  async #purgeRetainedPendingRow(
     key: string,
     row: unknown,
     admittedAt: number | null,
@@ -759,7 +761,7 @@ export class StreamDO extends DurableObject<Env> {
     const envelope =
       row && typeof row === 'object' ? (row as Partial<PendingRow>).envelope : undefined;
     const bytes = envelope instanceof Uint8Array ? envelope.byteLength : 0;
-    await this.serialiseBackupState(async () => {
+    await this.#serialiseBackupState(async () => {
       const counters = (await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY)) ?? {
         rows: 0,
         bytes: 0,
@@ -776,7 +778,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** Deletes the previous build's pending bookkeeping once no held row remains. */
-  private async clearPendingBookkeeping(): Promise<void> {
+  async #clearPendingBookkeeping(): Promise<void> {
     await Promise.all([
       this.ctx.storage.delete(PENDING_COUNTERS_KEY),
       this.ctx.storage.delete(PENDING_STATE_KEY),
@@ -791,10 +793,10 @@ export class StreamDO extends DurableObject<Env> {
    * archive object keeps the row for the retry wake (logged, never parked here).
    * `hot_copy_parked:` rows are not listed by the lane and never resent.
    */
-  private async deliverHotRow(key: string, row: HotStoreGap): Promise<boolean> {
-    const batch = await this.legacyHotBatch(key, row);
+  async #deliverHotRow(key: string, row: HotStoreGap): Promise<boolean> {
+    const batch = await this.#legacyHotBatch(key, row);
     if (batch === null) return false;
-    await this.noteStream(row.stream);
+    await this.#noteStream(row.stream);
     try {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
@@ -864,7 +866,7 @@ export class StreamDO extends DurableObject<Env> {
    * object must decode to the row's exact stream and range. A read failure is logged and the
    * row stays for the retry wake.
    */
-  private async legacyHotBatch(key: string, row: HotStoreGap): Promise<AuditBatch | null> {
+  async #legacyHotBatch(key: string, row: HotStoreGap): Promise<AuditBatch | null> {
     const invalid = (reason: string): null => {
       console.error(
         JSON.stringify({
@@ -881,7 +883,7 @@ export class StreamDO extends DurableObject<Env> {
       key !== hotCopyKey(row.toSeq) ||
       !Number.isSafeInteger(row.fromSeq) ||
       !Number.isSafeInteger(row.toSeq) ||
-      !this.ownsStream(row.stream)
+      !this.#ownsStream(row.stream)
     ) {
       return invalid('identity');
     }
@@ -919,14 +921,17 @@ export class StreamDO extends DurableObject<Env> {
    * the stream and arms an immediate alarm, so the shared drain writes the exact bytes to R2.
    */
   async holdDeadLetterBackup(
-    input: backup.DeadLetterBackupInput
+    input: backup.DeadLetterBackupInput,
+    capability?: string
   ): Promise<backup.DeadLetterBackupAdmission> {
-    const outcome = await backup.hold(this.backupContext(), input);
+    const objectName = input.owner ?? backup.UNKNOWN_STREAM_OBJECT;
+    await assertDoCapability(this.env, 'StreamDO', 'holdDeadLetterBackup', objectName, capability);
+    const outcome = await backup.hold(this.#backupContext(), input);
     if (outcome.kind === 'held') {
       try {
-        await this.noteStream(input.owner ?? backup.UNKNOWN_STREAM_OBJECT);
+        await this.#noteStream(input.owner ?? backup.UNKNOWN_STREAM_OBJECT);
       } finally {
-        await this.armAt(Date.now());
+        await this.#armAt(Date.now());
       }
     }
     return outcome;
@@ -938,7 +943,14 @@ export class StreamDO extends DurableObject<Env> {
    * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
    * are capped; only zero-vs-nonzero is consumed.
    */
-  async custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+  async custodyCounts(
+    stream?: string,
+    capability?: string
+  ): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    await assertDoCapability(this.env, 'StreamDO', 'custodyCounts', stream ?? '', capability);
+    if (stream !== undefined && !this.#ownsStream(stream)) {
+      throw new Error('wrong stream object');
+    }
     const [parked, pendingParked, hot, pending, counters] = await Promise.all([
       this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
       this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
@@ -959,7 +971,7 @@ export class StreamDO extends DurableObject<Env> {
    * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
    * registration never blocks a drain: the row stays owed here and a later wake registers again.
    */
-  private async registerCustody(stream: string): Promise<boolean> {
+  async #registerCustody(stream: string): Promise<boolean> {
     if (this.registeredStream === stream) return true;
     try {
       await noteCustodyStream(this.env, stream);
@@ -973,15 +985,15 @@ export class StreamDO extends DurableObject<Env> {
           error: errorName(error),
         })
       );
-      await this.armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
+      await this.#armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
       return false;
     }
   }
 
-  private async registerCustodyStreams(): Promise<boolean> {
+  async #registerCustodyStreams(): Promise<boolean> {
     if (this.registeredStream !== null) return true;
     const noted = await this.ctx.storage.get<string>(LEGACY_STREAM_KEY);
-    if (noted !== undefined && this.ownsStream(noted)) return this.registerCustody(noted);
+    if (noted !== undefined && this.#ownsStream(noted)) return this.#registerCustody(noted);
     for (const prefix of [
       PENDING_PREFIX,
       PENDING_PARKED_PREFIX,
@@ -1001,8 +1013,8 @@ export class StreamDO extends DurableObject<Env> {
             prefix === backup.CONFLICT_PREFIX
               ? (row?.owner ?? backup.UNKNOWN_STREAM_OBJECT)
               : row?.stream;
-          if (typeof stream === 'string' && this.ownsStream(stream))
-            return this.registerCustody(stream);
+          if (typeof stream === 'string' && this.#ownsStream(stream))
+            return this.#registerCustody(stream);
           startAfter = key;
         }
         if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
@@ -1016,7 +1028,7 @@ export class StreamDO extends DurableObject<Env> {
    * resume call. The object's id cannot be reversed to a name, so without this an actor that
    * deleted its last row could no longer say whose drain finished.
    */
-  private async noteStream(stream: string): Promise<void> {
+  async #noteStream(stream: string): Promise<void> {
     if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
       await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
     }
@@ -1026,9 +1038,9 @@ export class StreamDO extends DurableObject<Env> {
    * The one-time drained marker, written only after pending work reaches zero and the
    * registry knows the stream. Parked rows stay in place and bar later class removal.
    */
-  private async noteDrainedIfDone(): Promise<void> {
+  async #noteDrainedIfDone(): Promise<void> {
     if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
-    if (await this.hasLegacyWork()) return;
+    if (await this.#hasLegacyWork()) return;
     const stream = this.registeredStream;
     if (stream === null || (await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== stream) return;
     await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
@@ -1039,7 +1051,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** True while this actor holds any legacy row the alarm still owes work to. */
-  private async hasLegacyWork(): Promise<boolean> {
+  async #hasLegacyWork(): Promise<boolean> {
     const [pending, hot, retained] = await Promise.all([
       this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: 1 }),
       this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: 1 }),
@@ -1049,14 +1061,14 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** This object is the namespace's stable id for `stream`; no network. */
-  private ownsStream(stream: string): boolean {
+  #ownsStream(stream: string): boolean {
     return this.ctx.id.equals(auditStreamNs(this.env).idFromName(stream));
   }
 
   /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
-  private armAt(due: number): Promise<void> {
+  #armAt(due: number): Promise<void> {
     if (!Number.isFinite(due)) return Promise.resolve();
-    return this.serialiseBackupState(async () => {
+    return this.#serialiseBackupState(async () => {
       const scheduled = await this.ctx.storage.getAlarm();
       if (shouldReplaceAlarm(scheduled, due)) await this.ctx.storage.setAlarm(due);
     });

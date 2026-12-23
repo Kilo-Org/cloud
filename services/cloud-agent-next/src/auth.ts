@@ -167,7 +167,7 @@ function verificationSecretList(secrets: VerificationSecrets): string[] {
   const list = Array.isArray(secrets) ? secrets : [secrets];
   return list.filter(
     (secret, index): secret is string =>
-      typeof secret === 'string' && secret.length > 0 && list.indexOf(secret) === index
+      typeof secret === 'string' && /\S/.test(secret) && list.indexOf(secret) === index
   );
 }
 

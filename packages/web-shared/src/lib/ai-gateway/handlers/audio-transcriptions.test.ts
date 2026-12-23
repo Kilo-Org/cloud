@@ -24,6 +24,7 @@ import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokKeyState } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { decide } from '@kilocode/web-shared/lib/bouncer/client';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
@@ -73,6 +74,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => (
   emitApiMetricsForResponse: jest.fn(),
   emitGatewayApiMetrics: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/bouncer/client') as Record<string, unknown>),
+  decide: jest.fn(),
+  releaseDecideLease: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
@@ -116,6 +122,7 @@ const mockedIsAutoTopUpInFlight = jest.mocked(isAutoTopUpInFlight);
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
 const mockedGetStoredByokKeys = jest.mocked(getStoredByokKeys);
+const mockedDecide = jest.mocked(decide);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
 
@@ -1642,6 +1649,34 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'model not found' });
+  });
+
+  it('starts the bouncer decision before the organization model-policy lookup resolves', async () => {
+    setOrganizationMemberAuth(new Set(['openrouter']));
+    let releasePolicy!: () => void;
+    const policyGate = new Promise<void>(resolve => {
+      releasePolicy = resolve;
+    });
+    mockedResolveModelDecision.mockImplementation(async () => {
+      await policyGate;
+      return {
+        policy: {} as never,
+        decision: { allowed: true, eligibleProviderRoutes: new Set(['openrouter']) },
+      };
+    });
+    mockedDecide.mockResolvedValue(null);
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello' }));
+
+    const requestPromise = transcribe();
+    await new Promise(resolve => setImmediate(resolve));
+    const decidedWhilePolicyPending = mockedDecide.mock.calls.length;
+
+    releasePolicy();
+    const response = await requestPromise;
+
+    expect(response.status).toBe(200);
+    expect(decidedWhilePolicyPending).toBe(1);
+    expect(mockedDecide).toHaveBeenCalledTimes(1);
   });
 
   describe('upstream fetch failures', () => {

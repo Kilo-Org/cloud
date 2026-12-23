@@ -104,7 +104,7 @@ export function KiloPassDetail() {
   async function handleCancelScheduledChange() {
     await trpcClient.kiloPass.cancelScheduledChange.mutate();
     toast.success('Scheduled change canceled');
-    await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+    await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
   }
 
   if (stateQuery.isLoading) {

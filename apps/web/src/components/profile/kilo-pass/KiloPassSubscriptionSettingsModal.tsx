@@ -221,7 +221,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
       });
       toast(`Change scheduled for ${formatIsoDateString_UsaDateOnlyFormat(result.effectiveAt)}`);
       closeModal();
-      await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to schedule change';
       toast.error(message);
@@ -235,7 +235,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     try {
       await cancelScheduledChange.mutateAsync();
       toast('Scheduled change canceled');
-      await invalidateKiloPassSubscriptionCache({ queryClient, trpc });
+      await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to cancel scheduled change';
       toast.error(message);

@@ -136,6 +136,7 @@ import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import {
+  type BackchannelLogoutKickDeps,
   type BackchannelLogoutOutboxAccess,
   backchannelLogoutOutboxAccess,
 } from './backchannel-logout-outbox';
@@ -732,6 +733,11 @@ async function handleOtherOAuthRequest(
       budget: registrationBudget,
     });
   }
+  const backchannel: BackchannelLogoutKickDeps = {
+    ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
+    ...(deps.backchannelOutbox !== undefined ? { backchannelOutbox: deps.backchannelOutbox } : {}),
+    ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
+  };
   if (pathname === UTS_END_SESSION_PATH) {
     return await handleEndSession(request, {
       config: deps.config,
@@ -739,11 +745,7 @@ async function handleOtherOAuthRequest(
       clients: deps.clients,
       signInStore: deps.signInStore,
       publish: deps.publish,
-      ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
-      ...(deps.backchannelOutbox !== undefined
-        ? { backchannelOutbox: deps.backchannelOutbox }
-        : {}),
-      ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
+      ...backchannel,
     });
   }
   if (!readsSecrets(pathname)) {
@@ -808,7 +810,7 @@ async function handleOtherOAuthRequest(
     case UTS_PASSKEY_STEP_UP_PATH:
       return await handlePasskeyStepUpPage(request, signIn);
     case UTS_SWITCH_ACCOUNT_PATH:
-      return await handleSwitchAccount(request, signIn, deps.publish);
+      return await handleSwitchAccount(request, signIn, deps.publish, backchannel);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_SECRET_CRUD_CONFIRM_PATH:
@@ -875,7 +877,7 @@ async function handleOtherOAuthRequest(
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
     case UTS_DEVICE_SIGN_OUT_PATH:
-      return await handleDeviceSignOut(request, signIn, deps.publish);
+      return await handleDeviceSignOut(request, signIn, deps.publish, backchannel);
     default:
       return null;
   }

@@ -4204,6 +4204,228 @@ describe('relying-party sessions of an issuer browser session', () => {
     expect(await queuedLogouts([family.id])).toEqual([family.id]);
   });
 
+  const endWeb = (handleHash: Buffer) =>
+    new IdentityStore(app).transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+
+  async function liveOidcFamily(
+    accountId: string,
+    issuerSessionId: string,
+    backchannelLogoutUri: string | null
+  ) {
+    const clientId = `https://rp-live-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    const doc: Record<string, unknown> = {
+      client_id: clientId,
+      client_name: 'OIDC RP',
+      redirect_uris: ['https://rp.example.com/cb'],
+      ...(backchannelLogoutUri === null ? {} : { backchannel_logout_uri: backchannelLogoutUri }),
+    };
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+       VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+      [clientId, JSON.stringify(doc)]
+    );
+    const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['uts:openid']::text[], $3) RETURNING id`,
+      [accountId, clientId, gatePassId]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, expires_at, issuer_browser_session_id)
+       VALUES ($1, $2, $3, ARRAY['uts:openid']::text[], now(), '{passkey}',
+         now() + interval '30 days', $4)
+       RETURNING id`,
+      [accountId, clientId, consent.rows[0].id, issuerSessionId]
+    );
+    return { id: family.rows[0].id, clientId, consentId: consent.rows[0].id };
+  }
+
+  it('revokes live OIDC families and returns feed entries even when backchannel_logout_uri is absent or invalid across endSession, endWebSession, and endAllWebSessions', async () => {
+    const accountId = await insertAccount(owner);
+
+    // 1. Issuer browser endSession with absent, invalid, and valid backchannel_logout_uri.
+    const issuer = await issuerSession(accountId);
+    const validUri = 'https://valid-rp.example.com/oidc/backchannel-logout';
+    const noUri = await liveOidcFamily(accountId, issuer.id, null);
+    const badHttp = await liveOidcFamily(accountId, issuer.id, 'http://evil.example/logout');
+    const badLoopback = await liveOidcFamily(accountId, issuer.id, 'https://127.0.0.1/logout');
+    const valid = await liveOidcFamily(accountId, issuer.id, validUri);
+
+    const ended = await signIn.endSession(environment, issuer.hash);
+    expect(ended.targets).toEqual([
+      {
+        clientId: valid.clientId,
+        subject: accountId,
+        sid: valid.id,
+        backchannelLogoutUri: validUri,
+      },
+    ]);
+    for (const family of [noUri, badHttp, badLoopback, valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(ended.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([noUri.id, badHttp.id, badLoopback.id, valid.id])).toEqual([
+      valid.id,
+    ]);
+
+    // Retry preserves feed entries for all revoked families (including absent/invalid URI).
+    const retried = await signIn.endSession(environment, issuer.hash);
+    expect(retried.targets).toEqual([]);
+    for (const family of [noUri, badHttp, badLoopback, valid]) {
+      expect(retried.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+
+    // 2. BFF endWebSession with absent, invalid, and valid backchannel_logout_uri.
+    const handleHash1 = randomBytes(32);
+    const web1 = await issuerSession(accountId, handleHash1);
+    const web1NoUri = await liveOidcFamily(accountId, web1.id, null);
+    const web1BadUri = await liveOidcFamily(accountId, web1.id, 'http://evil.example/logout');
+    const web1Valid = await liveOidcFamily(accountId, web1.id, validUri);
+
+    const web1Ended = await endWeb(handleHash1);
+    if (web1Ended.outcome !== 'ended') throw new Error(web1Ended.outcome);
+    for (const family of [web1NoUri, web1BadUri, web1Valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(web1Ended.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([web1NoUri.id, web1BadUri.id, web1Valid.id])).toEqual([
+      web1Valid.id,
+    ]);
+
+    // 3. BFF endAllWebSessions with absent, invalid, and valid backchannel_logout_uri.
+    const handleHash2 = randomBytes(32);
+    const web2 = await issuerSession(accountId, handleHash2);
+    const web2NoUri = await liveOidcFamily(accountId, web2.id, null);
+    const web2BadUri = await liveOidcFamily(accountId, web2.id, 'https://127.0.0.1/logout');
+    const web2Valid = await liveOidcFamily(accountId, web2.id, validUri);
+
+    const web2EndedAll = await new IdentityStore(app).transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: handleHash2,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+    if (web2EndedAll.outcome !== 'ended') throw new Error(web2EndedAll.outcome);
+    for (const family of [web2NoUri, web2BadUri, web2Valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(web2EndedAll.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([web2NoUri.id, web2BadUri.id, web2Valid.id])).toEqual([
+      web2Valid.id,
+    ]);
+
+    // 4. More than MAX_BACKCHANNEL_LOGOUT_TARGETS live OIDC families are ALL revoked on endSession
+    // even when some lack backchannel_logout_uri, while immediate targets stay capped.
+    const manySession = await issuerSession(accountId);
+    const manyValid = await Promise.all(
+      Array.from({ length: MAX_BACKCHANNEL_LOGOUT_TARGETS + 2 }, () =>
+        liveOidcFamily(accountId, manySession.id, validUri)
+      )
+    );
+    const manyNoUri = await liveOidcFamily(accountId, manySession.id, null);
+    const manyEnded = await signIn.endSession(environment, manySession.hash);
+    expect(manyEnded.targets).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    for (const family of [...manyValid, manyNoUri]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(manyEnded.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([manyNoUri.id])).toEqual([]);
+  });
+
+  it.each([
+    [
+      'Switch account',
+      '/signin/switch-account',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleSwitchAccount(request, deps, publish),
+    ],
+    [
+      'Device sign-out',
+      '/device/sign-out',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleDeviceSignOut(request, deps, publish),
+    ],
+  ] as const)(
+    '%s revokes live OIDC families and publishes feed entries even when backchannel_logout_uri is absent or invalid',
+    async (_, path, handle) => {
+      const accountId = await insertAccount(owner);
+      const issuer = await issuerSession(accountId);
+      const validUri = 'https://valid-signin-rp.example.com/oidc/logout';
+      const noUri = await liveOidcFamily(accountId, issuer.id, null);
+      const badUri = await liveOidcFamily(accountId, issuer.id, 'http://evil.example/logout');
+      const valid = await liveOidcFamily(accountId, issuer.id, validUri);
+
+      const origin = new URL(UTS_ENDPOINTS.development.issuer).origin;
+      const published: string[] = [];
+      const response = await handle(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: {
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Cookie: `${SESSION_COOKIE}=${issuer.cookie}`,
+          },
+          body: new URLSearchParams({
+            return_to: '/authorize?client_id=kilo-cli',
+            approval_session: await approvalSession(issuer.cookie),
+          }).toString(),
+        }),
+        {
+          config: {
+            environment,
+            endpoints: UTS_ENDPOINTS.development,
+            jurisdiction: 'none',
+            relyingParty: { rpId: RP_ID, origins: ['http://localhost:3000'] },
+            managerBaseUrl: null,
+            loginRotation: { status: 'off' },
+          },
+          signIn: work => work(signIn),
+          methods: {} as SignInDeps['methods'],
+        },
+        async entries => {
+          published.push(...entries.map(entry => `${entry.kind}:${entry.id}`));
+          return 'published';
+        }
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get('Set-Cookie')).toContain(`${SESSION_COOKIE}=;`);
+      expect(await sessionStatus(issuer.id)).toBe('revoked');
+      expect(published).toContain(`session:${issuer.id}`);
+      for (const family of [noUri, badUri, valid]) {
+        expect((await familyRow(family.id)).status).toBe('revoked');
+        expect(published).toContain(`third_party_family:${family.id}`);
+      }
+      expect(await queuedLogouts([noUri.id, badUri.id, valid.id])).toEqual([valid.id]);
+    }
+  );
+
   it('moves the families of a repeated sign-in, so one sign-out notifies every relying party', async () => {
     const accountId = await insertAccount(owner);
     const first = await issuerSession(accountId);
@@ -4246,19 +4468,6 @@ describe('relying-party sessions of an issuer browser session', () => {
     await signInOver(accountId, proof);
     expect(await sessionStatus(proof.id)).toBe('active');
   });
-
-  const endWeb = (handleHash: Buffer) =>
-    new IdentityStore(app).transaction(tx =>
-      endWebSession(tx, {
-        environment,
-        handleHash,
-        assertion: {
-          jkt: randomBytes(32),
-          jti: randomUUID(),
-          expiresAt: new Date(Date.now() + 60_000),
-        },
-      })
-    );
 
   it('notifies the moved relying parties when the user signs out of the web app', async () => {
     const accountId = await insertAccount(owner);

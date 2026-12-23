@@ -8,7 +8,10 @@ import {
   useOrganizationWithMembers,
   useUpdateOrganizationSettings,
 } from '@/app/api/organizations/hooks';
-import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
+import {
+  useOpenRouterModels,
+  useOpenRouterModelsAndProviders,
+} from '@/lib/hooks/use-openrouter-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
@@ -324,6 +327,19 @@ function EnterpriseModelAccess({
     return model ?? null;
   }, [infoModel, openRouterModels]);
 
+  const { data: catalog } = useOpenRouterModels(infoModel !== null);
+  const infoContextLength = useMemo(() => {
+    if (!infoModel || !catalog) return null;
+    // Policy rows group variants. Prefer the bare ID, or a shared window if only variants exist.
+    const variants = new Set<number>();
+    for (const model of catalog.data) {
+      if (model.context_length <= 0) continue;
+      if (model.id === infoModel.modelId) return model.context_length;
+      if (normalizeModelId(model.id) === infoModel.modelId) variants.add(model.context_length);
+    }
+    return variants.size === 1 ? [...variants][0] : null;
+  }, [catalog, infoModel]);
+
   const infoOfferings = useMemo((): ProviderOffering[] => {
     if (!infoModel) return [];
 
@@ -617,7 +633,7 @@ function EnterpriseModelAccess({
           infoBaseModel
             ? {
                 description: infoBaseModel.description,
-                context_length: infoBaseModel.context_length,
+                context_length: infoContextLength,
                 author: infoBaseModel.author,
                 input_modalities: infoBaseModel.input_modalities,
                 output_modalities: infoBaseModel.output_modalities,

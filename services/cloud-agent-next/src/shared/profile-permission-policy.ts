@@ -703,7 +703,10 @@ function composeRuleMap(
         let overridden = false;
         for (let laterIndex = entryIndex + 1; laterIndex < entries.length; laterIndex++) {
           const [laterPattern, laterAction] = entries[laterIndex];
-          if (laterAction !== 'ask' && context.coveredBy(entryPattern, laterPattern) === 'covered') {
+          if (
+            laterAction !== 'ask' &&
+            context.coveredBy(entryPattern, laterPattern) === 'covered'
+          ) {
             overridden = true;
             break;
           }

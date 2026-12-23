@@ -2168,6 +2168,86 @@ describe('browser tool session', () => {
     ]);
   });
 
+  it('retires a restored subframe loader when it commits or detaches again', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-commit',
+        loaderId: 'loader-child-commit',
+        parentId: 'main',
+        url: 'https://prior.example/frame-commit',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-detach',
+        loaderId: 'loader-child-detach',
+        parentId: 'main',
+        url: 'https://prior.example/frame-detach',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-b',
+        securityOrigin: 'https://granted.example',
+        url: 'https://granted.example/',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        loaderId: 'loader-a',
+        securityOrigin: 'https://prior.example',
+        url: 'https://prior.example/',
+      },
+      type: 'BackForwardCacheRestore',
+    });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: {
+        id: 'child-commit',
+        loaderId: 'loader-child-commit-next',
+        parentId: 'main',
+        url: 'https://prior.example/frame-commit-next',
+      },
+    });
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child-detach', reason: 'remove' });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child-commit',
+      loaderId: 'loader-child-commit',
+      request: { url: 'https://prior.example/frame-commit/late' },
+      requestId: 'late-child-commit',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      loaderId: 'loader-child-detach',
+      request: { url: 'https://prior.example/frame-detach/late' },
+      requestId: 'late-child-detach',
+      type: 'XHR',
+    });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      frameId: 'child-commit',
+      loaderId: 'loader-child-commit-next',
+      request: { url: 'https://prior.example/frame-commit-next/live' },
+      requestId: 'live-child-commit',
+      type: 'XHR',
+    });
+
+    expect(session.networkRequests().map(request => request.requestId)).toStrictEqual([
+      'live-child-commit',
+    ]);
+  });
+
   it('hands the pending dialog to exactly one call and clears it on close', async () => {
     const { debuggerApi, session } = createSession();
 

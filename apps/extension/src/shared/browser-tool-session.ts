@@ -1718,10 +1718,14 @@ export const createBrowserToolSession = ({
   const frameLoaderIds = new Map<string, string>();
   // Loader ids seen on in-flight frame requests: a request can name a navigation that never commits, so these stay tracked without replacing the committed loader until a commit or detach retires them.
   const observedFrameLoaderIds = new Map<string, Set<string>>();
-  // Loader ids and frame ids that belonged to each replaced main-frame document, so a bfcache restore can reactivate them.
+  // Loader ids, frame ids, and per-frame committed loaders that belonged to each replaced main-frame document, so a bfcache restore can reactivate them.
   const retiredDocumentIds = new Map<
     string,
-    { readonly loaderIds: Set<string>; readonly frameIds: Set<string> }
+    {
+      readonly frameIds: Set<string>;
+      readonly frameLoaderIds: ReadonlyMap<string, string>;
+      readonly loaderIds: Set<string>;
+    }
   >();
   let mainFrameLoaderId: string | undefined = undefined;
   // Refs belong to a caller, not a tab: two side-panel conversations (or a workflow and a panel) must not invalidate each other's snapshots.
@@ -2515,9 +2519,13 @@ export const createBrowserToolSession = ({
       rememberBoundedId(retiredFrameIds, previousMainFrameId);
     }
 
-    // A restored document keeps its loaders and frames active again, so its own late requests stay visible.
+    // A restored document keeps its loaders, frames, and committed frame loaders active again, so its own late requests stay visible and a later subframe navigation or detach retires them.
+    let restoredFrameLoaderIds: ReadonlyMap<string, string> | undefined;
+
     if (nextMainFrameLoaderId !== undefined) {
       const restoredDocument = retiredDocumentIds.get(nextMainFrameLoaderId);
+
+      restoredFrameLoaderIds = restoredDocument?.frameLoaderIds;
 
       retiredLoaderIds.delete(nextMainFrameLoaderId);
 
@@ -2535,6 +2543,7 @@ export const createBrowserToolSession = ({
       previousMainFrameLoaderId !== nextMainFrameLoaderId
     ) {
       const documentLoaderIds = new Set<string>();
+      const previousDocumentFrameLoaderIds = new Map<string, string>();
 
       for (const candidate of retiredCandidates) {
         if (candidate !== nextMainFrameLoaderId) {
@@ -2542,9 +2551,16 @@ export const createBrowserToolSession = ({
         }
       }
 
+      for (const [frameId, loaderId] of frameLoaderIds) {
+        if (frameId !== previousMainFrameId) {
+          previousDocumentFrameLoaderIds.set(frameId, loaderId);
+        }
+      }
+
       retiredDocumentIds.delete(previousMainFrameLoaderId);
       retiredDocumentIds.set(previousMainFrameLoaderId, {
         frameIds: previousDocumentFrameIds,
+        frameLoaderIds: previousDocumentFrameLoaderIds,
         loaderIds: documentLoaderIds,
       });
 
@@ -2561,6 +2577,10 @@ export const createBrowserToolSession = ({
 
     frameLoaderIds.clear();
     observedFrameLoaderIds.clear();
+
+    for (const [frameId, loaderId] of restoredFrameLoaderIds ?? []) {
+      frameLoaderIds.set(frameId, loaderId);
+    }
 
     if (mainFrameId !== undefined && nextMainFrameLoaderId !== undefined) {
       frameLoaderIds.set(mainFrameId, nextMainFrameLoaderId);

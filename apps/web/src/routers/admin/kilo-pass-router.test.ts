@@ -854,46 +854,36 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
 
     let inFlight = 0;
     let maxInFlight = 0;
-    let releaseGate!: () => void;
-    const gate = new Promise<void>(resolve => {
-      releaseGate = resolve;
-    });
-    let gateTimer: ReturnType<typeof setTimeout> | undefined;
+    const gate = Promise.withResolvers<void>();
 
     stripeMock.subscriptions.cancel.mockImplementation(async () => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       if (inFlight >= 8) {
-        releaseGate();
-      } else if (gateTimer === undefined) {
-        gateTimer = setTimeout(releaseGate, 1000);
+        gate.resolve();
       }
-      await gate;
+      await gate.promise;
       inFlight -= 1;
       return {};
     });
 
-    try {
-      const result = await runBulkCancelAndRefundKiloPass({
-        emails,
-        reason: 'parallel-batch',
-        adminKiloUserId: adminUser.id,
-        stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
-        refundLatestPayment: true,
-      });
+    const result = await runBulkCancelAndRefundKiloPass({
+      emails,
+      reason: 'parallel-batch',
+      adminKiloUserId: adminUser.id,
+      stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
+      refundLatestPayment: true,
+    });
 
-      expect(result.summary).toEqual({
-        total: 9,
-        cancelled: 9,
-        skipped: 0,
-        errored: 0,
-        totalRefundedCents: 9 * 1900,
-      });
-      expect(maxInFlight).toBe(8);
-    } finally {
-      if (gateTimer !== undefined) clearTimeout(gateTimer);
-    }
-  });
+    expect(result.summary).toEqual({
+      total: 9,
+      cancelled: 9,
+      skipped: 0,
+      errored: 0,
+      totalRefundedCents: 9 * 1900,
+    });
+    expect(maxInFlight).toBe(8);
+  }, 30_000);
 
   it('preserves input order when accounts finish out of order', async () => {
     const stripeMock = getStripeMock();
@@ -909,43 +899,35 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
       await insertActiveKiloPass(user.id, `sub_order_${index + 1}`);
     }
 
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>(resolve => {
-      releaseFirst = resolve;
-    });
+    const firstGate = Promise.withResolvers<void>();
     let othersCompleted = 0;
     const firstEmail = emails[0];
     stripeMock.subscriptions.cancel.mockImplementation(async (subscriptionId: string) => {
-      if (subscriptionId === 'sub_order_1') await firstGate;
+      if (subscriptionId === 'sub_order_1') await firstGate.promise;
       return {};
     });
-    const fallback = setTimeout(releaseFirst, 1000);
 
-    try {
-      const result = await runBulkCancelAndRefundKiloPass({
-        emails,
-        reason: 'ordering',
-        adminKiloUserId: adminUser.id,
-        stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
-        refundLatestPayment: true,
-        onResult: async row => {
-          if (row.email !== firstEmail) {
-            othersCompleted += 1;
-            if (othersCompleted === 2) releaseFirst();
-          }
-        },
-      });
+    const result = await runBulkCancelAndRefundKiloPass({
+      emails,
+      reason: 'ordering',
+      adminKiloUserId: adminUser.id,
+      stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
+      refundLatestPayment: true,
+      onResult: async row => {
+        if (row.email !== firstEmail) {
+          othersCompleted += 1;
+          if (othersCompleted === 2) firstGate.resolve();
+        }
+      },
+    });
 
-      expect(result.results.map(row => row.email)).toEqual(emails);
-      expect(result.results.map(row => row.status)).toEqual([
-        'cancelled_and_refunded',
-        'cancelled_and_refunded',
-        'cancelled_and_refunded',
-      ]);
-    } finally {
-      clearTimeout(fallback);
-    }
-  });
+    expect(result.results.map(row => row.email)).toEqual(emails);
+    expect(result.results.map(row => row.status)).toEqual([
+      'cancelled_and_refunded',
+      'cancelled_and_refunded',
+      'cancelled_and_refunded',
+    ]);
+  }, 30_000);
 
   it('rejects a reserved account-deletion reason before calling Stripe', async () => {
     const stripeMock = getStripeMock();

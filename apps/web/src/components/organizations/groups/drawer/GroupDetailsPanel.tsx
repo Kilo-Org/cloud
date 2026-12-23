@@ -14,7 +14,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
-import { modelAccessModeLabels } from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
+import {
+  modelAccessModeLabels,
+  type ModelAccessPolicyTarget,
+} from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
 import {
   namedPolicyKindLabels,
   newNamedPolicy,
@@ -72,6 +75,7 @@ export function GroupDetailsPanel({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const isDefaults = entry.mode === 'defaults';
+  const modelAccessTarget: ModelAccessPolicyTarget = isDefaults ? 'default' : 'group';
   const canEdit = !isDefaults || entry.canEdit;
   const { showNamedPolicies } = entry;
   const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
@@ -175,6 +179,7 @@ export function GroupDetailsPanel({
   function openModelEditor() {
     helpers.push({
       type: 'model-access-draft',
+      target: modelAccessTarget,
       policy: selectedModelPolicy,
       onApply: setDraftModelSelection,
     });
@@ -410,7 +415,7 @@ export function GroupDetailsPanel({
                 <SelectContent className="z-[70]">
                   <SelectItem value="default">Use defaults</SelectItem>
                   <SelectSeparator />
-                  {Object.entries(modelAccessModeLabels).map(([mode, label]) => (
+                  {Object.entries(modelAccessModeLabels(modelAccessTarget)).map(([mode, label]) => (
                     <SelectItem key={mode} value={mode}>
                       {label}
                     </SelectItem>

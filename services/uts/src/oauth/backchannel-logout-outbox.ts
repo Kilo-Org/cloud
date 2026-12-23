@@ -11,6 +11,7 @@ import {
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import {
   type BackchannelLogoutOutcome,
+  type BackchannelLogoutTarget,
   sendBackchannelLogout,
 } from './backchannel-logout-dispatch';
 
@@ -615,4 +616,51 @@ export async function sweepBackchannelLogouts(
     summary.pruned = await deps.outbox(store => store.prune());
   }
   return summary;
+}
+
+export type BackchannelLogoutKickDeps = {
+  signLogoutToken?: LogoutTokenSignerAccess;
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  fetchImpl?: typeof fetch;
+};
+
+/**
+ * Triggers an immediate best-effort outbox sweep scoped to the sessions just revoked in a
+ * browser sign-out transaction so reachable RPs receive Logout Tokens right away (marking outbox
+ * rows `sent` to avoid duplicate cron sends), while transient failures or Worker eviction are
+ * retried by the minute cron.
+ */
+export async function kickBackchannelLogouts(
+  config: UtsConfig,
+  targets: readonly BackchannelLogoutTarget[],
+  deps?: BackchannelLogoutKickDeps
+): Promise<void> {
+  if (
+    deps?.signLogoutToken === undefined ||
+    deps.backchannelOutbox === undefined ||
+    targets.length === 0
+  ) {
+    return;
+  }
+  const sids = [...new Set(targets.map(target => target.sid))];
+  const work = sweepBackchannelLogouts({
+    outbox: deps.backchannelOutbox,
+    config,
+    signLogoutToken: deps.signLogoutToken,
+    ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+    sids,
+    batchSize: sids.length,
+    maxRounds: 1,
+    prune: false,
+  }).catch(error => {
+    console.error(
+      JSON.stringify({
+        event: 'uts.op_backchannel_logout.kick_failed',
+        error: error instanceof Error ? error.name : 'unknown',
+      })
+    );
+  });
+  if (deps.waitUntil !== undefined) deps.waitUntil(work);
+  else await work;
 }

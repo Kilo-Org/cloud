@@ -187,7 +187,9 @@ function Inner(props: InnerProps) {
   const updateGitHubEgressEnabled = useUpdateGitHubEgressEnabled();
   const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
-  const expiringCreditGroups = useExpiringCredits(id);
+  const isKiloAdmin = useIsKiloAdmin();
+  const canManageBilling = useCanManageBilling();
+  const expiringCreditGroups = useExpiringCredits(id, { enabled: canManageBilling });
 
   const handleSave = async () => {
     // The button is disabled for a name without visible characters, but the
@@ -268,9 +270,7 @@ function Inner(props: InnerProps) {
     }
   };
 
-  const isKiloAdmin = useIsKiloAdmin();
   const isInAdminDashboard = isKiloAdmin && showAdminControls;
-  const canManageBilling = useCanManageBilling();
   const hierarchyQuery = useAdminOrganizationHierarchy(id, isInAdminDashboard);
 
   const handleSeatsRequirementEdit = () => {

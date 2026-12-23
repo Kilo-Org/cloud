@@ -141,6 +141,7 @@ describe('GitLabCredentialService', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
       markUsed: async () => true,
     };
 
@@ -195,6 +196,7 @@ describe('GitLabCredentialService', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
       markUsed: async () => true,
     };
 
@@ -249,6 +251,7 @@ describe('GitLabCredentialService', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
       markUsed: async () => true,
     };
 
@@ -313,6 +316,7 @@ describe('GitLabCredentialService', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
       markUsed: async () => true,
     };
 
@@ -377,6 +381,7 @@ describe('GitLabCredentialService', () => {
           },
         }),
         hasProjectCredentialCandidates: async () => false,
+        verifyFence: async () => true,
         markUsed: async () => true,
       };
 
@@ -427,6 +432,7 @@ describe('GitLabCredentialService', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
       markUsed: async () => true,
     };
 
@@ -459,8 +465,13 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   function serviceFor(
     parent: Partial<Parameters<typeof parentWith>[0]> = {},
-    markUsed: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true,
-    expiresOn = '2027-07-13'
+    markUsed: (
+      fence: GitLabCredentialFence,
+      at: string,
+      staleBefore?: string
+    ) => Promise<boolean> = async () => true,
+    expiresOn = '2027-07-13',
+    verifyFence: (fence: GitLabCredentialFence) => Promise<boolean> = async () => true
   ) {
     const fixture = encryptedProjectTokenFixture();
     const store: GitLabCredentialStore = {
@@ -490,6 +501,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
         },
       }),
       hasProjectCredentialCandidates: async () => true,
+      verifyFence,
       markUsed,
     };
     return new GitLabCredentialService(store, fixture.crypto);
@@ -647,6 +659,8 @@ describe('GitLabCredentialService workflow grant reads', () => {
   it('refuses when an enrollment or deselection commits before the last-use fence', async () => {
     const service = serviceFor(
       { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => true,
+      '2027-07-13',
       async () => false
     );
     await expect(
@@ -654,5 +668,149 @@ describe('GitLabCredentialService workflow grant reads', () => {
         unenrolledFallback: true,
       })
     ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('refuses when the fence changes before the last-use update matches zero rows', async () => {
+    let verifies = 0;
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => false,
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        return verifies === 1;
+      }
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(verifies).toBe(2);
+  });
+
+  it('treats a zero-row last-use update as a concurrent timestamp win when the fence still holds', async () => {
+    let verifies = 0;
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => false,
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        return true;
+      }
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(verifies).toBe(2);
+  });
+
+  it('skips markUsed and still validates the fence when last_used_at is fresh', async () => {
+    const marked: Array<[string, string | undefined]> = [];
+    let verifies = 0;
+    const fixture = encryptedProjectTokenFixture();
+    const store: GitLabCredentialStore = {
+      findCredential: async () => ({
+        parent: parentWith({
+          forgeGrant: null,
+          hasForgeGrantKey: false,
+          projectSelected: true,
+        }),
+        credential: {
+          id: 'project-credential-1',
+          platform_integration_id: 'integration-1',
+          token_encrypted: fixture.tokenEncrypted,
+          expires_at: null,
+          provider_credential_type: 'project_access_token',
+          provider_resource_id: '42',
+          provider_base_url: 'https://gitlab.example.com',
+          authorized_by_user_id: null,
+          provider_metadata: {
+            providerCredentialId: '9',
+            expiresOn: '2027-07-13',
+            authorizedAccountId: '77',
+          },
+          provider_scopes: null,
+          provider_verified_at: null,
+          credential_version: 3,
+          last_validated_at: null,
+          last_used_at: new Date(Date.now() - 60_000).toISOString(),
+          created_at: now,
+          updated_at: now,
+        },
+      }),
+      hasProjectCredentialCandidates: async () => true,
+      verifyFence: async () => {
+        verifies += 1;
+        return true;
+      },
+      markUsed: async (_fence, at, staleBefore) => {
+        marked.push([at, staleBefore]);
+        return true;
+      },
+    };
+    const service = new GitLabCredentialService(store, fixture.crypto);
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(verifies).toBe(1);
+    expect(marked).toHaveLength(0);
+  });
+
+  it('marks a stale credential with a freshness predicate', async () => {
+    const marked: Array<[string, string | undefined]> = [];
+    const fixture = encryptedProjectTokenFixture();
+    const store: GitLabCredentialStore = {
+      findCredential: async () => ({
+        parent: parentWith({
+          forgeGrant: null,
+          hasForgeGrantKey: false,
+          projectSelected: true,
+        }),
+        credential: {
+          id: 'project-credential-1',
+          platform_integration_id: 'integration-1',
+          token_encrypted: fixture.tokenEncrypted,
+          expires_at: null,
+          provider_credential_type: 'project_access_token',
+          provider_resource_id: '42',
+          provider_base_url: 'https://gitlab.example.com',
+          authorized_by_user_id: null,
+          provider_metadata: {
+            providerCredentialId: '9',
+            expiresOn: '2027-07-13',
+            authorizedAccountId: '77',
+          },
+          provider_scopes: null,
+          provider_verified_at: null,
+          credential_version: 3,
+          last_validated_at: null,
+          last_used_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+          created_at: now,
+          updated_at: now,
+        },
+      }),
+      hasProjectCredentialCandidates: async () => true,
+      verifyFence: async () => true,
+      markUsed: async (_fence, at, staleBefore) => {
+        marked.push([at, staleBefore]);
+        return true;
+      },
+    };
+    const service = new GitLabCredentialService(store, fixture.crypto);
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(marked).toHaveLength(1);
+    expect(marked[0]?.[0]).toEqual(expect.any(String));
+    expect(marked[0]?.[1]).toEqual(expect.any(String));
+    expect(Date.parse(marked[0]![1]!)).toBeLessThan(Date.parse(marked[0]![0]!));
   });
 });

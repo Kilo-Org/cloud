@@ -7,7 +7,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, isNull, lte, or, sql } from 'drizzle-orm';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   hasGitLabForgeGrantKey,
@@ -135,23 +135,15 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
     };
   }
 
-  async markUsed(fence: GitLabCredentialFence, at: string): Promise<boolean> {
-    const db = this.getDb();
-    if (fence.credentialTable === 'oauth') {
-      const updated = await db
-        .update(platform_oauth_credentials)
-        .set({ last_used_at: at })
-        .where(
-          and(
-            eq(platform_oauth_credentials.id, fence.credentialId),
-            eq(platform_oauth_credentials.platform_integration_id, fence.integrationId),
-            eq(platform_oauth_credentials.credential_version, fence.credentialVersion)
-          )
-        )
-        .returning({ id: platform_oauth_credentials.id });
-      return updated.length === 1;
-    }
+  private oauthFenceConditions(fence: GitLabCredentialFence) {
+    return [
+      eq(platform_oauth_credentials.id, fence.credentialId),
+      eq(platform_oauth_credentials.platform_integration_id, fence.integrationId),
+      eq(platform_oauth_credentials.credential_version, fence.credentialVersion),
+    ];
+  }
 
+  private accessTokenFenceConditions(db: WorkerDb, fence: GitLabCredentialFence) {
     const workflow = fence.workflow;
     const conditions = [
       eq(platform_access_token_credentials.id, fence.credentialId),
@@ -264,6 +256,56 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
               )
             )
         )
+      );
+    }
+    return conditions;
+  }
+
+  async verifyFence(fence: GitLabCredentialFence): Promise<boolean> {
+    const db = this.getDb();
+    if (fence.credentialTable === 'oauth') {
+      const rows = await db
+        .select({ id: platform_oauth_credentials.id })
+        .from(platform_oauth_credentials)
+        .where(and(...this.oauthFenceConditions(fence)))
+        .limit(1);
+      return rows.length === 1;
+    }
+    const rows = await db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(and(...this.accessTokenFenceConditions(db, fence)))
+      .limit(1);
+    return rows.length === 1;
+  }
+
+  async markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean> {
+    const db = this.getDb();
+    if (fence.credentialTable === 'oauth') {
+      const conditions = this.oauthFenceConditions(fence);
+      if (staleBefore !== undefined) {
+        conditions.push(
+          or(
+            isNull(platform_oauth_credentials.last_used_at),
+            lte(platform_oauth_credentials.last_used_at, staleBefore)
+          ) ?? sql`FALSE`
+        );
+      }
+      const updated = await db
+        .update(platform_oauth_credentials)
+        .set({ last_used_at: at })
+        .where(and(...conditions))
+        .returning({ id: platform_oauth_credentials.id });
+      return updated.length === 1;
+    }
+
+    const conditions = this.accessTokenFenceConditions(db, fence);
+    if (staleBefore !== undefined) {
+      conditions.push(
+        or(
+          isNull(platform_access_token_credentials.last_used_at),
+          lte(platform_access_token_credentials.last_used_at, staleBefore)
+        ) ?? sql`FALSE`
       );
     }
     const updated = await db

@@ -66,6 +66,7 @@ export function renderOrganizationGroupsDrawerContent(
         body: (
           <ModelAccessPolicyEditor
             organizationId={organizationId}
+            target={entry.target}
             policy={entry.policy}
             onCancel={helpers.pop}
             onSave={policy => {

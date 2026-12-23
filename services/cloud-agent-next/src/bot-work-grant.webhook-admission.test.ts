@@ -203,4 +203,132 @@ describe('webhook runtime admission sender', () => {
 
     await expect(promise).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  it('times out a stalled authorizeDispatch on every webhook phase', async () => {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      for (const phase of ['credit', 'prepare', 'initiate', 'continue', 'health'] as const) {
+        const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => new Response(null, { status: 204 }))
+        );
+        const env = productionEnv(authorizeDispatch);
+        const outcome = authorizeBotSession({
+          env,
+          binding: source,
+          sessionId,
+          phase,
+        }).then(
+          () => 'resolved',
+          error => error
+        );
+        let settled = false;
+        void outcome.then(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(3_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(authorizeDispatch).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails unavailable on a stalled dispatch when web admission succeeds, fails, or stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      const webOutcomes = [
+        () => vi.fn(async () => new Response(null, { status: 204 })),
+        () => vi.fn(() => Promise.reject(new Error('web unavailable'))),
+        () => vi.fn(() => new Promise<Response>(() => {})),
+      ];
+      for (const makeFetch of webOutcomes) {
+        const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+        const fetchMock = makeFetch();
+        vi.stubGlobal('fetch', fetchMock);
+        const env = productionEnv(authorizeDispatch);
+        const outcome = authorizeBotSession({
+          env,
+          binding: source,
+          sessionId,
+          phase: 'prepare',
+        }).then(
+          () => 'resolved',
+          error => error
+        );
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchMock).toHaveBeenCalled();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not produce an unhandled rejection when a timed-out dispatch settles late', async () => {
+    vi.useFakeTimers();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      let rejectDispatch!: (error: Error) => void;
+      const authorizeDispatch = vi.fn(
+        () => new Promise<boolean>((_, reject) => (rejectDispatch = reject))
+      );
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 }))
+      );
+      const env = productionEnv(authorizeDispatch);
+      const outcome = authorizeBotSession({
+        env,
+        binding: source,
+        sessionId,
+        phase: 'prepare',
+      }).then(
+        () => 'resolved',
+        error => error
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      rejectDispatch(new Error('late rpc failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the timeout timer when authorizeDispatch settles before the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const { allowed, code } of [
+        { allowed: true, code: 'SERVICE_UNAVAILABLE' },
+        { allowed: false, code: 'FORBIDDEN' },
+      ] as const) {
+        const { env, authorizeDispatch } = envWith(undefined, allowed);
+        await expect(
+          authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+        ).rejects.toMatchObject({ code });
+        expect(authorizeDispatch).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      const { env, authorizeDispatch } = envWith(undefined, true);
+      authorizeDispatch.mockRejectedValueOnce(new Error('rpc failed'));
+      await expect(
+        authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

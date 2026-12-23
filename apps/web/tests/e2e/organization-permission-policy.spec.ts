@@ -1604,9 +1604,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       ]);
 
       await button(page, `Edit ${groupName}`).click();
-      await selectGroupPolicy(page, 'Model access', 'No model access');
+      await selectGroupPolicy(page, 'Model access', 'No additional access');
       await saveGroup(page);
-      await expect(button(page, 'Model access policy: No model access')).toBeVisible();
+      await expect(button(page, 'Model access policy: No additional access')).toBeVisible();
       await button(page, `Edit ${groupName}`).click();
       await selectGroupPolicy(page, 'Model access', 'Use defaults');
       await selectGroupPolicy(page, 'Agent permissions', 'Use defaults');

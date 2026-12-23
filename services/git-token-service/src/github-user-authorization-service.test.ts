@@ -13,6 +13,7 @@ const database = vi.hoisted(() => ({
   grantRows: [] as Array<Record<string, unknown>>,
   forgeGrantSelects: 0,
   updates: [] as Array<Record<string, unknown>>,
+  updateConditions: [] as unknown[],
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
   // conditional update matches no row and later reads see the stored row.
@@ -121,18 +122,23 @@ vi.mock('@kilocode/db/client', () => ({
         set: (values: Record<string, unknown>) => {
           database.updates.push(values);
           return {
-            where: () => ({
-              returning: async () => {
-                if (database.updateLosesRace) {
-                  database.rows = database.rowAfterLostUpdate ? [database.rowAfterLostUpdate] : [];
-                  return [];
-                }
-                if (!database.updatedRow) return [];
-                database.rows = [database.updatedRow];
-                return [database.updatedRow];
-              },
-              then: undefined,
-            }),
+            where: (condition?: unknown) => {
+              database.updateConditions.push(condition);
+              return {
+                returning: async () => {
+                  if (database.updateLosesRace) {
+                    database.rows = database.rowAfterLostUpdate
+                      ? [database.rowAfterLostUpdate]
+                      : [];
+                    return [];
+                  }
+                  if (!database.updatedRow) return [];
+                  database.rows = [database.updatedRow];
+                  return [database.updatedRow];
+                },
+                then: undefined,
+              };
+            },
           };
         },
       }),
@@ -181,6 +187,7 @@ import {
   invalidateGitHubRepoPushPermissionCacheForAuthorization,
 } from './github-user-authorization-service.js';
 import { fakeKmsBinding, forbiddenSts } from './kms-test-fixture';
+import { LAST_USED_AT_FRESHNESS_MS } from './lib/last-used-at.js';
 
 const scheme = 'github-user-token-rsa-aes-256-gcm';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -240,6 +247,28 @@ function conditionColumnNames(value: unknown, seen = new Set<object>()): string[
   const record = value as Record<string, unknown>;
   const own = typeof record.name === 'string' ? [record.name] : [];
   return [...own, ...Object.values(record).flatMap(entry => conditionColumnNames(entry, seen))];
+}
+
+function conditionValues(value: unknown, seen = new Set<object>()): unknown[] {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value.flatMap(entry => conditionValues(entry, seen));
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if (typeof record.name === 'string' && 'table' in record) return [];
+    if (seen.has(value as object)) return [];
+    seen.add(value as object);
+    if (Array.isArray(record.queryChunks)) {
+      return record.queryChunks.flatMap(entry => conditionValues(entry, seen));
+    }
+    if ('value' in record && !Array.isArray(record.value) && record.value !== undefined) {
+      return [record.value];
+    }
+    return Object.values(record).flatMap(entry => conditionValues(entry, seen));
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return [value];
+  }
+  return [];
 }
 
 function makeService(
@@ -1137,6 +1166,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.grantRows = [];
     database.forgeGrantSelects = 0;
     database.updates = [];
+    database.updateConditions = [];
     database.updatedRow = undefined;
     database.deleted = false;
     database.deleteWinsRace = true;
@@ -2168,6 +2198,7 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     database.grantRows = [];
     database.forgeGrantSelects = 0;
     database.updates = [];
+    database.updateConditions = [];
     database.updatedRow = undefined;
     database.deleted = false;
     database.deleteWinsRace = true;
@@ -2209,6 +2240,70 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(database.updates).toHaveLength(2);
     expect(database.updates[1]).toMatchObject({ last_used_at: expect.any(String) });
+    expect(database.updateConditions).toHaveLength(2);
+    expect(conditionColumnNames(database.updateConditions[1])).toEqual(
+      expect.arrayContaining(['id', 'last_used_at'])
+    );
+  });
+
+  it('skips the last_used_at update while authorization usage is fresh', async () => {
+    database.rows = [{ ...makeRow(), last_used_at: new Date(Date.now() - 60_000).toISOString() }];
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+    );
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toMatchObject({ selected: true, token: 'access-token' });
+    expect(database.updates).toHaveLength(0);
+    expect(database.updateConditions).toEqual([]);
+  });
+
+  it('updates stale last_used_at metadata', async () => {
+    database.rows = [
+      { ...makeRow(), last_used_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+    );
+
+    const startedAt = Date.now();
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    const finishedAt = Date.now();
+
+    expect(result).toMatchObject({ selected: true, token: 'access-token' });
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toMatchObject({ last_used_at: expect.any(String) });
+    expect(database.updateConditions).toHaveLength(1);
+    const condition = database.updateConditions[0];
+    expect(conditionColumnNames(condition)).toEqual(expect.arrayContaining(['id', 'last_used_at']));
+    const values = conditionValues(condition);
+    expect(values).toContain('authorization_1');
+    const staleCutoff = values.find(
+      value =>
+        typeof value === 'string' &&
+        value !== 'authorization_1' &&
+        Number.isFinite(Date.parse(value))
+    );
+    expect(staleCutoff).toEqual(expect.any(String));
+    expect(Date.parse(staleCutoff as string)).toBeGreaterThanOrEqual(
+      startedAt - LAST_USED_AT_FRESHNESS_MS
+    );
+    expect(Date.parse(staleCutoff as string)).toBeLessThanOrEqual(
+      finishedAt - LAST_USED_AT_FRESHNESS_MS
+    );
   });
 
   it('normalizes owner/repo case in the cache key', async () => {

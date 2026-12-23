@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+export const DEVICE_CLOSE_PATH = '/internal/device-session/revoke';
 export const DEVICE_CLOSE_BATCH_LIMIT = 100;
 const DEVICE_CLOSE_RPC_CONCURRENCY = 16;
 const DEVICE_CLOSE_RPC_BUDGET_MS = 3_500;
@@ -7,6 +8,35 @@ const DEVICE_CLOSE_RPC_BUDGET_MS = 3_500;
 export const deviceCloseBatchBody = z.strictObject({
   userIds: z.array(z.string().min(1).max(128)).min(1).max(DEVICE_CLOSE_BATCH_LIMIT),
 });
+export const deviceCloseSessionIngestSingleBody = z.object({
+  kiloUserId: z.string().min(1),
+  deviceSessionId: z.uuid().optional(),
+  userIds: z.never().optional(),
+});
+export const deviceCloseEventServiceSingleBody = z.object({
+  userId: z.string().min(1),
+  deviceSessionId: z.uuid().optional(),
+  userIds: z.never().optional(),
+});
+export const deviceCloseSessionIngestBody = z.union([
+  deviceCloseBatchBody,
+  deviceCloseSessionIngestSingleBody,
+]);
+export const deviceCloseEventServiceBody = z.union([
+  deviceCloseBatchBody,
+  deviceCloseEventServiceSingleBody,
+]);
+
+export type DeviceCloseReceiver = 'session-ingest' | 'event-service';
+
+export function deviceCloseSingleBody(
+  receiver: DeviceCloseReceiver,
+  input: { kiloUserId: string; deviceSessionId?: string }
+): { kiloUserId: string; deviceSessionId?: string } | { userId: string; deviceSessionId?: string } {
+  return receiver === 'event-service'
+    ? { userId: input.kiloUserId, deviceSessionId: input.deviceSessionId }
+    : { kiloUserId: input.kiloUserId, deviceSessionId: input.deviceSessionId };
+}
 export const deviceCloseBatchResult = z.strictObject({
   confirmed: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
@@ -15,7 +45,7 @@ export const deviceCloseBatchResult = z.strictObject({
 });
 
 export async function closeDeviceSessionsBatch(
-  receiver: 'event-service' | 'session-ingest',
+  receiver: DeviceCloseReceiver,
   userIds: string[],
   close: (userId: string) => Promise<number>
 ): Promise<z.infer<typeof deviceCloseBatchResult>> {

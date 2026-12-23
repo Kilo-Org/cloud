@@ -1,5 +1,18 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { advisoryLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
@@ -321,11 +334,13 @@ const activeOidcFamily = and(
   sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`
 );
 
-async function backchannelLogoutCandidates(
+type ValidBackchannelClient = { uri: string; document: unknown };
+
+async function validBackchannelClientsForSessions(
   tx: UtsDb,
   accountId: string,
   sessionIds: readonly string[]
-): Promise<Array<{ sid: string; clientId: string; uri: string; document: unknown }>> {
+): Promise<Map<string, ValidBackchannelClient>> {
   const family = thirdPartyGrantFamilies;
   // Validate each distinct client's `backchannel_logout_uri` once through the single canonical
   // validator before ranking families: non-canonical valid URIs (e.g. mixed-case scheme) stay
@@ -348,58 +363,123 @@ async function backchannelLogoutCandidates(
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     );
-  const validClientById = new Map<string, { uri: string; document: unknown }>();
+  const validClientById = new Map<string, ValidBackchannelClient>();
   for (const client of clients) {
     const uri = backchannelLogoutUriOfDocument(client.document);
     if (uri !== null) validClientById.set(client.clientId, { uri, document: client.document });
   }
-  if (validClientById.size === 0) return [];
-  const validClientIds = [...validClientById.keys()];
+  return validClientById;
+}
 
-  // Families within feed grace must all be revoked. Older families can accumulate while a
-  // client reuses remembered consent, so keep only the newest valid ones per issuer session.
-  const withinGrace = gt(family.expiresAt, grantFeedCutoff);
-  const candidates = tx
+/**
+ * Selects all active OIDC families to revoke on browser session end independently from Back-Channel
+ * Logout notification targeting:
+ * - Every active OIDC family within feed grace (`expires_at > grantFeedCutoff`) is always revoked,
+ *   regardless of whether its client declares a valid `backchannel_logout_uri` and without capping
+ *   at `MAX_BACKCHANNEL_LOGOUT_TARGETS`.
+ * - Already-expired families (`expires_at <= grantFeedCutoff`) can no longer mint or refresh tokens
+ *   or emit feed entries; keep only the newest `MAX_BACKCHANNEL_LOGOUT_TARGETS` per session among
+ *   active clients with a valid `backchannel_logout_uri` so `authorization_code`-only RPs still
+ *   receive Logout Tokens without unbounded accumulation.
+ * - Immediate `targets` include only revoked families whose active client has a valid
+ *   `backchannel_logout_uri` and a served ID Token algorithm, capped at
+ *   `MAX_BACKCHANNEL_LOGOUT_TARGETS`.
+ */
+async function oidcFamiliesForSessionEnd(
+  tx: UtsDb,
+  accountId: string,
+  sessionIds: readonly string[]
+): Promise<{
+  revokeIds: string[];
+  targets: BackchannelLogoutTarget[];
+  truncated: boolean;
+}> {
+  if (sessionIds.length === 0) return { revokeIds: [], targets: [], truncated: false };
+  const family = thirdPartyGrantFamilies;
+  const liveRows = await tx
     .select({
       sid: family.id,
       clientId: family.clientId,
-      createdAt: family.createdAt,
-      withinGrace: sql<boolean>`${withinGrace}`.as('within_grace'),
-      rank: sql<number>`row_number() over (
-        partition by ${family.issuerBrowserSessionId}, ${withinGrace}
-        order by ${family.createdAt} desc, ${family.id}
-      )`.as('rank'),
     })
     .from(family)
     .where(
       and(
         eq(family.accountId, accountId),
         sql`${family.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
-        sql`${family.clientId} = ANY(${sql.param(validClientIds)}::text[])`,
-        activeOidcFamily
+        activeOidcFamily,
+        gt(family.expiresAt, grantFeedCutoff)
       )
     )
-    .as('candidates');
-  const rows = await tx
-    .select({
-      sid: candidates.sid,
-      clientId: candidates.clientId,
-    })
-    .from(candidates)
-    .where(or(candidates.withinGrace, sql`${candidates.rank} <= ${MAX_BACKCHANNEL_LOGOUT_TARGETS}`))
-    .orderBy(desc(candidates.withinGrace), desc(candidates.createdAt), candidates.sid);
+    .orderBy(desc(family.createdAt), family.id);
 
-  return rows.flatMap(row => {
+  const validClientById = await validBackchannelClientsForSessions(tx, accountId, sessionIds);
+  let expiredRows: Array<{ sid: string; clientId: string }> = [];
+  if (validClientById.size > 0) {
+    const validClientIds = [...validClientById.keys()];
+    const expiredCandidates = tx
+      .select({
+        sid: family.id,
+        clientId: family.clientId,
+        createdAt: family.createdAt,
+        rank: sql<number>`row_number() over (
+          partition by ${family.issuerBrowserSessionId}
+          order by ${family.createdAt} desc, ${family.id}
+        )`.as('rank'),
+      })
+      .from(family)
+      .where(
+        and(
+          eq(family.accountId, accountId),
+          sql`${family.issuerBrowserSessionId} = ANY(${sql.param(sessionIds)}::uuid[])`,
+          sql`${family.clientId} = ANY(${sql.param(validClientIds)}::text[])`,
+          activeOidcFamily,
+          lte(family.expiresAt, grantFeedCutoff)
+        )
+      )
+      .as('expired_candidates');
+    expiredRows = await tx
+      .select({
+        sid: expiredCandidates.sid,
+        clientId: expiredCandidates.clientId,
+      })
+      .from(expiredCandidates)
+      .where(sql`${expiredCandidates.rank} <= ${MAX_BACKCHANNEL_LOGOUT_TARGETS}`)
+      .orderBy(desc(expiredCandidates.createdAt), expiredCandidates.sid);
+  }
+
+  const seen = new Set<string>();
+  const revokeIds: string[] = [];
+  const targets: BackchannelLogoutTarget[] = [];
+  let truncated = false;
+  for (const row of [...liveRows, ...expiredRows]) {
+    if (seen.has(row.sid)) continue;
+    seen.add(row.sid);
+    revokeIds.push(row.sid);
     const valid = validClientById.get(row.clientId);
-    return valid === undefined
-      ? []
-      : [{ sid: row.sid, clientId: row.clientId, uri: valid.uri, document: valid.document }];
-  });
+    if (valid === undefined) continue;
+    // The family still ends; the client would refuse any Logout Token UTS can sign.
+    if (asksUnservedIdTokenAlg(valid.document)) continue;
+    if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      const signedResponseAlg = signedResponseAlgOfDocument(valid.document);
+      targets.push({
+        clientId: row.clientId,
+        subject: accountId,
+        sid: row.sid,
+        backchannelLogoutUri: valid.uri,
+        ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
+      });
+    } else {
+      truncated = true;
+    }
+  }
+  return { revokeIds, targets, truncated };
 }
 
 /**
- * Revokes the issuer sessions' logout candidates and enqueues their Logout Tokens.
- * `revokeThirdPartyFamilies` records feed entries for families whose tokens can still be live.
+ * Revokes all bound active within-grace OIDC families (plus bounded expired backchannel-logout
+ * candidates) for the issuer sessions and enqueues Logout Tokens for clients with a valid
+ * `backchannel_logout_uri`. `revokeThirdPartyFamilies` records feed entries for every revoked
+ * family whose tokens can still be live.
  */
 export async function revokeBackchannelOidcFamiliesForSessions(
   tx: UtsDb,
@@ -409,8 +489,7 @@ export async function revokeBackchannelOidcFamiliesForSessions(
   feedOut?: string[]
 ): Promise<string[]> {
   if (sessionIds.length === 0) return [];
-  const rows = await backchannelLogoutCandidates(tx, accountId, sessionIds);
-  const revokeIds = rows.map(row => row.sid);
+  const { revokeIds } = await oidcFamiliesForSessionEnd(tx, accountId, sessionIds);
   if (revokeIds.length === 0) return [];
   const revoked = await revokeThirdPartyFamilies(
     tx,
@@ -479,27 +558,11 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     return { feedEntries: [...sessionEntries, ...familyEntries], targets: [] };
   }
 
-  const rows = await backchannelLogoutCandidates(tx, session.accountId, [session.id]);
-  const allRevokeIds: string[] = [];
-  const targets: BackchannelLogoutTarget[] = [];
-  let truncated = false;
-  for (const row of rows) {
-    allRevokeIds.push(row.sid);
-    // The family still ends; the client would refuse any Logout Token UTS can sign.
-    if (asksUnservedIdTokenAlg(row.document)) continue;
-    if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
-      const signedResponseAlg = signedResponseAlgOfDocument(row.document);
-      targets.push({
-        clientId: row.clientId,
-        subject: session.accountId,
-        sid: row.sid,
-        backchannelLogoutUri: row.uri,
-        ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
-      });
-    } else {
-      truncated = true;
-    }
-  }
+  const {
+    revokeIds: allRevokeIds,
+    targets,
+    truncated,
+  } = await oidcFamiliesForSessionEnd(tx, session.accountId, [session.id]);
   if (truncated) {
     console.warn(
       JSON.stringify({

@@ -2729,8 +2729,9 @@ other tenant of a shared zone can route, resolve or firewall-exempt traffic for 
 Production `STS_ISSUER` names that origin on STS and every receiver accepts that one issuer alone
 (`test/repo/issuer-defaults.test.ts` pins those manifests). The deployment watch monitors the
 dedicated zone: it refuses an intercepting route, a stray DNS record or an unproxied
-`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records, which can never be proxied, are the
-one exception), and a WAF `skip`/`allow` rule there.
+`A`/`AAAA`/`CNAME` record there (the apex `NS`/`SOA` records and the allowlisted apex `CAA`
+records `0 issue "letsencrypt.org"` and `0 issue "pki.goog"`, which can never be proxied, are the
+only exceptions), and a WAF `skip`/`allow` rule there.
 
 Changing `STS_ISSUER` also changes the manager login issuer (`STS_ISSUER` + `/manager-auth`), so
 update the Issuer on every Infisical JWT Auth identity (refresher, minting, crud, dev-crud) right

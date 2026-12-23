@@ -13,6 +13,7 @@ import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 const now = '2026-07-13T12:00:00.000Z';
+const staleBefore = '2026-07-13T11:55:00.000Z';
 
 /*
  * The last-use fence of an unenrolled GitLab release: the final conditional update must still see
@@ -95,6 +96,10 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       .set({ metadata: { gitlab_instance_url: 'https://gitlab.com' } })
       .where(eq(platform_integrations.id, integrationId));
     await setSelection([42]);
+    await database.db
+      .update(platform_access_token_credentials)
+      .set({ last_used_at: null })
+      .where(eq(platform_access_token_credentials.id, credentialId));
   });
 
   afterAll(async () => {
@@ -108,8 +113,23 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
   });
 
   it('updates the credential while the integration is unenrolled and the project is selected', async () => {
-    await expect(store.markUsed(fence(), now)).resolves.toBe(true);
-    await expect(store.markUsed(fence('42'), now)).resolves.toBe(true);
+    await expect(store.verifyFence(fence())).resolves.toBe(true);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(true);
+    await database.db
+      .update(platform_access_token_credentials)
+      .set({ last_used_at: null })
+      .where(eq(platform_access_token_credentials.id, credentialId));
+    await expect(store.markUsed(fence('42'), now, staleBefore)).resolves.toBe(true);
+  });
+
+  it('updates zero rows for a fresh last_used_at timestamp', async () => {
+    await database.db
+      .update(platform_access_token_credentials)
+      .set({ last_used_at: '2026-07-13T11:58:00.000Z' })
+      .where(eq(platform_access_token_credentials.id, credentialId));
+
+    await expect(store.verifyFence(fence())).resolves.toBe(true);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
   });
 
   it('updates zero rows once an enrollment writes the grant key', async () => {
@@ -123,7 +143,8 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       })
       .where(eq(platform_integrations.id, integrationId));
 
-    await expect(store.markUsed(fence(), now)).resolves.toBe(false);
+    await expect(store.verifyFence(fence())).resolves.toBe(false);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
   });
 
   it('updates zero rows once a credential replacement tombstones the grant key', async () => {
@@ -132,12 +153,14 @@ describe.skipIf(!databaseUrl)('GitLab credential last-use fence', () => {
       .set({ metadata: { gitlab_instance_url: 'https://gitlab.com', uts_forge_grant: null } })
       .where(eq(platform_integrations.id, integrationId));
 
-    await expect(store.markUsed(fence(), now)).resolves.toBe(false);
+    await expect(store.verifyFence(fence())).resolves.toBe(false);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
   });
 
   it('updates zero rows once the project is deselected', async () => {
     await setSelection([43]);
 
-    await expect(store.markUsed(fence(), now)).resolves.toBe(false);
+    await expect(store.verifyFence(fence())).resolves.toBe(false);
+    await expect(store.markUsed(fence(), now, staleBefore)).resolves.toBe(false);
   });
 });

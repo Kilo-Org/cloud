@@ -1,7 +1,7 @@
 /* eslint-disable max-lines, require-await, typescript-eslint/require-await -- fake extension APIs are async by contract; several record a call and resolve. */
 import { describe, expect, it, vi } from 'vitest';
 import { createTabLeaseRegistry, AGENT_TAB_WAIT_MS } from './browser-tab-leases';
-import { createBrowserRuntime } from './browser-runtime';
+import { createBrowserRuntime, isAttachment } from './browser-runtime';
 import type { BrowserDownloadsApi, BrowserRuntime } from './browser-runtime';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
@@ -211,6 +211,41 @@ const evaluateToolCall = (runtime: BrowserRuntime, caller: BrowserCaller) =>
     tabId: TAB_ID,
     toolName: 'kilo_browser_evaluate',
   });
+
+describe('attachment detection', () => {
+  it('parses the disposition type so an inline filename containing "attachment" is not a download', () => {
+    expect(
+      isAttachment({
+        responseHeaders: { 'Content-Disposition': 'inline; filename="attachment-1234.pdf"' },
+      })
+    ).toBe(false);
+  });
+
+  it('recognizes attachment dispositions with case-insensitive names and optional whitespace', () => {
+    expect(isAttachment({ responseHeaders: { 'Content-Disposition': 'attachment' } })).toBe(true);
+    expect(
+      isAttachment({
+        responseHeaders: { 'content-disposition': 'ATTACHMENT ; filename="q4.pdf"' },
+      })
+    ).toBe(true);
+    expect(
+      isAttachment({
+        responseHeaders: { 'CONTENT-DISPOSITION': 'attachment; filename=x.pdf' },
+      })
+    ).toBe(true);
+  });
+
+  it('ignores non-Content-Disposition headers', () => {
+    expect(
+      isAttachment({
+        responseHeaders: {
+          'Content-Type': 'application/octet-stream',
+          'X-Note': 'attachment',
+        },
+      })
+    ).toBe(false);
+  });
+});
 
 describe('browser runtime', () => {
   it("shares the tab's one attachment between a workflow eval and a panel tool call", async () => {

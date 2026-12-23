@@ -788,4 +788,125 @@ describe('adminUserDeletionQueueRouter', () => {
       ]);
     });
   });
+
+  describe('attentionGroups and bulkRetryTasks', () => {
+    it('groups active attention tasks by stepKey and errorCode and bulk retries with admin audit', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const regularCaller = await createSessionCallerForUser(regularUser.id);
+      await expect(regularCaller.admin.userDeletionQueue.attentionGroups()).rejects.toThrow(
+        'Admin access required'
+      );
+      await expect(
+        regularCaller.admin.userDeletionQueue.bulkRetryTasks({
+          stepKey: UserDeletionStepKey.Posthog,
+          errorCode: 'posthog_verify_timeout',
+          reason: 'unauthorized',
+        })
+      ).rejects.toThrow('Admin access required');
+
+      const [first, second, third] = await caller.admin.userDeletionQueue.submit({
+        entries: [
+          { email: `bulk-retry-1-${crypto.randomUUID()}@example.com` },
+          { email: `bulk-retry-2-${crypto.randomUUID()}@example.com` },
+          { email: `bulk-retry-3-${crypto.randomUUID()}@example.com` },
+        ],
+      });
+      if (
+        first?.status !== 'enqueued' ||
+        second?.status !== 'enqueued' ||
+        third?.status !== 'enqueued'
+      ) {
+        throw new Error('expected enqueued');
+      }
+      requestIds.push(first.requestId, second.requestId, third.requestId);
+
+      await db
+        .update(user_deletion_steps)
+        .set({
+          status: UserDeletionStepStatus.NeedsAttention,
+          last_error_code: 'posthog_verify_timeout',
+          progress_json: {
+            provider_ref: 'submitted',
+            encrypted_resource_ids: 'enc',
+            checkpoint_at: '2026-12-22T12:00:00.000Z',
+            verify_attempt_count: 3,
+          },
+        })
+        .where(
+          and(
+            inArray(user_deletion_steps.request_id, [first.requestId, second.requestId]),
+            eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+          )
+        );
+      await db
+        .update(user_deletion_steps)
+        .set({
+          status: UserDeletionStepStatus.NeedsAttention,
+          last_error_code: 'posthog_shared_identity',
+        })
+        .where(
+          and(
+            eq(user_deletion_steps.request_id, third.requestId),
+            eq(user_deletion_steps.step_key, UserDeletionStepKey.Posthog)
+          )
+        );
+
+      const groupsBefore = await caller.admin.userDeletionQueue.attentionGroups();
+      expect(groupsBefore).toEqual(
+        expect.arrayContaining([
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_verify_timeout', count: 2 },
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_shared_identity', count: 1 },
+        ])
+      );
+
+      const result = await caller.admin.userDeletionQueue.bulkRetryTasks({
+        stepKey: UserDeletionStepKey.Posthog,
+        errorCode: 'posthog_verify_timeout',
+        reason: 'Drain after PostHog weekly-sweep fix deploy',
+      });
+      expect(result.retriedCount).toBe(2);
+      expect(result.remainingCount).toBe(0);
+      expect(result.requestIds.sort()).toEqual([first.requestId, second.requestId].sort());
+
+      const groupsAfter = await caller.admin.userDeletionQueue.attentionGroups();
+      expect(
+        groupsAfter.find(
+          group =>
+            group.stepKey === UserDeletionStepKey.Posthog &&
+            group.errorCode === 'posthog_verify_timeout'
+        )
+      ).toBeUndefined();
+      expect(groupsAfter).toEqual(
+        expect.arrayContaining([
+          { stepKey: UserDeletionStepKey.Posthog, errorCode: 'posthog_shared_identity', count: 1 },
+        ])
+      );
+
+      const auditRows = await db
+        .select({
+          outcome: admin_action_audit_logs.outcome,
+          metadata: admin_action_audit_logs.metadata,
+        })
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, admin.id),
+            eq(admin_action_audit_logs.action, 'user_deletion.task.bulk_retry')
+          )
+        );
+      expect(auditRows).toEqual(
+        expect.arrayContaining([
+          {
+            outcome: 'success',
+            metadata: {
+              stepKey: UserDeletionStepKey.Posthog,
+              errorCode: 'posthog_verify_timeout',
+              retriedCount: 2,
+              remainingCount: 0,
+            },
+          },
+        ])
+      );
+    });
+  });
 });

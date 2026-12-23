@@ -1138,6 +1138,7 @@ export const AdminActionAuditAction = z.enum([
   'user_deletion.request.create',
   'user_deletion.request.cancel',
   'user_deletion.task.retry',
+  'user_deletion.task.bulk_retry',
   'user_deletion.task.verify',
   'user_deletion.preflight.retry',
   'user_deletion.substack_credential.test',

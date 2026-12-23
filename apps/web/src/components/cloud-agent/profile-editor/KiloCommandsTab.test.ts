@@ -48,6 +48,19 @@ describe('KiloCommandsTab name validation', () => {
       '<!doctype html><html><body><div id="root"></div></body></html>'
     );
     document.oninput = null;
+    const checkedDescriptor = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'checked'
+    );
+    Object.defineProperty(window.HTMLInputElement.prototype, 'checked', {
+      configurable: true,
+      get(this: HTMLInputElement) {
+        return this.hasAttribute('checked');
+      },
+      set(this: HTMLInputElement, checked: boolean) {
+        this.toggleAttribute('checked', checked);
+      },
+    });
     const replacements = {
       React,
       window,
@@ -64,6 +77,11 @@ describe('KiloCommandsTab name validation', () => {
     );
     Object.assign(globals, replacements);
     cleanup = () => {
+      if (checkedDescriptor) {
+        Object.defineProperty(window.HTMLInputElement.prototype, 'checked', checkedDescriptor);
+      } else {
+        Reflect.deleteProperty(window.HTMLInputElement.prototype, 'checked');
+      }
       for (const [key, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globals, key, descriptor);
         else Reflect.deleteProperty(globals, key);

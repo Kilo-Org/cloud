@@ -61,7 +61,9 @@ describe('staff admission step-up purpose wiring', () => {
   async function accessToken(
     scope: string,
     sid: string,
-    decisionBinding?: { action: 'revoke_kid'; kid: string }
+    decisionBinding?:
+      | { action: 'revoke_kid'; kid: string }
+      | { action: 'recovery_clear'; subject: string; operation_id: string }
   ): Promise<string> {
     return await new SignJWT({
       iss: config.endpoints.issuer,
@@ -169,12 +171,22 @@ describe('staff admission step-up purpose wiring', () => {
       scope: UTS_RECOVERY_CLEAR_SCOPE,
       sso,
     });
-    const token = await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId);
+    const unbound = await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId);
+    await expect(admit(`Bearer ${unbound}`)).resolves.toEqual({ status: 'invalid' });
+    expect(readStaffSession).not.toHaveBeenCalled();
+
+    const binding = {
+      action: 'recovery_clear' as const,
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const token = await accessToken(UTS_RECOVERY_CLEAR_SCOPE, sessionId, binding);
 
     await expect(admit(`Bearer ${token}`)).resolves.toEqual({
       status: 'ok',
       accountId: ACCOUNT,
       sessionId,
+      decisionBinding: binding,
     });
     expect(readStaffSession).toHaveBeenCalledWith(expect.anything(), sessionId, kid, null, null);
   });

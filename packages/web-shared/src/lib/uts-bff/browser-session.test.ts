@@ -1702,7 +1702,8 @@ describe('browser session token coalescing', () => {
           exp,
           target.org,
           target.cloudSession,
-          target.revokeKid
+          target.revokeKid,
+          target.recoveryClear
         );
         return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
       });
@@ -1711,7 +1712,8 @@ describe('browser session token coalescing', () => {
       exp: number,
       org?: string,
       cloudSession?: string,
-      revokeKid?: string
+      revokeKid?: string,
+      recoveryClear?: { subject: string; operation_id: string }
     ) {
       return new SignJWT({
         ...fixtureBrowserMintClaims({
@@ -1738,7 +1740,14 @@ describe('browser session token coalescing', () => {
                   kid: revokeKid,
                 },
               }
-            : {}),
+            : scope === 'uts:recovery.clear' && recoveryClear !== undefined
+              ? {
+                  decision_binding: {
+                    action: 'recovery_clear',
+                    ...recoveryClear,
+                  },
+                }
+              : {}),
       })
         .setProtectedHeader({ alg: 'HS256' })
         .sign(new Uint8Array(32));
@@ -1880,7 +1889,15 @@ describe('browser session token coalescing', () => {
     const target =
       scope === 'uts:keys.revoke-kid'
         ? { scope, revokeKid: `uts-token-07-${'A'.repeat(43)}` }
-        : { scope };
+        : scope === 'uts:recovery.clear'
+          ? {
+              scope,
+              recoveryClear: {
+                subject: 'oauth/quarantined-1',
+                operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+              },
+            }
+          : { scope };
     const invoke = () => mintFromRequestSession({ ...input, target });
     const [first, second] = await Promise.all([invoke(), invoke()]);
     expect(first.kind).toBe('issued');

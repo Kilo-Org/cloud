@@ -313,10 +313,7 @@ async function mintSessionToken(
   }
   let recoveryClear: BrowserRecoveryClearTarget | undefined;
   const recoveryClearParam = params.one(UTS_BROWSER_RECOVERY_CLEAR_PARAM);
-  if (recoveryClearParam.status !== 'absent') {
-    if (scope.data !== UTS_RECOVERY_CLEAR_SCOPE) {
-      return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
-    }
+  if (scope.data === UTS_RECOVERY_CLEAR_SCOPE) {
     if (recoveryClearParam.status !== 'present' || typeof recoveryClearParam.value !== 'string') {
       return oauthError(
         'invalid_request',
@@ -333,6 +330,8 @@ async function mintSessionToken(
       );
     }
     recoveryClear = parsedTarget.data;
+  } else if (recoveryClearParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
   }
   const mintInput: MintInput = {
     ...input,

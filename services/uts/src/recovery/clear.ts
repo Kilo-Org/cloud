@@ -25,11 +25,9 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  *   account approved. The route checks the account against the staff list and re-reads that
  *   session: live, active, and unrevoked, but not a second passkey ceremony.
  *
- * A staff token can also carry a signed `decision_binding` for one exact clear (`recovery_clear`,
- * its subject and its operation id). A token that carries one clears only that exact request: any
- * other action, subject or operation id refuses 403 before any write. A token with no binding
- * still clears while the Web confirmation UI migrates (dual-accept), but the route logs
- * `uts.recovery_clear.unbound_staff_token` for every such call so the migration stays visible.
+ * The staff token must carry a signed `decision_binding` for the exact clear (`recovery_clear`,
+ * its subject and its operation id). Any missing binding, other action, other subject, or other
+ * operation id refuses 403 before any write.
  *
  * The identity store writes the receipt, the audit row, the account's `unblocked_account` feed
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
@@ -66,10 +64,6 @@ function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));
 }
 
-function logWarning(event: string, fields: Record<string, unknown>): void {
-  console.warn(JSON.stringify({ event, ...fields }));
-}
-
 export async function handleClearCredentialRecovery(
   request: Request,
   deps: ClearRecoveryDeps
@@ -88,25 +82,22 @@ export async function handleClearCredentialRecovery(
   const body = ClearCredentialRecoveryRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { subject, source_version: sourceVersion, operation_id: operationId } = body.data;
-  // A bound staff token clears only the exact request its approval named; refuse before any
-  // write. An unbound token proceeds (dual-accept) and leaves the warning that tracks the
-  // remaining unbound callers.
+  // Require a staff token bound to this exact clear; refuse missing or mismatched bindings before
+  // any write.
   const binding = staff.decisionBinding;
   if (
-    binding !== undefined &&
-    (binding.action !== 'recovery_clear' ||
-      binding.subject !== subject ||
-      binding.operation_id !== operationId)
+    binding === undefined ||
+    binding.action !== 'recovery_clear' ||
+    binding.subject !== subject ||
+    binding.operation_id !== operationId
   ) {
-    logFailure('uts.recovery.clear.decision_binding_mismatch', { operationId, subject });
-    return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
-  }
-  if (binding === undefined) {
-    logWarning('uts.recovery_clear.unbound_staff_token', {
+    logFailure('uts.recovery.clear.decision_binding_mismatch', {
       operationId,
       subject,
       staffSessionId: staff.sessionId,
+      missing: binding === undefined,
     });
+    return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
   }
   let outcome: ClearCredentialRecoveryOutcome;
   try {

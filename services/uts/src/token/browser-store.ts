@@ -137,14 +137,15 @@ function orgRoleForMint(
   return { orgRole };
 }
 
-/** The staff step-up/revoke-kid gate for a non-confirmation mint. */
+/** The staff step-up and decision-binding gate for a non-confirmation mint. */
 function stepUpForMint(
   input: MintInput,
   live: BrowserSessionProjection,
   freshPasskey: boolean
 ): { outcome: MintRefusalOutcome } | { decisionBinding?: UtsDecisionBinding } {
   if (input.scope !== UTS_KEYS_REVOKE_KID_SCOPE && !input.stepUp) {
-    if (input.scope === UTS_RECOVERY_CLEAR_SCOPE && input.recoveryClear !== undefined) {
+    if (input.scope === UTS_RECOVERY_CLEAR_SCOPE) {
+      if (input.recoveryClear === undefined) return { outcome: 'step_up_required' };
       return {
         decisionBinding: {
           action: 'recovery_clear',

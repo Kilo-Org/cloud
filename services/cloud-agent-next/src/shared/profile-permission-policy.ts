@@ -689,21 +689,52 @@ function composeRuleMap(
       refusals.push([deny.pattern, 'deny']);
     }
     if (action !== 'ask') {
-      const restrictions: Array<[number, string, PermissionAction]> = [];
+      const restrictions = new Map<number, [string, PermissionAction]>();
+      const carriedAsks: Array<[number, string]> = [];
       for (const deny of activeDenies) {
         if (!(index < 0 || deny.index > index || deny.pattern === pattern)) continue;
         if (!context.mayCover(deny.pattern, pattern)) continue;
-        restrictions.push([deny.index, deny.pattern, 'deny']);
+        restrictions.set(deny.index, [deny.pattern, 'deny']);
       }
       for (let entryIndex = Math.max(0, index + 1); entryIndex < entries.length; entryIndex++) {
         const [entryPattern, entryAction] = entries[entryIndex];
         if (entryAction !== 'ask') continue;
         if (!context.mayCover(entryPattern, pattern)) continue;
-        restrictions.push([entryIndex, entryPattern, 'ask']);
+        let overridden = false;
+        for (let laterIndex = entryIndex + 1; laterIndex < entries.length; laterIndex++) {
+          const [laterPattern, laterAction] = entries[laterIndex];
+          if (laterAction !== 'ask' && context.coveredBy(entryPattern, laterPattern) === 'covered') {
+            overridden = true;
+            break;
+          }
+        }
+        if (overridden) continue;
+        restrictions.set(entryIndex, [entryPattern, 'ask']);
+        carriedAsks.push([entryIndex, entryPattern]);
       }
-      restrictions.sort((left, right) => left[0] - right[0]);
-      for (const [, restrictionPattern, restrictionAction] of restrictions) {
+      // A carried session `ask` that extends beyond `pattern` must not lift any
+      // later session `deny` overlapping that ask, nor any earlier agent `deny`.
+      const agentDeniesToReplay: string[] = [];
+      for (const [askIndex, askPattern] of carriedAsks) {
+        if (context.coveredBy(askPattern, pattern) !== 'covered') {
+          for (const deny of activeDenies) {
+            if (deny.index > askIndex && context.mayCover(deny.pattern, askPattern)) {
+              restrictions.set(deny.index, [deny.pattern, 'deny']);
+            }
+          }
+        }
+        for (const [priorPattern, priorAction] of composed) {
+          if (priorAction === 'deny' && context.mayCover(priorPattern, askPattern)) {
+            agentDeniesToReplay.push(priorPattern);
+          }
+        }
+      }
+      const ordered = [...restrictions.entries()].sort((left, right) => left[0] - right[0]);
+      for (const [, [restrictionPattern, restrictionAction]] of ordered) {
         composed.push([restrictionPattern, restrictionAction]);
+      }
+      for (const replayDeny of agentDeniesToReplay) {
+        composed.push([replayDeny, 'deny']);
       }
       continue;
     }

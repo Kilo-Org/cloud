@@ -430,6 +430,12 @@ const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
   // afterward so review bodies containing `$` or backticks keep working.
   'gh api *$*',
   'gh api *`*',
+  'gh api *<(*',
+  'gh api *>(*',
+  'glab api *$*',
+  'glab api *`*',
+  'glab api *<(*',
+  'glab api *>(*',
   ...braceExpansionFlagDenies('gh api'),
   // `pulls/*/comments` never accepts `--input`.
   ...['--inp*', "--i'*", '--i"*', '--i/*', "--in'*", '--in"*', '--in/*'].flatMap(token => [
@@ -770,13 +776,14 @@ const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
 // allowed `--input - << 'EOF'\n` header inside a heredoc body after a command-
 // line redirect.
 const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
-  '*>*--input -*',
-  'gh api *$(*--input -*',
-  'gh api *${*--input -*',
-  'gh api *`*--input -*',
-  'glab api *$(*--input -*',
-  'glab api *${*--input -*',
-  'glab api *`*--input -*',
+  '*>*--input -*<<*',
+  'gh api *>*--input -',
+  ...['gh api', 'glab api'].flatMap(cmd =>
+    ['$', '`', '<(', '>('].flatMap(token => [
+      `${cmd} *${token}*--input -*<<*`,
+      `${cmd} *${token}*--input -`,
+    ])
+  ),
 ];
 
 // The policy denies the edit tool, so a review session writes no file. An output

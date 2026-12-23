@@ -1498,6 +1498,35 @@ describe('glob coverage edge cases', () => {
       'mcp_*': { '*': 'allow' },
     });
     expect(globNarrowed).toBeUndefined();
+
+    // Later session allow overrides earlier session ask.
+    const overriddenAskSession: PermissionMap = {
+      bash: { '*': 'allow', 'git log *': 'ask', 'git *': 'allow' },
+    };
+    expect(narrowProfilePermission(overriddenAskSession, { bash: { '*': 'allow' } })).toEqual({
+      bash: { '*': 'allow' },
+    });
+
+    // Carried session ask must not lift a later session deny or an earlier agent deny.
+    const sessionDenyAfterAsk: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'allow', '* --verbose': 'ask', 'rm *': 'deny' },
+    };
+    const narrowedSessionDeny = narrowProfilePermission(sessionDenyAfterAsk, {
+      bash: { 'git *': 'allow' },
+    });
+    expect(narrowedSessionDeny).toEqual({
+      bash: { 'git *': 'allow', '* --verbose': 'ask', 'rm *': 'deny' },
+    });
+
+    const agentDenyBeforeAllow: PermissionMap = {
+      bash: { '*': 'allow', '* --force*': 'allow', 'git *': 'ask' },
+    };
+    const narrowedAgentDeny = narrowProfilePermission(agentDenyBeforeAllow, {
+      bash: { 'git push *': 'deny', '* --force*': 'allow' },
+    });
+    expect(narrowedAgentDeny).toEqual({
+      bash: { '* --force*': 'allow', 'git *': 'ask', 'git push *': 'deny' },
+    });
   });
 });
 

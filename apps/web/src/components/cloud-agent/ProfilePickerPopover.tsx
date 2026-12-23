@@ -37,6 +37,7 @@ function profileSection(
 
 type ProfilePickerPopoverProps = {
   organizationId?: string;
+  currentUserId?: string;
   selectedOverrideProfileId: string | null;
   onOverrideProfileSelect: (id: string | null) => void;
   repoFullName?: string;
@@ -47,6 +48,7 @@ type ProfilePickerPopoverProps = {
 
 export function ProfilePickerPopover({
   organizationId,
+  currentUserId,
   selectedOverrideProfileId,
   onOverrideProfileSelect,
   repoFullName,
@@ -213,6 +215,7 @@ export function ProfilePickerPopover({
 
       <ProfilesListDialog
         organizationId={organizationId}
+        currentUserId={currentUserId}
         initialSection={targetSection}
         open={showManageProfiles}
         onOpenChange={nextOpen => {

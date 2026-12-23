@@ -75,11 +75,12 @@ const { ProfilePickerPopover } = require('./ProfilePickerPopover') as {
 describe('ProfilePickerPopover settings deep link', () => {
   let root: Root;
 
-  function renderPicker(organizationId?: string) {
+  function renderPicker(organizationId?: string, currentUserId?: string) {
     act(() => {
       root.render(
         createElement(ProfilePickerPopover, {
           organizationId,
+          currentUserId,
           selectedOverrideProfileId: null,
           onOverrideProfileSelect: jest.fn(),
         })
@@ -102,6 +103,14 @@ describe('ProfilePickerPopover settings deep link', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+  });
+
+  it('forwards the signed-in user id to the profiles dialog', () => {
+    renderPicker('org-1', 'user-1');
+
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
+      currentUserId: 'user-1',
+    });
   });
 
   it('writes the profiles section when Manage profiles is opened', () => {

@@ -2030,6 +2030,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               />
               <ProfilePickerPopover
                 organizationId={organizationId}
+                currentUserId={userId}
                 selectedOverrideProfileId={selectedProfileId}
                 onOverrideProfileSelect={setSelectedProfileId}
                 repoFullName={selectedRepo || undefined}

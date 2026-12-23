@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationProvidersAndModelsPage as OrganizationProvidersAndModelsPageComponent } from './OrganizationProvidersAndModelsPage';
 
 const mockUseOrganizationWithMembers = jest.fn();
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
+let mockActiveTab = 'models';
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
@@ -97,13 +100,69 @@ jest.mock('sonner', () => ({
 }));
 jest.mock('@/components/ui/tabs', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
+  const TabsContext = ReactActual.createContext<{
+    value: string;
+    setValue: (value: string) => void;
+  }>({ value: 'models', setValue: () => {} });
   const Container = ({ children }: { children?: React.ReactNode }) =>
     ReactActual.createElement('div', null, children);
+  const Tabs = ({
+    children,
+    defaultValue,
+    onValueChange,
+  }: {
+    children?: React.ReactNode;
+    defaultValue?: string;
+    onValueChange?: (value: string) => void;
+  }) => {
+    const [value, setValue] = ReactActual.useState(() => mockActiveTab || defaultValue || 'models');
+    const changeValue = (next: string) => {
+      setValue(next);
+      onValueChange?.(next);
+    };
+    return ReactActual.createElement(
+      TabsContext.Provider,
+      { value: { value, setValue: changeValue } },
+      ReactActual.createElement('div', null, children)
+    );
+  };
+  const TabsTrigger = ({ children, value }: { children?: React.ReactNode; value: string }) => {
+    const context = ReactActual.useContext(TabsContext);
+    return ReactActual.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-tab-trigger': value,
+        onClick: () => context.setValue(value),
+      },
+      children
+    );
+  };
+  const TabsContent = ({
+    children,
+    value,
+    forceMount,
+    className,
+  }: {
+    children?: React.ReactNode;
+    value: string;
+    forceMount?: boolean;
+    className?: string;
+  }) => {
+    const context = ReactActual.useContext(TabsContext);
+    const active = context.value === value;
+    if (!forceMount && !active) return null;
+    return ReactActual.createElement(
+      'div',
+      { className, 'data-state': active ? 'active' : 'inactive' },
+      children
+    );
+  };
   return {
-    Tabs: Container,
-    TabsContent: Container,
+    Tabs,
+    TabsContent,
     TabsList: Container,
-    TabsTrigger: Container,
+    TabsTrigger,
   };
 });
 jest.mock('../OrganizationPageHeader', () => ({ OrganizationPageHeader: () => null }));
@@ -130,10 +189,23 @@ jest.mock('./AdvancedPoliciesTab', () => ({
 jest.mock('@/components/models/ModelSelectionStatusBar', () => ({
   ModelSelectionStatusBar: () => null,
 }));
-jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => ({
-  AutoRoutingModeCard: ({ readonly }: { readonly: boolean }) =>
-    createElement('output', { 'data-card': 'auto-routing', 'data-readonly': String(readonly) }),
-}));
+jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    AutoRoutingModeCard: ({ readonly }: { readonly: boolean }) => {
+      const [draft, setDraft] = ReactActual.useState('saved');
+      return ReactActual.createElement(
+        'output',
+        { 'data-card': 'auto-routing', 'data-readonly': String(readonly) },
+        ReactActual.createElement(
+          'button',
+          { type: 'button', 'data-draft': draft, onClick: () => setDraft('unsaved') },
+          draft
+        )
+      );
+    },
+  };
+});
 jest.mock('@/components/auto-routing/CustomRoutersCard', () => ({
   CustomRoutersCard: ({ readonly }: { readonly: boolean }) =>
     createElement('output', { 'data-card': 'custom-routers', 'data-readonly': String(readonly) }),
@@ -162,14 +234,23 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockIsKiloAdmin = false;
   mockAssumedRole = null;
+  mockActiveTab = 'models';
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
-function renderPage(role: OrganizationRole = 'member') {
+function renderPage(
+  role: OrganizationRole = 'member',
+  options: {
+    initialOrganization?: { plan: 'enterprise' | 'teams'; settings: OrganizationSettings };
+    activeTab?: string;
+  } = {}
+) {
+  mockActiveTab = options.activeTab ?? 'models';
   return renderToStaticMarkup(
     createElement(OrganizationProvidersAndModelsPage, {
       organizationId: 'org_123',
       role,
+      ...(options.initialOrganization ? { initialOrganization: options.initialOrganization } : {}),
     })
   );
 }
@@ -195,43 +276,172 @@ describe('OrganizationProvidersAndModelsPage effective role gates', () => {
 
   it('keeps edit controls disabled for a platform admin with a member role', () => {
     mockIsKiloAdmin = true;
-    const html = renderPage('member');
+    const modelsHtml = renderPage('member');
+    const providersHtml = renderPage('member', { activeTab: 'providers' });
+    const routingHtml = renderPage('member', { activeTab: 'auto-routing' });
 
-    expect(html).toContain('data-tab="models" data-canedit="false"');
-    expect(html).toContain('data-tab="providers" data-canedit="false"');
-    expect(html).toContain('data-dialog="model" data-canedit="false"');
-    expect(html).toContain('data-dialog="provider" data-canedit="false"');
-    expect(html).toContain('data-card="auto-routing" data-readonly="true"');
-    expect(html).toContain('data-card="custom-routers" data-readonly="true"');
+    expect(modelsHtml).toContain('data-tab="models" data-canedit="false"');
+    expect(providersHtml).toContain('data-tab="providers" data-canedit="false"');
+    expect(modelsHtml).toContain('data-dialog="model" data-canedit="false"');
+    expect(modelsHtml).toContain('data-dialog="provider" data-canedit="false"');
+    expect(routingHtml).toContain('data-card="auto-routing" data-readonly="true"');
+    expect(routingHtml).toContain('data-card="custom-routers" data-readonly="true"');
   });
 
   it.each(['owner', 'admin'] as const)('enables edit controls for an effective %s role', role => {
-    const html = renderPage(role);
+    const modelsHtml = renderPage(role);
+    const providersHtml = renderPage(role, { activeTab: 'providers' });
+    const routingHtml = renderPage(role, { activeTab: 'auto-routing' });
 
-    expect(html).toContain('data-tab="models" data-canedit="true"');
-    expect(html).toContain('data-tab="providers" data-canedit="true"');
-    expect(html).toContain('data-dialog="model" data-canedit="true"');
-    expect(html).toContain('data-dialog="provider" data-canedit="true"');
-    expect(html).toContain('data-card="auto-routing" data-readonly="false"');
-    expect(html).toContain('data-card="custom-routers" data-readonly="false"');
+    expect(modelsHtml).toContain('data-tab="models" data-canedit="true"');
+    expect(providersHtml).toContain('data-tab="providers" data-canedit="true"');
+    expect(modelsHtml).toContain('data-dialog="model" data-canedit="true"');
+    expect(modelsHtml).toContain('data-dialog="provider" data-canedit="true"');
+    expect(routingHtml).toContain('data-card="auto-routing" data-readonly="false"');
+    expect(routingHtml).toContain('data-card="custom-routers" data-readonly="false"');
   });
 
   it('allows auto-routing edits but not allow-list edits for a billing manager', () => {
-    const html = renderPage('billing_manager');
+    const modelsHtml = renderPage('billing_manager');
+    const providersHtml = renderPage('billing_manager', { activeTab: 'providers' });
+    const routingHtml = renderPage('billing_manager', { activeTab: 'auto-routing' });
 
-    expect(html).toContain('data-tab="models" data-canedit="false"');
-    expect(html).toContain('data-tab="providers" data-canedit="false"');
-    expect(html).toContain('data-card="auto-routing" data-readonly="false"');
-    expect(html).toContain('data-card="custom-routers" data-readonly="false"');
+    expect(modelsHtml).toContain('data-tab="models" data-canedit="false"');
+    expect(providersHtml).toContain('data-tab="providers" data-canedit="false"');
+    expect(routingHtml).toContain('data-card="auto-routing" data-readonly="false"');
+    expect(routingHtml).toContain('data-card="custom-routers" data-readonly="false"');
   });
 
   it('enables edit controls for an assumed KILO ADMIN override', () => {
     mockAssumedRole = 'KILO ADMIN';
-    const html = renderPage('member');
+    const modelsHtml = renderPage('member');
+    const providersHtml = renderPage('member', { activeTab: 'providers' });
+    const routingHtml = renderPage('member', { activeTab: 'auto-routing' });
 
-    expect(html).toContain('data-tab="models" data-canedit="true"');
-    expect(html).toContain('data-tab="providers" data-canedit="true"');
-    expect(html).toContain('data-card="auto-routing" data-readonly="false"');
-    expect(html).toContain('data-card="custom-routers" data-readonly="false"');
+    expect(modelsHtml).toContain('data-tab="models" data-canedit="true"');
+    expect(providersHtml).toContain('data-tab="providers" data-canedit="true"');
+    expect(routingHtml).toContain('data-card="auto-routing" data-readonly="false"');
+    expect(routingHtml).toContain('data-card="custom-routers" data-readonly="false"');
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage initial render and tab mounting', () => {
+  it('renders the enterprise view immediately from initialOrganization while withMembers is pending', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderPage('member', {
+      initialOrganization: { plan: 'enterprise', settings: {} },
+    });
+
+    expect(html).toContain('data-tab="models"');
+    expect(html).not.toContain('data-card="auto-routing"');
+  });
+
+  it('renders the Teams routing view immediately from initialOrganization while withMembers is pending', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    const html = renderPage('owner', {
+      initialOrganization: { plan: 'teams', settings: {} },
+    });
+
+    expect(html).toContain('data-card="auto-routing"');
+    expect(html).not.toContain('data-tab="models"');
+  });
+
+  it('prefers fresh organizationData over initialOrganization once withMembers resolves', () => {
+    const html = renderPage('member', {
+      initialOrganization: { plan: 'teams', settings: {} },
+    });
+
+    expect(html).toContain('data-tab="models"');
+    expect(html).not.toContain('data-card="auto-routing"');
+  });
+
+  it('returns nothing when neither initialOrganization nor organizationData is available', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined });
+
+    expect(renderPage('member')).toBe('');
+  });
+
+  it('does not mount the auto-routing tab while the models tab is active', () => {
+    const modelsHtml = renderPage('owner');
+    expect(modelsHtml).not.toContain('data-card="auto-routing"');
+    expect(modelsHtml).not.toContain('data-card="custom-routers"');
+
+    const routingHtml = renderPage('owner', { activeTab: 'auto-routing' });
+    expect(routingHtml).toContain('data-card="auto-routing"');
+    expect(routingHtml).toContain('data-card="custom-routers"');
+  });
+
+  it('keeps the mounted auto-routing tab and its draft state across tab switches', async () => {
+    const requireHere = createRequire(__filename);
+    const requireNext = createRequire(requireHere.resolve('next/package.json'));
+    const { parseHTML } = requireNext('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+
+    const globals = {
+      window,
+      document,
+      React,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [name, value] of Object.entries(globals)) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    }
+
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const container = document.getElementById('root');
+      if (!container) throw new Error('Missing root container');
+
+      const click = async (selector: string) => {
+        const element = container.querySelector(selector) as HTMLButtonElement | null;
+        if (!element) throw new Error(`Missing element: ${selector}`);
+        await act(async () => {
+          element.click();
+        });
+      };
+
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(OrganizationProvidersAndModelsPage, {
+              organizationId: 'org_123',
+              role: 'owner',
+            })
+          );
+        });
+        expect(container.querySelector('[data-card="auto-routing"]')).toBeNull();
+
+        await click('[data-tab-trigger="auto-routing"]');
+        await click('[data-draft="saved"]');
+        expect(container.querySelector('[data-draft="unsaved"]')).not.toBeNull();
+
+        await click('[data-tab-trigger="models"]');
+        expect(container.querySelector('[data-tab="models"]')).not.toBeNull();
+        expect(
+          container.querySelector('[data-state="inactive"] [data-draft="unsaved"]')
+        ).not.toBeNull();
+
+        await click('[data-tab-trigger="auto-routing"]');
+        expect(container.querySelector('[data-draft="unsaved"]')).not.toBeNull();
+      } finally {
+        await act(async () => root.unmount());
+      }
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
   });
 });

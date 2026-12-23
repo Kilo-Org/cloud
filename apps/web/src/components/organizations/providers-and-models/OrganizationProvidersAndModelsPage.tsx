@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
+import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   useOrganizationWithMembers,
@@ -58,6 +59,7 @@ import { AdvancedPoliciesTab } from '@/components/organizations/providers-and-mo
 type Props = {
   organizationId: string;
   role: OrganizationRole;
+  initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
 };
 
 function OrganizationAutoRouting({ organizationId }: { organizationId: string }) {
@@ -89,11 +91,16 @@ function compareRecommendedThenSourceIndex(
   return a.sourceIndex - b.sourceIndex;
 }
 
-export function OrganizationProvidersAndModelsPage({ organizationId, role }: Props) {
+export function OrganizationProvidersAndModelsPage({
+  organizationId,
+  role,
+  initialOrganization,
+}: Props) {
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  if (!organizationData) return null;
+  const organization = organizationData ?? initialOrganization;
+  if (!organization) return null;
 
-  const isEnterprise = organizationData.plan === 'enterprise';
+  const isEnterprise = organization.plan === 'enterprise';
   return (
     <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
@@ -103,10 +110,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           showBackButton={false}
         />
         {isEnterprise ? (
-          <EnterpriseModelAccess
-            organizationId={organizationId}
-            settings={organizationData.settings}
-          />
+          <EnterpriseModelAccess organizationId={organizationId} settings={organization.settings} />
         ) : (
           <OrganizationAutoRouting organizationId={organizationId} />
         )}
@@ -124,6 +128,10 @@ function EnterpriseModelAccess({
 }) {
   const canEdit = canManageOrganization(useUserOrganizationRole());
   const updateOrganizationSettings = useUpdateOrganizationSettings();
+  // Mount the auto-routing tab lazily on first activation so it is not part of
+  // the initial render, but keep it mounted afterward so in-progress drafts in
+  // AutoRoutingModeCard survive tab switches.
+  const [autoRoutingTabMounted, setAutoRoutingTabMounted] = useState(false);
   const canEditLists = canEdit && !updateOrganizationSettings.isPending;
 
   const trpc = useTRPC();
@@ -492,7 +500,12 @@ function EnterpriseModelAccess({
 
   return (
     <>
-      <Tabs defaultValue="models">
+      <Tabs
+        defaultValue="models"
+        onValueChange={value => {
+          if (value === 'auto-routing') setAutoRoutingTabMounted(true);
+        }}
+      >
         <TabsList className="w-fit">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
@@ -556,7 +569,11 @@ function EnterpriseModelAccess({
           )}
         </TabsContent>
 
-        <TabsContent value="auto-routing" forceMount className="mt-6 data-[state=inactive]:hidden">
+        <TabsContent
+          value="auto-routing"
+          forceMount={autoRoutingTabMounted ? true : undefined}
+          className="mt-6 data-[state=inactive]:hidden"
+        >
           <OrganizationAutoRouting organizationId={organizationId} />
         </TabsContent>
 

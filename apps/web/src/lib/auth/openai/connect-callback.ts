@@ -23,6 +23,7 @@ import {
   type OpenAiChatGptSealingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
+import { UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH } from '@kilocode/uts-contracts';
 import {
   isOpenAiTokenSharingGrant,
   OPENAI_REDIRECT_URI,
@@ -59,7 +60,7 @@ import {
   type OpenAiConnectExchangeResult,
 } from './connect-oauth';
 
-const ROUTE = '/auth/openai/callback';
+const ROUTE = UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH;
 const DEFAULT_ERROR_CODE = 'OAuthCallback';
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_-]{1,64}$/;
 const warnInSentry = sentryLogger('user.server', 'warning');

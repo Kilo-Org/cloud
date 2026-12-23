@@ -67,21 +67,26 @@ runs:
         IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
         MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.main_cache.outputs.cache-hit != 'true' }}
       run: |
+        USE_WARM_STORE=false
         if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
           used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-          if [ ! -f /run/kwf-warm/pnpm-store/.ready ] || [ "${used_pct:-0}" -ge 85 ]; then
-            (
-              flock -x 9
-              used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
-              if [ ! -f /run/kwf-warm/pnpm-store/.ready ] || [ "${used_pct:-0}" -ge 85 ]; then
-                find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
-                if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
-                  cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
+          if [ "${used_pct:-0}" -lt 85 ]; then
+            if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+              (
+                flock -x 9
+                if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+                  find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                  if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
+                    cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
+                  fi
+                  touch /run/kwf-warm/pnpm-store/.ready
                 fi
-                touch /run/kwf-warm/pnpm-store/.ready
-              fi
-            ) 9>/run/kwf-warm/pnpm-store/.seed.lock
+              ) 9>/run/kwf-warm/pnpm-store/.seed.lock
+            fi
+            USE_WARM_STORE=true
           fi
+        fi
+        if [ "$USE_WARM_STORE" = "true" ]; then
           {
             echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"
             echo "pnpm_config_package_import_method=copy"

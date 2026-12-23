@@ -64,14 +64,14 @@ jest.mock('@/lib/trpc/utils', () => ({
   useRawTRPCClient: () => ({}),
 }));
 
-function Probe({ worktreeChangesOpen = false }: { worktreeChangesOpen?: boolean }) {
+function Probe({ stackMenuOpen = false }: { stackMenuOpen?: boolean }) {
   useChatStackInfo({
     enabled: true,
     userId: 'user-1',
     currentWorktreeId,
     cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
     repository: 'example/repo',
-    worktreeChangesOpen,
+    stackMenuOpen,
     openSession: jest.fn(),
   });
   return null;
@@ -86,7 +86,7 @@ beforeEach(() => {
 });
 
 it('does not fetch git changes just to open a standalone workspace', () => {
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: true }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: true }));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', currentWorktreeId]],
@@ -95,10 +95,10 @@ it('does not fetch git changes just to open a standalone workspace', () => {
   );
 });
 
-it('does not read saved changes while the Changes panel is closed', () => {
+it('does not read saved changes while the stack menu is closed', () => {
   mockParentWorktreeId = parentWorktreeId;
   mockParentSummaryCloudId = workspaceCloudSessionId;
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: false }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: false }));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', currentWorktreeId]],
@@ -113,9 +113,9 @@ it('does not read saved changes while the Changes panel is closed', () => {
   );
 });
 
-it('still compares a stacked workspace with its parent', () => {
+it('compares a stacked workspace with its parent when the stack menu is open', () => {
   mockParentWorktreeId = parentWorktreeId;
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: true }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: true }));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', currentWorktreeId]],
@@ -127,7 +127,7 @@ it('still compares a stacked workspace with its parent', () => {
 it('does not read parent saved changes through a legacy agent session id', () => {
   mockParentWorktreeId = parentWorktreeId;
   mockSessionLookup = { session_id: parentSessionId, cloud_agent_session_id: agentCloudSessionId };
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: true }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: true }));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', parentWorktreeId]],
@@ -142,7 +142,7 @@ it('reads parent saved changes through a control-plane session id', () => {
     session_id: parentSessionId,
     cloud_agent_session_id: workspaceCloudSessionId,
   };
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: true }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: true }));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
       queryKey: ['worktree-changes', 'user-1', null, ['worktree', parentWorktreeId]],
@@ -154,7 +154,7 @@ it('reads parent saved changes through a control-plane session id', () => {
 it('uses the summary cloud session ID without looking up the parent session again', () => {
   mockParentWorktreeId = parentWorktreeId;
   mockParentSummaryCloudId = workspaceCloudSessionId;
-  renderToStaticMarkup(createElement(Probe, { worktreeChangesOpen: true }));
+  renderToStaticMarkup(createElement(Probe, { stackMenuOpen: true }));
   expect(mockGetSessionQueryOptions).toHaveBeenCalledWith(expect.any(Symbol), expect.anything());
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({

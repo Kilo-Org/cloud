@@ -92,7 +92,7 @@ export function useChatStackInfo({
   branch,
   gitUrl,
   refreshToken = 0,
-  worktreeChangesOpen = false,
+  stackMenuOpen = false,
   openSession,
 }: {
   enabled: boolean;
@@ -104,7 +104,7 @@ export function useChatStackInfo({
   branch?: string;
   gitUrl?: string | null;
   refreshToken?: number;
-  worktreeChangesOpen?: boolean;
+  stackMenuOpen?: boolean;
   openSession: (sessionId: string) => void;
 }): ChatStackInfo | null {
   const trpc = useTRPC();
@@ -208,7 +208,7 @@ export function useChatStackInfo({
     cloudAgentSessionId,
     worktreeId: currentWorktreeId ?? undefined,
     refreshToken,
-    enabled: Boolean(enabled && worktreeChangesOpen && cloudAgentSessionId && parentWorkspace),
+    enabled: Boolean(enabled && stackMenuOpen && cloudAgentSessionId && parentWorkspace),
   });
   const { saved: parentSnapshotQuery } = useSavedWorktreeChanges({
     userId,
@@ -216,7 +216,7 @@ export function useChatStackInfo({
     cloudAgentSessionId: parentCloudSessionId ?? '',
     worktreeId: parentWorkspace?.worktreeId,
     refreshToken,
-    enabled: Boolean(enabled && worktreeChangesOpen && currentWorktreeId && parentWorkspace),
+    enabled: Boolean(enabled && stackMenuOpen && currentWorktreeId && parentWorkspace),
   });
 
   const currentSnapshot = currentSnapshotQuery.data?.snapshot;

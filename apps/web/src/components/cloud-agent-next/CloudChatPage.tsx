@@ -1695,6 +1695,7 @@ export default function CloudChatPage({
       : (sessionBranch ?? undefined);
   const headerGitUrl = workspaceControlSession ? undefined : fetchedSessionData?.gitUrl;
   const [stackRefreshToken, setStackRefreshToken] = useState(0);
+  const [stackMenuOpen, setStackMenuOpen] = useState(false);
   const chatStackInfo = useChatStackInfo({
     enabled: Boolean(selectedWorktreeId),
     userId: currentUserId,
@@ -1705,7 +1706,7 @@ export default function CloudChatPage({
     branch: headerBranch,
     gitUrl: fetchedSessionData?.gitUrl,
     refreshToken: stackRefreshToken,
-    worktreeChangesOpen: changesViewOpen,
+    stackMenuOpen,
     openSession,
   });
   const sessionActions = (
@@ -1760,6 +1761,7 @@ export default function CloudChatPage({
         (!isReadOnly && Boolean(fetchedSessionData?.cloudAgentSessionId))
       }
       stack={chatStackInfo}
+      onStackMenuOpenChange={setStackMenuOpen}
       onSendStackInstruction={handleSendMessage}
       onStackOperationCompleted={() => setStackRefreshToken(token => token + 1)}
       sandboxStatusEligible={isSandboxStatusEligible({

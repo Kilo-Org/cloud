@@ -27,7 +27,7 @@ const NON_PROD_FILE =
 
 // Match static, side-effect, dynamic `import(...)`, and `require(...)` specifiers,
 // then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
-// this guard runs inside the no-install `plugin-contract` CI job.
+// this guard runs inside the no-install `repo-guards` CI job.
 // Single-pass left-to-right scanner: matches code-level import/require specifiers
 // first, and consumes any other string/template literal whole so quoted import
 // examples inside diagnostic strings never false-positive.

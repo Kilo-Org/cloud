@@ -71,10 +71,6 @@ export function KiloPassDetail() {
   const providerManagement = subscription
     ? getKiloPassProviderManagementModel(subscription.paymentProvider)
     : null;
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement?.canUseScheduledChanges ?? false,
-  });
   const billingQuery = useQuery({
     ...trpc.kiloPass.getBillingHistory.queryOptions({}),
     enabled: providerManagement?.canViewBillingHistory ?? false,
@@ -99,7 +95,7 @@ export function KiloPassDetail() {
     resetKey: subscriptionId,
   });
 
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange ?? null;
+  const scheduledChange = subscription?.scheduledChange ?? null;
 
   async function handleCancelScheduledChange() {
     await trpcClient.kiloPass.cancelScheduledChange.mutate();

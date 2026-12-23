@@ -147,6 +147,7 @@ function fakeStore(
 ) {
   const recorded: RecordedProof[] = [];
   const auditTypes: string[] = [];
+  const auditEvents: Array<{ type: string; data: { attributes: Record<string, unknown> } }> = [];
   const db = {
     select: () => ({
       from: () => ({
@@ -159,6 +160,10 @@ function fakeStore(
         (param): param is string => typeof param === 'string' && param.startsWith('ai.kilo.uts.')
       );
       if (auditType !== undefined) auditTypes.push(auditType);
+      const eventJson = params.find(
+        (param): param is string => typeof param === 'string' && param.startsWith('{"specversion"')
+      );
+      if (eventJson !== undefined) auditEvents.push(JSON.parse(eventJson));
       if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
       if (text.includes('authority_fenced')) {
         const authorityVersionParam = params.find(
@@ -203,7 +208,7 @@ function fakeStore(
     drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
     transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   };
-  return { store: store as never, proofs, recorded, auditTypes };
+  return { store: store as never, proofs, recorded, auditTypes, auditEvents };
 }
 
 function jwksFetch(): typeof fetch {
@@ -655,7 +660,7 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
   });
 
   it('audits an accepted assertion as issued and its replay as denied', async () => {
-    const { store, auditTypes } = fakeStore([policy()]);
+    const { store, auditTypes, auditEvents } = fakeStore([policy()]);
     const assertion = await clientAssertion();
     const exchange = () =>
       exchangeClientCredentialsAssertion({
@@ -674,6 +679,10 @@ describe('OAuth Client Credentials private_key_jwt grant (SEP-1046)', () => {
     expect((await exchange()).ok).toBe(true);
     expect((await exchange()).ok).toBe(false);
     expect(auditTypes).toEqual(['ai.kilo.uts.token.issued', 'ai.kilo.uts.token.denied']);
+    expect(auditEvents.map(event => [event.type, event.data.attributes['grantType']])).toEqual([
+      ['ai.kilo.uts.token.issued', 'client_credentials'],
+      ['ai.kilo.uts.token.denied', 'client_credentials'],
+    ]);
   });
 
   it('rejects RFC 10070 violations: wrong typ or token endpoint URL as aud', async () => {

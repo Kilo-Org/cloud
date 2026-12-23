@@ -5,6 +5,7 @@ import {
   UTS_RUNTIME_DELEGATION_SCOPES,
   UTS_SCOPE_REGISTRY,
   utsWorkGrantActorForScope,
+  utsWorkGrantScopesForPurpose,
 } from './scopes';
 import {
   BOT_INFERENCE_SCOPES,
@@ -157,6 +158,37 @@ describe('bot work-grant canonical contract', () => {
         target: link.target.replace('4b1d2c3e', '4B1D2C3E'),
       }).success
     ).toBe(false);
+  });
+});
+
+describe('utsWorkGrantScopesForPurpose', () => {
+  it('derives exact scopes from work-grant exchange rules', () => {
+    expect(utsWorkGrantScopesForPurpose('code-review')).toEqual([
+      UTS_REVIEW_SESSION_START_SCOPE,
+      UTS_REVIEW_SESSION_RESUME_SCOPE,
+    ]);
+    expect(utsWorkGrantScopesForPurpose('security-auto-analysis')).toEqual([
+      UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+      UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
+    ]);
+  });
+
+  it('ignores access_token rules, unknown purposes, and duplicate scopes', () => {
+    expect(utsWorkGrantScopesForPurpose('unknown-purpose')).toEqual([]);
+    for (const [actor, rules] of Object.entries(UTS_EXCHANGE_POLICY)) {
+      for (const rule of rules ?? []) {
+        if (rule.source === 'access_token') {
+          expect(utsWorkGrantScopesForPurpose(actor)).toEqual([]);
+        }
+      }
+    }
+    const webhookScopes = utsWorkGrantScopesForPurpose('webhook-trigger');
+    expect(webhookScopes).toEqual([
+      'cloud-agent-next:webhook.creator.execute',
+      'cloud-agent-next:webhook.personal.execute',
+      'cloud-agent-next:webhook.org-bot.execute',
+    ]);
+    expect(new Set(webhookScopes).size).toBe(webhookScopes.length);
   });
 });
 

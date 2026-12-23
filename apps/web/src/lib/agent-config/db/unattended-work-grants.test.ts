@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
-import { UTS_WORK_GRANT_REVOKE_PATH } from '@kilocode/uts-contracts';
+import { UTS_WORK_GRANT_REVOKE_PATH, utsWorkGrantScopesForPurpose } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 
 const mockDbDelete = jest.fn<unknown, [table: unknown]>();
@@ -31,9 +31,19 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
 }));
 
-import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { publishWorkGrantRetirements, revokePendingWorkGrants } from './unattended-work-grants';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  publishWorkGrantRetirements,
+  revokePendingWorkGrants,
+  workGrantEnrollment,
+  type WorkGrantTarget,
+} from './unattended-work-grants';
 
 const ISSUER = 'https://uts.example.test';
 const REVOKE_URL = `${ISSUER}${UTS_WORK_GRANT_REVOKE_PATH}`;
@@ -150,6 +160,68 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+describe('work-grant enrollment', () => {
+  const securityIssuer = process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER;
+  const codeReviewIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+
+  afterEach(() => {
+    if (securityIssuer === undefined) delete process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER;
+    else process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER = securityIssuer;
+    if (codeReviewIssuer === undefined) delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    else process.env.CODE_REVIEW_WORK_GRANT_ISSUER = codeReviewIssuer;
+  });
+
+  it.each(['security-auto-analysis', 'code-review'] as const)(
+    'requests the central exchange-policy scopes for %s',
+    async purpose => {
+      process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER = 'uts';
+      process.env.CODE_REVIEW_WORK_GRANT_ISSUER = 'uts';
+      const createWorkflowGrant = jest.fn().mockResolvedValue({ kind: 'ok', value: 'grant-1' });
+      jest.mocked(existingBrowserSessionSetup).mockReturnValue({
+        environment: 'development',
+        issuer: ISSUER,
+        appOrigin: ISSUER,
+        client: { createWorkflowGrant },
+      } as unknown as ReturnType<typeof existingBrowserSessionSetup>);
+      jest.mocked(readBrowserAuthority).mockResolvedValue({
+        kind: 'current',
+        authority: { family: 'uts', user_id: 'user-1' },
+        credential: 'credential',
+      } as unknown as Awaited<ReturnType<typeof readBrowserAuthority>>);
+      jest.mocked(decodeBrowserSessionCookie).mockReturnValue({
+        handle: 'handle-1',
+        binding: {},
+      } as unknown as ReturnType<typeof decodeBrowserSessionCookie>);
+      jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(true);
+      const ctx = {
+        user: { id: 'user-1' },
+        interactiveUtsBrowser: true,
+        webSessionPepper: 'pepper',
+        headersList: new Headers({ cookie: 'session=1' }),
+      } as unknown as Parameters<typeof workGrantEnrollment>[0];
+      const target: WorkGrantTarget = `review-installation:${randomUUID()}`;
+      const enroll = workGrantEnrollment(ctx, purpose, 'org-1');
+      expect(enroll).toBeDefined();
+
+      const expectedScopes = utsWorkGrantScopesForPurpose(purpose);
+      expect(expectedScopes.length).toBeGreaterThan(0);
+      await expect(enroll!(target)).resolves.toEqual({ id: 'grant-1', authorizer: 'user-1' });
+      expect(createWorkflowGrant).toHaveBeenCalledWith('handle-1', {
+        purpose,
+        scopes: expectedScopes,
+        org: 'org-1',
+        target,
+      });
+    }
+  );
+
+  it('returns undefined when the issuer is not uts', () => {
+    delete process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER;
+    const ctx = {} as Parameters<typeof workGrantEnrollment>[0];
+    expect(workGrantEnrollment(ctx, 'security-auto-analysis')).toBeUndefined();
+  });
 });
 
 describe('work-grant retirement batching', () => {

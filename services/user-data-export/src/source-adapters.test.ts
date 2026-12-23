@@ -2827,6 +2827,12 @@ describe('api_request_log_2 source', () => {
     ]);
   });
 
+  it('reads one row per page to bound worst-case retained R2 bodies', () => {
+    const { adapters } = harness();
+
+    expect(requireAdapter(adapters, 'api_request_log_2').pageSize).toBe(1);
+  });
+
   it('surfaces R2 and envelope failures as static body-free errors', async () => {
     const canary = 'CANARY_SENSITIVE_BODY_a1f9';
     const { adapters: rejected } = harness([row], undefined, async () => {

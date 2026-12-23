@@ -1352,6 +1352,15 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const USER_FEEDBACK_PAGE_SIZE = 250;
 
 /**
+ * One row per page. Each row can carry a response up to the 32 MiB capture limit from
+ * R2 plus an unbounded request body, and `readPage` must hold the raw object, its parsed
+ * envelope, the emitted records and one prefetched page at once. Even a page of two
+ * worst-case rows exceeds the Worker's memory budget before serialization copies, so the
+ * page size is sized to the worst single row rather than to a typical row width.
+ */
+const API_REQUEST_LOG_PAGE_SIZE = 1;
+
+/**
  * The one source that overrides the default UPWARD rather than down, because it is the
  * narrowest in the export and the default leaves half its budget unspent.
  *
@@ -2628,6 +2637,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     {
       name: 'api_request_log_2',
       warehouseTable: 'api_request_log_2',
+      pageSize: API_REQUEST_LOG_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: ApiRequestLogRow[] = await warehouseQuery(

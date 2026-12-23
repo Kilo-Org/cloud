@@ -5,15 +5,17 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as NoticeModule from './ClassifierBlockNotice';
 
-const fetchBlock = jest.fn<Promise<unknown>, []>();
+const fetchBlock = jest.fn<Promise<unknown>, [AbortSignal?]>();
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     autoRouting: {
       getClassifierBlock: {
-        queryOptions: (input: unknown, options: object) => ({
+        // Like the tRPC adapter, reads the signal only when asked to abort on unmount.
+        queryOptions: (input: unknown, options: { trpc?: { abortOnUnmount?: boolean } }) => ({
           ...options,
           queryKey: ['getClassifierBlock', input],
-          queryFn: () => fetchBlock(),
+          queryFn: (context: { signal: AbortSignal }) =>
+            options.trpc?.abortOnUnmount ? fetchBlock(context.signal) : fetchBlock(),
         }),
       },
     },
@@ -56,7 +58,9 @@ describe('ClassifierBlockAlert', () => {
 });
 
 describe('ClassifierBlockNotice', () => {
-  it('does not repeat an earlier warning when the check of a later visit fails', async () => {
+  async function withNotice(
+    run: (show: (visible: boolean) => Promise<void>, container: HTMLElement) => Promise<void>
+  ) {
     const { createRoot } = await import('react-dom/client');
     const container = document.getElementById('root');
     if (!container) throw new Error('Missing root container');
@@ -78,7 +82,17 @@ describe('ClassifierBlockNotice', () => {
         await new Promise(resolve => setTimeout(resolve, 20));
       });
     };
+    fetchBlock.mockReset();
     try {
+      await run(show, container);
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+    }
+  }
+
+  it('does not repeat an earlier warning when the check of a later visit fails', async () => {
+    await withNotice(async (show, container) => {
       fetchBlock.mockResolvedValueOnce({ reason: 'openrouter_disabled' });
       await show(true);
       expect(container.textContent).toContain('needs OpenRouter');
@@ -88,9 +102,21 @@ describe('ClassifierBlockNotice', () => {
       await show(true);
       expect(fetchBlock).toHaveBeenCalledTimes(2);
       expect(container.textContent).toBe('');
-    } finally {
-      await act(async () => root.unmount());
-      client.clear();
-    }
+    });
+  });
+
+  it('checks again instead of waiting for the unfinished request of an earlier visit', async () => {
+    await withNotice(async (show, container) => {
+      const first = Promise.withResolvers<unknown>();
+      fetchBlock.mockReturnValueOnce(first.promise);
+      await show(true);
+      await show(false);
+      fetchBlock.mockResolvedValueOnce(null);
+      await show(true);
+      first.resolve({ reason: 'openrouter_disabled' });
+      await show(true);
+      expect(fetchBlock).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toBe('');
+    });
   });
 });

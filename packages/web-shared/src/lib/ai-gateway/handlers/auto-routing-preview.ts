@@ -21,7 +21,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { classifierNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
-import { evaluateAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
+import { evaluateClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import {
   autoRoutingPolicyForCaller,
   candidateModelIdsFromTable,
@@ -302,7 +302,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     }
     const dataCollection = account.settings?.data_collection;
     const classifierProvider = dataCollection ? { data_collection: dataCollection } : undefined;
-    const [tableDenied, configuredUnavailable, current, allowedClassifiers] = await Promise.all([
+    const [tableDenied, configuredUnavailable, current, classifiers] = await Promise.all([
       deniedModels(candidateModelIdsFromTable(table)),
       getConfiguredUnavailableModelIdSet(),
       resolvePreviewCurrentModel(currentModel, policy),
@@ -313,7 +313,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
         apiKind: 'chat_completions',
         modelIds: [],
       }).then(callerPolicy =>
-        evaluateAllowedClassifiers({
+        evaluateClassifiers({
           policy: callerPolicy,
           privacy: classifierProvider,
           openRouterDisabled: gatewaySettings.openRouterDisabled,
@@ -365,7 +365,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       userId: principalKiloUserId,
       organizationId: organizationId ?? null,
       ...(classifierProvider && { classifierProvider }),
-      ...(allowedClassifiers && { allowedClassifiers }),
+      ...(classifiers.allowed && { allowedClassifiers: classifiers.allowed }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),
@@ -374,6 +374,9 @@ export async function prepareAutoRoutingPreview(request: Request) {
     if (!result)
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     if (result === CLASSIFIER_NOT_ALLOWED_ERROR) {
+      if (!classifiers.conclusive) {
+        return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+      }
       const response = classifierNotAllowedResponse();
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;

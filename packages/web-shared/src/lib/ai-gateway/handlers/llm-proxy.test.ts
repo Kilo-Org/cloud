@@ -600,9 +600,10 @@ beforeEach(() => {
     endpoints: null,
     coldDefault: true,
   });
-  jest
-    .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
-    .mockResolvedValue(new Set(['lab/classifier', 'lab/classifier:free']));
+  getOpenRouterSystemOneModelIdsFromDatabase.getWithSource = async () => ({
+    value: new Set(['lab/classifier', 'lab/classifier:free']),
+    coldDefault: false,
+  });
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
     if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;

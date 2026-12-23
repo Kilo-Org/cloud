@@ -264,12 +264,19 @@ describe('getOrganizationClassifierBlock', () => {
     await expect(blockWith({})).rejects.toThrow('Classifier catalog unavailable');
   });
 
-  it('fails instead of reporting a block while alias targets are unknown', async () => {
+  it('fails instead of reporting a block for an alias without a stored target', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
+    await expect(blockWith({}, JEV_LATEST)).rejects.toThrow('Classifier catalog unavailable');
+    await expect(blockWith({}, JEV)).resolves.toBeNull();
+  });
+
+  it('fails instead of reporting a block while alias targets are unavailable', async () => {
     getOpenRouterSystemOneModelIdsFromDatabase.getWithSource = async () => ({
       value: new Set([JEV, JEV_LATEST]),
       coldDefault: true,
     });
-    jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
-    await expect(blockWith({}, JEV_LATEST)).rejects.toThrow('Classifier catalog unavailable');
+    await expect(blockWith({ model_deny_list: [JEV] })).rejects.toThrow(
+      'Classifier catalog unavailable'
+    );
   });
 });

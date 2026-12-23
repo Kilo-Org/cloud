@@ -803,6 +803,7 @@ export async function runDecision(
               : null
             : await classifyAndBill(ctx, outcome.classifierModel, 'background');
           if (!classifier) {
+            backgroundCtx.timings.classifierMs = timings.classifierMs;
             recordDecision(
               c.env,
               backgroundCtx,
@@ -811,7 +812,9 @@ export async function runDecision(
               routingMode,
               outcome.decision,
               sticky,
-              'background'
+              'background',
+              false,
+              0
             );
             return;
           }

@@ -981,6 +981,43 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(counts.get('operation')).toBe(1);
   });
 
+  it('keeps high-cardinality parent span ids out of the field memo', () => {
+    const { redact, counts } = trackedRedactor();
+    const payloads = Array.from({ length: 6 }, (_unused, payloadIndex) => ({
+      data: Array.from({ length: 450 }, (_row, rowIndex) =>
+        row({
+          trace: `trace-${payloadIndex}-${Math.floor(rowIndex / 50)}`,
+          span_id: `span-${payloadIndex}-${rowIndex}`,
+          parent_span: `parent-${payloadIndex}-${rowIndex}`,
+          description: 'operation',
+        })
+      ),
+    }));
+    payloads.push({
+      data: [
+        row({ trace: 'trace-late', span_id: 'span-late-1', description: 'late-operation' }),
+        row({ trace: 'trace-late', span_id: 'span-late-2', description: 'late-operation' }),
+      ],
+    });
+    const result = projectSentrySpans(payloads, allowed, redact);
+    expect(result).not.toBeNull();
+    expect(counts.get('operation')).toBe(1);
+    expect(counts.get('late-operation')).toBe(1);
+  });
+
+  it('shares the span id memo between span ids and matching parent span ids', () => {
+    const { redact, counts } = trackedRedactor();
+    const payload = {
+      data: [
+        row({ trace: 'trace-1', span_id: 'span-a' }),
+        row({ trace: 'trace-1', span_id: 'span-b', parent_span: 'span-a' }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redact);
+    expect(result).not.toBeNull();
+    expect(counts.get('span-a')).toBe(1);
+  });
+
   it('falls back to direct redaction for keys longer than the memo cap', () => {
     const { redact, counts } = trackedRedactor();
     const longName = `op-${'x'.repeat(300)}`;

@@ -151,7 +151,11 @@ function projectSpan(
   ]);
   let parentSpanId: string | undefined;
   if (rawParent !== undefined) {
-    const normalizedParent = normalizeText(rawParent, redact.field, PERF_PROFILE_MAX_SPAN_ID_CHARS);
+    const normalizedParent = normalizeText(
+      rawParent,
+      redact.spanId,
+      PERF_PROFILE_MAX_SPAN_ID_CHARS
+    );
     if (normalizedParent.length > 0 && normalizedParent !== safeSpanId) {
       parentSpanId = normalizedParent;
     }

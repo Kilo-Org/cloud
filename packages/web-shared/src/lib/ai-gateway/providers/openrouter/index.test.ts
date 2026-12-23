@@ -62,6 +62,11 @@ import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProviders: jest.fn(async () => []),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
   getRuntimeGatewayRoutingConfig: jest.fn(async () => ({ vercelOptOutModels: new Set() })),
@@ -326,6 +331,7 @@ describe('auto models', () => {
 
   afterEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+    jest.mocked(getByokOnlyProviders).mockResolvedValue([]);
     global.fetch = originalFetch;
   });
 
@@ -477,7 +483,7 @@ describe('auto models', () => {
     ]);
   });
 
-  it('publishes the default Vercel route’s limits for a mapped model and its latest alias', async () => {
+  it('takes the smaller eligible gateway maximum per limit for a mapped model and its alias', async () => {
     const target = buildModel({
       id: 'qwen/current',
       top_provider: { is_moderated: true, context_length: 32000, max_completion_tokens: 4096 },
@@ -493,15 +499,30 @@ describe('auto models', () => {
         endpoints: [],
         alias_target: { slug: target.id },
       },
-      [target.id]: { id: target.id, name: target.name, endpoints: [] },
+      [target.id]: {
+        id: target.id,
+        name: target.name,
+        endpoints: [
+          { tag: 'first', context_length: 32_000, max_completion_tokens: 4096 },
+          { tag: 'second', status: 0, context_length: 1_048_576, max_completion_tokens: 943_718 },
+          { tag: 'together/fp8', max_completion_tokens: 1_048_576 },
+          { tag: 'offline', status: -1, max_completion_tokens: 1_048_576 },
+        ],
+      },
     });
+    jest.mocked(getByokOnlyProviders).mockResolvedValue(['together']);
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
       'alibaba/current': {
         id: 'alibaba/current',
         name: target.name,
         type: 'language',
-        endpoints: [],
-        context_window: 1048576,
+        endpoints: [
+          { provider_name: 'first', context_length: 64_000, max_completion_tokens: 8192 },
+          { provider_name: 'second', context_length: 1_000_000, max_completion_tokens: 1_000_000 },
+          { provider_name: 'togetherai', context_length: 1_048_576 },
+          { provider_name: 'offline', status: -2, context_length: 1_048_576 },
+        ],
+        context_window: 1_048_576,
         max_tokens: 262144,
       },
     });
@@ -509,17 +530,42 @@ describe('auto models', () => {
     const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
     for (const model of [target, alias]) {
       expect(data.find(entry => entry.id === model.id)).toMatchObject({
-        context_length: 1048576,
+        context_length: 1_000_000,
         top_provider: {
           is_moderated: model.top_provider.is_moderated,
-          context_length: 1048576,
-          max_completion_tokens: 262144,
+          context_length: 1_000_000,
+          max_completion_tokens: 943_718,
         },
       });
     }
     expect(
       (await getRawOpenRouterModels()).data.find(entry => entry.id === target.id)
     ).toMatchObject(target);
+  });
+
+  it('uses the only gateway reporting each endpoint limit before model-level fallbacks', async () => {
+    const model = buildModel();
+    global.fetch = jest.fn(async () =>
+      createMockResponse({ jsonData: cataloguePayload([model]) })
+    ) as typeof fetch;
+    const stored = { id: model.id, name: model.name };
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [model.id]: { ...stored, endpoints: [{ tag: 'one', context_length: 128_000 }] },
+    });
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [model.id]: {
+        ...stored,
+        type: 'language',
+        context_window: 32_000,
+        max_tokens: 4096,
+        endpoints: [{ provider_name: 'two', max_completion_tokens: 16_000 }],
+      },
+    });
+    const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(data.find(entry => entry.id === model.id)).toMatchObject({
+      context_length: 128_000,
+      top_provider: { context_length: 128_000, max_completion_tokens: 16_000 },
+    });
   });
 
   it.each([

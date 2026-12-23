@@ -94,6 +94,7 @@ const upstreamEndpoints = [
     tag: 'provider-one/fp8',
     provider_name: 'Provider One',
     context_length: 200_000,
+    max_completion_tokens: 16_384,
     pricing: {
       prompt: '0.000001',
       completion: '0.000002',
@@ -221,6 +222,7 @@ describe('readStoredGatewayModels', () => {
               tag: 'provider-one/fp8',
               provider_name: 'Provider One',
               context_length: 200_000,
+              max_completion_tokens: 16_384,
               pricing: {
                 prompt: '0.000001',
                 completion: '0.000002',
@@ -230,7 +232,7 @@ describe('readStoredGatewayModels', () => {
               has_zdr: true,
               has_no_training: false,
             },
-            { tag: 'provider-two', provider_name: 'Provider Two' },
+            { tag: 'provider-two', provider_name: 'Provider Two', status: 0 },
           ],
         ],
         ['vendor/a', [{ provider_name: 'a' }]],
@@ -269,6 +271,7 @@ describe('readStoredGatewayModels', () => {
                 tag: 'provider-one/fp8',
                 provider_name: 'Provider One',
                 context_length: 200_000,
+                max_completion_tokens: 16_384,
                 pricing: {
                   prompt: '0.000001',
                   completion: '0.000002',
@@ -278,7 +281,7 @@ describe('readStoredGatewayModels', () => {
                 has_zdr: true,
                 has_no_training: false,
               },
-              { tag: 'provider-two', provider_name: 'Provider Two' },
+              { tag: 'provider-two', provider_name: 'Provider Two', status: 0 },
             ],
           },
           ...fillerModels.map(() => null),

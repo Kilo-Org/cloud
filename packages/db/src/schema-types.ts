@@ -5185,7 +5185,9 @@ export const EndpointInferenceRegionSchema = z.object({
 export const EndpointSchema = z.object({
   tag: z.string().optional(),
   provider_name: z.string().optional(),
+  status: z.number().int().optional().catch(undefined),
   context_length: z.number().optional(),
+  max_completion_tokens: z.number().int().positive().optional().catch(undefined),
   pricing: EndpointPricingSchema.optional(),
   // Vercel AI Gateway endpoint data policy flags; OpenRouter does not set them.
   has_zdr: z.boolean().optional().catch(undefined),

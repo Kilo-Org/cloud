@@ -197,7 +197,7 @@ export async function pickerModelPricing(
 
 type PickerModelDetails = {
   pricing: OpenRouterCatalogModel['pricing'];
-  defaultVercel?: GatewayModelWithEndpoints;
+  limits?: Pick<Endpoint, 'context_length' | 'max_completion_tokens'>;
 };
 
 async function pickerModelDetails(
@@ -225,6 +225,7 @@ async function pickerModelDetails(
         vercelModel.endpoints.some(e => !ignored.some(id => isVercelEndpointOfProvider(e, id))))
         ? vercelModel
         : undefined;
+    const limits = pickerModelLimits(endpoints, defaultVercel, ignored);
     for (const provider of preferred) {
       if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
       const vercelEndpoint = defaultVercel?.endpoints.find(e =>
@@ -239,17 +240,15 @@ async function pickerModelDetails(
         getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
         getEndpointPricing(servingEndpoint.pricing, mode) ??
         servingEndpoint.pricing;
-      return defaultVercel
-        ? { pricing: { ...catalogPricing, ...pricing }, defaultVercel }
-        : { pricing };
+      return { pricing: defaultVercel ? { ...catalogPricing, ...pricing } : pricing, limits };
     }
     if (defaultVercel?.pricing) {
       return {
         pricing: { ...catalogPricing, ...vercelCatalogPricing(defaultVercel.pricing) },
-        defaultVercel,
+        limits,
       };
     }
-    return { pricing: catalogPricing, defaultVercel };
+    return { pricing: catalogPricing, limits };
   }
 
   // Bounded requests use OpenRouter and need the original route's long-context rates, not
@@ -274,14 +273,44 @@ async function pickerModelDetails(
   return { pricing };
 }
 
-// Clients use these as request budgets. OpenRouter's top endpoint can have a much
-// smaller limit than the gateway that actually serves the model.
-function pickerModelLimits(vercel?: GatewayModelWithEndpoints) {
-  const context = vercel?.context_window;
-  const output = vercel?.max_tokens;
+function endpointMaxima(
+  endpoints: readonly Endpoint[],
+  isIgnored: (endpoint: Endpoint) => boolean
+) {
+  let context = 0;
+  let output = 0;
+  for (const endpoint of endpoints) {
+    // Both public catalogs report 0 for active endpoints. Older rows may omit status.
+    if ((endpoint.status !== undefined && endpoint.status !== 0) || isIgnored(endpoint)) continue;
+    context = Math.max(context, endpoint.context_length ?? 0);
+    output = Math.max(output, endpoint.max_completion_tokens ?? 0);
+  }
+  return { context, output };
+}
+
+// A single small endpoint shouldn't cap its gateway, and one gateway alone shouldn't
+// raise the budget above what the other can serve. Zero means no usable observation.
+function sharedLimit(openRouter: number, vercel: number, fallback = 0) {
+  if (openRouter && vercel) return Math.min(openRouter, vercel);
+  return openRouter || vercel || fallback;
+}
+
+function pickerModelLimits(
+  endpoints: readonly Endpoint[],
+  vercel: GatewayModelWithEndpoints | undefined,
+  ignored: readonly string[]
+) {
+  const openRouterMax = endpointMaxima(endpoints, endpoint =>
+    ignored.includes(normalizeInferenceProviderId(endpoint.tag ?? endpoint.provider_name ?? ''))
+  );
+  const vercelMax = endpointMaxima(vercel?.endpoints ?? [], endpoint =>
+    ignored.some(id => isVercelEndpointOfProvider(endpoint, id))
+  );
+  const context = sharedLimit(openRouterMax.context, vercelMax.context, vercel?.context_window);
+  const output = sharedLimit(openRouterMax.output, vercelMax.output, vercel?.max_tokens);
   return {
-    ...(context && context > 0 && { context_length: context }),
-    ...(output && output > 0 && { max_completion_tokens: output }),
+    ...(context > 0 && { context_length: context }),
+    ...(output > 0 && { max_completion_tokens: output }),
   };
 }
 
@@ -420,11 +449,11 @@ async function listCatalogModels(
     .map((model): OpenRouterCatalogModel => {
       const target = model.alias_target ? detailsById.get(model.alias_target) : undefined;
       const details = target ?? detailsById.get(model.id);
-      const limits = pickerModelLimits(details?.defaultVercel);
+      const limits = details?.limits;
       return {
         ...model,
         pricing: details?.pricing ?? model.pricing,
-        context_length: limits.context_length ?? model.context_length,
+        context_length: limits?.context_length ?? model.context_length,
         top_provider: { ...model.top_provider, ...limits },
       };
     })

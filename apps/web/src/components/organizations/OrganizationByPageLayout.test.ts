@@ -99,7 +99,11 @@ describe('OrganizationByPageLayout', () => {
     async (role: OrganizationRole) => {
       mockAuth.mockResolvedValue({
         success: true,
-        data: { user: { role, is_admin: false }, organization, access: { kind: 'member', role } },
+        data: {
+          user: { id: 'user-1', role, is_admin: false },
+          organization,
+          access: { kind: 'member', role },
+        },
       } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
       const render = jest.fn(({ role: pageRole, isGlobalAdmin }: PageRenderProps) =>
         React.createElement('div', null, `${pageRole}:${isGlobalAdmin}`)
@@ -116,6 +120,7 @@ describe('OrganizationByPageLayout', () => {
         organization,
         isGlobalAdmin: false,
         isSupport: false,
+        userId: 'user-1',
       });
       expect(html).toContain(`data-role="${role}"`);
       expect(html).toContain('data-org-name="Org One"');
@@ -140,7 +145,7 @@ describe('OrganizationByPageLayout', () => {
       };
       mockSupportAuth.mockResolvedValue({
         success: true,
-        data: { user: { role: 'member', is_admin: true }, organization, access },
+        data: { user: { id: 'user-2', role: 'member', is_admin: true }, organization, access },
       } as Awaited<ReturnType<typeof getAuthorizedOrgContextOrSupport>>);
       const render = jest.fn(({ role, isGlobalAdmin }: PageRenderProps) =>
         React.createElement('div', null, `${role}:${isGlobalAdmin}`)
@@ -159,6 +164,7 @@ describe('OrganizationByPageLayout', () => {
         organization,
         isGlobalAdmin: false,
         isSupport: true,
+        userId: 'user-2',
       });
       expect(html.includes('data-role="member"')).toBe(supportRead === '/organizations/[id]');
       expect(html).toContain('member:false');
@@ -171,7 +177,7 @@ describe('OrganizationByPageLayout', () => {
     mockAuth.mockResolvedValue({
       success: true,
       data: {
-        user: { role: 'owner', is_admin: true },
+        user: { id: 'user-3', role: 'owner', is_admin: true },
         organization,
         access: { kind: 'legacy_admin', role: 'owner' },
       },
@@ -187,6 +193,7 @@ describe('OrganizationByPageLayout', () => {
       organization,
       isGlobalAdmin: true,
       isSupport: false,
+      userId: 'user-3',
     });
     expect(html).toContain('data-role="owner"');
     expect(html).toContain('owner:true');
@@ -197,7 +204,7 @@ describe('OrganizationByPageLayout', () => {
     mockAuth.mockResolvedValue({
       success: true,
       data: {
-        user: { role: 'member', is_admin: true },
+        user: { id: 'user-4', role: 'member', is_admin: true },
         organization,
         access: { kind: 'member', role: 'member' },
       },
@@ -213,6 +220,7 @@ describe('OrganizationByPageLayout', () => {
       organization,
       isGlobalAdmin: true,
       isSupport: false,
+      userId: 'user-4',
     });
     expect(html).toContain('data-role="member"');
     expect(html).not.toContain('data-role="owner"');

@@ -149,6 +149,14 @@ describe('POST /payments/topup for an organization', () => {
 
   it('authenticates once, resolves payer family once, and gates before creating a Stripe customer', async () => {
     const organizationId = await organizationOf();
+    await db
+      .update(organizations)
+      .set({ created_at: '2024-02-03T04:05:06.000Z', microdollars_used: 54_321 })
+      .where(eq(organizations.id, organizationId));
+    const [storedOrganization] = await db
+      .select({ created_at: organizations.created_at })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId));
     const billingManager = await insertTestUser();
     await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
     mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
@@ -181,8 +189,41 @@ describe('POST /payments/topup for an organization', () => {
       'web',
       organizationId,
       null,
-      expect.anything(),
+      expect.objectContaining({
+        accountCreatedAt: storedOrganization?.created_at,
+        accountUsedMicrodollars: 54_321,
+      }),
       PAYER_FAMILY
+    );
+  });
+
+  it('forwards a canonical null payer family through the gate and checkout', async () => {
+    const organizationId = await organizationOf();
+    const billingManager = await insertTestUser();
+    await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
+    mockedFindPayerFamily.mockResolvedValue(null);
+
+    const response = await postTopUp(organizationId);
+
+    expect(response.status).toBe(303);
+    expect(mockedFindPayerFamily).toHaveBeenCalledTimes(1);
+    expect(mockedChargeGate).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId, payerFamily: null })
+    );
+    expect(mockedCustomerId).toHaveBeenCalledWith(organizationId, undefined, {
+      organization: expect.objectContaining({ id: organizationId }),
+      payerFamily: null,
+    });
+    expect(mockedCheckoutUrl).toHaveBeenCalledWith(
+      billingManager.id,
+      'cus_test_org',
+      20,
+      'web',
+      organizationId,
+      null,
+      expect.anything(),
+      null
     );
   });
 
@@ -282,6 +323,7 @@ describe('POST /payments/topup for a personal account', () => {
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(CHECKOUT_URL);
     expect(mockedFindPayerFamily).not.toHaveBeenCalled();
+    expect(mockedChargeGate.mock.calls[0]?.[0]).not.toHaveProperty('payerFamily');
     expect(mockedCheckoutUrl).toHaveBeenCalledWith(
       user.id,
       user.stripe_customer_id,

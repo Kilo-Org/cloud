@@ -167,6 +167,27 @@ describe('decideCheckoutCharge', () => {
     });
   });
 
+  it('treats a preloaded null payer family as canonical for a sub-organization', async () => {
+    const { member, child } = await childOfParent({
+      ssoDomain: `parent-${crypto.randomUUID()}.example.com`,
+      freeTrialEndAt: '2025-01-01T00:00:00.000Z',
+    });
+
+    await decideCheckoutCharge({
+      userId: member.id,
+      organizationId: child.id,
+      flow: 'topup',
+      requestId: 'checkout:r',
+      payerFamily: null,
+    });
+
+    expect(lastRequestBody()).toMatchObject({
+      requestId: 'checkout:r',
+      accountId: `org:${child.id}`,
+    });
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
+  });
+
   it('asks about the person and omits trust for a personal checkout', async () => {
     const person = await insertTestUser();
 

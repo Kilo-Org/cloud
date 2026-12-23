@@ -6850,7 +6850,12 @@ describe('getStripeTopUpCheckoutUrl payer family', () => {
     params: Stripe.Checkout.SessionCreateParams;
   }> {
     const user = await insertTestUser();
+    const parent = await createOrganization(`Top-up payer root ${crypto.randomUUID()}`, user.id);
     const organization = await createOrganization(`Top-up payer ${crypto.randomUUID()}`, user.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
     const createSpy = jest.spyOn(client.checkout.sessions, 'create').mockResolvedValue({
       id: 'cs_topup_payer_family',
       object: 'checkout.session',
@@ -6921,6 +6926,33 @@ describe('getStripeTopUpCheckoutUrl payer family', () => {
         userId,
         orgId: attemptFamily.payerRootOrganizationId,
         accountCreatedAt: attemptFamily.payerRootCreatedAt,
+        accountUsedMicrodollars: 1_250_000,
+      })
+    );
+  });
+
+  test('falls back to the top-level payerFamily when the attempt carries none', async () => {
+    const topLevelFamily = familyFor(crypto.randomUUID(), {
+      payerMicrodollarsUsed: 1_250_000,
+    });
+
+    const { userId, params } = await topUpParamsForPayerFamilies(undefined, topLevelFamily);
+
+    expect(params.metadata?.rootOrganizationId).toBe(topLevelFamily.payerRootOrganizationId);
+    expect(params.payment_intent_data?.metadata?.rootOrganizationId).toBe(
+      topLevelFamily.payerRootOrganizationId
+    );
+    const rows = await db
+      .select()
+      .from(bouncer_credit_event_outbox)
+      .where(eq(bouncer_credit_event_outbox.user_id, userId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].payload).toEqual(
+      expect.objectContaining({
+        type: 'charge.attempted',
+        userId,
+        orgId: topLevelFamily.payerRootOrganizationId,
+        accountCreatedAt: topLevelFamily.payerRootCreatedAt,
         accountUsedMicrodollars: 1_250_000,
       })
     );

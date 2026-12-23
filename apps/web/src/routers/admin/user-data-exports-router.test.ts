@@ -304,6 +304,50 @@ describe('adminUserDataExportsRouter', () => {
     });
   });
 
+  it('keeps legacy part rows out of list needs-attention checks while detail still reports them', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [partOnly] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: recoveryOwner.id,
+        status: 'ready',
+        snapshot_at: new Date().toISOString(),
+        r2_object_key: `exports/${crypto.randomUUID()}/kilo-data-export.jsonl.gz`,
+        size_bytes: 12,
+        completed_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        email_status: 'sent',
+        email_sent_at: new Date().toISOString(),
+      })
+      .returning({ id: user_data_exports.id });
+    exportIds.push(partOnly.id);
+    await db.insert(user_data_export_parts).values({
+      export_id: partOnly.id,
+      part_number: 1,
+      etag: 'part-only-etag',
+      size_bytes: 12,
+    });
+
+    const attention = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      search: partOnly.id,
+    });
+    expect(attention.pagination.total).toBe(0);
+    expect(attention.rows).toHaveLength(0);
+
+    const listed = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: partOnly.id,
+    });
+    expect(listed.pagination.total).toBe(1);
+    expect(listed.rows[0]?.health.reasons).not.toContain('retired_generator_state');
+
+    const detail = await caller.admin.userDataExports.detail({ exportId: partOnly.id });
+    expect(detail.parts.count).toBe(1);
+    expect(detail.health.reasons).toContain('retired_generator_state');
+    expect(detail.integrityWarnings).toContain('retired_generator_state');
+  });
+
   it('normalizes out-of-range pages to the first page', async () => {
     const result = await (
       await createSessionCallerForUser(admin.id)

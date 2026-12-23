@@ -1094,6 +1094,9 @@ export const user_data_exports = pgTable(
         sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL)}) AND ${table.subject_type} = 'organization'`
       ),
     index('IDX_user_data_exports_user_created').on(table.kilo_user_id, table.created_at, table.id),
+    index('IDX_user_data_exports_created_at_id')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
     // The organization branch of the history list, mirroring the personal index above.
     // The single-active index covers only in-flight statuses, so without this an
     // organization's completed exports accumulate with nothing to page them by.

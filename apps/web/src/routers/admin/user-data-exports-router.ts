@@ -87,7 +87,6 @@ type ExportRow = {
   current_outbox_available_at: string | null;
   current_outbox_attempt_count: number | null;
   current_outbox_sent_at: string | null;
-  has_other_usable_export: boolean;
 };
 
 type DetailRow = ExportRow & {
@@ -97,6 +96,7 @@ type DetailRow = ExportRow & {
   last_part_number: number | null;
   outbox_generations: number | string;
   pending_generations: number | string;
+  has_other_usable_export: boolean;
 };
 
 type OutboxRow = {
@@ -336,9 +336,10 @@ const needsAttentionSql = sql`
     OR (e.status = 'processing' AND e.lease_token IS NULL)
     OR (e.status = 'finalizing' AND e.lease_token IS NULL)
     OR (e.current_source IS NOT NULL OR e.source_cursor IS NOT NULL OR e.next_part_number <> 1)
-    OR EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)
   )
 `;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function listConditions(input: z.infer<typeof ListInputSchema>) {
   const conditions = [];
@@ -348,11 +349,14 @@ function listConditions(input: z.infer<typeof ListInputSchema>) {
   if (input.status) conditions.push(sql`e.status = ${input.status}`);
   if (input.emailStatus) conditions.push(sql`e.email_status = ${input.emailStatus}`);
   if (input.search) {
-    conditions.push(sql`(
-      e.id::text = ${input.search}
-      OR e.kilo_user_id = ${input.search}
-      OR lower(u.google_user_email) = lower(${input.search})
-    )`);
+    const search = input.search;
+    if (UUID_PATTERN.test(search)) {
+      conditions.push(sql`(e.id = ${search}::uuid OR e.kilo_user_id = ${search})`);
+    } else if (search.includes('@')) {
+      conditions.push(sql`lower(u.google_user_email) = lower(${search})`);
+    } else {
+      conditions.push(sql`e.kilo_user_id = ${search}`);
+    }
   }
   return conditions.length === 0 ? sql`` : sql`WHERE ${sql.join(conditions, sql` AND `)}`;
 }
@@ -364,9 +368,7 @@ const baseSelect = sql`
     u.google_user_name AS user_name, e.subject_type, e.organization_id,
     org.name AS organization_name, e.status, e.schema_version, e.snapshot_at,
     e.current_source, e.source_cursor IS NOT NULL AS has_source_cursor,
-    EXISTS (
-      SELECT 1 FROM user_data_export_parts persisted_parts WHERE persisted_parts.export_id = e.id
-    ) AS has_persisted_parts,
+    false AS has_persisted_parts,
     e.multipart_upload_id IS NOT NULL AS has_multipart_upload,
     e.lease_token IS NOT NULL AS has_worker_lease,
     e.next_part_number, e.dispatch_generation, e.attempt_count,
@@ -375,22 +377,6 @@ const baseSelect = sql`
     e.requested_at, e.started_at, e.completed_at, e.expires_at, e.created_at, e.updated_at,
     e.email_status, e.email_attempt_count, e.email_lease_expires_at, e.email_sent_at,
     e.r2_object_key IS NOT NULL AS has_r2_object,
-    EXISTS (
-      SELECT 1 FROM user_data_exports other
-      WHERE other.id <> e.id
-        AND other.subject_type = e.subject_type
-        AND (
-          (e.subject_type = 'user' AND other.kilo_user_id = e.kilo_user_id)
-          OR (
-            e.subject_type = 'organization'
-            AND other.organization_id = e.organization_id
-          )
-        )
-        AND (
-          other.status IN (${activeStatusesSql})
-          OR (other.status = 'ready' AND other.expires_at > now())
-        )
-    ) AS has_other_usable_export,
     o.id AS current_outbox_id, o.available_at AS current_outbox_available_at,
     o.attempt_count AS current_outbox_attempt_count, o.sent_at AS current_outbox_sent_at
   FROM user_data_exports e
@@ -480,16 +466,22 @@ export const adminUserDataExportsRouter = createTRPCRouter({
 
   list: adminProcedure.input(ListInputSchema).query(async ({ input }) => {
     const where = listConditions(input);
+    const countNeedsUsers = Boolean(input.search?.includes('@'));
+    const countNeedsOutbox = input.health === 'needs_attention';
     const [asOfResult, totalResult] = await Promise.all([
       readDb.execute<{ as_of: string }>(sql`SELECT now() AS as_of`),
       readDb.execute<{ total: number | string }>(sql`
         SELECT count(*)::text AS total
         FROM user_data_exports e
-        INNER JOIN kilocode_users u ON u.id = e.kilo_user_id
-        LEFT JOIN user_data_export_outbox o
+        ${countNeedsUsers ? sql`INNER JOIN kilocode_users u ON u.id = e.kilo_user_id` : sql``}
+        ${
+          countNeedsOutbox
+            ? sql`LEFT JOIN user_data_export_outbox o
           ON o.export_id = e.id
           AND o.generation = e.dispatch_generation
-          AND o.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}
+          AND o.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}`
+            : sql``
+        }
         ${where}
       `),
     ]);
@@ -533,6 +525,22 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         GROUP BY export_id
       )
       SELECT base.*,
+        EXISTS (
+          SELECT 1 FROM user_data_exports other
+          WHERE other.id <> base.id
+            AND other.subject_type = base.subject_type
+            AND (
+              (base.subject_type = 'user' AND other.kilo_user_id = base.kilo_user_id)
+              OR (
+                base.subject_type = 'organization'
+                AND other.organization_id = base.organization_id
+              )
+            )
+            AND (
+              other.status IN (${activeStatusesSql})
+              OR (other.status = 'ready' AND other.expires_at > now())
+            )
+        ) AS has_other_usable_export,
         COALESCE(ps.part_count, '0') AS part_count,
         COALESCE(ps.checkpoint_size_bytes, '0') AS checkpoint_size_bytes,
         ps.first_part_number, ps.last_part_number,
@@ -552,8 +560,8 @@ export const adminUserDataExportsRouter = createTRPCRouter({
       ORDER BY generation DESC
       LIMIT 50
     `);
-    const serialized = serialize(row, asOf);
     const partCount = number(row.part_count) ?? 0;
+    const serialized = serialize({ ...row, has_persisted_parts: partCount > 0 }, asOf);
     const integrityWarnings: string[] = [];
     if (row.status === 'finalizing' && !row.has_multipart_upload)
       integrityWarnings.push('finalizing_without_multipart');

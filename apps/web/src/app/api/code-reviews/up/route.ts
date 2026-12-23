@@ -26,6 +26,7 @@ import {
 const DETECTOR_STATEMENT_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 60_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
+const UNAUTHORIZED_HEADERS = { ...NO_STORE_HEADERS, 'WWW-Authenticate': 'Bearer' } as const;
 
 type HealthResult = {
   body: CodeReviewHealthResponse;
@@ -107,7 +108,7 @@ async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
   const token = extractBearerToken(request.headers.get('authorization'));
   const secret = token ? await readServerSecret('CODE_REVIEW_HEALTH_SECRET').catch(() => '') : '';
   if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
+    return NextResponse.json({ healthy: false }, { status: 401, headers: UNAUTHORIZED_HEADERS });
   }
   observeInternalAuth(
     'web',

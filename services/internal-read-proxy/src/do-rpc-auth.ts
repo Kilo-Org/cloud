@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { Env } from './env';
 import { readDoRpcHmacSecrets, type DoRpcHmacSecrets } from './upstream';
 
@@ -26,34 +25,126 @@ const BUCKET_MS = 30_000;
 // Bounds the STS bundle read so a cold/slow STS never stalls ledger admission for seconds or
 // pushes a signed token past its ±1 bucket window (mirrors the UTS key-read bound).
 const KEYS_READ_TIMEOUT_MS = 500;
+const AUTH_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const ENCODER = new TextEncoder();
-const AuthTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-// Keyed by the SHA-256 digest of the secret, never the raw secret, so retired plaintext keys
-// do not survive rotation in a long-lived DO isolate heap. Rejected imports are evicted.
-const keyCache = new Map<string, Promise<CryptoKey>>();
+const DIRECT_SECRETS_TTL_MS = 60_000;
+const KEY_CACHE_MAX_ENTRIES = 4;
+const KEY_CACHE_TTL_MS = 5 * 60_000;
+const SIGNATURE_CACHE_MAX_ENTRIES = 512;
+const SIGNATURE_CACHE_TTL_MS = 5 * 60_000;
 
-async function importKey(secret: string): Promise<CryptoKey> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', ENCODER.encode(secret)));
-  let cacheKey = '';
-  for (const byte of digest) cacheKey += byte.toString(16).padStart(2, '0');
-  let cached = keyCache.get(cacheKey);
-  if (cached === undefined) {
-    if (keyCache.size >= 4) keyCache.clear();
-    cached = crypto.subtle.importKey(
-      'raw',
-      ENCODER.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-    keyCache.set(cacheKey, cached);
-    const pending = cached;
-    void pending.catch(() => {
-      if (keyCache.get(cacheKey) === pending) keyCache.delete(cacheKey);
-    });
+type DirectSecretsEntry = {
+  currentInput: string | undefined;
+  previousInput: string | undefined;
+  secrets: DoRpcHmacSecrets;
+  expiresAt: number;
+};
+
+// Single-entry cache of the validated direct Worker secrets. It is replaced or cleared whenever
+// the direct inputs change, expires on a bounded wall-clock TTL, and is invalidated explicitly.
+let directSecretsCache: DirectSecretsEntry | undefined;
+
+type KeyCacheEntry = {
+  keyId: number;
+  promise: Promise<CryptoKey>;
+  expiresAt: number;
+};
+
+// Monotonic id so retired keys can never alias a newly imported key's cached signatures.
+let nextKeyId = 1;
+
+// Keyed by the active secret pair's plaintext only while that pair is live: bounded in entry
+// count and TTL, and retired keys are evicted immediately on rotation/clear/invalidation.
+const keyCache = new Map<string, KeyCacheEntry>();
+
+type SignatureCacheEntry = {
+  keyId: number;
+  bytes: Uint8Array;
+  expiresAt: number;
+};
+
+// Deterministic per-bucket HMAC signatures indexed by the monotonic key id; bounded and TTL'd.
+const signatureCache = new Map<string, SignatureCacheEntry>();
+
+function deleteSignaturesForKey(keyId: number): void {
+  for (const [cacheKey, entry] of signatureCache) {
+    if (entry.keyId === keyId) signatureCache.delete(cacheKey);
   }
-  return cached;
+}
+
+function evictKey(secret: string): void {
+  const entry = keyCache.get(secret);
+  if (entry === undefined) return;
+  keyCache.delete(secret);
+  deleteSignaturesForKey(entry.keyId);
+}
+
+function pruneKeyCache(now: number): void {
+  for (const [secret, entry] of keyCache) {
+    if (entry.expiresAt <= now) evictKey(secret);
+  }
+}
+
+function pruneSignatureCache(now: number): void {
+  for (const [cacheKey, entry] of signatureCache) {
+    if (entry.expiresAt <= now) signatureCache.delete(cacheKey);
+  }
+}
+
+function setSignatureCache(cacheKey: string, keyId: number, bytes: Uint8Array, now: number): void {
+  pruneSignatureCache(now);
+  if (signatureCache.size >= SIGNATURE_CACHE_MAX_ENTRIES) {
+    const oldest = signatureCache.keys().next().value;
+    if (oldest !== undefined) signatureCache.delete(oldest);
+  }
+  signatureCache.set(cacheKey, { keyId, bytes, expiresAt: now + SIGNATURE_CACHE_TTL_MS });
+}
+
+function getKeyEntry(secret: string, now: number): KeyCacheEntry {
+  pruneKeyCache(now);
+  const cached = keyCache.get(secret);
+  if (cached !== undefined) return cached;
+  if (keyCache.size >= KEY_CACHE_MAX_ENTRIES) {
+    const oldest = keyCache.keys().next().value;
+    if (oldest !== undefined) evictKey(oldest);
+  }
+  const keyId = nextKeyId;
+  nextKeyId += 1;
+  const promise = crypto.subtle.importKey(
+    'raw',
+    ENCODER.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const entry: KeyCacheEntry = { keyId, promise, expiresAt: now + KEY_CACHE_TTL_MS };
+  keyCache.set(secret, entry);
+  void promise.catch(() => {
+    if (keyCache.get(secret) === entry) evictKey(secret);
+  });
+  return entry;
+}
+
+function syncActiveSecrets(secrets: DoRpcHmacSecrets): void {
+  const active = new Set<string>();
+  if (secrets.current !== undefined) active.add(secrets.current);
+  if (secrets.previous !== undefined) active.add(secrets.previous);
+  for (const secret of [...keyCache.keys()]) {
+    if (!active.has(secret)) evictKey(secret);
+  }
+  const activeKeyIds = new Set<number>();
+  for (const entry of keyCache.values()) activeKeyIds.add(entry.keyId);
+  for (const [cacheKey, entry] of signatureCache) {
+    if (!activeKeyIds.has(entry.keyId)) signatureCache.delete(cacheKey);
+  }
+}
+
+/** Drops every cached validated secret, imported key, and bucket signature in this isolate. */
+export function invalidateDoRpcAuthCaches(): void {
+  directSecretsCache = undefined;
+  for (const secret of [...keyCache.keys()]) evictKey(secret);
+  signatureCache.clear();
 }
 
 async function readSecretsBounded(env: Env): Promise<DoRpcHmacSecrets> {
@@ -67,6 +158,36 @@ async function readSecretsBounded(env: Env): Promise<DoRpcHmacSecrets> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function resolveSecrets(env: Env): Promise<DoRpcHmacSecrets> {
+  const currentInput = env.IRP_DO_RPC_HMAC_KEY;
+  const previousInput = env.IRP_DO_RPC_HMAC_KEY_PREVIOUS;
+  const now = Date.now();
+  if (
+    directSecretsCache !== undefined &&
+    directSecretsCache.expiresAt > now &&
+    directSecretsCache.currentInput === currentInput &&
+    directSecretsCache.previousInput === previousInput
+  ) {
+    return directSecretsCache.secrets;
+  }
+  const secrets = await readSecretsBounded(env);
+  if (currentInput !== undefined && currentInput !== '' && secrets.current === currentInput) {
+    directSecretsCache = {
+      currentInput,
+      previousInput,
+      secrets,
+      expiresAt: Date.now() + DIRECT_SECRETS_TTL_MS,
+    };
+  } else if (
+    directSecretsCache !== undefined &&
+    (directSecretsCache.currentInput !== currentInput ||
+      directSecretsCache.previousInput !== previousInput)
+  ) {
+    directSecretsCache = undefined;
+  }
+  return secrets;
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -103,13 +224,26 @@ async function signBucket(
   objectIdentity: string,
   bucket: number
 ): Promise<Uint8Array> {
-  const key = await importKey(secret);
+  const now = Date.now();
+  const keyEntry = getKeyEntry(secret, now);
+  const cacheKey = `${keyEntry.keyId}\n${className}\n${method}\n${objectIdentity}\n${bucket}`;
+  const cached = signatureCache.get(cacheKey);
+  if (cached !== undefined && cached.expiresAt > now && cached.keyId === keyEntry.keyId) {
+    signatureCache.delete(cacheKey);
+    signatureCache.set(cacheKey, cached);
+    return cached.bytes;
+  }
+  const key = await keyEntry.promise;
   const signature = await crypto.subtle.sign(
     'HMAC',
     key,
     authMessage(className, method, objectIdentity, bucket)
   );
-  return new Uint8Array(signature);
+  const bytes = new Uint8Array(signature);
+  if (keyCache.get(secret)?.keyId === keyEntry.keyId) {
+    setSignatureCache(cacheKey, keyEntry.keyId, bytes, Date.now());
+  }
+  return bytes;
 }
 
 /** Creates a caller-auth token for one DO RPC method on one object, for the current bucket. */
@@ -163,7 +297,8 @@ export async function signDoRpcCall(
   nowMs?: number
 ): Promise<string | undefined> {
   try {
-    const secrets = await readSecretsBounded(env);
+    const secrets = await resolveSecrets(env);
+    syncActiveSecrets(secrets);
     if (secrets.invalid !== undefined && secrets.invalid.length > 0) {
       logAuth('sign_failed', className, method, 'key_malformed');
       return undefined;
@@ -199,7 +334,7 @@ export async function verifyDoRpcAuth(
   const { className, method, objectIdentity, auth } = input;
   let secrets: DoRpcHmacSecrets;
   try {
-    secrets = await readSecretsBounded(env);
+    secrets = await resolveSecrets(env);
   } catch (error) {
     logAuth(
       'unavailable',
@@ -209,6 +344,7 @@ export async function verifyDoRpcAuth(
     );
     return { mode: 'unavailable' };
   }
+  syncActiveSecrets(secrets);
   if (secrets.invalid !== undefined && secrets.invalid.length > 0) {
     logAuth('unavailable', className, method, 'key_malformed');
     return { mode: 'unavailable' };
@@ -228,8 +364,11 @@ export async function verifyDoRpcAuth(
     logAuth('refused', className, method, 'absent_enforced');
     return { mode: 'refused' };
   }
-  const presented = AuthTokenSchema.safeParse(auth);
-  const presentedBytes = presented.success ? fromBase64Url(presented.data) : null;
+  if (!AUTH_TOKEN_RE.test(auth)) {
+    logAuth('refused', className, method);
+    return { mode: 'refused' };
+  }
+  const presentedBytes = fromBase64Url(auth);
   if (presentedBytes === null || presentedBytes.byteLength !== 32) {
     logAuth('refused', className, method);
     return { mode: 'refused' };

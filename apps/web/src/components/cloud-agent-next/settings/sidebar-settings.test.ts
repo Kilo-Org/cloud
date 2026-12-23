@@ -481,6 +481,7 @@ describe('syncWorkspaceOrderMutationCaches', () => {
       { workspaceOrder: 'manual', nextCursor: '1' },
       { workspaceOrder: 'manual', nextCursor: null },
     ]);
+    queryClient.setQueryData(orderKey, { workspaceOrder: 'manual' });
     queryClient.setQueryData(personalUserKey, multiPage);
     queryClient.setQueryData(otherUserKey, multiPage);
     const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
@@ -489,7 +490,7 @@ describe('syncWorkspaceOrderMutationCaches', () => {
       trpc,
       workspaceOrder: 'created',
     });
-    expect(queryClient.getQueryData(orderKey)).toEqual({ workspaceOrder: 'created' });
+    expect(queryClient.getQueryData(orderKey)).toEqual({ workspaceOrder: 'manual' });
     expect(queryClient.getQueryData(personalUserKey)).toEqual(multiPage);
     expect(queryClient.getQueryData(otherUserKey)).toEqual(multiPage);
     expect(invalidate).not.toHaveBeenCalled();

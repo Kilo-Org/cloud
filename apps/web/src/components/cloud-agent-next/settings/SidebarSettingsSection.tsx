@@ -32,12 +32,17 @@ export function SidebarSettingsSection({
   const queryClient = useQueryClient();
   const scope = { organizationId: organizationId ?? null };
   const foldersOptions = trpc.workspaceFolders.list.queryOptions(scope);
+  const currentUserReady = currentUserId !== undefined;
   const foldersQuery = useQuery({
     ...foldersOptions,
     queryKey: sidebarUserQueryKey(foldersOptions.queryKey, currentUserId),
     staleTime: 60_000,
+    enabled: currentUserReady,
   });
-  const preferencesQuery = useQuery(trpc.cloudAgentSettings.getWorkspaceOrder.queryOptions());
+  const preferencesQuery = useQuery({
+    ...trpc.cloudAgentSettings.getWorkspaceOrder.queryOptions(),
+    enabled: currentUserReady,
+  });
 
   const createFolder = useMutation(
     trpc.workspaceFolders.create.mutationOptions({
@@ -99,7 +104,7 @@ export function SidebarSettingsSection({
     });
   };
 
-  if (foldersQuery.isPending || preferencesQuery.isPending) {
+  if (!currentUserReady || foldersQuery.isPending || preferencesQuery.isPending) {
     return (
       <div role="status" className="flex flex-col gap-4">
         <span className="sr-only">Loading sidebar settings...</span>

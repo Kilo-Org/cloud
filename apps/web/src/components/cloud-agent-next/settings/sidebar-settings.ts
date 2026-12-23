@@ -231,12 +231,12 @@ export function syncWorkspaceOrderMutationCaches({
   workspaceOrder: WorkspaceOrder;
   currentUserId?: string;
 }): void {
+  if (currentUserId === undefined) return;
   queryClient.setQueriesData<{ workspaceOrder?: WorkspaceOrder }>(
     trpc.cloudAgentSettings.getWorkspaceOrder.pathFilter(),
     data => (data && typeof data === 'object' ? { ...data, workspaceOrder } : data)
   );
 
-  if (currentUserId === undefined) return;
   const workspaceFilter = trpc.cliSessionsV2.listWorkspaces.pathFilter();
   const invalidateHashes = new Set<string>();
   for (const query of queryClient.getQueryCache().findAll({

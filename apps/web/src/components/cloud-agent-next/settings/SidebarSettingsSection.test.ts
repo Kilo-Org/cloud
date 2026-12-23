@@ -187,18 +187,12 @@ function spyOnInvalidateQueries(queryClient: QueryClient) {
 
 describe('SidebarSettingsSection cache synchronization', () => {
   let queryClient: QueryClient;
-  let root: Root;
+  let trpcClient: ReturnType<typeof createTestTRPCClient>;
+  let root: Root | undefined;
 
-  beforeEach(() => {
-    calls = [];
-    foldersResponse = [];
-    workspaceOrderResponse = 'manual';
+  function renderSection(currentUserId?: string) {
     const container = domDocument.getElementById('root');
     if (!container) throw new Error('Missing test root');
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    const trpcClient = createTestTRPCClient();
     act(() => {
       root = createRoot(container);
       root.render(
@@ -208,20 +202,43 @@ describe('SidebarSettingsSection cache synchronization', () => {
           createElement(TRPCProvider, {
             trpcClient,
             queryClient,
-            children: createElement(SidebarSettingsSection, { currentUserId: USER_ID }),
+            children: createElement(
+              SidebarSettingsSection,
+              currentUserId === undefined ? {} : { currentUserId }
+            ),
           })
         )
       );
     });
+  }
+
+  beforeEach(() => {
+    calls = [];
+    foldersResponse = [];
+    workspaceOrderResponse = 'manual';
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    trpcClient = createTestTRPCClient();
   });
 
   afterEach(() => {
-    act(() => root.unmount());
+    if (root) act(() => root?.unmount());
+    root = undefined;
     queryClient.clear();
     jest.restoreAllMocks();
   });
 
+  it('does not fetch or render sidebar controls until the signed-in user id is available', async () => {
+    renderSection();
+    await flush();
+
+    expect(calls).toEqual([]);
+    expect(buttons()).toHaveLength(0);
+  });
+
   it('shares the user-scoped folder cache and patches folder mutations without broad refetches', async () => {
+    renderSection(USER_ID);
     await flush();
     expect(calls.filter(call => call.path === 'workspaceFolders.list')).toHaveLength(1);
     expect(calls.filter(call => call.path === 'cloudAgentSettings.getWorkspaceOrder')).toHaveLength(
@@ -300,6 +317,7 @@ describe('SidebarSettingsSection cache synchronization', () => {
   });
 
   it('patches order and complete list caches while trimming only the current user paginated lists', async () => {
+    renderSection(USER_ID);
     await flush();
     const orderQuery = queryClient
       .getQueryCache()

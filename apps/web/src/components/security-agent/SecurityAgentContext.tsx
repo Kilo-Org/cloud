@@ -182,9 +182,6 @@ type SecurityAgentContextValue = {
 
   // GitHub error
   gitHubError: string | null;
-
-  // Orphaned repos
-  orphanedRepositories: Array<{ repoFullName: string; findingCount: number }>;
 };
 
 const SecurityAgentContext = createContext<SecurityAgentContextValue | null>(null);
@@ -232,7 +229,6 @@ const COMMAND_POLL_INTERVAL_MS = 3000;
 const COMMAND_STATUS_BATCH_SIZE = 100;
 const EMPTY_REPOSITORIES: SecurityAgentContextValue['allRepositories'] = [];
 const EMPTY_REPOSITORY_IDS: number[] = [];
-const EMPTY_ORPHANED_REPOSITORIES: SecurityAgentContextValue['orphanedRepositories'] = [];
 
 export type SecurityAgentCommand = {
   id: string;
@@ -725,13 +721,6 @@ function useSecurityAgentProviderValue(
     isOrg
       ? trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId })
       : trpc.securityAgent.getRepositories.queryOptions()
-  );
-
-  // Orphaned repositories query
-  const { data: orphanedReposData } = useQuery(
-    isOrg
-      ? trpc.organizations.securityAgent.getOrphanedRepositories.queryOptions({ organizationId })
-      : trpc.securityAgent.getOrphanedRepositories.queryOptions()
   );
 
   const { data: activeCommandsData } = useQuery({
@@ -1583,7 +1572,6 @@ function useSecurityAgentProviderValue(
       startingRemediationIds: providerState.optimisticStartingRemediationIds,
       cancellingRemediationAttemptIds: providerState.optimisticCancellingRemediationAttemptIds,
       gitHubError: providerState.gitHubError,
-      orphanedRepositories: orphanedReposData ?? EMPTY_ORPHANED_REPOSITORIES,
     }),
     [
       organizationId,
@@ -1633,7 +1621,6 @@ function useSecurityAgentProviderValue(
       providerState.optimisticStartingRemediationIds,
       providerState.optimisticCancellingRemediationAttemptIds,
       providerState.gitHubError,
-      orphanedReposData,
       triageModelSlug,
       analysisModelSlug,
       remediationModelSlug,

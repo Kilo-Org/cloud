@@ -156,17 +156,13 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
  * An entry listed in the custom pricing config's `expensive_models` carries `($$$$)` instead of
  * `(new)`, since the price warning matters most.
  */
-export function formatName(
-  model: OpenRouterCatalogModel,
-  preferredIndex: number,
-  isExpensive: boolean
-) {
+export function formatName(model: OpenRouterCatalogModel, isExpensive: boolean) {
   const name =
     model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')
       ? 'OpenRouter ' + model.name
       : model.name;
   if (isExpensive) return name + ' ($$$$)';
-  const marker = nameMarkerFor(model, preferredIndex);
+  const marker = nameMarkerFor(model);
   return marker === 'new' ? name + ' (new)' : name;
 }
 
@@ -445,11 +441,10 @@ async function enrichCatalogModels(
         inference_provider_ids: inferenceProviderIds,
         name: formatName(
           model,
-          preferredIndex,
           // Suppress the price warning if either the listed model or its target is free.
           !listedFree && !servedFree && expensiveModelIds.has(servedModelId.toLowerCase())
         ),
-        retires_on: retirementDate(model, preferredIndex),
+        retires_on: retirementDate(model),
         description,
         preferredIndex: preferredIndex >= 0 ? preferredIndex : undefined,
         isFree: listedFree,

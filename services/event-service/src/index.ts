@@ -638,21 +638,19 @@ app.get('/connect', async c => {
       return c.json({ error: 'Unauthorized' }, 401);
     }
     const ctx = requestContext(c);
+    // Fast edge deny from the feed copy already held in this isolate: a revoked session
+    // returns 401 without an RPC or a UserSessionDO wake. A cold or stale copy answers
+    // unavailable and falls through; UserSessionDO.fetch owns the authoritative forced
+    // refresh before accepting the socket and fails closed on revoked or unavailable.
     const revocation = await checkUtsSessionRevocation(
       c.env,
       utsSession,
       promise => ctx?.waitUntil(promise),
-      'refresh'
+      'held-only'
     );
     if (revocation === 'revoked') {
       logger.debug('connect: UTS session revoked');
       return c.json({ error: 'Unauthorized' }, 401);
-    }
-    if (revocation === 'unavailable') {
-      logger.debug('connect: UTS revocation feed unavailable');
-      return c.json({ error: 'Service temporarily unavailable' }, 503, {
-        'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
-      });
     }
   }
   logger.setTags({ userId });

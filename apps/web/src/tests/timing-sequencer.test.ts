@@ -75,6 +75,8 @@ describe('timing-sequencer', () => {
     expect(sequencerModule.testWeight('/repo/apps/web/src/integration/a.integration.test.ts')).toBe(
       8
     );
+    expect(sequencerModule.testWeight('/repo/apps/web/src/routers/a.integration.test.ts')).toBe(8);
+    expect(sequencerModule.testWeight('/repo/apps/web/src/routers/a.integration.ts')).toBe(8);
     expect(sequencerModule.testWeight('/repo/apps/web/src/routers/user-router.test.ts')).toBe(4);
     expect(sequencerModule.testWeight('/repo/apps/web/src/app/api/foo/route.test.ts')).toBe(3);
     expect(sequencerModule.testWeight('/repo/apps/web/src/lib/utils.test.ts')).toBe(1);

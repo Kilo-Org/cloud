@@ -14,7 +14,7 @@ const UNIT_WEIGHT = 1;
 
 function testWeight(testPath) {
   const normalized = testPath.replace(/\\/g, '/');
-  if (/\.integration\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
+  if (/\.integration(?:\.test)?\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
   if (/(?:^|\/)routers\//.test(normalized)) return ROUTER_WEIGHT;
   if (/(?:^|\/)app\/api\//.test(normalized)) return API_ROUTE_WEIGHT;
   return UNIT_WEIGHT;
@@ -61,11 +61,12 @@ function shardTests(tests, { shardIndex, shardCount }) {
 
 function resolveJestTestSequencer() {
   const chains = [
+    ['jest', '@jest/core', 'jest-config', '@jest/test-sequencer'],
+    ['jest', 'jest-cli', '@jest/core', 'jest-config', '@jest/test-sequencer'],
+    ['jest-cli', '@jest/core', 'jest-config', '@jest/test-sequencer'],
+    ['@jest/core', 'jest-config', '@jest/test-sequencer'],
+    ['jest-config', '@jest/test-sequencer'],
     ['@jest/test-sequencer'],
-    ['jest', '@jest/core', '@jest/test-sequencer'],
-    ['jest', 'jest-cli', '@jest/core', '@jest/test-sequencer'],
-    ['jest-cli', '@jest/core', '@jest/test-sequencer'],
-    ['@jest/core', '@jest/test-sequencer'],
   ];
   const baseRequire = createRequire(__filename);
   for (const chain of chains) {

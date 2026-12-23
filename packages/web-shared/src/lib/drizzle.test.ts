@@ -17,7 +17,7 @@ import {
   type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import type { PoolClient } from 'pg';
+import type { Client as PgClient, Pool as PgPool, PoolClient } from 'pg';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -648,6 +648,41 @@ describe('drizzle', () => {
 
       markDbTouched();
       expect(wasDbTouched()).toBe(true);
+    });
+
+    it('shares touch state across module resets and wraps pg prototypes once', async () => {
+      const tracked = Symbol.for('kilocode.test.pgTouchTracked');
+      resetDbTouched();
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const pgModule = jest.requireActual<{
+            Pool: typeof PgPool;
+            Client: typeof PgClient;
+          }>('pg');
+          jest.doMock('pg', () => pgModule);
+          // Dynamic imports re-evaluate the module in a fresh registry.
+          await import('@kilocode/web-shared/lib/drizzle');
+          const poolPrototype = pgModule.Pool.prototype as unknown as Record<symbol, unknown>;
+          const clientPrototype = pgModule.Client.prototype as unknown as Record<symbol, unknown>;
+          expect(poolPrototype[tracked]).toBe(true);
+          expect(clientPrototype[tracked]).toBe(true);
+          const wrappedPoolQuery = pgModule.Pool.prototype.query;
+          const wrappedClientQuery = pgModule.Client.prototype.query;
+
+          jest.resetModules();
+          // The reset clears the module registry, so a dynamic import loads the second copy.
+          const isolated = await import('@kilocode/web-shared/lib/drizzle');
+          expect(pgModule.Pool.prototype.query).toBe(wrappedPoolQuery);
+          expect(pgModule.Client.prototype.query).toBe(wrappedClientQuery);
+
+          await isolated.pool.query('SELECT 1');
+          expect(isolated.wasDbTouched()).toBe(true);
+        });
+        expect(wasDbTouched()).toBe(true);
+      } finally {
+        jest.dontMock('pg');
+        resetDbTouched();
+      }
     });
   });
 

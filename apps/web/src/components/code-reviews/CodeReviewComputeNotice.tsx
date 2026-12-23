@@ -5,6 +5,7 @@ import { Server } from 'lucide-react';
 import {
   sandboxAllocationSchema,
   getSandboxAllocation,
+  type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -45,6 +46,69 @@ export function reviewComputeNoticeKind(
   };
 }
 
+export type ReviewComputeRatePlan = {
+  defaultEnabled: boolean;
+  allocationEnabled: boolean;
+  active: 'default' | 'allocation' | undefined;
+  allocation?: SandboxAllocation;
+};
+
+/**
+ * Chooses which candidate `computeBilling.codeReviewRate` queries to schedule.
+ * While a chosen allocation's offers are loading, both the default and
+ * allocation-scoped candidates run in parallel so pricing does not wait for a
+ * second client-server round trip. Once the offers resolve, only the active
+ * candidate stays enabled: the allocation query for an offered BYOC
+ * allocation, or the default query for fallbacks and the Kilo default.
+ */
+export function reviewComputeRatePlan({
+  organizationId,
+  allocation,
+  kind,
+}: {
+  organizationId?: string;
+  allocation: string | null;
+  kind: ReviewComputeNoticeKind | undefined;
+}): ReviewComputeRatePlan {
+  const parsed = allocation === null ? undefined : sandboxAllocationSchema.safeParse(allocation);
+  const parsedAllocation = parsed?.success ? parsed.data : undefined;
+  const allocationInput = parsedAllocation === undefined ? {} : { allocation: parsedAllocation };
+
+  if (allocation === null) {
+    return {
+      ...allocationInput,
+      defaultEnabled: true,
+      allocationEnabled: false,
+      active: 'default',
+    };
+  }
+  if (organizationId === undefined) {
+    return {
+      ...allocationInput,
+      defaultEnabled: false,
+      allocationEnabled: false,
+      active: undefined,
+    };
+  }
+  if (kind === undefined) {
+    return {
+      ...allocationInput,
+      defaultEnabled: true,
+      allocationEnabled: parsedAllocation !== undefined,
+      active: undefined,
+    };
+  }
+  if (kind.kind === 'byoc' && parsedAllocation !== undefined) {
+    return {
+      ...allocationInput,
+      defaultEnabled: false,
+      allocationEnabled: true,
+      active: 'allocation',
+    };
+  }
+  return { ...allocationInput, defaultEnabled: true, allocationEnabled: false, active: 'default' };
+}
+
 export function CodeReviewComputeNotice({
   organizationId,
   repositoryType,
@@ -65,27 +129,36 @@ export function CodeReviewComputeNotice({
     enabled: organizationId !== undefined && allocation !== null,
   });
   const kind = reviewComputeNoticeKind(allocation, offers.data);
-  const selected = sandboxAllocationSchema.safeParse(allocation);
+  const ratePlan = reviewComputeRatePlan({ organizationId, allocation, kind });
   const defaultRate = useQuery({
+    ...trpc.computeBilling.codeReviewRate.queryOptions({ organizationId }),
+    enabled: ratePlan.defaultEnabled,
+  });
+  const allocationRate = useQuery({
     ...trpc.computeBilling.codeReviewRate.queryOptions({
       organizationId,
-      ...(kind?.kind === 'byoc' && selected.success ? { allocation: selected.data } : {}),
+      ...(ratePlan.allocation === undefined ? {} : { allocation: ratePlan.allocation }),
     }),
-    enabled: kind !== undefined,
+    enabled: ratePlan.allocationEnabled,
   });
+  const activeRate = ratePlan.active === 'allocation' ? allocationRate : defaultRate;
 
   // A selected allocation is described only after its offer is known; showing
   // the fallback copy while the offers load or after a failed refresh would
   // disagree with the picker.
-  if (kind === undefined || (allocation !== null && (offers.isPending || offers.isError))) {
+  if (
+    (allocation !== null && organizationId === undefined) ||
+    kind === undefined ||
+    (allocation !== null && (offers.isPending || offers.isError))
+  ) {
     return null;
   }
 
-  const label = defaultRate.data && computePolicyLabel(defaultRate.data);
+  const label = activeRate.data && computePolicyLabel(activeRate.data);
   const fallback =
     kind.kind === 'fallback' ||
-    (kind.kind === 'byoc' && defaultRate.data?.placement === 'dedicated');
-  if (fallback && !defaultRate.isError) {
+    (kind.kind === 'byoc' && activeRate.data?.placement === 'dedicated');
+  if (fallback && !activeRate.isError) {
     return (
       <Alert>
         <Server aria-hidden="true" />
@@ -96,11 +169,11 @@ export function CodeReviewComputeNotice({
               'The selected compute allocation is unavailable.'}
           </p>
           <p>Code reviews run on the Kilo default compute.</p>
-          {defaultRate.data && (
+          {activeRate.data && (
             <p>
               {label ??
-                (defaultRate.data.hourlyUsd != null
-                  ? formatHourlyRate(defaultRate.data.hourlyUsd)
+                (activeRate.data.hourlyUsd != null
+                  ? formatHourlyRate(activeRate.data.hourlyUsd)
                   : 'Price unavailable')}
             </p>
           )}
@@ -109,7 +182,7 @@ export function CodeReviewComputeNotice({
     );
   }
 
-  if (kind.kind === 'byoc' && !defaultRate.isError && defaultRate.data?.placement === 'byoc') {
+  if (kind.kind === 'byoc' && !activeRate.isError && activeRate.data?.placement === 'byoc') {
     return (
       <Alert>
         <Server aria-hidden="true" />
@@ -124,7 +197,7 @@ export function CodeReviewComputeNotice({
     );
   }
 
-  if (defaultRate.isError) {
+  if (activeRate.isError) {
     return (
       <Alert>
         <Server aria-hidden="true" />
@@ -133,7 +206,7 @@ export function CodeReviewComputeNotice({
           <p>
             Code reviews use Cloud Agents. We could not verify compute billing for this account.
           </p>
-          <button type="button" className="underline" onClick={() => void defaultRate.refetch()}>
+          <button type="button" className="underline" onClick={() => void activeRate.refetch()}>
             Retry
           </button>
         </AlertDescription>
@@ -148,7 +221,7 @@ export function CodeReviewComputeNotice({
         <AlertDescription>{label}</AlertDescription>
       </Alert>
     );
-  if (!defaultRate.data?.enabled) return null;
+  if (!activeRate.data?.enabled) return null;
 
   return (
     <Alert>
@@ -159,9 +232,9 @@ export function CodeReviewComputeNotice({
         <p>
           Compute usage:{' '}
           <span className="font-medium">
-            {defaultRate.data.hourlyUsd === null
+            {activeRate.data.hourlyUsd === null
               ? 'Price unavailable'
-              : formatHourlyRate(defaultRate.data.hourlyUsd)}
+              : formatHourlyRate(activeRate.data.hourlyUsd)}
           </span>
           . Compute costs are charged to your Kilo credits, separately from model usage.
         </p>

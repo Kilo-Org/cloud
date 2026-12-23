@@ -95,6 +95,22 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
+for (const changedFile of [
+  'packages/web-shared/src/lib/ai-gateway/providers/openrouter/inference-provider-id.ts',
+  'packages/web-shared/src/lib/ai-gateway/providers/vercel/index.ts',
+]) {
+  test(`PR touching the central provider module ${changedFile} uses full 6-shard web-test`, () => {
+    const out = evaluateFilters({
+      changedFiles: [changedFile],
+      baseValid: true,
+      eventName: 'pull_request',
+    });
+    assert.equal(out.web_test_mode, 'full');
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]');
+    assert.equal(out.web_test_files, '[]');
+  });
+}
+
 test('PR touching both web source and another workspace falls back to full 6-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [

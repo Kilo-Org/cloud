@@ -18,6 +18,10 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
   'packages/web-shared/package.json',
+  // Central provider preference modules are imported by most web tests; related
+  // mode selects nearly a thousand files and overruns its single job timeout.
+  'packages/web-shared/src/lib/ai-gateway/providers/openrouter/inference-provider-id.ts',
+  'packages/web-shared/src/lib/ai-gateway/providers/vercel/**',
   'packages/db/**',
   'packages/encryption/**',
   'packages/worker-utils/**',

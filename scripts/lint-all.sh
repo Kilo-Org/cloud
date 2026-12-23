@@ -59,6 +59,7 @@ in_group() {
 
 lint_dirs=()
 mobile_lint_dirs=()
+lints_extension=false
 if in_group apps/web && affects apps/web; then
   lint_dirs+=(apps/web/src)
 fi
@@ -91,9 +92,38 @@ while IFS= read -r pkg; do
       mobile_lint_dirs+=("$pkg/src" "$pkg/modules")
     else
       lint_dirs+=("$pkg/src")
+      if [[ "$pkg" == apps/extension ]]; then
+        lints_extension=true
+      fi
     fi
   fi
 done <<< "$workspace_dirs"
+
+# Type-aware lint needs the declaration emit of the workspace packages these
+# apps import. Without it every import resolves to an error type and the app's
+# files report unsafe-any diagnostics. CI's trpc row restores or builds these
+# artifacts before running this script, but a local full lint (or an install in
+# CI mode, where prepare skips the tRPC build) starts without them.
+ensure_trpc_declarations() {
+  if [ ! -f packages/trpc/dist/index.d.ts ] || [ ! -f packages/trpc/dist/mobile.d.ts ]; then
+    echo "[lint] building @kilocode/trpc declarations for type-aware lint"
+    pnpm --filter @kilocode/trpc run build
+  fi
+}
+
+ensure_harness_sdk_build() {
+  if [ ! -f packages/harness-sdk/dist/index.js ] || [ ! -f packages/harness-sdk/dist/index.d.ts ]; then
+    echo "[lint] building @kilocode/harness-sdk for type-aware lint"
+    pnpm --filter @kilocode/harness-sdk run build
+  fi
+}
+
+if [ "$lints_extension" = true ] || [ ${#mobile_lint_dirs[@]} -gt 0 ]; then
+  ensure_trpc_declarations
+fi
+if [ ${#mobile_lint_dirs[@]} -gt 0 ]; then
+  ensure_harness_sdk_build
+fi
 
 if [ ${#lint_dirs[@]} -gt 0 ]; then
   # The config loads the plugin, so the plugin source is linted by the same

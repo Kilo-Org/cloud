@@ -11,38 +11,70 @@ import {
   type SmartFolderPreset,
   type WorkspaceOrder,
 } from '@/lib/cloud-agent/workspace-folders';
+import { sidebarUserQueryKey } from '../hooks/sidebar-queries';
 import {
   getSmartFolderToggle,
   SIDEBAR_SORT_OPTIONS,
   SMART_FOLDER_DEFINITIONS,
+  syncWorkspaceFolderMutationCaches,
+  syncWorkspaceOrderMutationCaches,
 } from './sidebar-settings';
 import { cn } from '@/lib/utils';
 
-export function SidebarSettingsSection({ organizationId }: { organizationId?: string }) {
+export function SidebarSettingsSection({
+  organizationId,
+  currentUserId,
+}: {
+  organizationId?: string;
+  currentUserId?: string;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = { organizationId: organizationId ?? null };
-  const invalidateSidebar = () => {
-    void queryClient.invalidateQueries(trpc.workspaceFolders.list.pathFilter());
-    void queryClient.invalidateQueries(trpc.cloudAgentSettings.getWorkspaceOrder.pathFilter());
-    void queryClient.invalidateQueries(trpc.cliSessionsV2.listWorkspaces.pathFilter());
-  };
-  const foldersQuery = useQuery(trpc.workspaceFolders.list.queryOptions(scope));
+  const foldersOptions = trpc.workspaceFolders.list.queryOptions(scope);
+  const foldersQuery = useQuery({
+    ...foldersOptions,
+    queryKey: sidebarUserQueryKey(foldersOptions.queryKey, currentUserId),
+    staleTime: 60_000,
+  });
   const preferencesQuery = useQuery(trpc.cloudAgentSettings.getWorkspaceOrder.queryOptions());
 
   const createFolder = useMutation(
     trpc.workspaceFolders.create.mutationOptions({
-      onSuccess: invalidateSidebar,
+      onSuccess: (folder, variables) => {
+        syncWorkspaceFolderMutationCaches({
+          queryClient,
+          trpc,
+          organizationId: variables.organizationId ?? null,
+          currentUserId,
+          mutation: { type: 'create', folder },
+        });
+      },
     })
   );
   const deleteFolder = useMutation(
     trpc.workspaceFolders.delete.mutationOptions({
-      onSuccess: invalidateSidebar,
+      onSuccess: (_result, variables) => {
+        syncWorkspaceFolderMutationCaches({
+          queryClient,
+          trpc,
+          organizationId: variables.organizationId ?? null,
+          currentUserId,
+          mutation: { type: 'delete', folderId: variables.folderId },
+        });
+      },
     })
   );
   const setWorkspaceOrder = useMutation(
     trpc.cloudAgentSettings.setWorkspaceOrder.mutationOptions({
-      onSuccess: invalidateSidebar,
+      onSuccess: ({ workspaceOrder }) => {
+        syncWorkspaceOrderMutationCaches({
+          queryClient,
+          trpc,
+          workspaceOrder,
+          currentUserId,
+        });
+      },
     })
   );
 

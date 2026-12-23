@@ -1322,8 +1322,10 @@ function CloudSidebarLayoutContent({
 
   // Stable so the topbar is not rewritten on every render of this layout.
   const topbarActions = useMemo(
-    () => <CloudAgentSettingsButton organizationId={organizationId} />,
-    [organizationId]
+    () => (
+      <CloudAgentSettingsButton organizationId={organizationId} currentUserId={currentUserId} />
+    ),
+    [currentUserId, organizationId]
   );
 
   return (

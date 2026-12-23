@@ -1,0 +1,30 @@
+name: GCP Spot Runner Canary
+
+# Live end-to-end canary proving kwf-webhook launches an ephemeral GCE Spot VM
+# (`kwf-gcp-spot-4vcpu`), mints a least-privilege org JIT config via STS
+# (`kilo-kwf-gh-runner`, runner group 17), executes a job, and tears down cleanly.
+# Runs only on pushes to `main` touching this file (never blocks PRs or other merges).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/gcp-spot-runner-canary.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  spot-canary:
+    runs-on: kwf-gcp-spot-4vcpu
+    timeout-minutes: 5
+    steps:
+      - name: Verify ephemeral GCP Spot runner environment
+        run: |
+          set -euo pipefail
+          echo "host=$(hostname)"
+          echo "uname=$(uname -a)"
+          echo "node=$(node --version)"
+          echo "pnpm=$(pnpm --version)"
+          echo "git=$(git --version)"
+          echo "GCP_SPOT_RUNNER_CANARY_PASSED"

@@ -13,9 +13,10 @@ import {
   signInPendingSignups,
   signInSignupJa4,
 } from '../../db/schema';
+import { RATE_ATTESTATION_DAY_AGO, RATE_DAY_AGO, RATE_HOUR_AGO } from '../rate-limits';
 
 export async function maintainProviderSignInRows(store: IdentityStore) {
-  const hourAgo = sql<string>`now() - interval '1 hour'`;
+  const hourAgo = RATE_HOUR_AGO;
   const batch = 5000;
 
   const f = signInFlows;
@@ -59,7 +60,7 @@ export async function maintainProviderSignInRows(store: IdentityStore) {
   const staleLimit = and(
     eq(l.purpose, 'sign_in'),
     lt(l.hourStartedAt, hourAgo),
-    lt(l.dayStartedAt, sql`now() - interval '1 day'`),
+    lt(l.dayStartedAt, RATE_DAY_AGO),
     or(eq(l.status, 'open'), lt(l.stoppedUntil, sql`now()`))
   );
   const limits = await store.transaction(async tx => {
@@ -128,7 +129,7 @@ export async function maintainProviderSignInRows(store: IdentityStore) {
   // A network's row stays while either window is live: its hour, or its rolling 24 hours.
   const staleAttestation = and(
     lte(a.windowStartedAt, hourAgo),
-    or(isNull(a.dayStartedAt), lte(a.dayStartedAt, sql`now() - interval '24 hours'`))
+    or(isNull(a.dayStartedAt), lte(a.dayStartedAt, RATE_ATTESTATION_DAY_AGO))
   );
   const attestations = await store.transaction(async tx => {
     const result = await tx

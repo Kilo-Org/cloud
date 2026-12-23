@@ -33,9 +33,10 @@ import {
   tickets,
   webauthnChallenges,
 } from '../db/schema';
+import { RATE_HOUR_AGO } from '../signin/rate-limits';
 
 const batch = 5000;
-const hourAgo = sql`now() - interval '1 hour'`;
+const hourAgo = RATE_HOUR_AGO;
 // Keep this expression aligned with the browser_sessions_cleanup_idx expression
 // index and the guard_browser_session_retention trigger predicate so the scan
 // uses the index and never selects a session the database guard rejects.

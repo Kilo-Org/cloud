@@ -44,6 +44,17 @@ import {
   xid8,
 } from './column-types';
 import type { FeedEntry } from '../revocation/entries';
+import {
+  ACCOUNT_USER_CODE_MAX_FAILURES,
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_START_MAX_LINKS_PER_HOUR,
+  EMAIL_START_MAX_SENDS_PER_HOUR,
+  EMAIL_START_PLAY_DAILY_BUDGET,
+  NETWORK_COUNTER_DB_MAX,
+  NETWORK_EMAIL_CODE_MAX_FAILURES,
+  NETWORK_EMAIL_START_MAX_STARTS,
+  NETWORK_USER_CODE_MAX_FAILURES,
+} from '../signin/rate-limits';
 import * as clientLimits from '../third-party/limits';
 
 export const uts = pgSchema('uts');
@@ -1110,7 +1121,10 @@ export const emailCodes = uts.table(
       name: 'email_codes_account_id_fkey',
     }).onDelete('cascade'),
     unique('email_codes_link_hash_key').on(table.linkHash),
-    check('email_codes_attempts_check', sql`((attempts >= 0) AND (attempts <= 5))`),
+    check(
+      'email_codes_attempts_check',
+      sql`((attempts >= 0) AND (attempts <= ${sql.raw(String(EMAIL_CODE_MAX_ATTEMPTS))}))`
+    ),
     check(
       'email_codes_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
@@ -1123,9 +1137,9 @@ export const emailCodes = uts.table(
       'email_codes_status_shape',
       sql`
 CASE status
-    WHEN 'pending'::uts.email_code_status THEN ((attempts < 5) AND (consumed_at IS NULL))
+    WHEN 'pending'::uts.email_code_status THEN ((attempts < ${sql.raw(String(EMAIL_CODE_MAX_ATTEMPTS))}) AND (consumed_at IS NULL))
     WHEN 'consumed'::uts.email_code_status THEN (consumed_at IS NOT NULL)
-    ELSE ((attempts = 5) AND (consumed_at IS NULL))
+    ELSE ((attempts = ${sql.raw(String(EMAIL_CODE_MAX_ATTEMPTS))}) AND (consumed_at IS NULL))
 END`
     ),
     check(
@@ -1722,7 +1736,10 @@ export const accountUserCodeFailures = uts.table(
       foreignColumns: [accounts.id],
       name: 'account_user_code_failures_account_id_fkey',
     }).onDelete('cascade'),
-    check('account_user_code_failures_failures_check', sql`((failures >= 1) AND (failures <= 10))`),
+    check(
+      'account_user_code_failures_failures_check',
+      sql`((failures >= 1) AND (failures <= ${sql.raw(String(ACCOUNT_USER_CODE_MAX_FAILURES))}))`
+    ),
   ]
 );
 
@@ -1742,7 +1759,10 @@ export const networkUserCodeFailures = uts.table(
       'network_user_code_failures_client_network_check',
       sql`(client_network = (network(client_network))::inet)`
     ),
-    check('network_user_code_failures_failures_check', sql`((failures >= 1) AND (failures <= 30))`),
+    check(
+      'network_user_code_failures_failures_check',
+      sql`((failures >= 1) AND (failures <= ${sql.raw(String(NETWORK_USER_CODE_MAX_FAILURES))}))`
+    ),
   ]
 );
 
@@ -2583,7 +2603,7 @@ export const networkEmailCodeFailures = uts.table(
     ),
     check(
       'network_email_code_failures_failures_check',
-      sql`((failures >= 1) AND (failures <= 30))`
+      sql`((failures >= 1) AND (failures <= ${sql.raw(String(NETWORK_EMAIL_CODE_MAX_FAILURES))}))`
     ),
   ]
 );
@@ -2609,7 +2629,10 @@ export const networkEmailSignInStarts = uts.table(
       'network_email_sign_in_starts_client_network_check',
       sql`(client_network = (network(client_network))::inet)`
     ),
-    check('network_email_sign_in_starts_starts_check', sql`((starts >= 1) AND (starts <= 30))`),
+    check(
+      'network_email_sign_in_starts_starts_check',
+      sql`((starts >= 1) AND (starts <= ${sql.raw(String(NETWORK_EMAIL_START_MAX_STARTS))}))`
+    ),
   ]
 );
 
@@ -2648,7 +2671,7 @@ export const networkEmailStartAttestations = uts.table(
     ),
     check(
       'network_email_start_attestations_attempts_check',
-      sql`((attempts >= 1) AND (attempts <= 30))`
+      sql`((attempts >= 1) AND (attempts <= ${sql.raw(String(NETWORK_COUNTER_DB_MAX))}))`
     ),
   ]
 );
@@ -2669,7 +2692,7 @@ export const emailStartPlayDecodeBudget = uts.table(
   () => [
     check(
       'email_start_play_decode_budget_decodes_check',
-      sql`((decodes >= 1) AND (decodes <= 5000))`
+      sql`((decodes >= 1) AND (decodes <= ${sql.raw(String(EMAIL_START_PLAY_DAILY_BUDGET))}))`
     ),
   ]
 );
@@ -3479,7 +3502,7 @@ export const emailCodeLimits = uts.table(
     primaryKey({ columns: [table.purpose, table.emailHash], name: 'email_code_limits_pkey' }),
     check(
       'email_code_limits_sent_in_hour_check',
-      sql`((sent_in_hour >= 0) AND (sent_in_hour <= 5))`
+      sql`((sent_in_hour >= 0) AND (sent_in_hour <= ${sql.raw(String(EMAIL_START_MAX_SENDS_PER_HOUR))}))`
     ),
     check('email_code_limits_failures_in_day_check', sql`(failures_in_day >= 0)`),
     check(
@@ -3488,7 +3511,7 @@ export const emailCodeLimits = uts.table(
     ),
     check(
       'email_code_limits_links_in_hour_check',
-      sql`((links_in_hour >= 0) AND (links_in_hour <= 5))`
+      sql`((links_in_hour >= 0) AND (links_in_hour <= ${sql.raw(String(EMAIL_START_MAX_LINKS_PER_HOUR))}))`
     ),
   ]
 );

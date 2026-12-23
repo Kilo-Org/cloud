@@ -2140,6 +2140,51 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     }
   });
 
+  it('preserves a newer lookup sequence token when an older concurrent lookup finishes first', async () => {
+    const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
+    const newTarget: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+    };
+    const oldStarted = deferred<void>();
+    const newStarted = deferred<void>();
+    const oldGate = deferred<void>();
+    const newGate = deferred<void>();
+    resolvePreviewTarget
+      .mockImplementationOnce(async () => {
+        oldStarted.resolve();
+        await oldGate.promise;
+        return CONTAINERS_TARGET;
+      })
+      .mockImplementationOnce(async () => {
+        newStarted.resolve();
+        await newGate.promise;
+        return newTarget;
+      });
+    try {
+      const oldRequest = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      await oldStarted.promise;
+      const newToken = sessionToken({ allocationRef: 'allocation-ref-2' });
+      const newRequest = handlePreviewRequest(proxyRequest(newToken), env, deps);
+      await newStarted.promise;
+
+      oldGate.resolve();
+      expect((await oldRequest).status).toBe(200);
+
+      newGate.resolve();
+      expect((await newRequest).status).toBe(200);
+
+      const cachedResponse = await handlePreviewRequest(proxyRequest(newToken), env, deps);
+      expect(cachedResponse.status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+      expect(coordinatesOf(fetchUpstream, 2)).toEqual(newTarget.coordinates);
+    } finally {
+      oldGate.resolve();
+      newGate.resolve();
+    }
+  });
+
   it('does not let an older concurrent lookup overwrite a newer cached target', async () => {
     const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
     const newTarget: ResolvedPreviewTarget = {

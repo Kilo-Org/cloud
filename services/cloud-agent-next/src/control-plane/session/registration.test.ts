@@ -563,13 +563,13 @@ describe('migrated origin permissions', () => {
       true
     );
     // The pull metadata read is one exact command for this session's own pull
-    // request; any added argument takes no decision.
+    // request; mutating flags are explicitly denied and other targets match no rule.
     expect(resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42')).toBe(
       'allow'
     );
     expect(
       resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42 -sX PATCH')
-    ).toBeUndefined();
+    ).toBe('deny');
     expect(
       resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/43')
     ).toBeUndefined();

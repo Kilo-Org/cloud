@@ -15,10 +15,12 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { DENIAL_DISPATCH_LEASE_MS, DENIAL_OBJECT_DEADLINE_MS } from '../constants';
 import { errorName } from '../dos/common';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
+import { callWithDeadline } from '../rpc';
 
 /**
  * Why STS refused a token request: a per-token reason, or a whole call whose identity verified but
@@ -433,11 +435,13 @@ export class DenialBuffer {
   private retry = new Map<string, DenialCount>();
   private failures = 0;
   private holdUntil = 0;
-  private dispatching = false;
+  /** The single dispatch in flight, or an abandoned hop waiting for its lease to expire. */
+  private activeDispatch: { startedAt: number; items: InFlight[] } | undefined;
 
   constructor(
     private readonly now: () => number,
-    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {}
+    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {},
+    private readonly dispatchLeaseMs: number = DENIAL_DISPATCH_LEASE_MS
   ) {}
 
   /**
@@ -447,6 +451,25 @@ export class DenialBuffer {
    */
   add(send: DenialSend, ...denials: Denial[]): Promise<void> | null {
     const now = this.now();
+    // Workers can tear down a cancelled waitUntil context without running the hop's finally
+    // block, leaving activeDispatch set forever. Once its lease expires, reclaim the abandoned
+    // hop, restore its counts, and let a later call take over.
+    if (
+      this.activeDispatch !== undefined &&
+      now - this.activeDispatch.startedAt >= this.dispatchLeaseMs
+    ) {
+      const stale = this.activeDispatch;
+      this.activeDispatch = undefined;
+      const batch = stale.items.map(item => item.count);
+      this.failures += 1;
+      this.onFailure(new Error('sts: denial dispatch lease expired'), batch);
+      for (const item of stale.items) this.restore(item);
+      // One isolated teardown recovers immediately; consecutive stalled hops back off so they
+      // cannot amplify retries across the isolate.
+      if (this.failures > 1) {
+        this.holdUntil = now + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 2));
+      }
+    }
     const minute = utcMinute(now);
     if (this.pendingMinute !== undefined && this.pendingMinute !== minute) {
       for (const entry of this.pending.values()) {
@@ -570,7 +593,7 @@ export class DenialBuffer {
       }
       entry.unsent += 1;
     }
-    if (now < this.holdUntil || this.dispatching) return null;
+    if (now < this.holdUntil || this.activeDispatch !== undefined) return null;
     if (this.retry.size === 0 && this.unsentKeys.size === 0) return null;
 
     // Ended counts, the new entries, and any a failed send gave back go out with this hop.
@@ -668,21 +691,26 @@ export class DenialBuffer {
 
   private async dispatch(send: DenialSend, items: InFlight[]): Promise<void> {
     const batch = items.map(item => item.count);
-    this.dispatching = true;
+    const active = { startedAt: this.now(), items };
+    this.activeDispatch = active;
     try {
       await send(batch);
+      // A late settlement after the lease was reclaimed belongs to a superseded hop: it must
+      // not reset a newer dispatch's backoff or failure state.
+      if (this.activeDispatch !== active) return;
       if (this.now() >= this.holdUntil) {
         this.failures = 0;
         this.holdUntil = 0;
       }
     } catch (error) {
+      if (this.activeDispatch !== active) return;
       this.failures += 1;
       this.holdUntil =
         this.now() + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
       this.onFailure(error, batch);
       for (const item of items) this.restore(item);
     } finally {
-      this.dispatching = false;
+      if (this.activeDispatch === active) this.activeDispatch = undefined;
     }
   }
 
@@ -759,11 +787,20 @@ export function recordDenial(
   }
   const hop = buffer.add(
     async counts => {
-      const result = await getDenialStub(env, config).record(
-        counts,
-        await mintDoCapability(env, 'DenialDO', 'record', config.environment)
-      );
-      if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
+      const outcome = await callWithDeadline(async () => {
+        const result = await getDenialStub(env, config).record(
+          counts,
+          await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+        );
+        return result;
+      }, DENIAL_OBJECT_DEADLINE_MS);
+      if (outcome.status === 'failed') throw outcome.error;
+      if (outcome.status === 'deadline') {
+        throw new Error('sts: denial record deadline exceeded');
+      }
+      if (!outcome.value.ok) {
+        throw new Error(`sts do capability refused: ${outcome.value.reason}`);
+      }
     },
     ...recordable
   );

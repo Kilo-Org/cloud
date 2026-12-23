@@ -113,6 +113,18 @@ export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** A failed audit append refuses the read; the caller retries after this many seconds. */
 export const AUDIT_RETRY_AFTER_SECONDS = 30;
 
+/**
+ * Bound on one DenialDO.record RPC, including minting its capability token. A stalled object
+ * must not hold the background waitUntil hop open or silence later denial reporting.
+ */
+export const DENIAL_OBJECT_DEADLINE_MS = 5_000;
+
+/**
+ * How long an isolate waits for a denial dispatch to settle before reclaiming an abandoned hop
+ * (for example after Workers cancels a waitUntil context without running its finally block).
+ */
+export const DENIAL_DISPATCH_LEASE_MS = DENIAL_OBJECT_DEADLINE_MS + 1_000;
+
 /** No bundle and no manager: the caller keeps its last copy and retries after this. */
 export const MANAGER_RETRY_AFTER_SECONDS = 60;
 

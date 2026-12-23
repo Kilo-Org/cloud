@@ -1,9 +1,12 @@
 import { BUNDLE_DENIED_REASONS } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DENIAL_DISPATCH_LEASE_MS, DENIAL_OBJECT_DEADLINE_MS } from '../../src/constants';
 import {
   DB_MIGRATION_LEASE_DENIAL_REASONS,
   DEPLOY_TOKEN_DENIAL_REASONS,
   DenialBuffer,
+  clearDenialBuffers,
+  recordDenial,
   DenialCountsSchema,
   GITHUB_APP_TOKEN_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
@@ -22,6 +25,7 @@ import {
   type DenialCount,
   type DeployTokenDenial,
 } from '../../src/audit/denials';
+import type { Env, StsConfig } from '../../src/env';
 
 /** One representative denial per overflow bucket (channel, kind, operation, reason). */
 function allOverflowBuckets(): Denial[] {
@@ -69,6 +73,40 @@ function replayed(ref: string): Denial {
 
 const FIRST = '2026-11-25T12:00';
 const SECOND = '2026-11-25T12:01';
+
+async function settlesWithin(hop: Promise<unknown>, ms: number): Promise<boolean> {
+  const outcome = await Promise.race([
+    hop.then(
+      () => true,
+      () => true
+    ),
+    new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms)),
+  ]);
+  return outcome;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function denialRecordingHarness(record: (counts: DenialCount[]) => Promise<unknown>) {
+  const env = {
+    STS_ENVIRONMENT: 'development',
+    STS_ISSUER: 'https://sts.sts-test.invalid',
+    STS_DENIAL_DO: { getByName: () => ({ record }) },
+  } as unknown as Env;
+  const config = {
+    environment: 'test-denial-recording',
+    jurisdiction: 'none',
+  } as unknown as StsConfig;
+  return { env, config };
+}
 
 function buffer() {
   let clock = Date.parse('2026-11-25T12:00:10.000Z');
@@ -974,6 +1012,275 @@ describe('isolate denial buffer', () => {
       mapPrototype[Symbol.iterator] = originalIterator;
       mapPrototype.values = originalValues;
       mapPrototype.entries = originalEntries;
+    }
+  });
+
+  it('reclaims an expired dispatch after a teardown without finally and ignores a superseded late rejection', async () => {
+    let clock = Date.parse('2026-11-25T12:00:10.000Z');
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const calls: DenialCount[][] = [];
+    const failed: DenialCount[][] = [];
+    let sends = 0;
+    const send = vi.fn((counts: DenialCount[]) => {
+      calls.push(counts.map(count => ({ ...count })));
+      sends += 1;
+      return sends === 1 ? first.promise : second.promise;
+    });
+    const subject = new DenialBuffer(
+      () => clock,
+      (_error, counts) => failed.push(counts.map(count => ({ ...count })))
+    );
+
+    const firstHop = subject.add(send, replayed('refs/heads/main'));
+    expect(firstHop).not.toBeNull();
+    clock += DENIAL_DISPATCH_LEASE_MS - 1;
+    expect(subject.add(send, replayed('refs/heads/main'))).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    clock += 1;
+    const secondHop = subject.add(send, replayed('refs/heads/main'));
+    expect(secondHop).not.toBeNull();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(failed).toEqual([
+      [{ denial: replayed('refs/heads/main'), count: 1, overflow: false, minute: FIRST }],
+    ]);
+    expect(calls[1]).toEqual([
+      { denial: replayed('refs/heads/main'), count: 3, overflow: false, minute: FIRST },
+    ]);
+
+    // The superseded hop rejects late; it must neither clear the active hop nor restore again.
+    first.reject(new Error('late superseded failure'));
+    await firstHop;
+    expect(subject.add(send, replayed('refs/heads/main'))).toBeNull();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(failed).toHaveLength(1);
+
+    second.resolve();
+    await secondHop;
+    const nextSend = vi.fn(async (_counts: DenialCount[]) => {});
+    const nextHop = subject.add(nextSend, replayed('refs/heads/fresh'));
+    expect(nextHop).not.toBeNull();
+    await nextHop;
+    expect(nextSend).toHaveBeenCalledWith([
+      { denial: replayed('refs/heads/fresh'), count: 1, overflow: false, minute: FIRST },
+    ]);
+
+    // The repeated main denial from while the second hop was in flight rides at rollover once,
+    // proving the superseded rejection neither stranded nor double-restored its count.
+    clock += 60_000;
+    const rolloverSend = vi.fn(async (_counts: DenialCount[]) => {});
+    const rolloverHop = subject.add(rolloverSend, replayed('refs/heads/next-minute'));
+    expect(rolloverHop).not.toBeNull();
+    await rolloverHop;
+    expect(rolloverSend).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { denial: replayed('refs/heads/main'), count: 1, overflow: false, minute: FIRST },
+        { denial: replayed('refs/heads/next-minute'), count: 1, overflow: false, minute: SECOND },
+      ])
+    );
+  });
+
+  it('backs off exponentially on consecutive stalled dispatches after one immediate recovery', async () => {
+    let clock = Date.parse('2026-11-25T12:00:10.000Z');
+    const failed: DenialCount[][] = [];
+    const send = vi.fn((_counts: DenialCount[]) => new Promise<void>(() => {}));
+    const subject = new DenialBuffer(
+      () => clock,
+      (_error, counts) => failed.push(counts.map(count => ({ ...count })))
+    );
+
+    expect(subject.add(send, replayed('refs/heads/main'))).not.toBeNull();
+    const holds: number[] = [];
+    for (let stalled = 0; stalled < 6; stalled += 1) {
+      clock += DENIAL_DISPATCH_LEASE_MS;
+      let waited = 0;
+      for (;;) {
+        const hop = subject.add(send, replayed('refs/heads/main'));
+        if (hop !== null) break;
+        clock += 1_000;
+        waited += 1_000;
+      }
+      holds.push(waited);
+    }
+    expect(holds).toEqual([0, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    expect(failed).toHaveLength(6);
+  });
+
+  it('restores abandoned counts across a minute rollover', async () => {
+    let clock = Date.parse('2026-11-25T12:00:10.000Z');
+    const calls: DenialCount[][] = [];
+    const send = vi.fn((counts: DenialCount[]) => {
+      calls.push(counts.map(count => ({ ...count })));
+      return calls.length === 1 ? new Promise<void>(() => {}) : Promise.resolve();
+    });
+    const subject = new DenialBuffer(() => clock);
+
+    subject.add(send, replayed('refs/heads/main'));
+    clock = Date.parse('2026-11-25T12:01:05.000Z');
+    await subject.add(send, replayed('refs/heads/next'));
+
+    expect(calls[1]).toEqual(
+      expect.arrayContaining([
+        { denial: replayed('refs/heads/main'), count: 1, overflow: false, minute: FIRST },
+        { denial: replayed('refs/heads/next'), count: 1, overflow: false, minute: SECOND },
+      ])
+    );
+  });
+
+  it('restores abandoned counts into a collapsed overflow row', async () => {
+    let clock = Date.parse('2026-11-25T12:00:10.000Z');
+    const calls: DenialCount[][] = [];
+    const send = vi.fn((counts: DenialCount[]) => {
+      calls.push(counts.map(count => ({ ...count })));
+      return calls.length === 1 ? new Promise<void>(() => {}) : Promise.resolve();
+    });
+    const subject = new DenialBuffer(() => clock);
+    const denial = (actor: string): Denial => ({
+      ...replayed('refs/heads/main'),
+      reason: 'unknown_workload',
+      actor,
+    });
+    await fillNamedSlots(entry => subject.add(async () => {}, entry));
+    const add = (entry: Denial) => subject.add(send, entry);
+    const target = denial('actor-0');
+    const perBucket = MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE;
+    const otherBuckets = allOverflowBuckets().filter(
+      bucket => overflowBucketPrefix(bucket) !== overflowBucketPrefix(target)
+    );
+
+    // The first actor is in flight; the rest of its bucket's per-actor rows plus the other
+    // buckets fill the overflow budget while that dispatch stays active.
+    const firstHop = add(target);
+    expect(firstHop).not.toBeNull();
+    for (let index = 1; index < perBucket; index += 1) {
+      expect(add(denial(`actor-${index}`))).toBeNull();
+    }
+    for (const [index, bucket] of otherBuckets.slice(0, MAX_OVERFLOW_KEYS - perBucket).entries()) {
+      expect(add({ ...bucket, actor: `bucket-actor-${index}` })).toBeNull();
+    }
+    // Hitting the global cap collapses the target bucket's 20 per-actor rows, including
+    // the in-flight row, into the bucket's actor-less row.
+    const trigger = otherBuckets.at(MAX_OVERFLOW_KEYS - perBucket)!;
+    expect(add({ ...trigger, actor: 'trigger-actor' })).toBeNull();
+    expect(add(denial('actor-next'))).toBeNull();
+
+    clock += DENIAL_DISPATCH_LEASE_MS;
+    await add(denial('actor-late'));
+
+    expect(calls).toHaveLength(2);
+    const collapsed = calls[1].filter(
+      count =>
+        count.overflow &&
+        count.denial.actor === OVERFLOW_ACTOR &&
+        count.denial.reason === 'unknown_workload'
+    );
+    expect(collapsed).toEqual([
+      {
+        denial: {
+          channel: 'http',
+          reason: 'unknown_workload',
+          actor: OVERFLOW_ACTOR,
+          claims: {},
+        },
+        count: perBucket + 2,
+        overflow: true,
+        minute: FIRST,
+      },
+    ]);
+    expect(calls[1].some(count => !count.overflow)).toBe(false);
+    expect(calls[1].some(count => count.denial.actor === 'actor-0')).toBe(false);
+  });
+
+  it('bounds a never-settling DenialDO record RPC and retries the restored counts after backoff', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-25T12:00:10.000Z'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearDenialBuffers();
+    try {
+      const calls: DenialCount[][] = [];
+      const record = vi.fn(async (counts: DenialCount[]) => {
+        calls.push(counts.map(count => ({ ...count })));
+        return calls.length === 1 ? new Promise<never>(() => {}) : { ok: true as const };
+      });
+      const { env, config } = denialRecordingHarness(record);
+      let hop: Promise<unknown> | undefined;
+      recordDenial(
+        env,
+        config,
+        promise => {
+          hop = promise;
+        },
+        replayed('refs/heads/main')
+      );
+      expect(hop).toBeDefined();
+      const settled = settlesWithin(hop!, DENIAL_OBJECT_DEADLINE_MS + 1);
+      await vi.advanceTimersByTimeAsync(DENIAL_OBJECT_DEADLINE_MS + 1);
+      expect(await settled).toBe(true);
+      expect(record).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      hop = undefined;
+      recordDenial(
+        env,
+        config,
+        promise => {
+          hop = promise;
+        },
+        replayed('refs/heads/main')
+      );
+      expect(hop).toBeDefined();
+      await hop;
+      expect(record).toHaveBeenCalledTimes(2);
+      expect(calls[1]).toEqual([
+        { denial: replayed('refs/heads/main'), count: 2, overflow: false, minute: FIRST },
+      ]);
+    } finally {
+      clearDenialBuffers();
+      errorLog.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disposes a DenialDO record result that arrives after the RPC deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-25T12:00:10.000Z'));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearDenialBuffers();
+    try {
+      const payload: { ok: true } = { ok: true };
+      const disposeSymbol = Reflect.get(Symbol, 'dispose') as symbol | undefined;
+      let disposed = 0;
+      if (disposeSymbol !== undefined) {
+        Object.defineProperty(payload, disposeSymbol, {
+          value: () => {
+            disposed += 1;
+          },
+        });
+      }
+      const delayed = deferred<{ ok: true }>();
+      const { env, config } = denialRecordingHarness(() => delayed.promise);
+      let hop: Promise<unknown> | undefined;
+      recordDenial(
+        env,
+        config,
+        promise => {
+          hop = promise;
+        },
+        replayed('refs/heads/main')
+      );
+      const settled = settlesWithin(hop!, DENIAL_OBJECT_DEADLINE_MS + 1);
+      await vi.advanceTimersByTimeAsync(DENIAL_OBJECT_DEADLINE_MS + 1);
+      expect(await settled).toBe(true);
+      delayed.resolve(payload);
+      await delayed.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(disposed).toBe(disposeSymbol === undefined ? 0 : 1);
+    } finally {
+      clearDenialBuffers();
+      errorLog.mockRestore();
+      vi.useRealTimers();
     }
   });
 

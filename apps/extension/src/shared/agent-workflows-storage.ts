@@ -540,19 +540,22 @@ export const captureWorkflowWriteScope = (): WorkflowWriteScope => ({
 const isScopeCurrent = (scope: WorkflowWriteScope): boolean =>
   accountScopeGeneration() === scope.generation;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- compares unparsed canonical storage entries field-by-field without revalidating the whole list
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 const isStoredParamEqual = (
   raw: unknown,
   target: NonNullable<AgentWorkflow['params']>[number]
 ): boolean => {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     return false;
   }
-  const record = raw as Record<string, unknown>;
   return (
-    record['description'] === target.description &&
-    record['example'] === target.example &&
-    record['name'] === target.name &&
-    record['required'] === target.required
+    raw['description'] === target.description &&
+    raw['example'] === target.example &&
+    raw['name'] === target.name &&
+    raw['required'] === target.required
   );
 };
 
@@ -570,22 +573,21 @@ const areStoredParamsEqual = (raw: unknown, target: AgentWorkflow['params']): bo
 };
 
 const isStoredWorkflowEqual = (raw: unknown, target: AgentWorkflow): boolean => {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     return false;
   }
-  const record = raw as Record<string, unknown>;
   return (
-    record['approvedScriptHash'] === target.approvedScriptHash &&
-    record['createdAt'] === target.createdAt &&
-    record['description'] === target.description &&
-    record['id'] === target.id &&
-    record['name'] === target.name &&
-    record['pathPrefix'] === target.pathPrefix &&
-    record['scopeOrigin'] === target.scopeOrigin &&
-    record['script'] === target.script &&
-    record['startUrl'] === target.startUrl &&
-    record['updatedAt'] === target.updatedAt &&
-    areStoredParamsEqual(record['params'], target.params)
+    raw['approvedScriptHash'] === target.approvedScriptHash &&
+    raw['createdAt'] === target.createdAt &&
+    raw['description'] === target.description &&
+    raw['id'] === target.id &&
+    raw['name'] === target.name &&
+    raw['pathPrefix'] === target.pathPrefix &&
+    raw['scopeOrigin'] === target.scopeOrigin &&
+    raw['script'] === target.script &&
+    raw['startUrl'] === target.startUrl &&
+    raw['updatedAt'] === target.updatedAt &&
+    areStoredParamsEqual(raw['params'], target.params)
   );
 };
 

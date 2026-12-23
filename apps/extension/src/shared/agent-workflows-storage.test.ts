@@ -628,11 +628,15 @@ describe('workflow metadata index and cache', () => {
     storage.setItems = items => {
       const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
       if (canonical !== undefined) {
-        const stored = (canonical.value as AgentWorkflow[]).map(workflow => ({
-          ...workflow,
-          params: [],
-          unknownField: 'ignored',
-        }));
+        const stored = storedAgentWorkflowsSchema.parse(canonical.value).map(workflow => {
+          if (typeof workflow !== 'object' || workflow === null) {
+            return workflow;
+          }
+          return Object.assign(structuredClone(workflow), {
+            params: [],
+            unknownField: 'ignored',
+          });
+        });
         storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, stored);
       }
       return Promise.reject(new Error('partial batch failure'));

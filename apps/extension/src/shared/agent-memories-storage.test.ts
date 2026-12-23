@@ -212,10 +212,12 @@ describe('agent memories storage', () => {
     const safeParse = vi.spyOn(storedAgentMemoriesSchema, 'safeParse');
     try {
       const added = await addAgentMemory(storage, baseInput);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
       expect(safeParse).toHaveBeenCalledTimes(1);
 
       safeParse.mockClear();
       await deleteAgentMemory(storage, added.id);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact parse count is the assertion
       expect(safeParse).toHaveBeenCalledTimes(1);
     } finally {
       safeParse.mockRestore();

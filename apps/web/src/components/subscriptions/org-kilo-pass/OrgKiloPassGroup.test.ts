@@ -84,21 +84,38 @@ function fetching<T>(data: T): QueryResult<T> {
 
 let mockSummaryQuery: QueryResult<Summary>;
 let mockSeatQuery: QueryResult<EligibleSeatPurchase>;
+let mockQueryEnabled: { summary: boolean | undefined; seats: boolean | undefined };
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       kiloPass: {
-        summary: { queryOptions: () => ({ fixture: 'summary' }) },
-        eligibleSeatPurchase: { queryOptions: () => ({ fixture: 'seats' }) },
+        summary: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            fixture: 'summary',
+            enabled: options?.enabled,
+          }),
+        },
+        eligibleSeatPurchase: {
+          queryOptions: (_input: unknown, options?: { enabled?: boolean }) => ({
+            fixture: 'seats',
+            enabled: options?.enabled,
+          }),
+        },
       },
     },
   }),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ fixture }: { fixture: string }) =>
-    fixture === 'summary' ? mockSummaryQuery : mockSeatQuery,
+  useQuery: ({ fixture, enabled }: { fixture: string; enabled?: boolean }) => {
+    if (fixture === 'summary') {
+      mockQueryEnabled.summary = enabled;
+      return mockSummaryQuery;
+    }
+    mockQueryEnabled.seats = enabled;
+    return mockSeatQuery;
+  },
 }));
 
 const previousReact = Reflect.get(globalThis, 'React');
@@ -109,6 +126,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  mockQueryEnabled = { summary: undefined, seats: undefined };
   mockSummaryQuery = success({
     commercialState: 'not_enrolled',
     agreement: null,
@@ -117,9 +135,9 @@ beforeEach(() => {
   mockSeatQuery = success({ paidSeatCount: 8 });
 });
 
-function render(showTerminal = false): string {
+function render(showTerminal = false, organizationId = 'org-1'): string {
   return renderToStaticMarkup(
-    React.createElement(OrgKiloPassGroup, { organizationId: 'org-1', showTerminal, unframed: true })
+    React.createElement(OrgKiloPassGroup, { organizationId, showTerminal, unframed: true })
   );
 }
 
@@ -282,6 +300,7 @@ describe('OrgKiloPassGroup', () => {
         });
         expect(refetch).toHaveBeenCalledTimes(1);
         expect(mockSummaryQuery.refetch).not.toHaveBeenCalled();
+        expect(mockQueryEnabled.seats).toBe(true);
 
         mockSeatQuery = { ...pending<EligibleSeatPurchase>(), isFetched: true };
         act(() => root.render(React.cloneElement(element)));
@@ -370,6 +389,78 @@ describe('OrgKiloPassGroup', () => {
     expect(html).toContain('animate-pulse');
     expect(html).not.toContain('Add Kilo Pass');
     expect(html).not.toContain('Unable to load');
+  });
+
+  test('starts summary and eligible seat purchase lookups in the same initial wave', () => {
+    mockSummaryQuery = pending();
+    mockSeatQuery = pending();
+
+    render();
+
+    expect(mockQueryEnabled).toEqual({ summary: true, seats: true });
+  });
+
+  test.each([
+    ['active', { commercialState: 'active' as const, agreement, processingCondition: null }, false],
+    [
+      'ended with terminal shown',
+      { commercialState: 'ended' as const, agreement, processingCondition: null },
+      true,
+    ],
+  ])(
+    'disables the seat lookup once a visible agreement is loaded (%s)',
+    (_state, summary, showTerminal) => {
+      mockSummaryQuery = success(summary);
+      mockSeatQuery = pending();
+
+      const html = render(showTerminal);
+
+      expect(mockQueryEnabled.seats).toBe(false);
+      expect(html).toContain('Starter add-on · 6 paid seats covered');
+      expect(html).not.toContain('animate-pulse');
+    }
+  );
+
+  test.each([
+    [
+      'not enrolled',
+      { commercialState: 'not_enrolled' as const, agreement: null, processingCondition: null },
+    ],
+    [
+      'ended without terminal',
+      { commercialState: 'ended' as const, agreement, processingCondition: null },
+    ],
+  ])(
+    'keeps the seat lookup enabled when summary has no visible agreement (%s)',
+    (_state, summary) => {
+      mockSummaryQuery = success(summary);
+      mockSeatQuery = pending();
+
+      render();
+
+      expect(mockQueryEnabled.seats).toBe(true);
+    }
+  );
+
+  test('disables the seat lookup and surfaces the summary error immediately', () => {
+    mockSummaryQuery = failure('Summary lookup failed');
+    mockSeatQuery = pending();
+
+    const html = render();
+
+    expect(mockQueryEnabled.seats).toBe(false);
+    expect(html).toContain('Unable to load kilo pass for organizations');
+    expect(html).toContain('Summary lookup failed');
+    expect(html).not.toContain('animate-pulse');
+  });
+
+  test('disables both queries when organizationId is empty', () => {
+    mockSummaryQuery = pending();
+    mockSeatQuery = pending();
+
+    render(false, '');
+
+    expect(mockQueryEnabled).toEqual({ summary: false, seats: false });
   });
 
   test('pins @stripe/stripe-js to the installed 10.5.0 release', () => {

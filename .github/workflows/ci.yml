@@ -2328,6 +2328,10 @@ jobs:
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
 
+      - name: Run kilo-mcp official MCP conformance
+        if: matrix.workspace.name == 'kilo-mcp' && steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter kilo-mcp conformance
+
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'
         run: >-

@@ -404,6 +404,67 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
     expect(fixture.personal).toHaveBeenCalledTimes(1);
   });
 
+  it('does not serialize the first page when no continuation is needed', async () => {
+    const fixture = client();
+    const stored = storedMessage({ id: 'msg_tool' });
+    const first = {
+      ...page,
+      messages: [{ ...stored, info: { ...stored.info, role: 'assistant' as const } }],
+    };
+    fixture.personal.mockResolvedValue(first);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
+        first
+      );
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not serialize the first page when it already has two distinct user turns', async () => {
+    const fixture = client();
+    const first = {
+      ...page,
+      messages: [storedMessage({ id: 'msg_user_1' }), storedMessage({ id: 'msg_user_2' })],
+      nextCursor: 'older',
+    };
+    fixture.personal.mockResolvedValue(first);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      await expect(fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {})).resolves.toEqual(
+        first
+      );
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(fixture.personal).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts duplicate user IDs once and still serializes when continuation is needed', async () => {
+    const fixture = client();
+    const first = {
+      ...page,
+      messages: [storedMessage({ id: 'msg_user_1' }), storedMessage({ id: 'msg_user_1' })],
+      nextCursor: 'older',
+    };
+    fixture.personal
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...page, messages: [storedMessage({ id: 'msg_user_2' })] });
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      const result = await fetchWebCloudSessionSnapshotPage(fixture.trpc, sessionId, {});
+      expect(stringify).toHaveBeenCalled();
+      expect(result).toMatchObject({ nextCursor: null });
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(fixture.personal).toHaveBeenCalledTimes(2);
+  });
+
   it('does not merge history from another session', async () => {
     const fixture = client();
     const first = { ...page, nextCursor: 'older' };
@@ -538,6 +599,34 @@ describe('fetchWebSessionSnapshotPage', () => {
         tags: { source: 'initial-history-continuation' },
       });
     }
+  });
+
+  it('stops scanning the first page once two distinct user turns are found', async () => {
+    let scannedBeyondThreshold = false;
+    const messages = [storedMessage({ id: 'user-2' }), storedMessage({ id: 'user-1' })];
+    Object.defineProperty(messages, 2, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        scannedBeyondThreshold = true;
+        return storedMessage({ id: 'user-0' });
+      },
+    });
+    const query = jest
+      .fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>()
+      .mockResolvedValueOnce({
+        kiloSessionId: 'ses_123',
+        history: historyPage({ messages, nextCursor: 'older' }),
+      });
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      await fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {});
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(scannedBeyondThreshold).toBe(false);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
   it('loads two recent user turns for CLI history without advancing the initial watermark', async () => {

@@ -2,11 +2,25 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { KILO_AUTO_FREE_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { handleOrganizationModelValidationRequest } from './organization-model-validation';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
   handleOrganizationCatalogRequest: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => ({
+  getCachedRoutingTable: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => ({
+  getAutoFreeCandidates: jest.fn(),
+}));
+
+const { getCachedRoutingTable } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache'
+);
+const { getAutoFreeCandidates } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+);
 
 const mockedHandleTRPCRequest = jest.mocked(handleOrganizationCatalogRequest);
 const listAvailableModels = jest.fn();
@@ -39,6 +53,8 @@ function request(modelId: string) {
 describe('POST /api/organizations/[id]/models/validate', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    jest.mocked(getAutoFreeCandidates).mockResolvedValue([]);
     listAvailableModels.mockResolvedValue({ data: [makeModel('available/model')] });
     mockedHandleTRPCRequest.mockImplementation(async (request, handler) => {
       const result = await handler({
@@ -90,6 +106,17 @@ describe('POST /api/organizations/[id]/models/validate', () => {
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Invalid JSON body' });
     expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
+  test('reports an auto-routing model removed by the listing composition as unavailable', async () => {
+    listAvailableModels.mockResolvedValue({ data: [makeModel(KILO_AUTO_FREE_MODEL.id)] });
+
+    const response = await handleOrganizationModelValidationRequest(
+      request(KILO_AUTO_FREE_MODEL.id),
+      { params: Promise.resolve({ id: 'org-1' }) }
+    );
+
+    await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
   });
 
   test('matches the trimmed model ID in the organization catalog', async () => {

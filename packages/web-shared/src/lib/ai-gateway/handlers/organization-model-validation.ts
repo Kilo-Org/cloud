@@ -3,6 +3,7 @@ import type { NextResponse } from 'next/server';
 import { parseModelValidationRequest } from './model-validation-request';
 import { modelValidationResponse, type ModelValidationResponse } from './model-validation-contract';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { loadOrganizationModelCatalog } from './organization-model-catalog';
 
 export async function handleOrganizationModelValidationRequest(
   request: NextRequest,
@@ -15,8 +16,10 @@ export async function handleOrganizationModelValidationRequest(
 
   const organizationId = (await params).id;
   return handleOrganizationCatalogRequest<ModelValidationResponse>(request, async caller => {
-    const result = await caller.organizations.settings.listAvailableModels({ organizationId });
-    const available = result.data.some(model => model.id === bodyResult.data.modelId);
+    const catalog = await loadOrganizationModelCatalog(() =>
+      caller.organizations.settings.listAvailableModels({ organizationId })
+    );
+    const available = catalog.data.some(model => model.id === bodyResult.data.modelId);
     return modelValidationResponse(available);
   });
 }

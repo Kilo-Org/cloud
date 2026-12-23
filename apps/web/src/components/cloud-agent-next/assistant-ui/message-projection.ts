@@ -1,7 +1,10 @@
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import type { PreparationAttempt, SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { isAssistantInterruptError } from '../message-error';
-import { getVisibleAssistantParts, groupConversationMessages } from '../message-presentation';
+import {
+  createConversationMessageGrouper,
+  getVisibleAssistantParts,
+} from '../message-presentation';
 import { isMessageStreaming, isPartStreaming, type Part, type StoredMessage } from '../types';
 import { groupAssistantParts, summarizeAgentWork } from '../shared-transcript-presentation';
 import { getToolActivity } from '../toolCardUtils';
@@ -68,6 +71,7 @@ function messageStatus(last: StoredMessage, streaming: boolean): ThreadMessageLi
 }
 
 function sameSources(left: readonly StoredMessage[], right: readonly StoredMessage[]): boolean {
+  if (left === right) return true;
   return left.length === right.length && left.every((message, index) => message === right[index]);
 }
 
@@ -75,12 +79,20 @@ function sameSources(left: readonly StoredMessage[], right: readonly StoredMessa
 export function createCloudMessageProjector() {
   let previous = new Map<string, CloudProjectedMessage>();
   const partsCache = new WeakMap<Part, { streaming: boolean; content: ContentPart }>();
+  const streamingCache = new WeakMap<StoredMessage, boolean>();
+  const grouper = createConversationMessageGrouper();
+  const isStreamingMessage = (message: StoredMessage): boolean => {
+    const cached = streamingCache.get(message);
+    if (cached !== undefined) return cached;
+    const streaming = isMessageStreaming(message);
+    streamingCache.set(message, streaming);
+    return streaming;
+  };
 
   return (input: CloudProjectionInput): readonly CloudProjectedMessage[] => {
     const preparations = input.preparationByMessageId ?? noPreparations;
     const commits = input.commitsAfterMessage ?? noCommits;
-    const groups =
-      input.messageGroups ?? groupConversationMessages([...input.messages], preparations, commits);
+    const groups = input.messageGroups ?? grouper(input.messages, preparations, commits);
     const next = new Map<string, CloudProjectedMessage>();
     const rows: CloudProjectedMessage[] = [];
     const identities = reconcileGroupIdentities(
@@ -92,7 +104,7 @@ export function createCloudMessageProjector() {
       const first = sources[0];
       const last = sources.at(-1);
       if (!first || !last) continue;
-      const streaming = input.isStreaming && isMessageStreaming(last);
+      const streaming = input.isStreaming && isStreamingMessage(last);
       const deliveryState = input.pendingMessages?.get(first.info.id);
       const isSending = input.sendingMessageIds?.has(first.info.id) ?? false;
       const anchoredPreparations = preparations.get(first.info.id) ?? emptyPreparations;

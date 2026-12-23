@@ -6,6 +6,7 @@ import type {
 import type { AssistantMessage } from '@/types/opencode';
 import type { Part, ReasoningPart, StoredMessage, TextPart, ToolPart } from './types';
 import {
+  createConversationMessageGrouper,
   getVisibleAssistantParts,
   groupConversationMessages,
   commitsByMessageAnchor,
@@ -606,5 +607,189 @@ describe('getVisibleAssistantParts', () => {
     expect(parts).toEqual(original);
     expect(displayed).toEqual(visible);
     displayed.forEach((part, index) => expect(part).toBe(visible[index]));
+  });
+});
+
+function promptMessage(id: string): StoredMessage {
+  return {
+    info: {
+      id,
+      sessionID: 'ses-1',
+      role: 'user',
+      time: { created: 0 },
+      agent: 'code',
+      model: { providerID: 'test-provider', modelID: 'test-model' },
+    },
+    parts: [],
+  };
+}
+
+function instrumentMessage(message: StoredMessage) {
+  const info = message.info;
+  const parts = message.parts;
+  let infoReads = 0;
+  let partsReads = 0;
+  Object.defineProperty(message, 'info', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      infoReads++;
+      return info;
+    },
+  });
+  Object.defineProperty(message, 'parts', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      partsReads++;
+      return parts;
+    },
+  });
+  return {
+    reset: () => {
+      infoReads = 0;
+      partsReads = 0;
+    },
+    infoReads: () => infoReads,
+    partsReads: () => partsReads,
+  };
+}
+
+describe('createConversationMessageGrouper', () => {
+  it('reuses unchanged prefix groups while only reading the changed tail', () => {
+    const grouper = createConversationMessageGrouper();
+    const prefix = Array.from({ length: 80 }, (_, index) =>
+      assistantMessage(`assistant-${index + 1}`)
+    );
+    const counters = prefix.map(instrumentMessage);
+    const expectedFirst = groupConversationMessages(prefix, noPreparations);
+    counters.forEach(counter => counter.reset());
+
+    const first = grouper(prefix, noPreparations);
+    expect(first).toEqual(expectedFirst);
+
+    let messages = [...prefix];
+    for (let iteration = 0; iteration < 5; iteration++) {
+      const tail = assistantMessage(`assistant-tail-${iteration}`);
+      const tailCounter = instrumentMessage(tail);
+      messages = [...messages, tail];
+      const expected = groupConversationMessages(messages, noPreparations);
+      counters.forEach(counter => counter.reset());
+      tailCounter.reset();
+
+      const grouped = grouper(messages, noPreparations);
+
+      expect(grouped).toEqual(expected);
+      expect(counters.reduce((total, counter) => total + counter.infoReads(), 0)).toBe(0);
+      expect(counters.reduce((total, counter) => total + counter.partsReads(), 0)).toBe(0);
+      expect(tailCounter.infoReads()).toBe(1);
+      expect(tailCounter.partsReads()).toBe(1);
+    }
+  });
+
+  it('never mutates previously returned group arrays and copies on write for merged tails', () => {
+    const grouper = createConversationMessageGrouper();
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const initial = grouper([first, second], noPreparations);
+    const initialGroup = initial[0]!;
+    expect(initialGroup).toEqual([first, second]);
+
+    const third = assistantMessage('assistant-3');
+    const extended = grouper([first, second, third], noPreparations);
+    expect(extended).toEqual([[first, second, third]]);
+    expect(initialGroup).toEqual([first, second]);
+    expect(extended[0]).not.toBe(initialGroup);
+
+    const prompt = promptMessage('user-1');
+    const prefixGroupBefore = grouper([prompt], noPreparations)[0]!;
+    const replacedThird = assistantMessage('assistant-4', { parentID: 'user-1' });
+    const next = grouper([prompt, replacedThird], noPreparations);
+    expect(next).toEqual([[prompt], [replacedThird]]);
+    expect(next[0]).toBe(prefixGroupBefore);
+  });
+
+  it('matches stateless grouping across append, replacement, truncation and boundary map mutation', () => {
+    const grouper = createConversationMessageGrouper();
+    const preparation: PreparationAttempt = {
+      id: 'attempt-1',
+      triggerMessageId: 'assistant-2',
+      status: 'running',
+      startedAt: 1,
+      revision: 1,
+      steps: [],
+    };
+    const commit: SessionCommit = {
+      commitHash: 'abc',
+      commitMessage: 'Fixture',
+      messageId: 'assistant-1',
+      userMessageId: 'user-1',
+      committedAt: '2026-10-28T00:00:00Z',
+      pushStatus: 'unknown',
+    };
+    const preparations = new Map<string, readonly PreparationAttempt[]>();
+    const commits = new Map<string, readonly SessionCommit[]>();
+    const a = assistantMessage('assistant-1');
+    const b = assistantMessage('assistant-2');
+    const c = assistantMessage('assistant-3');
+    let messages: StoredMessage[] = [a, b, c];
+
+    const check = () => {
+      expect(grouper(messages, preparations, commits)).toEqual(
+        groupConversationMessages(messages, preparations, commits)
+      );
+    };
+
+    check();
+    preparations.set('assistant-2', [preparation]);
+    check();
+    preparations.set('assistant-2', []);
+    check();
+    preparations.set('assistant-2', [preparation]);
+    commits.set('assistant-1', [commit]);
+    check();
+    messages = [a, { ...b, parts: [textPart('streamed')] }, c];
+    check();
+    messages = [a];
+    check();
+    messages = [];
+    check();
+    messages = [a, b, c];
+    check();
+    commits.delete('assistant-1');
+    check();
+  });
+
+  it('invalidates cross-parent prefixes when referenced prompt IDs arrive or leave', () => {
+    const grouper = createConversationMessageGrouper();
+    const first = assistantMessage('assistant-1', { parentID: 'user-1' });
+    const second = assistantMessage('assistant-2', { parentID: 'user-2' });
+    const prompt = promptMessage('user-2');
+
+    expect(grouper([first, second], noPreparations)).toEqual([[first, second]]);
+    const withPrompt = [first, second, prompt];
+    expect(grouper(withPrompt, noPreparations)).toEqual(
+      groupConversationMessages(withPrompt, noPreparations)
+    );
+    expect(grouper(withPrompt, noPreparations)).toEqual([[first], [second], [prompt]]);
+
+    const removed = [first, second];
+    expect(grouper(removed, noPreparations)).toEqual(
+      groupConversationMessages(removed, noPreparations)
+    );
+    expect(grouper(removed, noPreparations)).toEqual([[first, second]]);
+  });
+
+  it('resets its single previous snapshot explicitly', () => {
+    const grouper = createConversationMessageGrouper();
+    const first = assistantMessage('assistant-1');
+    const counter = instrumentMessage(first);
+    const initial = grouper([first], noPreparations);
+    counter.reset();
+    grouper.reset();
+    const afterReset = grouper([first], noPreparations);
+    expect(afterReset).toEqual(initial);
+    expect(afterReset[0]).not.toBe(initial[0]);
+    expect(counter.infoReads()).toBe(1);
   });
 });

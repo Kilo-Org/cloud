@@ -6,34 +6,86 @@ import type {
 import type { Part, StoredMessage, ToolPart } from './types';
 import { isAssistantMessage, isCompactionPart, shouldRenderReasoningPart } from './types';
 
+type MessageGroupTraits = {
+  id: string;
+  assistant: boolean;
+  sessionID: string;
+  parentID: string;
+  hasError: boolean;
+  hasCompactionPart: boolean;
+};
+
+function readMessageGroupTraits(message: StoredMessage): MessageGroupTraits {
+  const info = message.info;
+  if (!isAssistantMessage(info)) {
+    return {
+      id: info.id,
+      assistant: false,
+      sessionID: info.sessionID,
+      parentID: '',
+      hasError: false,
+      hasCompactionPart: false,
+    };
+  }
+  return {
+    id: info.id,
+    assistant: true,
+    sessionID: info.sessionID,
+    parentID: info.parentID,
+    hasError: info.error != null,
+    hasCompactionPart: message.parts.some(isCompactionPart),
+  };
+}
+
+function canGroupMessagePair(
+  previous: MessageGroupTraits,
+  current: MessageGroupTraits,
+  hasMessageId: (id: string) => boolean,
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+  commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>
+): boolean {
+  return (
+    previous.assistant &&
+    current.assistant &&
+    !previous.hasCompactionPart &&
+    !current.hasCompactionPart &&
+    previous.sessionID === current.sessionID &&
+    // A native turn can answer a Kilo-written prompt that the live feed never shows.
+    // Only a prompt present in the transcript starts a new turn.
+    (previous.parentID === current.parentID || !hasMessageId(current.parentID)) &&
+    !previous.hasError &&
+    !current.hasError &&
+    !commitsAfterMessage.has(previous.id) &&
+    !preparationByMessageId.get(previous.id)?.length &&
+    !preparationByMessageId.get(current.id)?.length
+  );
+}
+
 export function groupConversationMessages(
-  messages: StoredMessage[],
+  messages: readonly StoredMessage[],
   preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
   commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]> = new Map()
 ): StoredMessage[][] {
   const groups: StoredMessage[][] = [];
   const messageIds = new Set(messages.map(message => message.info.id));
+  const traits = messages.map(readMessageGroupTraits);
+  const hasMessageId = (id: string) => messageIds.has(id);
 
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const previousGroup = groups.at(-1);
-    const previous = previousGroup?.at(-1);
+    const previousTraits = traits[index - 1];
+    const currentTraits = traits[index];
     if (
       previousGroup &&
-      previous &&
-      isAssistantMessage(previous.info) &&
-      isAssistantMessage(message.info) &&
-      !previous.parts.some(isCompactionPart) &&
-      !message.parts.some(isCompactionPart) &&
-      previous.info.sessionID === message.info.sessionID &&
-      // A native turn can answer a Kilo-written prompt that the live feed never shows.
-      // Only a prompt present in the transcript starts a new turn.
-      (previous.info.parentID === message.info.parentID ||
-        !messageIds.has(message.info.parentID)) &&
-      previous.info.error == null &&
-      message.info.error == null &&
-      !commitsAfterMessage.has(previous.info.id) &&
-      !preparationByMessageId.get(previous.info.id)?.length &&
-      !preparationByMessageId.get(message.info.id)?.length
+      previousTraits &&
+      currentTraits &&
+      canGroupMessagePair(
+        previousTraits,
+        currentTraits,
+        hasMessageId,
+        preparationByMessageId,
+        commitsAfterMessage
+      )
     ) {
       previousGroup.push(message);
     } else {
@@ -42,6 +94,228 @@ export function groupConversationMessages(
   }
 
   return groups;
+}
+
+type CrossParentEntry = { index: number; parentId: string };
+
+export type ConversationMessageGrouper = ((
+  messages: readonly StoredMessage[],
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+  commitsAfterMessage?: ReadonlyMap<string, readonly SessionCommit[]>
+) => StoredMessage[][]) & { reset(): void };
+
+export function createConversationMessageGrouper(): ConversationMessageGrouper {
+  let traitsCache = new WeakMap<StoredMessage, MessageGroupTraits>();
+  let previousMessages: readonly StoredMessage[] = [];
+  let previousGroups: StoredMessage[][] = [];
+  let previousGroupStarts: number[] = [];
+  const previousMessageIdCounts = new Map<string, number>();
+  let previousCommitKeys = new Set<string>();
+  let previousPreparationKeys = new Set<string>();
+  let crossParentEntries: CrossParentEntry[] = [];
+  const crossParentEarliest = new Map<string, number>();
+
+  const traitsFor = (message: StoredMessage): MessageGroupTraits => {
+    const cached = traitsCache.get(message);
+    if (cached) return cached;
+    const traits = readMessageGroupTraits(message);
+    traitsCache.set(message, traits);
+    return traits;
+  };
+
+  const groupImpl = (
+    messages: readonly StoredMessage[],
+    preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+    commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]> = new Map()
+  ): StoredMessage[][] => {
+    const previous = previousMessages;
+    const maxPrefix = Math.min(previous.length, messages.length);
+    let prefixLen = 0;
+    while (prefixLen < maxPrefix && previous[prefixLen] === messages[prefixLen]) prefixLen++;
+
+    // Pairs at or after the changed tail derive from changed messages.
+    while (crossParentEntries.length > 0) {
+      const entry = crossParentEntries.at(-1);
+      if (!entry || entry.index < prefixLen) break;
+      crossParentEntries.pop();
+      if (crossParentEarliest.get(entry.parentId) === entry.index) {
+        crossParentEarliest.delete(entry.parentId);
+      }
+    }
+
+    const countDelta = new Map<string, number>();
+    for (let index = prefixLen; index < previous.length; index++) {
+      const message = previous[index];
+      if (!message) continue;
+      const id = traitsFor(message).id;
+      countDelta.set(id, (countDelta.get(id) ?? 0) - 1);
+    }
+    for (let index = prefixLen; index < messages.length; index++) {
+      const message = messages[index];
+      if (!message) continue;
+      const id = traitsFor(message).id;
+      countDelta.set(id, (countDelta.get(id) ?? 0) + 1);
+    }
+
+    const changedMessageIds = new Set<string>();
+    for (const [id, delta] of countDelta) {
+      if (delta === 0) continue;
+      const oldCount = previousMessageIdCounts.get(id) ?? 0;
+      const newCount = oldCount + delta;
+      if (oldCount > 0 !== newCount > 0) changedMessageIds.add(id);
+      if (newCount > 0) previousMessageIdCounts.set(id, newCount);
+      else previousMessageIdCounts.delete(id);
+    }
+
+    for (let index = Math.max(prefixLen, 1); index < messages.length; index++) {
+      const previousMessage = messages[index - 1];
+      const currentMessage = messages[index];
+      if (!previousMessage || !currentMessage) continue;
+      const previousTraits = traitsFor(previousMessage);
+      const currentTraits = traitsFor(currentMessage);
+      if (
+        previousTraits.assistant &&
+        currentTraits.assistant &&
+        previousTraits.parentID !== currentTraits.parentID
+      ) {
+        const parentId = currentTraits.parentID;
+        crossParentEntries.push({ index, parentId });
+        if (!crossParentEarliest.has(parentId)) crossParentEarliest.set(parentId, index);
+      }
+    }
+
+    let invalidFrom = prefixLen;
+    for (const id of changedMessageIds) {
+      const earliest = crossParentEarliest.get(id);
+      if (earliest !== undefined && earliest < invalidFrom) invalidFrom = earliest;
+    }
+
+    const commitKeys = new Set(commitsAfterMessage.keys());
+    const preparationKeys = new Set<string>();
+    for (const [id, attempts] of preparationByMessageId) {
+      if (attempts.length > 0) preparationKeys.add(id);
+    }
+
+    const changedCommitKeys = new Set<string>();
+    for (const id of commitKeys) {
+      if (!previousCommitKeys.has(id)) changedCommitKeys.add(id);
+    }
+    for (const id of previousCommitKeys) {
+      if (!commitKeys.has(id)) changedCommitKeys.add(id);
+    }
+    const changedPreparationKeys = new Set<string>();
+    for (const id of preparationKeys) {
+      if (!previousPreparationKeys.has(id)) changedPreparationKeys.add(id);
+    }
+    for (const id of previousPreparationKeys) {
+      if (!preparationKeys.has(id)) changedPreparationKeys.add(id);
+    }
+
+    if ((changedCommitKeys.size > 0 || changedPreparationKeys.size > 0) && invalidFrom > 0) {
+      for (let index = 0; index < prefixLen; index++) {
+        const message = messages[index];
+        if (!message) continue;
+        const id = traitsFor(message).id;
+        if (changedPreparationKeys.has(id)) {
+          const affected = index === 0 ? 1 : index;
+          if (affected < invalidFrom) invalidFrom = affected;
+        }
+        if (changedCommitKeys.has(id)) {
+          const affected = index + 1;
+          if (affected < invalidFrom) invalidFrom = affected;
+        }
+      }
+    }
+
+    const result: StoredMessage[][] = [];
+    const resultStarts: number[] = [];
+    let lastGroupOwned = true;
+
+    let lo = 0;
+    let hi = previousGroupStarts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const start = previousGroupStarts[mid];
+      if (start !== undefined && start < invalidFrom) lo = mid + 1;
+      else hi = mid;
+    }
+    const lastCandidate = lo - 1;
+    const lastCandidateStart = previousGroupStarts[lastCandidate];
+    const lastCandidateGroup = previousGroups[lastCandidate];
+    if (lastCandidateStart !== undefined && lastCandidateGroup) {
+      const start = lastCandidateStart;
+      const candidate = lastCandidateGroup;
+      const fits = start + candidate.length <= invalidFrom;
+      const wholeGroups = fits ? lo : lastCandidate;
+      for (let index = 0; index < wholeGroups; index++) {
+        const group = previousGroups[index];
+        const groupStart = previousGroupStarts[index];
+        if (!group || groupStart === undefined) continue;
+        result.push(group);
+        resultStarts.push(groupStart);
+      }
+      if (fits) {
+        lastGroupOwned = false;
+      } else {
+        const sliced = candidate.slice(0, invalidFrom - start);
+        result.push(sliced);
+        resultStarts.push(start);
+        lastGroupOwned = true;
+      }
+    }
+
+    const hasMessageId = (id: string) => (previousMessageIdCounts.get(id) ?? 0) > 0;
+    for (let index = invalidFrom; index < messages.length; index++) {
+      const message = messages[index];
+      if (!message) continue;
+      const currentTraits = traitsFor(message);
+      const lastGroup = result.at(-1);
+      const previousMessage = index > 0 ? messages[index - 1] : undefined;
+      if (
+        lastGroup &&
+        previousMessage &&
+        canGroupMessagePair(
+          traitsFor(previousMessage),
+          currentTraits,
+          hasMessageId,
+          preparationByMessageId,
+          commitsAfterMessage
+        )
+      ) {
+        if (lastGroupOwned) {
+          lastGroup.push(message);
+        } else {
+          result[result.length - 1] = [...lastGroup, message];
+          lastGroupOwned = true;
+        }
+      } else {
+        result.push([message]);
+        resultStarts.push(index);
+        lastGroupOwned = true;
+      }
+    }
+
+    previousMessages = messages.slice();
+    previousGroups = result;
+    previousGroupStarts = resultStarts;
+    previousCommitKeys = commitKeys;
+    previousPreparationKeys = preparationKeys;
+    return result;
+  };
+
+  return Object.assign(groupImpl, {
+    reset: () => {
+      traitsCache = new WeakMap();
+      previousMessages = [];
+      previousGroups = [];
+      previousGroupStarts = [];
+      previousMessageIdCounts.clear();
+      previousCommitKeys = new Set();
+      previousPreparationKeys = new Set();
+      crossParentEntries = [];
+      crossParentEarliest.clear();
+    },
+  });
 }
 
 export function commitsByMessageAnchor(

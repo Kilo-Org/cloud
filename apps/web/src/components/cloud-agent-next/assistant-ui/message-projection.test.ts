@@ -663,6 +663,67 @@ it('retains segments across unchanged streaming updates and recomputes when stre
   });
 });
 
+it('does not rescan unchanged prefix message parts during live tail updates', () => {
+  const project = createCloudMessageProjector();
+  const prompt = (id: string): StoredMessage => ({
+    info: {
+      id,
+      role: 'user',
+      sessionID: 'ses-fixture',
+      time: { created: 0 },
+      agent: 'code',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [],
+  });
+  const turns: StoredMessage[] = [];
+  const prefixCounters: Array<() => number> = [];
+  for (let index = 0; index < 40; index++) {
+    const promptId = `user-${index}`;
+    turns.push(prompt(promptId));
+    const message = assistant(
+      `assistant-${index}`,
+      { parentID: promptId, time: { created: index + 1, completed: index + 2 } },
+      [text(`part-${index}`, `assistant-${index}`, `Answer ${index}`)]
+    );
+    if (index < 39) {
+      const parts = message.parts;
+      let partsReads = 0;
+      Object.defineProperty(message, 'parts', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          partsReads++;
+          return parts;
+        },
+      });
+      prefixCounters.push(() => partsReads);
+    }
+    turns.push(message);
+  }
+
+  project({ messages: turns, isStreaming: true });
+  const initialPrefixReads = prefixCounters.reduce((total, read) => total + read(), 0);
+  expect(initialPrefixReads).toBeGreaterThan(0);
+
+  const last = turns.at(-1)!;
+  const updated: StoredMessage = {
+    ...last,
+    parts: [text('streamed-part', last.info.id, 'Streamed answer')],
+  };
+  const rows = project({
+    messages: [...turns.slice(0, -1), updated],
+    isStreaming: true,
+  });
+
+  expect(rows).toHaveLength(turns.length);
+  expect(rows.at(-1)!.message.content).toEqual([
+    { type: 'text', id: 'streamed-part', text: 'Streamed answer', status: { type: 'complete' } },
+  ]);
+  const prefixReadsAfterUpdate = prefixCounters.reduce((total, read) => total + read(), 0);
+  expect(prefixReadsAfterUpdate).toBe(initialPrefixReads);
+});
+
 it('projects reasoning with repeated unclosed HTML comment openers in linear time', () => {
   const reasoning: Part = {
     id: 'reasoning',

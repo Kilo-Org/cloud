@@ -1746,11 +1746,6 @@
       "OSX_BUILD_CERTIFICATE_BASE64",
       "OSX_P12_PASSWORD",
       "OSX_NOTARIZATION_KEY"
-    ],
-    "localOnlySecrets": [
-      "OSX_BUILD_CERTIFICATE_BASE64",
-      "OSX_P12_PASSWORD",
-      "OSX_NOTARIZATION_KEY"
     ]
   },
   "ci-kilo-desktop-release-preview.yaml": {
@@ -1780,12 +1775,6 @@
       ]
     },
     "secrets": [
-      "OSX_BUILD_CERTIFICATE_BASE64",
-      "OSX_P12_PASSWORD",
-      "OSX_NOTARIZATION_KEY",
-      "DESKTOP_SENTRY_AUTH_TOKEN"
-    ],
-    "localOnlySecrets": [
       "OSX_BUILD_CERTIFICATE_BASE64",
       "OSX_P12_PASSWORD",
       "OSX_NOTARIZATION_KEY",
@@ -1851,9 +1840,6 @@
       ]
     },
     "secrets": [
-      "DESKTOP_SENTRY_AUTH_TOKEN"
-    ],
-    "localOnlySecrets": [
       "DESKTOP_SENTRY_AUTH_TOKEN"
     ]
   },

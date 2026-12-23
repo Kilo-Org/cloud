@@ -13,11 +13,14 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { invalidateSentryProjectIdCache } from '../../src/perf-profile/client';
+import {
+  invalidateSentryProjectIdCache,
+  SentryProjectIdCache,
+} from '../../src/perf-profile/client';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -291,6 +294,45 @@ function sentrySpansPayload(project: string): unknown {
   };
 }
 
+function deferred<T>() {
+  let reject!: (reason?: unknown) => void;
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, reject, resolve };
+}
+
+function projectLookupFetch(
+  projects: readonly { id: string; slug: string }[],
+  onCall?: () => void
+): typeof fetch {
+  return vi.fn<typeof fetch>(async input => {
+    onCall?.();
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    );
+    expect(url.pathname.endsWith('/projects/')).toBe(true);
+    return Response.json(projects);
+  });
+}
+
+function sentryProjectCacheArgs(args: {
+  allowed?: readonly string[];
+  deadlineMs?: number;
+  fetchImpl: typeof fetch;
+  outerSignal?: AbortSignal;
+}) {
+  return {
+    allowedProjects: new Set(args.allowed ?? ['a']),
+    deadlineMs: args.deadlineMs ?? Date.now() + 10_000,
+    fetchImpl: args.fetchImpl,
+    outerSignal: args.outerSignal ?? new AbortController().signal,
+    token: 'synthetic-token',
+  };
+}
+
 describe('perf-profile IRP routes for kwf-scanner', () => {
   beforeEach(() => {
     invalidateSentryProjectIdCache();
@@ -477,9 +519,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     );
   });
 
-  it('caches Sentry project IDs across trace waterfalls and invalidates them on span fetch failure', async () => {
+  it('caches Sentry project IDs across trace waterfalls and invalidates only for stale-mapping span failures', async () => {
     let projectCalls = 0;
-    let failProjectId: string | null = null;
+    let failMode: '400' | '404' | '429' | '500' | 'malformed' | null = null;
     const fetchUpstream = vi.fn<typeof fetch>(async input => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -492,7 +534,11 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
         ]);
       }
       const projectId = url.searchParams.get('project');
-      if (failProjectId === projectId) return new Response(null, { status: 500 });
+      if (failMode === '500') return new Response(null, { status: 500 });
+      if (failMode === '429') return new Response(null, { status: 429 });
+      if (failMode === '404') return new Response(null, { status: 404 });
+      if (failMode === '400') return new Response(null, { status: 400 });
+      if (failMode === 'malformed') return new Response('{not-json', { status: 200 });
       const project = projectId === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
       return Response.json(sentrySpansPayload(project));
     });
@@ -506,15 +552,42 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(cached.status).toBe(200);
     expect(projectCalls).toBe(1);
 
-    failProjectId = '5';
-    const failed = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
-    expect(failed.status).toBe(503);
-    expect(failed.body).toMatchObject({ status: 'unavailable' });
+    for (const [mode, expectedStatus] of [
+      ['500', 503],
+      ['429', 503],
+    ] as const) {
+      failMode = mode;
+      const failed = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+      expect(failed.status).toBe(expectedStatus);
+      failMode = null;
+      const recovered = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+      expect(recovered.status).toBe(200);
+      expect(projectCalls).toBe(1);
+    }
 
-    failProjectId = null;
+    failMode = '400';
+    const rejected = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(rejected.status).toBe(400);
+    failMode = null;
+    const refetchedAfter400 = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(refetchedAfter400.status).toBe(200);
+    expect(projectCalls).toBe(2);
+
+    failMode = '404';
+    const missing = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(missing.status).toBe(404);
+    failMode = null;
     const refetched = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(refetched.status).toBe(200);
-    expect(projectCalls).toBe(2);
+    expect(projectCalls).toBe(3);
+
+    failMode = 'malformed';
+    const malformed = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(malformed.status).toBe(503);
+    failMode = null;
+    const recoveredAfterParse = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(recoveredAfterParse.status).toBe(200);
+    expect(projectCalls).toBe(4);
   });
 
   it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {
@@ -906,6 +979,245 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     });
     expect(siblingAborted).toBe(true);
     expect(started).toBe(4);
+  });
+});
+
+describe('SentryProjectIdCache', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('caches entries until TTL expiry and supports slug and full invalidation', async () => {
+    let now = Date.now();
+    let calls = 0;
+    const fetchImpl = projectLookupFetch([{ id: '5', slug: 'a' }], () => {
+      calls += 1;
+    });
+    const cache = new SentryProjectIdCache({ maxEntries: 10, now: () => now, ttlMs: 100 });
+
+    const first = await cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(first.ok && first.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(1);
+
+    const cached = await cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(cached.ok && cached.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(1);
+
+    now += 100;
+    const expired = await cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(expired.ok && expired.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(2);
+
+    cache.invalidate('a');
+    const slugInvalidated = await cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(slugInvalidated.ok && slugInvalidated.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(3);
+
+    cache.invalidate();
+    const allInvalidated = await cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(allInvalidated.ok && allInvalidated.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(4);
+  });
+
+  it('evicts the least recently used entry when bounded', async () => {
+    let calls = 0;
+    const projects = [
+      { id: '1', slug: 'a' },
+      { id: '2', slug: 'b' },
+      { id: '3', slug: 'c' },
+    ];
+    const fetchImpl = projectLookupFetch(projects, () => {
+      calls += 1;
+    });
+    const now = Date.now();
+    const cache = new SentryProjectIdCache({
+      maxEntries: 2,
+      now: () => now,
+      ttlMs: 60_000,
+    });
+
+    const deadlineMs = now + 10_000;
+    await cache.resolve(sentryProjectCacheArgs({ allowed: ['a'], deadlineMs, fetchImpl }));
+    await cache.resolve(sentryProjectCacheArgs({ allowed: ['b'], deadlineMs, fetchImpl }));
+    expect(calls).toBe(2);
+
+    const hit = await cache.resolve(
+      sentryProjectCacheArgs({ allowed: ['a'], deadlineMs, fetchImpl })
+    );
+    expect(hit.ok && hit.idsBySlug.get('a')).toBe('1');
+    expect(calls).toBe(2);
+
+    await cache.resolve(sentryProjectCacheArgs({ allowed: ['c'], deadlineMs, fetchImpl }));
+    expect(calls).toBe(3);
+
+    const stillCached = await cache.resolve(
+      sentryProjectCacheArgs({ allowed: ['a', 'c'], deadlineMs, fetchImpl })
+    );
+    expect(stillCached.ok && stillCached.idsBySlug.get('c')).toBe('3');
+    expect(calls).toBe(3);
+
+    await cache.resolve(sentryProjectCacheArgs({ allowed: ['b'], deadlineMs, fetchImpl }));
+    expect(calls).toBe(4);
+  });
+
+  it('does not cache project lookup failures and allows a later retry', async () => {
+    let calls = 0;
+    const failing = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      return new Response(null, { status: 500 });
+    });
+    const succeeding = projectLookupFetch([{ id: '5', slug: 'a' }], () => {
+      calls += 1;
+    });
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const failed = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: failing }));
+    expect(failed).toEqual({ error: { retryAfterSeconds: 10, status: 'unavailable' }, ok: false });
+    expect(calls).toBe(1);
+
+    const retried = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: succeeding }));
+    expect(retried.ok && retried.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(2);
+  });
+
+  it('coalesces concurrent misses and keeps the flight alive while a waiter remains', async () => {
+    const lookup = deferred<Response>();
+    let signalSeen: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((_input, init) => {
+      signalSeen = init?.signal;
+      return lookup.promise;
+    });
+    const cache = new SentryProjectIdCache();
+
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+    const first = cache.resolve(
+      sentryProjectCacheArgs({ fetchImpl, outerSignal: firstController.signal })
+    );
+    const second = cache.resolve(
+      sentryProjectCacheArgs({ fetchImpl, outerSignal: secondController.signal })
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    firstController.abort();
+    await expect(first).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
+    expect(signalSeen?.aborted).toBe(false);
+
+    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    const result = await second;
+    expect(result.ok && result.idsBySlug.get('a')).toBe('5');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the shared flight when the last waiter cancels', async () => {
+    let signalSeen: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((_input, init) => {
+      signalSeen = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true }
+        );
+      });
+    });
+    const cache = new SentryProjectIdCache();
+    const controller = new AbortController();
+
+    const pending = cache.resolve(
+      sentryProjectCacheArgs({ fetchImpl, outerSignal: controller.signal })
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    await expect(pending).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
+    expect(signalSeen?.aborted).toBe(true);
+
+    const retryFetch = projectLookupFetch([{ id: '5', slug: 'a' }]);
+    const retried = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: retryFetch }));
+    expect(retried.ok && retried.idsBySlug.get('a')).toBe('5');
+    expect(retryFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repopulate the cache when invalidated during an in-flight lookup', async () => {
+    const lookup = deferred<Response>();
+    const fetchImpl = vi.fn<typeof fetch>(() => lookup.promise);
+    const cache = new SentryProjectIdCache();
+
+    const pending = cache.resolve(sentryProjectCacheArgs({ fetchImpl }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    cache.invalidate('a');
+
+    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    await expect(pending).resolves.toMatchObject({ ok: true });
+
+    const retryFetch = projectLookupFetch([{ id: '6', slug: 'a' }]);
+    const retried = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: retryFetch }));
+    expect(retried.ok && retried.idsBySlug.get('a')).toBe('6');
+    expect(retryFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a shared flight by the longest active waiter deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lookup = deferred<Response>();
+    let signalSeen: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((_input, init) => {
+      signalSeen = init?.signal;
+      return lookup.promise;
+    });
+    const cache = new SentryProjectIdCache();
+
+    const short = cache.resolve(
+      sentryProjectCacheArgs({
+        deadlineMs: Date.now() + 1_000,
+        fetchImpl,
+        outerSignal: new AbortController().signal,
+      })
+    );
+    const long = cache.resolve(
+      sentryProjectCacheArgs({
+        deadlineMs: Date.now() + 5_000,
+        fetchImpl,
+        outerSignal: new AbortController().signal,
+      })
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(short).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
+    expect(signalSeen?.aborted).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    const result = await long;
+    expect(result.ok && result.idsBySlug.get('a')).toBe('5');
+  });
+
+  it('enforces the shared flight deadline when no waiter extends it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let signalSeen: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>((_input, init) => {
+      signalSeen = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true }
+        );
+      });
+    });
+    const cache = new SentryProjectIdCache();
+
+    const pending = cache.resolve(
+      sentryProjectCacheArgs({
+        deadlineMs: Date.now() + 1_000,
+        fetchImpl,
+        outerSignal: new AbortController().signal,
+      })
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
+    expect(signalSeen?.aborted).toBe(true);
   });
 });
 

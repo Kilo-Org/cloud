@@ -1,16 +1,10 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import {
-  device_auth_requests,
-  device_refresh_tokens,
-  device_sessions,
-  kilocode_users,
-  native_attested_keys,
-} from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { kilocode_users } from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   reserveBlockedOpenAiIdentities,
   type PreparedOpenAiIdentityHasher,
@@ -21,7 +15,7 @@ import {
   userAuthorityActor,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { legacyDeliveryTokenCleanupCtes } from '../session-revocation';
+import { revokeUserSessions } from '../session-revocation';
 
 export function accountDeletedAuthorityEvent(actorId: string | null) {
   return {
@@ -72,46 +66,10 @@ export async function disableUserAccessForDeletion(
   if (!webAuthorityEnabled()) {
     await revokeInternalReadProxyForSubjects(tx, [params.userId], 'account_deleted');
   }
-  await revokeStepUpProofs(params.userId, 'deletion', tx);
-
-  await tx
-    .update(device_auth_requests)
-    .set({ status: 'denied' })
-    .where(
-      and(
-        eq(device_auth_requests.kilo_user_id, params.userId),
-        or(eq(device_auth_requests.status, 'pending'), eq(device_auth_requests.status, 'approved'))
-      )
-    );
-
-  await tx
-    .update(device_sessions)
-    .set({ revoked_at: params.nowIso, revoked_reason: 'user_deletion' })
-    .where(
-      and(eq(device_sessions.kilo_user_id, params.userId), isNull(device_sessions.revoked_at))
-    );
-
-  await tx
-    .delete(device_refresh_tokens)
-    .where(
-      and(
-        inArray(
-          device_refresh_tokens.device_session_id,
-          tx
-            .select({ id: device_sessions.id })
-            .from(device_sessions)
-            .where(eq(device_sessions.kilo_user_id, params.userId))
-        ),
-        isNull(device_refresh_tokens.consumed_at)
-      )
-    );
-
-  await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, params.userId));
-  await tx.execute(sql`
-    WITH
-      ${legacyDeliveryTokenCleanupCtes(sql`${params.userId}`)}
-    SELECT 1
-  `);
+  const revokedDeviceSessionIds = await revokeUserSessions(tx, params.userId, {
+    stepUp: 'deletion',
+    deviceSession: 'user_deletion',
+  });
   if (!params.prepared) {
     await captureDeletedUserAuthority(
       tx,
@@ -119,5 +77,8 @@ export async function disableUserAccessForDeletion(
       accountDeletedAuthorityEvent(params.requestedByKiloUserId).body.actor
     );
   }
-  return () => invalidateOpenAiChatGptConnectorCache(params.userId);
+  return () => {
+    for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+    invalidateOpenAiChatGptConnectorCache(params.userId);
+  };
 }

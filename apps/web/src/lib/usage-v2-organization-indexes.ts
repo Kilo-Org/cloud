@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 import type { DrizzleConnection, DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { usageBackfillIndexAttemptKey } from '@kilocode/web-shared/lib/redis-keys';
 import type { BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import {
   buildMicrodollarUsageOrganizationIndexDefinition,
@@ -94,17 +96,16 @@ export async function prepareUsageOrganizationIndex(
     const missing = leaves.filter(leaf => !leaf.usable);
     const next = missing[0];
     if (!next) return null;
-    // Health probes and catalog discovery can take seconds. Honor a pause that
-    // committed during that work without locking the checkpoint through the build.
-    const {
-      rows: [checkpoint],
-    } = await lock.execute<{ paused: boolean; complete: boolean }>(sql`
-      SELECT paused, cursor_at = end_at AS complete FROM microdollar_usage_v2_backfill WHERE singleton
-    `);
-    if (!checkpoint) return { status: 'unconfigured' } as const;
-    if (checkpoint.complete) return { status: 'complete' } as const;
-    if (checkpoint.paused) return { status: 'paused' } as const;
     const partition = next.partition_name;
+    const action = next.index_oid === null ? 'create' : 'discard_invalid';
+    // Rate-limit repeated DDL even if the function dies during a build. Cleanup of
+    // an invalid index and work on other leaves have independent retry windows.
+    const redis = await getRedisClient();
+    const attempt = await redis.set(usageBackfillIndexAttemptKey(partition, action), '1', {
+      nx: true,
+      ex: 10 * 60,
+    });
+    if (!attempt) return { status: 'index_cooldown', partition, action } as const;
     if (next.index_oid !== null) {
       // A cancelled concurrent build can leave its name behind. Do not drop a live
       // replacement, an active build, or an object with another definition.
@@ -113,7 +114,16 @@ export async function prepareUsageOrganizationIndex(
         return { status: 'busy' } as const;
       }
     }
-    const action = next.index_oid === null ? 'create' : 'discard_invalid';
+    // Honor pauses committed during probes, catalog discovery or the cooldown
+    // request without locking the checkpoint through the build.
+    const {
+      rows: [checkpoint],
+    } = await lock.execute<{ paused: boolean; complete: boolean }>(sql`
+      SELECT paused, cursor_at = end_at AS complete FROM microdollar_usage_v2_backfill WHERE singleton
+    `);
+    if (!checkpoint) return { status: 'unconfigured' } as const;
+    if (checkpoint.complete) return { status: 'complete' } as const;
+    if (checkpoint.paused) return { status: 'paused' } as const;
     telemetry?.log('index_start', { partition, action, remaining: missing.length });
     if (action === 'discard_invalid') {
       await db.execute(

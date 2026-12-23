@@ -215,13 +215,8 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   while (progress.batches < MAX_BATCHES && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
       const stop = await safeToCopy(db, telemetry);
-      if (stop) {
-        context.phase = 'pause';
-        await db.execute(
-          sql`UPDATE microdollar_usage_v2_backfill SET paused = true WHERE NOT paused`
-        );
-        return { status: 'unsafe', stop, ...progress };
-      }
+      // Only operators change paused. End this run and probe again next minute.
+      if (stop) return { status: 'unsafe', stop, ...progress };
       // Index existing leaves before copying. New leaves are indexed before attachment.
       if (nextProbe === 0) {
         context.phase = 'indexing';
@@ -229,13 +224,8 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
           const indexing = await prepareUsageOrganizationIndex(db, telemetry);
           if (indexing) return indexing;
         } catch (error) {
-          // A cancelled build can leave an invalid index. Don't repeatedly rebuild it
-          // against the same blocker. Resume after checking old snapshots and locks.
           const code = getPostgresErrorCode(error);
           if (code !== '57014' && code !== '55P03') throw error;
-          await db.execute(
-            sql`UPDATE microdollar_usage_v2_backfill SET paused = true WHERE NOT paused`
-          );
           return { status: 'unsafe', stop: 'index_timeout', code, ...progress };
         }
       }

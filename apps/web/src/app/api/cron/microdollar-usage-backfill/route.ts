@@ -18,8 +18,8 @@ export async function GET(request: Request) {
       runUsageBackfill(db, telemetry)
     );
     const summary = run.locked ? { status: 'locked' } : run.value;
-    if ('stop' in summary && typeof summary.stop === 'string') {
-      captureException(new Error('Usage v2 backfill paused; manual resume required'), {
+    if ('stop' in summary && summary.stop === 'index_timeout') {
+      captureException(new Error('Usage v2 backfill index timed out; retry scheduled'), {
         tags: { reason: summary.stop },
       });
     }

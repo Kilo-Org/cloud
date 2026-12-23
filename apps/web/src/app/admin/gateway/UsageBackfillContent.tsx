@@ -32,7 +32,7 @@ const states = {
   indexing: {
     label: 'Indexing',
     variant: 'beta',
-    help: 'Preparing one partition per minute. Copying starts once all indexes are ready and the cutoff is at least 24 hours old.',
+    help: 'Preparing up to one partition per minute. Failed builds retry automatically. Copying starts once all indexes are ready and the cutoff is at least 24 hours old.',
   },
   blocked: {
     label: 'Blocked',
@@ -45,14 +45,14 @@ const states = {
     help: 'Copying starts 24 hours after the exclusive cutoff to allow late records to arrive.',
   },
   running: {
-    label: 'Running',
+    label: 'Enabled',
     variant: 'new',
-    help: 'Pause to stop after the current batch. Live usage continues to be recorded.',
+    help: 'The backfill waits for replication and vacuum to catch up, then resumes automatically. Turn it off to stop after the current batch.',
   },
   paused: {
     label: 'Paused',
     variant: 'warning',
-    help: 'Check replica lag and vacuum progress before resuming from the saved position.',
+    help: 'Enable the backfill to resume from the saved position once safety checks pass.',
   },
   complete: {
     label: 'Complete',

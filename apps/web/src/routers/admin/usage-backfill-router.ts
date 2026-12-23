@@ -96,7 +96,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       addAdminAuditMetadata({ enabled, expectedState });
 
       // There is no row to lock on first activation. The unique key arbitrates concurrent
-      // inserts without updating an existing row, including one the cron already paused.
+      // inserts without overriding another operator's pause.
       if (enabled && expectedState === 'unconfigured') {
         if ((await getUsageOrganizationIndexProgress(db)).indexConflict) throw checkpointChanged();
         const inserted = await db.execute(sql`
@@ -107,7 +107,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       }
 
       await db.transaction(async tx => {
-        // The cron also locks this row to copy a batch or updates it to pause on an unsafe probe.
+        // The cron holds this row lock while copying a batch.
         const checkpoint = await readCheckpoint(tx, true);
         const indexes = await getUsageOrganizationIndexProgress(tx);
         const state = backfillState(checkpoint, indexes);

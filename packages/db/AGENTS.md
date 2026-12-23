@@ -188,12 +188,14 @@ changes. Do not use v2 as a read fallback.
   to enable, pause or resume the cron. First enable creates the checkpoint on
   the primary. It prepares one leaf index per run, then copies from March 1,
   2025 up to **but not including December 23, 2026 UTC**, once the cutoff is 24 hours old.
-- Resume only after recovery. Unhealthy or missing replica probes,
+- Only an operator changes `paused`. Unhealthy or missing replica probes,
   ≥5 s replay lag, ≥32 MiB replay backlog or ≥1.5M inserts since vacuum on any
-  v2 leaf pause the job. A replica disabled for reads still receives WAL, so
-  `replica_disabled` also pauses the copy. Replicas supply health signals only.
-- For `index_timeout`, check `pg_stat_progress_create_index` and long-running
-  snapshots or locks in `pg_stat_activity` before resuming.
+  v2 leaf end the current run. A replica disabled for reads still receives WAL, so
+  `replica_disabled` also ends the run. The cron rechecks every minute and resumes
+  automatically when safe. Replicas supply health signals only.
+- Index creation and invalid-index cleanup each allow one attempt per leaf per
+  ten minutes. For repeated `index_timeout` events, check `pg_stat_progress_create_index`
+  and long-running snapshots or locks in `pg_stat_activity`.
 - Start at 500 rows every 5 s, ten batches per run. Change `MIN_START_INTERVAL_MS`
   in `apps/web/src/lib/microdollar-usage-backfill.ts` only by reviewed PR after
   checking replica lag, WAL and vacuum progress. Never ramp automatically.

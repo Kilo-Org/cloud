@@ -10,6 +10,11 @@ import {
 } from '@/lib/usage-v2-organization-indexes';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
+  getRedisClient: async () => ({ set: async () => 'OK' }),
+}));
+
 const checkpoint = microdollar_usage_v2_backfill;
 const singleton = eq(checkpoint.singleton, true);
 
@@ -266,7 +271,7 @@ describe('admin.usageBackfill', () => {
     expect(await db.select().from(checkpoint)).toEqual([initial]);
   });
 
-  test('rejects stale activation and active requests after a safety pause and audits both outcomes', async () => {
+  test('rejects stale activation and active requests after a manual pause and audits both outcomes', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const { admin: adminApi } = await createSessionCallerForUser(admin.id);
     const caller = adminApi.usageBackfill;

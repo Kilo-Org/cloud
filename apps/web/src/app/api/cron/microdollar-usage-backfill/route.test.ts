@@ -100,22 +100,35 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     expect(lastLoggedEvent(logSpy)).toMatchObject({ event: 'summary', status: 'locked' });
   });
 
-  it('reports a safety stop to Sentry without estimating an ETA', async () => {
+  it.each(['replication', 'replica_disabled', 'vacuum'])(
+    'logs %s waits without paging or estimating an ETA',
+    async stop => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const summary = { status: 'unsafe', stop, scanned: 12 };
+      jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
+
+      const response = await GET(request(validAuthorization));
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(summary);
+      expect(captureException).not.toHaveBeenCalled();
+      expect(backfillEstimate).not.toHaveBeenCalled();
+      expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
+    }
+  );
+
+  it('reports an index timeout with automatic retry', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'unsafe', stop: 'replication', scanned: 12 };
+    const summary = { status: 'unsafe', stop: 'index_timeout', code: '57014' };
     jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
-
-    const response = await GET(request(validAuthorization));
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(summary);
+    await GET(request(validAuthorization));
     expect(captureException).toHaveBeenCalledTimes(1);
     const [capturedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
     expect(capturedError).toBeInstanceOf(Error);
     if (capturedError instanceof Error) {
-      expect(capturedError.message).toBe('Usage v2 backfill paused; manual resume required');
+      expect(capturedError.message).toBe('Usage v2 backfill index timed out; retry scheduled');
     }
-    expect(options).toEqual({ tags: { reason: 'replication' } });
+    expect(options).toEqual({ tags: { reason: 'index_timeout' } });
     expect(backfillEstimate).not.toHaveBeenCalled();
     expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
   });

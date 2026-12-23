@@ -25,11 +25,7 @@ import {
   planSessions,
   planStale,
 } from './rehydrate-plan';
-import {
-  markSessionsRehydrated,
-  sessionsRehydrated,
-  writeSession,
-} from './session-store';
+import { markSessionsRehydrated, sessionsRehydrated, writeSession } from './session-store';
 
 export type Rehydration = {
   readonly adopted: number;
@@ -340,4 +336,3 @@ async function readRegistry(): Promise<RegistrySnapshot | null> {
     return null;
   }
 }
-

@@ -460,7 +460,9 @@ describe('web session revocation', () => {
         .where(
           sql`${passkey_sign_in_tickets.ticket_hash} IN (${unconsumedHash}, ${consumedHash}, ${bystanderHash})`
         );
-      expect(remaining.map(r => r.ticket_hash).sort()).toEqual([bystanderHash, consumedHash].sort());
+      expect(remaining.map(r => r.ticket_hash).sort()).toEqual(
+        [bystanderHash, consumedHash].sort()
+      );
     }
   );
 });

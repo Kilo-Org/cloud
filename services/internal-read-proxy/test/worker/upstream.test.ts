@@ -159,7 +159,9 @@ describe('redactSensitive', () => {
     ['xaat-0123abcd-4567-89ef', '[secret]'],
     ['xapt-0123abcd-4567-89ef', '[secret]'],
     ['sntrys_eyJpYXQiOjE3MDB9_abc=', '[secret]'],
+    ['sntrys_eyJpYXQiOjE3MDB9_ab+c/def==', '[secret]'],
     ['sntryu_0123456789abcdef', '[secret]'],
+    ['sntryu_0123456789ab+c/def', '[secret]'],
     ['sk-proj-0123456789abcdefABCD', '[secret]'],
     [`ghp_${'a'.repeat(36)}`, '[secret]'],
     [`github_pat_${'a'.repeat(40)}`, '[secret]'],
@@ -258,6 +260,8 @@ describe('redactSensitive', () => {
     expect(redactSensitive('\\"password\\":\\"hunter2\\"')).toBe('\\"password\\":\\"[secret]\\"');
     expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret] next');
     expect(redactSensitive('token: [secret]tail-value')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]+tail-value')).toBe('token:[secret]');
+    expect(redactSensitive('token: [secret]/tail-value')).toBe('token:[secret]');
     expect(redactSensitiveDeep({ note: '{"api_key":"hunter2"}' })).toEqual({
       note: '{"api_key":"[secret]"}',
     });
@@ -268,6 +272,9 @@ describe('redactSensitive', () => {
 
   it('preserves placeholders and auth schemes while redacting bracketed values', () => {
     expect(redactSensitive('token: [secret]')).toBe('token: [secret]');
+    expect(redactSensitive('token: [secret], next')).toBe('token: [secret], next');
+    expect(redactSensitive('token: [secret]; next')).toBe('token: [secret]; next');
+    expect(redactSensitive('{token:[secret]}')).toBe('{token:[secret]}');
     expect(redactSensitive('tokens: ["a", "b"]')).toBe('tokens:[secret]');
     expect(redactSensitive('tokens: [["a", "b"]]')).toBe('tokens:[secret]');
     expect(redactSensitive('token: [prefix]mid]secret-tail')).toBe('token:[secret]');

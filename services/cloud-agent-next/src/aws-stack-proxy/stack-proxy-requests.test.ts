@@ -1,9 +1,22 @@
 import { Buffer } from 'node:buffer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
 import type { Env } from '../types.js';
+import { AwsStackProxy } from './aws-stack-proxy-do.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
 
 const gitTokenRpcAuthMock = vi.hoisted(() =>
   vi.fn(async (_env: unknown, _route: string, _ctx?: unknown) => undefined)
@@ -44,6 +57,86 @@ const grant: AwsStackProxyGrant = {
   audit: false,
   interceptedHosts: [],
 };
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function neverSettling<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+function trackSettlement(promise: Promise<unknown>): () => boolean {
+  let settled = false;
+  void promise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+  return () => settled;
+}
+
+const managedAdmission = {
+  ok: true as const,
+  authority: {
+    type: 'managed' as const,
+    provider: 'github' as const,
+    capability: 'repo:read',
+    outboundContainerId: 'container-1',
+  },
+};
+
+function scmMessage(overrides: { body?: { contentType: string; base64: string } } = {}) {
+  return {
+    type: 'scm' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: grant.allocationId,
+    method: 'POST',
+    url: 'https://api.github.com/graphql',
+    headers: [] as [],
+    ...(overrides.body ? { body: overrides.body } : {}),
+  };
+}
+
+function gitSignMessage() {
+  return {
+    type: 'git_sign' as const,
+    id: crypto.randomUUID(),
+    sandboxId: 'sbx_test',
+    allocationId: grant.allocationId,
+    handle: 'handle-token',
+    commit: { base64: VALID_COMMIT_BASE64 },
+  };
+}
+
+function gitSignClaims() {
+  return { userId: 'user-1', sessionId: 'workspace_test' } as never;
+}
 
 describe('AWS stack proxy signing request', () => {
   it('answers a refusal when the signing handler throws', async () => {
@@ -514,5 +607,484 @@ describe('AWS stack proxy SCM request', () => {
     expect(forwardedBody?.buffer.byteLength).toBe(raw.byteLength);
     expect(forwardedBody).toEqual(raw);
     expect(message.body.base64).toBe('');
+  });
+});
+
+describe('AWS stack proxy downstream RPC deadlines', () => {
+  it('bounds sandbox SCM admission with the shared deadline', async () => {
+    vi.useFakeTimers();
+    const admitAwsScm = vi.fn(() => neverSettling<never>());
+    const env = {
+      SANDBOX_CONTROL: { getByName: () => ({ admitAwsScm }) },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(admitAwsScm).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds environment-build SCM admission with the shared deadline', async () => {
+    vi.useFakeTimers();
+    const admitAwsBuildScm = vi.fn(() => neverSettling<never>());
+    const env = {
+      ENVIRONMENT_BUILD: { getByName: () => ({ admitAwsBuildScm }) },
+    } as unknown as Env;
+    const buildGrant: AwsStackProxyGrant = {
+      ...grant,
+      build: {
+        environmentId: '123e4567-e89b-12d3-a456-426614174000',
+        buildId: '123e4567-e89b-12d3-a456-426614174001',
+      },
+    };
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, buildGrant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(admitAwsBuildScm).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds SCM capability redemption RPCs with the shared deadline', async () => {
+    vi.useFakeTimers();
+    gitTokenRpcAuthMock.mockImplementationOnce(() => neverSettling<undefined>());
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: async () => managedAdmission }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(redeemScmCapabilityHeadersMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds capability header redemption with the shared deadline', async () => {
+    vi.useFakeTimers();
+    redeemScmCapabilityHeadersMock.mockImplementationOnce(() =>
+      neverSettling<RedeemedScmHeaders | undefined>()
+    );
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: async () => managedAdmission }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one deadline across a multi-step SCM decision', async () => {
+    vi.useFakeTimers();
+    const admission = deferred<typeof managedAdmission>();
+    gitTokenRpcAuthMock.mockImplementationOnce(() => neverSettling<undefined>());
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: () => admission.promise }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(10_000);
+    admission.resolve(managedAdmission);
+    await flushMicrotasks();
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS - 10_000 - 1);
+    await flushMicrotasks();
+    expect(settled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(redeemScmCapabilityHeadersMock).not.toHaveBeenCalled();
+  });
+
+  it('stops an SCM pipeline when an earlier step settles after the deadline', async () => {
+    vi.useFakeTimers();
+    const admission = deferred<typeof managedAdmission>();
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: () => admission.promise }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    admission.resolve(managedAdmission);
+    await flushMicrotasks();
+    expect(gitTokenRpcAuthMock).not.toHaveBeenCalled();
+    expect(redeemScmCapabilityHeadersMock).not.toHaveBeenCalled();
+  });
+
+  it('contains a late downstream rejection after the deadline', async () => {
+    vi.useFakeTimers();
+    const admission = deferred<typeof managedAdmission>();
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({ admitAwsScm: () => admission.promise }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    const message = scmMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    admission.reject(new Error('stalled downstream failed after deadline'));
+    await flushMicrotasks();
+    expect(gitTokenRpcAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds runtime handle verification for git signing', async () => {
+    vi.useFakeTimers();
+    verifyRuntimeCredentialProxyHandleMock.mockImplementationOnce(() => neverSettling<null>());
+    const env = { RUNTIME_HANDLE_ISSUER: 'legacy' } as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+  });
+
+  it('bounds session signing authorization with the shared deadline', async () => {
+    vi.useFakeTimers();
+    verifyRuntimeCredentialProxyHandleMock.mockImplementationOnce(async () => gitSignClaims());
+    const authorizeAwsGitCommitSigning = vi.fn(() => neverSettling<never>());
+    const signGitCommit = vi.fn(() => neverSettling<never>());
+    const env = {
+      RUNTIME_HANDLE_ISSUER: 'legacy',
+      SANDBOX_SESSION: {
+        idFromName: () => 'session-id',
+        get: () => ({ authorizeAwsGitCommitSigning }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit },
+    } as unknown as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(authorizeAwsGitCommitSigning).toHaveBeenCalledTimes(1);
+    expect(signGitCommit).not.toHaveBeenCalled();
+  });
+
+  it('bounds commit signing with the shared deadline', async () => {
+    vi.useFakeTimers();
+    verifyRuntimeCredentialProxyHandleMock.mockImplementationOnce(async () => gitSignClaims());
+    const signGitCommit = vi.fn(() => neverSettling<never>());
+    const env = {
+      RUNTIME_HANDLE_ISSUER: 'legacy',
+      SANDBOX_SESSION: {
+        idFromName: () => 'session-id',
+        get: () => ({
+          authorizeAwsGitCommitSigning: async () => ({
+            type: 'authorized',
+            capability: 'capability-1',
+            outboundContainerId: 'container-1',
+            sandboxId: 'sbx_test',
+            provider: 'aws-ec2',
+          }),
+        }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit },
+    } as unknown as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    expect(signGitCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents late session authorization from triggering commit signing', async () => {
+    vi.useFakeTimers();
+    verifyRuntimeCredentialProxyHandleMock.mockImplementationOnce(async () => gitSignClaims());
+    const authorization = deferred<unknown>();
+    const signGitCommit = vi.fn(() => neverSettling<never>());
+    const env = {
+      RUNTIME_HANDLE_ISSUER: 'legacy',
+      SANDBOX_SESSION: {
+        idFromName: () => 'session-id',
+        get: () => ({ authorizeAwsGitCommitSigning: () => authorization.promise }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit },
+    } as unknown as Env;
+    const message = gitSignMessage();
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 503 },
+    });
+    authorization.resolve({
+      type: 'authorized',
+      capability: 'capability-1',
+      outboundContainerId: 'container-1',
+      sandboxId: 'sbx_test',
+      provider: 'aws-ec2',
+    });
+    await flushMicrotasks();
+    expect(signGitCommit).not.toHaveBeenCalled();
+  });
+
+  it('bounds the audit RPC with the shared deadline', async () => {
+    vi.useFakeTimers();
+    const recordAwsEgressAudit = vi.fn(() => neverSettling<never>());
+    const env = {
+      SANDBOX_CONTROL: { getByName: () => ({ recordAwsEgressAudit }) },
+    } as unknown as Env;
+    const message = {
+      type: 'audit' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: grant.allocationId,
+      request: {
+        requestId: crypto.randomUUID(),
+        allocationRef: grant.allocationRef,
+        timestamp: new Date().toISOString(),
+        method: 'GET',
+        hostname: 'api.example.com',
+        protocol: 'https:' as const,
+        port: 443,
+        decision: 'allowed' as const,
+        credentialDecision: 'denied_unknown' as const,
+      },
+    };
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'audit_result',
+      id: message.id,
+      accepted: false,
+    });
+    expect(recordAwsEgressAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds network secret resolution with the shared deadline', async () => {
+    vi.useFakeTimers();
+    const resolveAwsNetworkSecret = vi.fn(() => neverSettling<never>());
+    const env = {
+      SANDBOX_CONTROL: { getByName: () => ({ resolveAwsNetworkSecret }) },
+    } as unknown as Env;
+    const message = {
+      type: 'secret' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: grant.allocationId,
+      credential: `kcp1.${'a'.repeat(43)}.secret.${'b'.repeat(64)}`,
+      method: 'GET',
+      url: 'https://api.example.com/v1',
+    };
+    const pending = answerStackProxyRequest(env, grant, message);
+    const settled = trackSettlement(pending);
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settled()).toBe(true);
+    expect(await pending).toEqual({
+      type: 'secret_result',
+      id: message.id,
+      result: { kind: 'unavailable', retryable: true },
+    });
+    expect(resolveAwsNetworkSecret).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AWS stack proxy body-decision slot recovery', () => {
+  class FakeSocket {
+    readonly sent: string[] = [];
+    readyState = 1;
+    private attachment: unknown;
+
+    constructor(attachment: unknown) {
+      this.attachment = attachment;
+    }
+
+    send(data: string): void {
+      this.sent.push(data);
+    }
+
+    close(): void {
+      this.readyState = 3;
+    }
+
+    serializeAttachment(value: unknown): void {
+      this.attachment = value;
+    }
+
+    deserializeAttachment(): unknown {
+      return this.attachment;
+    }
+  }
+
+  it('releases all body-decision slots at the deadline so healthy sandboxes recover', async () => {
+    vi.useFakeTimers();
+    const link = {
+      phase: 'ready',
+      seq: 1,
+      instanceId: grant.instanceId,
+      protocolVersion: 3,
+      snapshotAt: 0,
+      acknowledged: true,
+    };
+    const socket = new FakeSocket(link);
+    let stalled = 4;
+    const admitAwsScm = vi.fn(() => {
+      if (stalled > 0) {
+        stalled -= 1;
+        return neverSettling<never>();
+      }
+      return Promise.resolve({ ok: true, authority: { type: 'unmanaged' } });
+    });
+    const env = {
+      SANDBOX_CONTROL: { getByName: () => ({ admitAwsScm }) },
+    } as unknown as Env;
+    const instance = new AwsStackProxy({} as DurableObjectState, env);
+    const internals = instance as unknown as {
+      activeLinkCache: unknown;
+      grants: Map<string, AwsStackProxyGrant>;
+    };
+    internals.activeLinkCache = {
+      seq: 1,
+      instanceId: grant.instanceId,
+      protocolVersion: 3,
+      connectedAt: 0,
+    };
+    internals.grants = new Map([[grant.address, grant]]);
+
+    const stalledMessages = Array.from({ length: 4 }, () =>
+      scmMessage({ body: { contentType: 'application/json', base64: 'e30=' } })
+    );
+    let settledCount = 0;
+    const stalledRequests = stalledMessages.map(async message => {
+      await instance.webSocketMessage(socket as unknown as WebSocket, JSON.stringify(message));
+      settledCount += 1;
+    });
+    await flushMicrotasks();
+    expect(stalled).toBe(0);
+    expect(settledCount).toBe(0);
+
+    const refusedMessage = scmMessage({
+      body: { contentType: 'application/json', base64: 'e30=' },
+    });
+    await instance.webSocketMessage(socket as unknown as WebSocket, JSON.stringify(refusedMessage));
+    expect(JSON.parse(socket.sent[socket.sent.length - 1]!)).toEqual({
+      type: 'scm_result',
+      id: refusedMessage.id,
+      result: { kind: 'deny', status: 503 },
+    });
+
+    await vi.advanceTimersByTimeAsync(AWS_EGRESS_CONTROL_TIMEOUT_MS);
+    await flushMicrotasks();
+    expect(settledCount).toBe(4);
+    await Promise.all(stalledRequests);
+    for (const message of stalledMessages) {
+      expect(
+        socket.sent.map(line => JSON.parse(line)).find(reply => reply.id === message.id)
+      ).toEqual({
+        type: 'scm_result',
+        id: message.id,
+        result: { kind: 'deny', status: 503 },
+      });
+    }
+
+    const healthyMessage = scmMessage({
+      body: { contentType: 'application/json', base64: 'e30=' },
+    });
+    await instance.webSocketMessage(socket as unknown as WebSocket, JSON.stringify(healthyMessage));
+    expect(JSON.parse(socket.sent[socket.sent.length - 1]!)).toEqual({
+      type: 'scm_result',
+      id: healthyMessage.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+    expect(admitAwsScm).toHaveBeenCalledTimes(5);
   });
 });

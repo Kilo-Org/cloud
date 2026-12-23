@@ -1,5 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
+import { withCallScope } from '@kilocode/worker-utils';
+import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
@@ -9,6 +11,7 @@ import {
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS } from '@kilocode/sts-contracts';
+import type { SessionGitCommitSigningAuthorization } from '../control-plane/session/session-do.js';
 import type { AwsEgressProof } from '../egress/aws-egress-identity.js';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type {
@@ -145,20 +148,25 @@ async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
   message: Extract<ProxyRequest, { type: 'scm' }>,
+  deadlineAt: number,
   ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
-  const admission: ControlPlaneScmForwardAdmissionResult = await owner(env, grant).admitScm({
-    target: { url: message.url, method: message.method },
-    authorization: {
-      ...(presented.has('authorization')
-        ? { authorization: presented.get('authorization') ?? '' }
-        : {}),
-      ...(presented.has('private-token')
-        ? { privateToken: presented.get('private-token') ?? '' }
-        : {}),
-    },
-  });
+  const admission = await withCallScope<ControlPlaneScmForwardAdmissionResult>(
+    { deadlineAt },
+    async () =>
+      owner(env, grant).admitScm({
+        target: { url: message.url, method: message.method },
+        authorization: {
+          ...(presented.has('authorization')
+            ? { authorization: presented.get('authorization') ?? '' }
+            : {}),
+          ...(presented.has('private-token')
+            ? { privateToken: presented.get('private-token') ?? '' }
+            : {}),
+        },
+      })
+  );
   if (!admission.ok) return { kind: 'deny', status: admission.status };
   // An unmanaged request keeps the credentials the sandbox sent, unless only the public
   // download exception admitted it; then no grant backs the target and credentials are cleared.
@@ -171,6 +179,7 @@ async function decideScm(
           : message.headers
       ),
     };
+  const authority = admission.authority;
   let body: { contentType: string; body: Uint8Array } | undefined;
   if (message.body !== undefined) {
     const decoded = decodeBase64(message.body.base64);
@@ -178,21 +187,21 @@ async function decideScm(
     message.body.base64 = '';
     body = { contentType: message.body.contentType, body: decoded };
   }
-  const rpcAuth = await gitTokenRpcAuth(
-    env,
-    GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[admission.authority.provider],
-    ctx
+  const rpcAuth = await withCallScope({ deadlineAt }, () =>
+    gitTokenRpcAuth(env, GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[authority.provider], ctx)
   );
-  const redeemed = await redeemScmCapabilityHeaders(
-    {
-      method: message.method,
-      url: message.url,
-      ...(body === undefined ? {} : body),
-    },
-    env.GIT_TOKEN_SERVICE,
-    { provider: admission.authority.provider, capability: admission.authority.capability },
-    admission.authority.outboundContainerId,
-    rpcAuth
+  const redeemed = await withCallScope({ deadlineAt }, () =>
+    redeemScmCapabilityHeaders(
+      {
+        method: message.method,
+        url: message.url,
+        ...(body === undefined ? {} : body),
+      },
+      env.GIT_TOKEN_SERVICE,
+      { provider: authority.provider, capability: authority.capability },
+      authority.outboundContainerId,
+      rpcAuth
+    )
   );
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
@@ -240,6 +249,7 @@ async function answerGitSign(
   env: Env,
   grant: AwsStackProxyGrant | undefined,
   message: GitSignRequest,
+  deadlineAt: number,
   ctx?: SecretsExecutionContext
 ): Promise<GitSignReply> {
   const deny = (
@@ -261,6 +271,7 @@ async function answerGitSign(
 
   if (grant === undefined) return deny(403, 'grant_missing');
   if (grant.build !== undefined) return deny(403, 'provider_unsupported');
+  const signGrant = grant;
   let commitBytes: Uint8Array;
   try {
     commitBytes = decodeBase64(message.commit.base64);
@@ -278,25 +289,33 @@ async function answerGitSign(
   }
   let claims;
   try {
-    claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
+    claims = await withCallScope({ deadlineAt }, () =>
+      verifyRuntimeCredentialProxyHandle(env, message.handle, ctx)
+    );
   } catch {
     return deny(503, 'session_authorization_unavailable');
   }
   if (claims === null || !('userId' in claims) || !isControlSession(claims.sessionId))
     return deny(401, 'handle_invalid');
-  const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
-  let authorization;
+  const verifiedClaims = claims;
+  const proof: AwsEgressProof = {
+    instanceId: signGrant.instanceId,
+    allocationId: signGrant.allocationId,
+  };
+  let authorization: SessionGitCommitSigningAuthorization;
   try {
-    authorization = await getSandboxSessionStub(
-      env,
-      claims.userId,
-      claims.sessionId
-    ).authorizeAwsGitCommitSigning(message.handle, proof, grant.sandboxId);
+    authorization = await withCallScope<SessionGitCommitSigningAuthorization>(
+      { deadlineAt },
+      async () => {
+        const stub = getSandboxSessionStub(env, verifiedClaims.userId, verifiedClaims.sessionId);
+        return stub.authorizeAwsGitCommitSigning(message.handle, proof, signGrant.sandboxId);
+      }
+    );
   } catch {
-    return deny(503, 'session_authorization_unavailable', claims.sessionId);
+    return deny(503, 'session_authorization_unavailable', verifiedClaims.sessionId);
   }
   if (authorization.type === 'unavailable')
-    return deny(503, 'sandbox_authorization_unavailable', claims.sessionId);
+    return deny(503, 'sandbox_authorization_unavailable', verifiedClaims.sessionId);
   if (authorization.type === 'denied') {
     const status =
       authorization.reason === 'quota_exceeded'
@@ -312,33 +331,35 @@ async function answerGitSign(
         outcome: 'cloud_agent_git_commit_sign_denied',
         reason: authorization.reason,
         sandboxId: message.sandboxId,
-        sessionId: claims.sessionId,
+        sessionId: verifiedClaims.sessionId,
       });
     }
     return { type: 'git_sign_result', id: message.id, result: { kind: 'deny', status } };
   }
   let result: Awaited<ReturnType<Env['GIT_COMMIT_SIGNER']['signGitCommit']>>;
   try {
-    result = await env.GIT_COMMIT_SIGNER.signGitCommit({
-      capability: authorization.capability,
-      outboundContainerId: authorization.outboundContainerId,
-      commitBytes,
-    });
+    result = await withCallScope({ deadlineAt }, () =>
+      env.GIT_COMMIT_SIGNER.signGitCommit({
+        capability: authorization.capability,
+        outboundContainerId: authorization.outboundContainerId,
+        commitBytes,
+      })
+    );
   } catch {
-    return deny(503, 'signer_unavailable', claims.sessionId);
+    return deny(503, 'signer_unavailable', verifiedClaims.sessionId);
   }
   if (!result.success) {
     return deny(
       result.reason === 'signing_unavailable' ? 503 : 403,
       result.reason,
-      claims.sessionId
+      verifiedClaims.sessionId
     );
   }
   logGitSign({
     outcome: 'cloud_agent_git_commit_sign_signed',
     reason: 'signed',
     sandboxId: authorization.sandboxId,
-    sessionId: claims.sessionId,
+    sessionId: verifiedClaims.sessionId,
     provider: authorization.provider,
   });
   return {
@@ -360,9 +381,12 @@ export async function answerStackProxyRequest(
   ctx?: SecretsExecutionContext
 ): Promise<AwsStackProxyWorkerMessage> {
   const fields = { sandboxId: message.sandboxId, allocationId: message.allocationId };
+  // One deadline bounds every downstream RPC in this request, so a slow earlier step cannot
+  // extend total latency or let a later step run after the proxy has given up waiting.
+  const deadlineAt = Date.now() + AWS_EGRESS_CONTROL_TIMEOUT_MS;
   if (message.type === 'git_sign') {
     try {
-      return await answerGitSign(env, grant, message, ctx);
+      return await answerGitSign(env, grant, message, deadlineAt, ctx);
     } catch (error) {
       // The reply contract is a fixed refusal; log only the error class, never its message.
       logger
@@ -379,7 +403,11 @@ export async function answerStackProxyRequest(
   if (message.type === 'audit') {
     let accepted = false;
     try {
-      accepted = grant !== undefined && (await owner(env, grant).audit(message.request)).ok;
+      if (grant !== undefined) {
+        const ownerForGrant = owner(env, grant);
+        accepted = (await withCallScope({ deadlineAt }, () => ownerForGrant.audit(message.request)))
+          .ok;
+      }
     } catch (error) {
       logger
         .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
@@ -390,12 +418,16 @@ export async function answerStackProxyRequest(
   if (message.type === 'secret') {
     let result: AwsNetworkSecretDecision = { kind: 'unknown' };
     try {
-      if (grant)
-        result = await owner(env, grant).resolveSecret({
-          credential: message.credential,
-          url: message.url,
-          method: message.method,
-        });
+      if (grant) {
+        const ownerForGrant = owner(env, grant);
+        result = await withCallScope({ deadlineAt }, () =>
+          ownerForGrant.resolveSecret({
+            credential: message.credential,
+            url: message.url,
+            method: message.method,
+          })
+        );
+      }
     } catch (error) {
       logger
         .withFields({ ...fields, errorName: error instanceof Error ? error.name : 'unknown' })
@@ -417,7 +449,7 @@ export async function answerStackProxyRequest(
   }
   let result: ScmDecision = { kind: 'deny', status: 403 };
   try {
-    if (grant) result = await decideScm(env, grant, message, ctx);
+    if (grant) result = await decideScm(env, grant, message, deadlineAt, ctx);
   } catch (error) {
     // Error messages can carry the target URL; log only the error class.
     logger

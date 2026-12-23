@@ -272,6 +272,37 @@ it('reads context settings by primary key and reuses preloaded contexts', async 
   }
 });
 
+it('normalizes uppercase organization IDs in tenant-scoped reads and context settings', async () => {
+  const { user, org, row } = await fixture(true);
+  if (!org) throw new Error('Missing organization fixture');
+  const upper = org.id.toUpperCase();
+  await db.insert(agent_briefing_context_preferences).values({
+    kilo_user_id: user.id,
+    context_key: org.id,
+    organization_id: org.id,
+    enabled: true,
+    model: 'organization-model',
+  });
+  const preferences = await getBriefingPreferences(user.id, 'UTC', 'en', {
+    kind: 'organization',
+    organizationId: upper,
+  });
+  expect(preferences.contexts).toEqual([
+    expect.objectContaining({
+      context: { id: org.id, organizationId: org.id, name: org.name },
+      enabled: true,
+      model: 'organization-model',
+    }),
+  ]);
+  await expect(briefingContextSettings(user.id, upper)).resolves.toMatchObject({
+    context: { id: org.id, organizationId: org.id },
+    enabled: true,
+    model: 'organization-model',
+  });
+  await expect(requireBriefingContext(user.id, upper)).resolves.toMatchObject({ id: org.id });
+  const listed = await listBriefings(user.id, { organizationId: upper });
+  expect(listed.reports.map(report => report.id)).toEqual([row.id]);
+});
 it('dispatches preference queries concurrently and indexes context settings by key', async () => {
   const { user, org } = await fixture(true);
   if (!org) throw new Error('Missing organization fixture');

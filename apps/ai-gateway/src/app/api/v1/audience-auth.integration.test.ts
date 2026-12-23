@@ -91,7 +91,8 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models, HEAD as modelsHead } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
@@ -182,7 +183,7 @@ async function withWebGatewayRewrite(
   handle: (request: NextRequest) => Promise<Response>,
   check: (webOrigin: string, arrivals: { path: string; clientIp: string | null }[]) => Promise<void>
 ) {
-  const projectDir = await mkdtemp(resolve('.tmp/gateway-rewrite-'));
+  const projectDir = await mkdtemp(join(tmpdir(), 'gateway-rewrite-'));
   const arrivals: { path: string; clientIp: string | null }[] = [];
   const gateway = createServer(async (req, res) => {
     try {

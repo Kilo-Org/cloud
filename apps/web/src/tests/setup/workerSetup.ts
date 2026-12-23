@@ -11,19 +11,24 @@ import {
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
 import { kiloclaw_subscriptions } from '@kilocode/db/schema';
 import { existsSync, writeFileSync, mkdirSync } from 'fs';
+import { tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
 import { shutdownPosthog } from '@kilocode/web-shared/lib/posthog';
 import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
 
-// Use a file-system flag to ensure this setup runs only once per worker across all test files
+const getSetupFlagDir = () =>
+  process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
+
+// Use a file-system flag outside the repo tree so setup runs once per worker
+// without mutating apps/web (which invalidates @useblacksmith/jest caches).
 const getSetupFlagPath = (workerId: string) =>
-  join(process.cwd(), '.tmp', `jest-worker-${workerId}-setup.flag`);
+  join(getSetupFlagDir(), `jest-worker-${workerId}-setup.flag`);
 
 const isSetupCompleted = (workerId: string) => existsSync(getSetupFlagPath(workerId));
 const markSetupCompleted = (workerId: string) => {
-  const flagPath = getSetupFlagPath(workerId);
-  mkdirSync(join(process.cwd(), '.tmp'), { recursive: true });
-  writeFileSync(flagPath, 'completed');
+  const flagDir = getSetupFlagDir();
+  mkdirSync(flagDir, { recursive: true });
+  writeFileSync(join(flagDir, `jest-worker-${workerId}-setup.flag`), 'completed');
 };
 
 // Existing tests use direct Drizzle inserts as fixtures. Default those fixtures to

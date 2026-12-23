@@ -2,7 +2,6 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { rootRouter } from '@/routers/root-router';
 import CreditsPageClient from './CreditsPageClient';
@@ -20,19 +19,16 @@ function reportPrefetchError(error: unknown) {
 }
 
 export default async function CreditsPage() {
-  await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/credits');
+  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/credits');
 
   // Seed the balance, history, grant history, and policy queries so the loaded credits screen
   // paints on first render instead of flashing the loading skeleton. A failed
   // or slow prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const deadlineAt = Date.now() + CREDITS_PAGE_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
-      if (Date.now() >= deadlineAt) return;
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.user.getCreditBlocks.queryOptions({})),
         queryClient.query(trpc.user.getCreditPurchaseHistory.queryOptions({ cursor: 0 })),

@@ -361,8 +361,6 @@ export type Env = {
   GITHUB_APP_SLUG?: string;
   /** GitHub App bot user ID for git commit email (e.g., '240665456') */
   GITHUB_APP_BOT_USER_ID?: string;
-  /** Legacy comma-separated organization UUIDs; remove after the organization flags are enabled. */
-  GITHUB_EGRESS_ORG_IDS?: string;
   /** The shared GitHub egress HTTPS origin for the hosted-workspace pull-request read. */
   GITHUB_EGRESS_ORIGIN?: string;
   /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */

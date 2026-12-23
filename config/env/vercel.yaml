@@ -339,11 +339,6 @@ vars:
     targets:
       - vercel:kilocode-app
       - worker:git-token-service
-  GITHUB_EGRESS_ORG_IDS:
-    description: Production non-secret Vercel config for GITHUB_EGRESS_ORG_IDS.
-    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
-    targets:
-      - vercel:kilocode-app
   GITHUB_EGRESS_ORIGIN:
     description: Production non-secret Vercel config for GITHUB_EGRESS_ORIGIN.
     production: https://ghe.kiloapps.io

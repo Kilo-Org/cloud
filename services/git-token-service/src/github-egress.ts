@@ -32,7 +32,6 @@ export type GitHubEgressRouteFailureCode =
  * service token; `HYPERDRIVE` reads the organization setting and installation mapping.
  */
 export type GitHubEgressEnv = StsBrokerEnv & {
-  GITHUB_EGRESS_ORG_IDS?: string;
   GITHUB_EGRESS_ORIGIN?: string;
   HYPERDRIVE?: { connectionString: string };
   STS?: MintBinding;
@@ -136,7 +135,6 @@ export function createGitHubEgressRoutes(
       try {
         const lookup = resolveGitHubEgressInstallationRoute({
           installationId,
-          legacyOrganizationIds: env.GITHUB_EGRESS_ORG_IDS,
           ...(routeOptions.allowAuthenticationRecovery === true
             ? { allowAuthenticationRecovery: true }
             : {}),

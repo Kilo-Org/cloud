@@ -67,35 +67,6 @@ describe('gitHubEgressFetchForOrganization', () => {
     expect(createWorkerGitHubEgressFetchMock).not.toHaveBeenCalled();
   });
 
-  it('uses the legacy allowlist while the organization setting is off', async () => {
-    const githubFetch = vi.fn();
-    createWorkerGitHubEgressFetchMock.mockReturnValue(githubFetch);
-
-    await expect(
-      gitHubEgressFetchForOrganization(
-        {
-          GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
-          GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
-          STS,
-          STS_BROKER_CALLER_HMAC_KEY: key,
-        },
-        dbWithSetting(false),
-        ORGANIZATION
-      )
-    ).resolves.toBe(githubFetch);
-    expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        STS_BROKER_CALLER_HMAC_KEY: key,
-        GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
-        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
-        STS,
-      }),
-      'cloudflare-security-sync',
-      ORGANIZATION,
-      callerProof
-    );
-  });
-
   it('builds the egress client for an enabled organization with the security-sync caller', async () => {
     const githubFetch = vi.fn();
     createWorkerGitHubEgressFetchMock.mockReturnValue(githubFetch);
@@ -127,7 +98,6 @@ describe('gitHubEgressFetchForOrganization', () => {
     await gitHubEgressFetchForOrganization(
       {
         ENVIRONMENT: 'production',
-        GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
         GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
         STS,
         STS_BROKER_CALLER_HMAC_KEY: key,

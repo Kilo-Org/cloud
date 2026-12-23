@@ -4,8 +4,7 @@ import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 /**
  * Where a GitHub call travels. `direct` is the default; an organization with the
- * `github_egress_enabled` admin setting enabled or a legacy allowlist entry selects the shared
- * Kilo egress.
+ * `github_egress_enabled` admin setting enabled selects the shared Kilo egress.
  */
 export type GitHubEgressRoute = 'direct' | 'shared';
 
@@ -20,8 +19,6 @@ export const GITHUB_EGRESS_ROUTE_CACHE_MAX_ENTRIES = 1_000;
 export type GitHubEgressOrganizationRouteParams = {
   /** The Kilo organization the call acts for; a missing id stays direct. */
   organizationId: string | null | undefined;
-  /** Legacy comma-separated organization ids honored during the rollout; remove with the env. */
-  legacyOrganizationIds?: string | null;
   /** Reads the organization's admin setting. */
   db: GitHubEgressRouteDb;
 };
@@ -34,8 +31,6 @@ export type GitHubEgressInstallationRouteParams = {
    * sets this; every other lookup excludes such an association. Defaults to false.
    */
   allowAuthenticationRecovery?: boolean;
-  /** Legacy comma-separated organization ids honored during the rollout; remove with the env. */
-  legacyOrganizationIds?: string | null;
   /** Reads the organization associations of the installation. */
   db: GitHubEgressRouteDb;
 };
@@ -73,21 +68,6 @@ const uncachedRead = { readAt: sql<string>`NOW()` };
 /** The admin setting on the organization row, evaluated in PostgreSQL. */
 const githubEgressEnabled = sql<boolean>`(${organizations.settings}->>'github_egress_enabled') = 'true'`;
 
-const EMPTY_ORGANIZATION_IDS: ReadonlySet<string> = new Set();
-
-/**
- * Reads the legacy `GITHUB_EGRESS_ORG_IDS` value: exact ids separated by commas, with blank
- * entries dropped. There is no wildcard; unknown values never match an organization.
- */
-function parseLegacyOrganizationIds(value: string | null | undefined): ReadonlySet<string> {
-  if (value === null || value === undefined) return EMPTY_ORGANIZATION_IDS;
-  const organizationIds = value
-    .split(',')
-    .map(organizationId => organizationId.trim().toLowerCase())
-    .filter(Boolean);
-  return organizationIds.length === 0 ? EMPTY_ORGANIZATION_IDS : new Set(organizationIds);
-}
-
 async function queryOrganizationRoute(
   params: GitHubEgressOrganizationRouteParams
 ): Promise<GitHubEgressRoute> {
@@ -101,8 +81,7 @@ async function queryOrganizationRoute(
 }
 
 async function queryInstallationRoute(
-  params: GitHubEgressInstallationRouteParams,
-  legacyOrganizationIds: ReadonlySet<string>
+  params: GitHubEgressInstallationRouteParams
 ): Promise<GitHubEgressInstallationResolution> {
   if (!params.installationId) return { route: 'direct', organizationId: null };
   const rows = await params.db
@@ -130,11 +109,7 @@ async function queryInstallationRoute(
     .orderBy(asc(platform_integrations.owned_by_organization_id));
 
   const organizationId =
-    rows.find(
-      row =>
-        row.organizationId !== null &&
-        (row.enabled === true || legacyOrganizationIds.has(row.organizationId.toLowerCase()))
-    )?.organizationId ?? null;
+    rows.find(row => row.organizationId !== null && row.enabled === true)?.organizationId ?? null;
   return organizationId === null
     ? { route: 'direct', organizationId: null }
     : { route: 'shared', organizationId };
@@ -182,9 +157,6 @@ export function createGitHubEgressRouteResolver(
   ): Promise<GitHubEgressRoute> {
     if (!params.organizationId) return 'direct';
     const normalizedOrganizationId = params.organizationId.toLowerCase();
-    if (parseLegacyOrganizationIds(params.legacyOrganizationIds).has(normalizedOrganizationId)) {
-      return 'shared';
-    }
     const cached = cachedValue(organizationRoutes, normalizedOrganizationId, now());
     if (cached !== null) return cached;
     const route = await queryOrganizationRoute(params);
@@ -196,11 +168,10 @@ export function createGitHubEgressRouteResolver(
     params: GitHubEgressInstallationRouteParams
   ): Promise<GitHubEgressInstallationResolution> {
     if (!params.installationId) return { route: 'direct', organizationId: null };
-    const legacyOrganizationIds = parseLegacyOrganizationIds(params.legacyOrganizationIds);
-    const key = `${params.allowAuthenticationRecovery === true ? 'recovery' : 'active'}:${params.installationId}:${JSON.stringify([...legacyOrganizationIds].sort())}`;
+    const key = `${params.allowAuthenticationRecovery === true ? 'recovery' : 'active'}:${params.installationId}`;
     const cached = cachedValue(installationRoutes, key, now());
     if (cached !== null) return cached;
-    const resolution = await queryInstallationRoute(params, legacyOrganizationIds);
+    const resolution = await queryInstallationRoute(params);
     cacheValue(installationRoutes, key, resolution, now() + ttlMs, maxEntries);
     return resolution;
   }
@@ -235,7 +206,7 @@ export async function resolveGitHubEgressRouteForOrganization(
  * The route for an installation whose organization the caller does not know. The mapping reads
  * the trusted installation-to-organization records in `platform_integrations`; a request value
  * never supplies the organization. Only active associations with a live organization owner and
- * the admin setting enabled, or a legacy allowlist entry, count. An installation shared by
+ * the admin setting enabled count. An installation shared by
  * several organizations is shared when any owner qualifies and uses the lowest qualifying owner
  * id, so repeated calls select the same organization. An unknown, user-owned, inactive or
  * disabled installation stays direct. An association marked `auth_invalid_at` counts only for an

@@ -1,4 +1,5 @@
 import { pg } from '@kilocode/db/client';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/worker-utils/organization-membership';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from './index.js';
 
@@ -282,6 +283,11 @@ describe('development Factory repository adapter', () => {
         'Organization',
       ])
     );
+    const roleParameters = (query.mock.calls[0]?.[1] as unknown[] | undefined)?.filter(
+      value =>
+        value === 'owner' || value === 'admin' || value === 'member' || value === 'billing_manager'
+    );
+    expect(roleParameters).toEqual([...ORGANIZATION_SESSION_ACCESS_ROLES]);
   });
 
   it('isolates the second installation, including all-repositories access, and rechecks revocation', async () => {

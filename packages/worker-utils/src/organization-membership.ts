@@ -1,12 +1,15 @@
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+
+export { ORGANIZATION_SESSION_ACCESS_ROLES };
 
 type OrganizationMembershipDb = Pick<WorkerDb, 'select'>;
 

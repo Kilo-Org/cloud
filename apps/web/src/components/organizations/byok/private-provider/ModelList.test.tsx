@@ -95,7 +95,12 @@ function propsOf(
 type RecordedProps = Record<string, unknown>;
 type ComponentFn = (props: RecordedProps) => unknown;
 type HookSlot = { kind: 'state' | 'memo'; deps?: readonly unknown[]; value: unknown };
-type Instance = { fn: ComponentFn; props: RecordedProps; hooks: HookSlot[] };
+type Instance = {
+  fn: ComponentFn;
+  props: RecordedProps;
+  hooks: HookSlot[];
+  output?: unknown;
+};
 type HookDispatcher = {
   useState: (initial: unknown) => [unknown, (update: unknown) => void];
   useMemo: (factory: () => unknown, deps?: readonly unknown[]) => unknown;
@@ -231,11 +236,17 @@ function createHarness() {
           (type.compare
             ? type.compare(previous.props, props)
             : shallowEqual(previous.props, props));
-        if (same) return;
+        if (previous && same) {
+          // Memoized output skips rendering; re-walk it so labels reflect what stayed mounted.
+          walk(previous.output, `${id}#`);
+          return;
+        }
         const instance = previous ?? { fn: fn as ComponentFn, props, hooks: [] };
         instance.props = props;
         instances.set(id, instance);
-        walk(invoke(instance, props), `${id}#`);
+        const output = invoke(instance, props);
+        instance.output = output;
+        walk(output, `${id}#`);
         return;
       }
       walk(props.children, `${path}/child`);
@@ -251,7 +262,9 @@ function createHarness() {
           : { fn: type as ComponentFn, props, hooks: [] };
       instance.props = props;
       instances.set(id, instance);
-      walk(invoke(instance, props), `${id}#`);
+      const output = invoke(instance, props);
+      instance.output = output;
+      walk(output, `${id}#`);
       return;
     }
 
@@ -259,10 +272,13 @@ function createHarness() {
   }
 
   function render(props: Props) {
+    labels.clear();
     const root = instances.get('root') ?? { fn: ModelList as ComponentFn, props: {}, hooks: [] };
     root.props = props as unknown as RecordedProps;
     instances.set('root', root);
-    walk(invoke(root, props as unknown as RecordedProps), 'root');
+    const output = invoke(root, props as unknown as RecordedProps);
+    root.output = output;
+    walk(output, 'root');
   }
 
   function resetCounts() {
@@ -279,7 +295,13 @@ function createHarness() {
     return found;
   }
 
-  return { render, resetCounts, counts, findByLabel };
+  return {
+    render,
+    resetCounts,
+    counts,
+    findByLabel,
+    hasLabel: (label: string) => labels.has(label),
+  };
 }
 
 function tenModels() {
@@ -427,6 +449,10 @@ describe('ModelList render work', () => {
     expect(mockFormatTokenCount).not.toHaveBeenCalled();
     expect(mockGetModelFieldVisibility).not.toHaveBeenCalled();
     expect(mockCountModelOverrides).not.toHaveBeenCalled();
+    expect(harness.hasLabel('Edit model-10')).toBe(true);
+    expect(harness.hasLabel('Remove model-10')).toBe(true);
+    expect(harness.hasLabel('Edit model-1')).toBe(false);
+    expect(harness.hasLabel('Remove model-1')).toBe(false);
 
     (harness.findByLabel('Edit model-10').onClick as () => void)();
     expect(callbacks.onEdit).toHaveBeenCalledWith(rows[9].rowKey);
@@ -451,6 +477,9 @@ describe('ModelList render work', () => {
     harness.render(propsOf(form));
     // The empty-id row started at index 8, so its fallback label stays "model 9" when filtered.
     expect(harness.findByLabel('Edit model 9')).toBeDefined();
+    expect(harness.findByLabel('Remove model 9')).toBeDefined();
+    expect(harness.hasLabel('Edit model 1')).toBe(false);
+    expect(harness.hasLabel('Edit model 10')).toBe(false);
   });
 
   test('provider type and API changes re-render and reformat affected rows', () => {

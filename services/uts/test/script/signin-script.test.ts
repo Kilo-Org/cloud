@@ -456,6 +456,7 @@ async function load(response: Response, browser: Browser) {
   const assigned: string[] = [];
   const hashListeners: Listener[] = [];
   const pageshowListeners: Listener[] = [];
+  const windowListeners = new Map<string, Listener[]>();
   const location = {
     hostname: browser.host ?? ISSUER_HOST,
     pathname: browser.pathname ?? '/authorize',
@@ -482,7 +483,8 @@ async function load(response: Response, browser: Browser) {
     },
     addEventListener: (type: string, listener: Listener) => {
       if (type === 'hashchange') hashListeners.push(listener);
-      if (type === 'pageshow') pageshowListeners.push(listener);
+      else if (type === 'pageshow') pageshowListeners.push(listener);
+      else windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]);
     },
   };
   Object.defineProperty(window, 'sessionStorage', {
@@ -636,6 +638,11 @@ async function load(response: Response, browser: Browser) {
     for (const listener of pageshowListeners) await listener({ persisted });
     await settle();
   };
+  /** A `pointerdown` or `keydown` on the window, as user interaction delivers it. */
+  const fireWindow = async (type: string, event?: unknown) => {
+    for (const listener of windowListeners.get(type) ?? []) await listener(event);
+    await settle();
+  };
   /** What Turnstile's widget does once its check passes: a token field in `id`'s form. */
   const passTurnstile = (id: string, token = 'turnstile-token') => {
     const [field] = parse(
@@ -675,6 +682,7 @@ async function load(response: Response, browser: Browser) {
     changeHash,
     submitForm,
     pageShow,
+    fireWindow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
     active: () => activeElement,
@@ -3642,37 +3650,161 @@ describe('passkey autofill', () => {
     expect(page.reloads()).toBe(0);
   });
 
-  it('replaces a request older than four minutes while the page is visible, and on focus', async () => {
+  const optionsReplies = (count: number) => ({
+    '/signin/passkey/options': Array.from({ length: count }, () => OPTIONS_REPLY),
+  });
+
+  it('keeps an idle visible tab at the initial challenge with no refresher interval', async () => {
     const page = await load(signIn(), {
       capabilities: { relatedOrigins: true },
       conditional: true,
       get: async options => await pendingUntilAborted(options.signal),
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY, OPTIONS_REPLY] },
+      replies: optionsReplies(10),
     });
     expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 10; round += 1) {
+      page.advance(60 * 1000);
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(1);
+    expect(page.requests.map(request => request.path)).toEqual(['/signin/passkey/options']);
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('refreshes a stale challenge once after interaction, then stops until further interaction', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown');
+    expect(page.gets).toHaveLength(1);
     expect(page.intervals()).toBe(1);
-    page.advance(3 * 60 * 1000);
-    await page.tick();
-    expect(page.gets).toHaveLength(1);
-    page.advance(61 * 1000);
-    page.hide(true);
-    await page.tick();
-    expect(page.gets).toHaveLength(1);
-    page.hide(false);
     await page.tick();
     expect(page.gets).toHaveLength(2);
     expect(page.gets[0].signal?.aborted).toBe(true);
     expect(page.gets[1].signal?.aborted).toBe(false);
-    page.advance(4 * 60 * 1000);
-    await page.fire('email-address', 'focus');
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 10; round += 1) {
+      page.advance(60 * 1000);
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(2);
+    // Another interaction arms the check again for the now-stale challenge.
+    await page.fireWindow('keydown');
+    expect(page.intervals()).toBe(1);
+    await page.tick();
     expect(page.gets).toHaveLength(3);
+    expect(page.intervals()).toBe(0);
     expect(page.gets.map(get => get.mediation)).toEqual([
       'conditional',
       'conditional',
       'conditional',
     ]);
-    expect(page.intervals()).toBe(1);
     expect(page.element('status').textContent).toBe('');
+  });
+
+  it('waits while hidden, and forgets an interaction after the five-minute idle window', async () => {
+    const hidden = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    hidden.advance(4 * 60 * 1000);
+    hidden.hide(true);
+    await hidden.fireWindow('keydown');
+    await hidden.tick();
+    expect(hidden.gets).toHaveLength(1);
+    hidden.hide(false);
+    hidden.advance(30 * 1000);
+    await hidden.tick();
+    expect(hidden.gets).toHaveLength(2);
+    expect(hidden.intervals()).toBe(0);
+
+    const abandoned = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    abandoned.advance(4 * 60 * 1000);
+    abandoned.hide(true);
+    await abandoned.fireWindow('pointerdown');
+    expect(abandoned.intervals()).toBe(1);
+    abandoned.advance(5 * 60 * 1000);
+    await abandoned.tick();
+    expect(abandoned.intervals()).toBe(0);
+    abandoned.hide(false);
+    await abandoned.tick();
+    expect(abandoned.gets).toHaveLength(1);
+  });
+
+  it('refreshes immediately on address-field focus or press, but not on other controls', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown', { target: page.element('passkey-sign-in') });
+    expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(1);
+    await page.fire('email-address', 'focus');
+    expect(page.gets).toHaveLength(2);
+    expect(page.intervals()).toBe(0);
+    page.advance(4 * 60 * 1000);
+    await page.fire('email-address', 'pointerdown');
+    expect(page.gets).toHaveLength(3);
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('caps autofill refreshes per page load while the passkey tile stays usable', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options =>
+        options.mediation === 'conditional'
+          ? await pendingUntilAborted(options.signal)
+          : await assertionCredential(),
+      replies: optionsReplies(10),
+    });
+    for (let round = 0; round < 5; round += 1) {
+      page.advance(4 * 60 * 1000);
+      await page.fireWindow('pointerdown');
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown');
+    await page.tick();
+    await page.fire('email-address', 'focus');
+    await page.tick();
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
+    await page.click('passkey-sign-in');
+    expect(page.gets).toHaveLength(7);
+    expect(page.gets.at(-1)?.mediation).toBeUndefined();
+    expect(page.assigned).toEqual(['/signin/done']);
+  });
+
+  it('counts bfcache restores toward the refresh cap', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    for (let round = 0; round < 5; round += 1) await page.pageShow();
+    expect(page.gets).toHaveLength(6);
+    await page.pageShow();
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
   });
 });
 

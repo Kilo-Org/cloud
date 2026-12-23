@@ -553,10 +553,15 @@ const SCRIPT = `'use strict';
   // restored from the history cache, aborts the pending request first: a browser runs one WebAuthn
   // request at a time. Aborting, or the user dismissing the list, changes nothing on the page.
   // The request is claimed before its first wait, so a tile click during the wait aborts it too.
-  // Its challenge lasts five minutes: a request older than four is replaced, checked every 30
-  // seconds while one is pending and the page is visible, and when the address field gets focus.
+  // Its challenge lasts five minutes: a request older than four is replaced only while the page
+  // is visible, after recent user interaction, and at most a bounded number of times per page
+  // load. The periodic check starts only once the user interacts, stops after each refresh or
+  // once the five-minute idle window passes, and the address field refreshes immediately on
+  // focus or press while a stale request is pending.
   const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
   const AUTOFILL_CHECK_MS = 30 * 1000;
+  const AUTOFILL_IDLE_MS = 5 * 60 * 1000;
+  const AUTOFILL_MAX_REFRESHES = 5;
   const emailField = document.getElementById('email-address');
   const lengthNote = document.getElementById('email-length-note');
   const updateLengthNote = () => {
@@ -653,22 +658,62 @@ const SCRIPT = `'use strict';
   let autofill = null;
   let armedAt = 0;
   let refresher = null;
+  let refreshes = 0;
+  let interactedAt = 0;
+  const stopRefresher = () => {
+    if (refresher !== null) {
+      clearInterval(refresher);
+      refresher = null;
+    }
+  };
   const endAutofill = () => {
     if (autofill !== null) autofill.abort();
     autofill = null;
+    stopRefresher();
   };
   const refreshAutofill = () => {
     if (autofill === null) {
-      clearInterval(refresher);
-      refresher = null;
+      stopRefresher();
       return;
     }
+    if (signInOwner !== null) return;
     if (document.visibilityState === 'hidden' || Date.now() - armedAt < AUTOFILL_REFRESH_MS) return;
+    if (refreshes >= AUTOFILL_MAX_REFRESHES) {
+      stopRefresher();
+      return;
+    }
+    interactedAt = 0;
     endAutofill();
-    startAutofill();
+    startAutofill(true);
   };
-  const startAutofill = async () => {
+  const checkAutofill = () => {
+    if (interactedAt === 0 || Date.now() - interactedAt >= AUTOFILL_IDLE_MS) {
+      interactedAt = 0;
+      stopRefresher();
+      return;
+    }
+    refreshAutofill();
+  };
+  const noteInteraction = () => {
+    if (PAGE !== 'sign-in' || !autofillField || autofill === null || signInOwner !== null) return;
+    if (refreshes >= AUTOFILL_MAX_REFRESHES) {
+      stopRefresher();
+      return;
+    }
+    interactedAt = Date.now();
+    if (refresher === null) refresher = setInterval(checkAutofill, AUTOFILL_CHECK_MS);
+  };
+  const noteFieldInteraction = () => {
+    noteInteraction();
+    if (autofill === null || signInOwner !== null) return;
+    refreshAutofill();
+  };
+  const startAutofill = async refresh => {
     if (PAGE !== 'sign-in' || !autofillField || autofill !== null || signInOwner !== null) return;
+    if (refresh && refreshes >= AUTOFILL_MAX_REFRESHES) {
+      stopRefresher();
+      return;
+    }
     const controller = new AbortController();
     autofill = controller;
     armedAt = Date.now();
@@ -677,7 +722,7 @@ const SCRIPT = `'use strict';
       if (typeof PublicKeyCredential.isConditionalMediationAvailable !== 'function') return;
       const offered = await PublicKeyCredential.isConditionalMediationAvailable().catch(() => false);
       if (!offered || controller.signal.aborted) return;
-      if (refresher === null) refresher = setInterval(refreshAutofill, AUTOFILL_CHECK_MS);
+      if (refresh) refreshes += 1;
       await assertion('sign_in', { mediation: 'conditional', signal: controller.signal }, controller);
       hideSsoNotice();
       status('Signed in.');
@@ -697,18 +742,30 @@ const SCRIPT = `'use strict';
         }
       }
     } finally {
-      if (autofill === controller) autofill = null;
+      if (autofill === controller) {
+        autofill = null;
+        stopRefresher();
+      }
     }
   };
   let releaseTile = () => {};
   onRestore(() => {
     releaseTile(false);
     if (signInOwner !== null) releaseSignIn(signInOwner);
+    interactedAt = 0;
     endAutofill();
-    startAutofill();
+    startAutofill(true);
   });
-  if (PAGE === 'sign-in' && autofillField) autofillField.addEventListener('focus', refreshAutofill);
-  startAutofill();
+  if (PAGE === 'sign-in' && autofillField) {
+    autofillField.addEventListener('focus', noteFieldInteraction);
+    autofillField.addEventListener('pointerdown', noteFieldInteraction);
+    window.addEventListener('pointerdown', event => {
+      if (event && event.target === autofillField) return;
+      noteInteraction();
+    });
+    window.addEventListener('keydown', noteInteraction);
+  }
+  startAutofill(false);
 
   const TILE = 'passkey-tile';
   // The passkey tile is wired here rather than through \`on\`: an \`sso_required\` refusal is an

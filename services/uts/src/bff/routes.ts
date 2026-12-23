@@ -5,15 +5,19 @@ import {
   type BrowserInheritedMembership,
   BrowserRecoveryClearTargetSchema,
   type BrowserRecoveryClearTarget,
+  BrowserSecretCrudWriteTargetSchema,
+  type BrowserSecretCrudWriteTarget,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type TicketResponse,
   STS_SECRET_CRUD_APPROVE_SCOPE,
+  STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
@@ -149,6 +153,17 @@ const RecoveryClearTargetSchema = z
     }
   })
   .pipe(BrowserRecoveryClearTargetSchema);
+const SecretCrudWriteTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid secret crud write target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserSecretCrudWriteTargetSchema);
 
 /**
  * The answer to a statement that refused the call. A prepared hold that masks an active account
@@ -334,6 +349,32 @@ async function mintSessionToken(
     }
     recoveryClear = parsedTarget.data;
   }
+  let secretCrudWrite: BrowserSecretCrudWriteTarget | undefined;
+  const secretCrudWriteParam = params.one(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM);
+  if (secretCrudWriteParam.status !== 'absent') {
+    if (scope.data !== STS_SECRET_CRUD_SCOPE) {
+      return oauthError('invalid_request', 400, 'secret_crud_write names no other scope');
+    }
+    if (
+      secretCrudWriteParam.status !== 'present' ||
+      typeof secretCrudWriteParam.value !== 'string'
+    ) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'secret_crud_write must name one request id and value sha256'
+      );
+    }
+    const parsedTarget = SecretCrudWriteTargetSchema.safeParse(secretCrudWriteParam.value);
+    if (!parsedTarget.success) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'secret_crud_write must name one request id and value sha256'
+      );
+    }
+    secretCrudWrite = parsedTarget.data;
+  }
   const mintInput: MintInput = {
     ...input,
     scope: scope.data,
@@ -343,6 +384,7 @@ async function mintSessionToken(
     ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
     ...(revokeKid === undefined ? {} : { revokeKid }),
     ...(recoveryClear === undefined ? {} : { recoveryClear }),
+    ...(secretCrudWrite === undefined ? {} : { secretCrudWrite }),
     ...(entry.subjects.kind === 'staff'
       ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
       : {}),

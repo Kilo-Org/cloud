@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   PERSONAL_RUNTIME_CONTROL_SCOPES,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
@@ -1345,6 +1347,72 @@ describe('read and token', () => {
       staff: { accountIds: new Set(['someone-else']) },
     });
     expect(nonStaff).toEqual({ outcome: 'staff_required' });
+  });
+
+  it('binds secret_crud_write into decisionBinding after fresh secret-crud step-up while dual-accepting unbound mints', async () => {
+    const secretCrudWrite = {
+      request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+      value_sha256: '0123456789abcdef'.repeat(4),
+    };
+    const { sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:sts:secret-crud.manage'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+      secretCrudWrite,
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: secretCrudWrite.request_id,
+        value_sha256: secretCrudWrite.value_sha256,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+      secretCrudWrite,
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
   });
 
   it('refuses an idle, expired or blocked session', async () => {

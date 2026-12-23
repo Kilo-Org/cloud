@@ -295,9 +295,13 @@ import {
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   BrowserRecoveryClearTargetSchema,
+  BrowserSecretCrudWriteTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -3328,6 +3332,72 @@ describe('client vs server UTS access-token claim schemas', () => {
       UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: secretBinding })
         .success
     ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...approve,
+        decision_binding: {
+          action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+          request_id: '00000000-0000-4000-8000-000000000009',
+          value_sha256: 'a'.repeat(64),
+        },
+      }).success
+    ).toBe(false);
+  });
+
+  it('validates the secret_crud_write browser-mint target schema and confines its binding to sts:secret-crud', () => {
+    expect(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM).toBe('secret_crud_write');
+    const valid = {
+      request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+      value_sha256: '0123456789abcdef'.repeat(4),
+    };
+    expect(BrowserSecretCrudWriteTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, request_id: 'not-a-uuid' },
+      { ...valid, value_sha256: '' },
+      { ...valid, value_sha256: 'a'.repeat(63) },
+      { ...valid, value_sha256: 'a'.repeat(65) },
+      { ...valid, value_sha256: 'A'.repeat(64) },
+      { ...valid, value_sha256: 'g'.repeat(64) },
+      { request_id: valid.request_id },
+      { value_sha256: valid.value_sha256 },
+      { ...valid, action: SECRET_CRUD_EXECUTE_WRITE_ACTION },
+    ]) {
+      expect(BrowserSecretCrudWriteTargetSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const secretCrud = {
+      ...baseClaims,
+      aud: 'sts',
+      client_id: 'kilo-web',
+      scope: STS_SECRET_CRUD_SCOPE,
+    };
+    const writeBinding = { action: SECRET_CRUD_EXECUTE_WRITE_ACTION, ...valid };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(secretCrud).success).toBe(true);
+      expect(schema.safeParse({ ...secretCrud, decision_binding: writeBinding }).success).toBe(
+        true
+      );
+      for (const decision_binding of [
+        { ...writeBinding, value_sha256: 'A'.repeat(64) },
+        { ...writeBinding, value_sha256: 'a'.repeat(63) },
+        { ...writeBinding, request_id: 'not-a-uuid' },
+        { ...writeBinding, extra: true },
+        {
+          action: 'secret_crud_approve',
+          request_id: valid.request_id,
+          nonce: 'n'.repeat(32),
+        },
+        { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      ]) {
+        expect(schema.safeParse({ ...secretCrud, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: writeBinding }).success).toBe(
+        false
+      );
+    }
   });
 
   it('requires a revoke_kid decision binding on the revoke-kid scope with its exact target kid', () => {

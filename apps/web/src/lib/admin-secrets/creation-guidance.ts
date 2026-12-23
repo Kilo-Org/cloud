@@ -235,6 +235,8 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
     'STS rejected the request shape before changing any approval. Check your input and retry.',
   approver_revoked:
     'The original approver is no longer an active super-admin, so this approval cannot execute. Have an active super-admin use Revoke approval to release the key, then submit and approve a fresh request.',
+  decision_binding_mismatch:
+    'The staff token did not match this blind-write request or value. Refresh the page and submit the blind write again.',
   operation_mismatch:
     'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
   [STEP_UP_REQUIRED_ERROR]:

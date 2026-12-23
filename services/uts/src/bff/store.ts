@@ -1,6 +1,7 @@
 import type {
   BrowserInheritedMembership,
   BrowserRecoveryClearTarget,
+  BrowserSecretCrudWriteTarget,
   DeviceGrant,
   UtsEnvironment,
   UtsOAuthProvider,
@@ -113,6 +114,12 @@ export type MintInput = HandleInput & {
    * instances still mint unbound tokens.
    */
   recoveryClear?: BrowserRecoveryClearTarget;
+  /**
+   * The production blind-write target to bind into `decision_binding` (`sts:secret-crud` scope
+   * only). Optional for non-write secret-CRUD routes and during the expand rollout while older
+   * Web instances still mint unbound blind-write tokens.
+   */
+  secretCrudWrite?: BrowserSecretCrudWriteTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
   /**

@@ -318,4 +318,7 @@ export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');
 export const SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH = 32;
 export const SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH = 128;
 export const SECRET_CRUD_APPROVAL_ACTIONS = ['secret_crud_approve', 'secret_crud_reject'] as const;
+export const SECRET_CRUD_EXECUTE_WRITE_ACTION = 'secret_crud_execute_write' as const;
+/** Lowercase hex SHA-256 digest (64 chars) binding a blind-write staff token to one value. */
+export const SECRET_CRUD_VALUE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const SECRET_CRUD_DECISIONS = ['approve', 'reject'] as const;

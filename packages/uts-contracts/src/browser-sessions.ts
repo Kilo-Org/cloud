@@ -1,6 +1,11 @@
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
-import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
+import {
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
@@ -71,6 +76,18 @@ export const BrowserRecoveryClearTargetSchema = z.strictObject({
 export type BrowserRecoveryClearTarget = z.infer<typeof BrowserRecoveryClearTargetSchema>;
 
 /**
+ * The production blind-write target a `sts:secret-crud` browser-session mint binds to: one
+ * request id and the lowercase hex SHA-256 digest of the secret value, JSON-encoded in the
+ * `secret_crud_write` form field.
+ */
+export const UTS_BROWSER_SECRET_CRUD_WRITE_PARAM = 'secret_crud_write';
+export const BrowserSecretCrudWriteTargetSchema = z.strictObject({
+  request_id: z.uuid(),
+  value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+});
+export type BrowserSecretCrudWriteTarget = z.infer<typeof BrowserSecretCrudWriteTargetSchema>;
+
+/**
  * An effective membership in the organization named by the form's `org` field. The value is a
  * JSON-encoded `BrowserInheritedMembership`, accepted only with `org` on an organization resource
  * scope for the `kilo-web` BFF; the live membership, role and SSO proof still decide and the
@@ -93,7 +110,9 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
  * decision and the STS-issued single-use nonce.
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
+export const STS_SECRET_CRUD_SCOPE = STS_SECRET_CRUD.scope;
 export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
+export { SECRET_CRUD_EXECUTE_WRITE_ACTION };
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */

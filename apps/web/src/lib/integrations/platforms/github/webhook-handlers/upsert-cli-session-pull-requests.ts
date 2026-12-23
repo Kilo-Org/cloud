@@ -16,6 +16,11 @@ import {
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
+  normalizePrStackObservation,
+  prStackConflictSet,
+  prStackInsertValues,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
   createEmptyPrObservations,
   prMergeabilitySchema,
   withPrObservationSummary,
@@ -73,22 +78,15 @@ function derivePrState(pr: PullRequestPayload['pull_request'], action: string): 
 }
 
 /**
- * Stack membership from a pull request webhook. The `stacked` action carries
+ * Stack observation from a pull request webhook. The `stacked` action carries
  * it at the payload top level; other lifecycle events put it on
  * `pull_request`. An absent or null stack means the PR is not in a stack, so
- * the cache columns are cleared rather than left stale.
+ * the cache columns are cleared rather than left stale. The observation is
+ * ordered by the PR's GitHub `updated_at`.
  */
-function webhookStack(payload: PullRequestPayload): {
-  number: number | null;
-  position: number | null;
-  size: number | null;
-} {
+function webhookStackObservation(payload: PullRequestPayload) {
   const stack = payload.stack ?? payload.pull_request.stack ?? null;
-  return {
-    number: stack?.number ?? null,
-    position: stack?.position ?? null,
-    size: stack?.size ?? null,
-  };
+  return normalizePrStackObservation(stack, payload.pull_request.updated_at);
 }
 
 /**
@@ -415,7 +413,9 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         ? { owned_by_organization_id: owner.organizationId, owned_by_user_id: null }
         : { owned_by_organization_id: null, owned_by_user_id: owner.userId };
 
-    const stack = webhookStack(payload);
+    const stackObservation = webhookStackObservation(payload);
+    const stackValues = prStackInsertValues(stackObservation);
+    const stackConflictSet = prStackConflictSet(stackObservation);
 
     // Identity is the PR, never the branch: the partial unique indexes are
     // keyed on `(git_url, pr_number, owner)`.
@@ -447,9 +447,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
         pr_head_sha: pull_request.head.sha,
         pr_observations: observations,
         pr_base_ref: pull_request.base.ref,
-        stack_number: stack.number,
-        stack_position: stack.position,
-        stack_size: stack.size,
+        ...stackValues,
         pr_review_decision: null,
         review_decision_pending: true,
         review_decision_fetching_at: null,
@@ -466,9 +464,7 @@ export async function upsertCliSessionPullRequestsFromWebhook(
           pr_head_sha: sql`excluded.pr_head_sha`,
           pr_observations: observationsSet,
           pr_base_ref: sql`excluded.pr_base_ref`,
-          stack_number: sql`excluded.stack_number`,
-          stack_position: sql`excluded.stack_position`,
-          stack_size: sql`excluded.stack_size`,
+          ...stackConflictSet,
           review_decision_pending: reviewDecisionPendingSet,
           pr_last_synced_at: sql`now()`,
           updated_at: sql`now()`,

@@ -139,6 +139,11 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { fetchPullRequestObservations } from '@/lib/integrations/platforms/github/pr-status';
 import {
+  normalizePrStackObservation,
+  prStackConflictSet,
+  prStackInsertValues,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
   claimPrRefresh,
   deferPrRefresh,
 } from '@/lib/integrations/platforms/github/pr-refresh-budget';
@@ -3154,6 +3159,17 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const conflictTargetWhere = sql`${github_branch_pull_requests.pr_number} IS NOT NULL`;
 
+      const stackObservation = normalizePrStackObservation(
+        {
+          number: fetched.stackNumber ?? null,
+          position: fetched.stackPosition ?? null,
+          size: fetched.stackSize ?? null,
+        },
+        fetched.updatedAt
+      );
+      const stackValues = prStackInsertValues(stackObservation);
+      const stackConflictSet = prStackConflictSet(stackObservation);
+
       const [persisted] = await db
         .insert(github_branch_pull_requests)
         .values({
@@ -3171,9 +3187,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           review_decision_fetching_at: null,
           pr_last_synced_at: sql`now()`,
           pr_base_ref: fetched.baseRef ?? null,
-          stack_number: fetched.stackNumber ?? null,
-          stack_position: fetched.stackPosition ?? null,
-          stack_size: fetched.stackSize ?? null,
+          ...stackValues,
         })
         .onConflictDoUpdate({
           target: conflictTarget,
@@ -3200,9 +3214,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             pr_last_synced_at: sql`now()`,
             updated_at: sql`now()`,
             pr_base_ref: sql`excluded.pr_base_ref`,
-            stack_number: sql`excluded.stack_number`,
-            stack_position: sql`excluded.stack_position`,
-            stack_size: sql`excluded.stack_size`,
+            ...stackConflictSet,
           },
         })
         .returning({

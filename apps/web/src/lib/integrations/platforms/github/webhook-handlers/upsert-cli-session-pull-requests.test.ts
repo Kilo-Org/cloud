@@ -39,6 +39,7 @@ function makePayload(overrides: {
   title?: string;
   cloneUrl?: string;
   createdAt?: string;
+  updatedAt?: string;
   htmlUrl?: string;
   /** Base repository full name. */
   repo?: string;
@@ -66,6 +67,7 @@ function makePayload(overrides: {
       draft: overrides.draft,
       html_url: overrides.prUrl ?? `https://github.com/${repo}/pull/${overrides.prNumber}`,
       created_at: overrides.createdAt,
+      updated_at: overrides.updatedAt,
       user: { id: 1, login: 'octocat', avatar_url: 'https://example.com/a.png', type: 'User' },
       head: {
         sha: overrides.headSha,
@@ -373,6 +375,71 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
       stack_position: null,
       stack_size: null,
     });
+  });
+
+  it('ignores a delayed webhook stack omission older than the cached stack observation', async () => {
+    const branch = 'feature/delayed-stack';
+    await seedSession({ branch, owner: testOwner, prNumber: 134 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 134,
+        headRef: branch,
+        headSha: 'sha-delayed-stack',
+        topLevelStack: { number: 11, position: 2, size: 3 },
+        updatedAt: '2026-02-02T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'opened',
+        prNumber: 134,
+        headRef: branch,
+        headSha: 'sha-delayed-stack',
+        updatedAt: '2026-02-01T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 134 });
+    expect(row).toMatchObject({ stack_number: 11, stack_position: 2, stack_size: 3 });
+    expect(new Date(row.stack_updated_at!).toISOString()).toBe('2026-02-02T00:00:00.000Z');
+  });
+
+  it('ignores partially populated stack metadata without touching existing stack columns', async () => {
+    const branch = 'feature/partial-stack';
+    await seedSession({ branch, owner: testOwner, prNumber: 135 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 135,
+        headRef: branch,
+        headSha: 'sha-partial-stack',
+        topLevelStack: { number: 12, position: 1, size: 2 },
+        updatedAt: '2026-02-02T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 135,
+        headRef: branch,
+        headSha: 'sha-partial-stack',
+        stack: { number: 13, position: null, size: 2 },
+        updatedAt: '2026-02-03T00:00:00.000Z',
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 135 });
+    expect(row).toMatchObject({ stack_number: 12, stack_position: 1, stack_size: 2 });
+    expect(new Date(row.stack_updated_at!).toISOString()).toBe('2026-02-02T00:00:00.000Z');
   });
 
   it('does not restamp an already verified link on a later delivery', async () => {

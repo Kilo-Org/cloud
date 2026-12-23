@@ -9396,6 +9396,10 @@ export const github_branch_pull_requests = pgTable(
     stack_number: integer(),
     stack_position: integer(),
     stack_size: integer(),
+    // GitHub PR updated_at of the observation that last wrote stack_number,
+    // stack_position and stack_size. Nullable so existing rows accept the next
+    // valid observation.
+    stack_updated_at: timestamp({ withTimezone: true, mode: 'string' }),
     review_decision_pending: boolean().notNull().default(false),
     review_decision_fetching_at: timestamp({ withTimezone: true, mode: 'string' }),
     pr_last_synced_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),

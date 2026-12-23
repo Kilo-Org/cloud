@@ -15,6 +15,10 @@ import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/i
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
+  normalizePrStackObservation,
+  prStackRowUpdate,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
   tenantCachePredicate,
   tenantSessionPredicate,
   tenantWorktreePredicate,
@@ -342,19 +346,27 @@ async function persistStackMembership(args: {
   stackNumber: number | null;
   fallbackStackNumber: number | null;
   pullRequests: StackPullRequest[];
+  observedAt: string;
 }): Promise<void> {
   const stackNumber = args.stackNumber ?? args.fallbackStackNumber;
   if (stackNumber === null) return;
-  // The array is bottom-to-top and its length is the stack size. Do not read a
-  // `size` field from the response.
+  // The array is bottom-to-top and its length is the stack size. Derive every
+  // member's position and size from this one full list; do not read a `size`
+  // field from the response. The POST response is authoritative for the whole
+  // stack, so every member is stamped with the same post-mutation observation
+  // time instead of the triggering PR's historical webhook updated_at.
   const size = args.pullRequests.length;
   for (const [index, pullRequest] of args.pullRequests.entries()) {
+    const observation = normalizePrStackObservation(
+      { number: stackNumber, position: index + 1, size },
+      args.observedAt
+    );
+    const update = prStackRowUpdate(observation);
+    if (update === null) continue;
     await db
       .update(github_branch_pull_requests)
       .set({
-        stack_number: stackNumber,
-        stack_position: index + 1,
-        stack_size: size,
+        ...update.values,
         ...(pullRequest.baseRef === null ? {} : { pr_base_ref: pullRequest.baseRef }),
         updated_at: sql`now()`,
       })
@@ -362,7 +374,8 @@ async function persistStackMembership(args: {
         and(
           eq(github_branch_pull_requests.git_url, args.gitUrl),
           eq(github_branch_pull_requests.pr_number, pullRequest.number),
-          tenantCachePredicate(args.owner)
+          tenantCachePredicate(args.owner),
+          update.guard
         )
       );
   }
@@ -497,6 +510,7 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     stackNumber: parsed.stackNumber,
     fallbackStackNumber: parentStackNumber,
     pullRequests: parsed.pullRequests,
+    observedAt: new Date().toISOString(),
   });
   logExceptInTest('stack link: linked', {
     repo: args.gitUrl,

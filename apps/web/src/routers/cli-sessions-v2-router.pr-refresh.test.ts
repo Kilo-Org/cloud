@@ -596,6 +596,73 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     );
   });
 
+  it('writes a complete fetched stack observation and guards conflict updates by its timestamp', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({
+        updatedAt: '2026-01-02T03:04:05.000Z',
+        stackNumber: 7,
+        stackPosition: 2,
+        stackSize: 3,
+      })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stack_number: 7,
+        stack_position: 2,
+        stack_size: 3,
+        stack_updated_at: '2026-01-02T03:04:05.000Z',
+      })
+    );
+    const upsert = lastUpsertConfig();
+    for (const column of [
+      'stack_number',
+      'stack_position',
+      'stack_size',
+      'stack_updated_at',
+    ] as const) {
+      const compiled = new PgDialect().sqlToQuery(upsert.set[column] as SQL);
+      expect(compiled.sql).toContain('"stack_updated_at" IS NULL');
+      expect(compiled.sql).toContain('excluded.stack_updated_at >= ');
+      expect(compiled.sql).toContain(`excluded.${column}`);
+    }
+  });
+
+  it('ignores partially populated fetched stack metadata', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({ stackNumber: 7, stackPosition: null, stackSize: 3 })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stack_number: null,
+        stack_position: null,
+        stack_size: null,
+        stack_updated_at: null,
+      })
+    );
+    const upsert = lastUpsertConfig();
+    const compiled = new PgDialect().sqlToQuery(upsert.set.stack_number as SQL);
+    expect(compiled.sql).not.toContain('excluded.');
+    expect(compiled.sql).toContain('"github_branch_pull_requests"."stack_number"');
+  });
+
   it('claims the refresh budget with the exact user tenant, installation, app, repo, and PR scope', async () => {
     mockLimit.mockResolvedValueOnce([
       makeCachedRow({ session: { pr_link_verified_at: VERIFIED_AT } }),

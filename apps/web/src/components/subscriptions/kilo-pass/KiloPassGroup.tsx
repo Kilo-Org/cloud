@@ -10,6 +10,7 @@ import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
 import { KiloPassSubscribeCard } from '@/components/profile/kilo-pass/KiloPassSubscribeCard';
+import { Button } from '@/components/ui/button';
 import { SubscriptionCard } from '@/components/subscriptions/SubscriptionCard';
 import { SubscriptionGroup } from '@/components/subscriptions/SubscriptionGroup';
 import {
@@ -38,6 +39,7 @@ export function KiloPassGroup({
   const trpc = useTRPC();
   const query = useQuery(trpc.kiloPass.getState.queryOptions());
   const [cadence, setCadence] = useState<KiloPassCadence>(KiloPassCadence.Monthly);
+  const [recommendationRequested, setRecommendationRequested] = useState(false);
 
   const subscription = query.data?.subscription ?? null;
   const shouldShowSubscription =
@@ -45,7 +47,7 @@ export function KiloPassGroup({
 
   const averageMonthlyUsageQuery = useQuery({
     ...trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions(),
-    enabled: query.isSuccess && !shouldShowSubscription,
+    enabled: recommendationRequested && query.isSuccess && !shouldShowSubscription,
   });
 
   const checkout = useMutation(
@@ -133,9 +135,34 @@ export function KiloPassGroup({
         />
       ) : (
         <div className="space-y-4">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center gap-2">
+            {!recommendationRequested ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setRecommendationRequested(true)}
+              >
+                Recommend a tier
+              </Button>
+            ) : averageMonthlyUsageQuery.isError ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-destructive text-sm">
+                  {averageMonthlyUsageQuery.error?.message || 'Failed to load your usage history'}
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={averageMonthlyUsageQuery.isFetching}
+                  onClick={() => void averageMonthlyUsageQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : null}
             <KiloPassReferralButton
-              className="w-full sm:w-auto"
+              className="ml-auto w-full sm:w-auto"
               source="kilo_pass_group_subscribe_card"
             />
           </div>

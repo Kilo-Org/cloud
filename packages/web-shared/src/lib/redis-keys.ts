@@ -106,8 +106,6 @@ export const USAGE_BACKFILL_HEALTH_KEY = redisKey('microdollar-usage-backfill:in
 export const kiloPassCheckoutLockRedisKey = (userId: string) =>
   redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
 
-export const ANONYMOUS_SAFETY_CURSOR = redisKey('anonymous-safety-identifiers:before-ip-id:v1');
-
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
  * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.

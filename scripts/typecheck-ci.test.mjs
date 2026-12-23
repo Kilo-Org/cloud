@@ -3140,7 +3140,7 @@ test('the web group checks its programs when the selection names them', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands.slice(0, 2).sort(), [
-    'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
+    'tsgo --noEmit --checkers 6 -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
   ]);
   assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);

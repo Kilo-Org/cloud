@@ -511,11 +511,7 @@ export function isClosingDelimiterQuote(
   if (afterWs === undefined || afterWs === '\r' || afterWs === '\n') return true;
 
   const structuralAfterQuote =
-    afterWs === ',' ||
-    afterWs === ';' ||
-    afterWs === '}' ||
-    afterWs === ']' ||
-    afterWs === ')';
+    afterWs === ',' || afterWs === ';' || afterWs === '}' || afterWs === ']' || afterWs === ')';
 
   // If another matching quote closes on the same line, treat `valueStart` as a closing delimiter
   // only when the gap between the two quotes is structural punctuation or a trailing `key=`/`key:`

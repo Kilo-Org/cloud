@@ -964,6 +964,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_CHAT_LOCAL_SECRET_BINDINGS` | `worker:kilo-chat-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_LOCAL_SECRET_BINDINGS`. |
 | `KILO_CHAT_URL` | `eas:shared` | — | `https://chat.kiloapps.io` | Kilo Chat URL for the mobile app. |
 | `KILO_CLI_API_URL` | `worker:auto-routing-benchmark` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`. |
+| `KILO_MCP_ORG_PENDING_INTERACTIONS` | `worker:kilo-mcp` | — | `on` | Enable Kilo MCP support for organization pending-interactions scope after UTS issuer rollout. |
 | `KILO_OPENROUTER_BASE` | `worker:cloud-agent-next-dev` | — | `http://localhost:3000/api` | Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`. |
 | `KILO_SESSION_INGEST_URL` | `worker:cloud-agent-next-dev` | — | `http://localhost:8821` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
@@ -1244,6 +1245,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
+| `UTS_WEB_AUTHORITY_HEARTBEAT` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority readiness heartbeat publication. |
 | `UTS_WEB_AUTHORITY_HOLD` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config enabling Web authority hold draining and writer fencing. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |

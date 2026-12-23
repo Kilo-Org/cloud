@@ -595,6 +595,11 @@ vars:
     production: https://api.kilo.ai
     targets:
       - worker:auto-routing-benchmark
+  KILO_MCP_ORG_PENDING_INTERACTIONS:
+    description: Enable Kilo MCP support for organization pending-interactions scope after UTS issuer rollout.
+    production: 'on'
+    targets:
+      - worker:kilo-mcp
   KILO_OPENROUTER_BASE:
     description: Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`.
     production: http://localhost:3000/api

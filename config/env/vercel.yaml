@@ -982,6 +982,11 @@ vars:
     production: 'on'
     targets:
       - vercel:kilocode-app
+  UTS_WEB_AUTHORITY_HEARTBEAT:
+    description: Production non-secret Vercel config enabling Web authority readiness heartbeat publication.
+    production: 'on'
+    targets:
+      - vercel:kilocode-app
   UTS_WEB_AUTHORITY_HOLD:
     description: Production non-secret Vercel config enabling Web authority hold draining and writer fencing.
     production: 'on'

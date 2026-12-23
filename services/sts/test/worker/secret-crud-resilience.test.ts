@@ -7,6 +7,7 @@ import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
+  STS_SECRET_CRUD_DEV_WRITE_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_REQUESTS_PATH,
@@ -17,6 +18,7 @@ import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX, UTS_TOKEN_KID_PREFIX } from '@kilo
 import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { AuditLog } from '../../src/audit/log';
 import type { Env } from '../../src/env';
+import { InfisicalClient } from '../../src/infisical/client';
 import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
@@ -33,7 +35,7 @@ import { config, env } from './test-env';
  * service is contacted and no production telemetry is recorded.
  */
 
-const NOW = Date.now();
+let NOW = Date.now();
 const POLICIES_INDEX = loadPolicies({});
 const POLICIES = POLICIES_INDEX.forEnvironment('production');
 const WRITE_POLICIES_INDEX = loadPolicies({
@@ -114,13 +116,21 @@ function deps(overrides: Partial<SecretCrudDeps> = {}): SecretCrudDeps {
 function ledgerWith(
   real: SecretCrudDeps['ledger'],
   overrides: {
+    submit?: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => Promise<unknown>;
+    consumeSlot?: (
+      params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]
+    ) => Promise<unknown>;
     markExecuted?: (
       params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
+    ) => Promise<unknown>;
+    markFailed?: (
+      params: Parameters<SecretCrudDeps['ledger']['markFailed']>[0]
     ) => Promise<unknown>;
     target?: SecretCrudDO['target'];
     releaseExecution?: SecretCrudDO['releaseExecution'];
     recordAudit?: SecretCrudDO['recordAudit'];
     stillEntitled?: SecretCrudDO['stillEntitled'];
+    authorizeDev?: SecretCrudDO['authorizeDev'];
   }
 ): SecretCrudDeps['ledger'] {
   return {
@@ -241,6 +251,36 @@ function stubAxiomOk(maxSeqByWorkload: Record<string, number> = {}, onQuery?: ()
             : tabular('latest', new Date(NOW - 60_000).toISOString()),
       { status: 200 }
     );
+  });
+}
+
+/**
+ * A local stand-in for a delayed manager response: it answers only after `delayMs` or when the
+ * caller's fetch deadline aborts the signal. The abort path mirrors a real fetch timeout, so the
+ * client's elapsed-time budget is exercised without any network or wall-clock sleep dependency.
+ */
+function delayedFetchResponse(
+  signal: AbortSignal | null | undefined,
+  delayMs: number,
+  respond: () => Response,
+  onAbort?: () => void
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      onAbort?.();
+      reject(signal?.reason ?? new DOMException('request aborted', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve(respond());
+    }, delayMs);
+    signal?.addEventListener('abort', abort, { once: true });
   });
 }
 
@@ -529,6 +569,23 @@ async function auditTypes(stub: LedgerStub, requestId: string): Promise<string[]
     .map(row => row.type);
 }
 
+async function auditRows(
+  stub: LedgerStub
+): Promise<Array<{ type: string; attributes: Record<string, unknown> }>> {
+  const rows = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+  );
+  return rows.map(row => {
+    const parsed = JSON.parse(row.event) as {
+      type: string;
+      data: { attributes: Record<string, unknown> };
+    };
+    return { type: parsed.type, attributes: parsed.data.attributes };
+  });
+}
+
 async function activeRequestCount(stub: LedgerStub, requesterSub: string): Promise<number> {
   const rows = await runInDurableObject(stub, (_instance, state) =>
     state.storage.sql
@@ -598,6 +655,7 @@ async function runQueuedAfterClockAdvances<T>(
 
 describe('secret-crud distributed resilience', () => {
   beforeEach(async () => {
+    NOW = Date.now();
     SecretCrudDO.policyIndexOverride = POLICIES_INDEX;
     await resetSecretCrudObject(getSecretCrudStub(env, config));
   });
@@ -997,6 +1055,58 @@ describe('secret-crud distributed resilience', () => {
 
       expect(result).toEqual({ ok: false, reason: 'slot_expired' });
       expect(await storedStatus(stub, requestId)).toBe('expired');
+      expect(
+        (await auditTypes(stub, requestId)).filter(
+          type => type === 'ai.kilo.sts.secret_crud.production_write_claimed'
+        )
+      ).toHaveLength(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('refuses a queued consumeSlot once the object clock passes its dispatch deadline', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const slotTokenHash = 'queued-deadline-consuming-slot';
+    const requestId = await approvedWriteWithSlot(stub, slotTokenHash);
+    const baseNow = Date.now();
+    const deadlineMs = baseNow + 1_000;
+    let clock = baseNow;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const result = await runQueuedAfterClockAdvances(
+        stub,
+        instance =>
+          instance.submit({
+            id: crypto.randomUUID(),
+            operation: 'update',
+            folder: WRITE_FOLDER,
+            key: 'QUEUED_DEADLINE_HOLD_KEY',
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#9001',
+            requesterSub: 'requester-serve',
+            now: clock,
+          }),
+        instance =>
+          instance.consumeSlot({
+            requestId,
+            requesterSub: 'requester-serve',
+            slotTokenHash,
+            protocolVersion: 2,
+            attemptId: 'queued-deadline-attempt',
+            deadlineMs,
+            // The caller timestamp stays before dispatch, but the object clock moves past the
+            // deadline while this RPC is queued behind the held ledger call.
+            now: baseNow,
+          }),
+        () => {
+          clock = deadlineMs;
+        }
+      );
+
+      expect(result).toEqual({ ok: false, deadlineExceeded: true });
+      expect(await storedStatus(stub, requestId)).toBe('approved_awaiting_write');
       expect(
         (await auditTypes(stub, requestId)).filter(
           type => type === 'ai.kilo.sts.secret_crud.production_write_claimed'
@@ -1495,5 +1605,766 @@ describe('secret-crud distributed resilience', () => {
         Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: 7 }])
       ).resolves.toEqual({ ok: false, reason: 'not_requester' });
     });
+  });
+
+  it('execute-write refuses a delayed shared read past the pre-mutation budget without writing', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    if (d.client === null) throw new Error('missing CRUD client');
+    let observedDeadline: number | undefined;
+    d.client.readFolderForCrud = async (_env, _folder, deadlineMs) => {
+      observedDeadline = deadlineMs;
+      // Delayed `/shared` read: still before the route deadline, past the reserved budget.
+      clock = base + 15_000;
+      return { status: 'fresh', entries: [], hidden: 0 };
+    };
+    const written = vi.spyOn(d.client, 'writeSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'pre-mutation-deadline-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(observedDeadline).toBeDefined();
+    expect(observedDeadline!).toBeLessThan(base + 18_000);
+    expect(written).not.toHaveBeenCalled();
+    expect(await storedStatus(real, requestId)).toBe('failed');
+  });
+
+  it('does not write when the entitlement recheck returns after the pre-mutation budget', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async params => {
+        const entitled = await real.stillEntitled(params);
+        // The live recheck resolves only after the pre-mutation budget is spent.
+        clock = base + 13_001;
+        return entitled;
+      },
+    });
+    if (d.client === null) throw new Error('missing CRUD client');
+    const written = vi.spyOn(d.client, 'writeSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'entitlement-overrun-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(written).not.toHaveBeenCalled();
+    expect(await storedStatus(real, requestId)).toBe('failed');
+    expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
+  });
+
+  it('bounds the execute-write entitlement recheck by the reserved pre-mutation budget', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.readFolderForCrud = async () => {
+      // Leave only 1 ms of the pre-mutation budget for the live recheck.
+      clock = base + 12_999;
+      return { status: 'fresh', entries: [], hidden: 0 };
+    };
+    d.ledger = ledgerWith(real, {
+      stillEntitled: () => new Promise<never>(() => {}),
+    });
+    const written = vi.spyOn(d.client, 'writeSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'entitlement-timeout-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(written).not.toHaveBeenCalled();
+    expect(await storedStatus(real, requestId)).toBe('failed');
+  }, 3_000);
+
+  it.each(['failed', 'timed_out'] as const)(
+    'releases only its own claim and returns unavailable when the write-slot claim RPC %s after commit',
+    async mode => {
+      SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+      const real = getSecretCrudStub(env, config);
+      const base = Date.now();
+      const d = deps({
+        now: () => base,
+        policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+      });
+      const requestId = crypto.randomUUID();
+      await submitRequest(real, {
+        id: requestId,
+        operation: 'update',
+        folder: WRITE_FOLDER,
+        key: WRITE_KEY,
+        requesterSub: 'requester-serve',
+        now: base,
+      });
+      await approveRequest(real, requestId);
+      let observed: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0] | undefined;
+      let freshCalls = 0;
+      d.ledger = ledgerWith(real, {
+        consumeSlot: async params => {
+          observed = params;
+          const claimed = await real.consumeSlot(params);
+          if (!claimed.ok) return claimed;
+          if (mode === 'failed') throw new Error('consumeSlot reply lost after commit');
+          return await new Promise<never>(() => {});
+        },
+      });
+      if (mode === 'timed_out') d.ledgerDeadlineMs = 1_000;
+      d.freshLedger = () => {
+        freshCalls += 1;
+        return real;
+      };
+      if (d.client === null) throw new Error('missing CRUD client');
+      const written = vi.spyOn(d.client, 'writeSecretForCrud');
+
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            value: 'claim-rpc-failure-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          staff('requester-serve'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(observed?.attemptId).toEqual(expect.any(String));
+      expect(observed!.attemptId).not.toBe('');
+      expect(observed?.deadlineMs).toEqual(expect.any(Number));
+      expect(observed!.deadlineMs!).toBeLessThan(base + 18_000);
+      expect(freshCalls).toBeGreaterThan(0);
+      expect(written).not.toHaveBeenCalled();
+      expect(await storedStatus(real, requestId)).toBe('failed');
+      expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
+    }
+  );
+
+  it('markFailed with a mismatched attemptId leaves the executing claim and quota intact', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const stub = getSecretCrudStub(env, config);
+    const requestId = crypto.randomUUID();
+    await submitRequest(stub, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: Date.now(),
+    });
+    await approveRequest(stub, requestId);
+    const now = Date.now();
+    await expect(
+      stub.consumeSlot({
+        requestId,
+        requesterSub: 'requester-serve',
+        protocolVersion: 2,
+        attemptId: 'owner-attempt',
+        now,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+
+    await expect(
+      stub.markFailed({
+        requestId,
+        requesterSub: 'requester-serve',
+        failureCode: 'execution_error',
+        attemptId: 'stale-attempt',
+        now,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'request_not_awaiting_write' });
+    expect(await storedStatus(stub, requestId)).toBe('executing');
+    expect(await activeRequestCount(stub, 'requester-serve')).toBe(1);
+
+    await expect(
+      stub.markFailed({
+        requestId,
+        requesterSub: 'requester-serve',
+        failureCode: 'execution_error',
+        attemptId: 'owner-attempt',
+        now,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'failed' } });
+    expect(await storedStatus(stub, requestId)).toBe('failed');
+    expect(await activeRequestCount(stub, 'requester-serve')).toBe(0);
+  });
+
+  it('settles an applied write through a bounded window after the mutation overruns the execute-write deadline', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    if (d.client === null) throw new Error('missing CRUD client');
+    let observedWriteDeadline: number | undefined;
+    const written = vi.spyOn(d.client, 'writeSecretForCrud').mockImplementation(async params => {
+      observedWriteDeadline = params.deadlineMs;
+      // The irreversible mutation returns after the route deadline.
+      clock = base + 18_001;
+      return { status: 'ok', version: 9 };
+    });
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'settlement-window-write-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({
+      status: 'ok',
+      request: { status: 'executed' },
+      version: 9,
+    });
+    expect(written).toHaveBeenCalledOnce();
+    expect(observedWriteDeadline).toBeDefined();
+    expect(observedWriteDeadline!).toBeLessThan(base + 18_000);
+    expect(await storedStatus(real, requestId)).toBe('executed');
+  });
+
+  it('settles an applied delete through a bounded window after the mutation overruns the delete deadline', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_DELETE_OVERRUN_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud').mockImplementation(async () => {
+      clock = base + 28_001;
+      return { status: 'ok', version: 1 };
+    });
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).toHaveBeenCalledOnce();
+    expect(await storedStatus(real, requestId)).toBe('executed');
+  });
+
+  it('retries a post-mutation dev audit on a fresh ledger stub after a cached stub transport failure', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.hasSecretForCrud = async () => ({ status: 'fresh', exists: true });
+    const devWrite = vi.fn(async () => ({ status: 'ok' as const, version: 4 }));
+    d.devClient = {
+      readFolderForCrud: async () => ({ status: 'fresh', entries: [], hidden: 0 }),
+      listMetadataForCrud: async () => ({ status: 'fresh', secrets: [], hidden: 0 }),
+      writeSecretForCrud: devWrite,
+      deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }),
+      ensureFolderForCrud: async () => ({ status: 'ok' }),
+    };
+    let freshCalls = 0;
+    d.ledger = ledgerWith(real, {
+      recordAudit: async (record, reportRefusal, capability) => {
+        if (record.action === 'dev_write') throw new Error('cached audit stub failed');
+        return real.recordAudit(record, reportRefusal, capability);
+      },
+    });
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return real;
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: WRITE_FOLDER,
+          key: WRITE_KEY,
+          value: 'dev-resilience-value',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', version: 4 });
+    expect(devWrite).toHaveBeenCalledOnce();
+    expect(freshCalls).toBeGreaterThan(0);
+    const rows = await auditRows(real);
+    expect(
+      rows.some(
+        row => row.type === 'ai.kilo.sts.secret_crud.dev_write' && row.attributes.key === WRITE_KEY
+      )
+    ).toBe(true);
+  });
+
+  it('returns unavailable when a ledger RPC failure escapes a secret-crud route', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    d.ledger = ledgerWith(real, {
+      submit: async () => {
+        throw new Error('ledger submit transport failed');
+      },
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'delete',
+          folder: '/workloads/fly-app',
+          key: 'LEDGER_RPC_FAILURE_KEY',
+          reasonCode: 'decommission',
+          ticketRef: 'PR#9001',
+        },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+  });
+
+  it('retries audit target calls on a fresh stub and fails closed when the audit still fails', async () => {
+    const real = getSecretCrudStub(env, config);
+    const requestId = crypto.randomUUID();
+    const base = Date.now();
+    const d = deps({ now: () => base });
+    let freshCalls = 0;
+    d.ledger = ledgerWith(real, {
+      target: async () => {
+        throw new Error('cached target transport failed');
+      },
+      recordAudit: async () => {
+        throw new Error('cached audit transport failed');
+      },
+    });
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return real;
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_found' });
+    expect(freshCalls).toBeGreaterThan(0);
+    const rows = await auditRows(real);
+    expect(
+      rows.some(
+        row =>
+          row.type === 'ai.kilo.sts.secret_crud.denied' && row.attributes.requestId === requestId
+      )
+    ).toBe(true);
+
+    const dStuck = deps({ now: () => Date.now() });
+    const poisonedFresh = ledgerWith(real, {
+      target: params => real.target(params),
+      recordAudit: async () => {
+        throw new Error('fresh audit transport failed');
+      },
+    });
+    dStuck.ledger = ledgerWith(real, {
+      target: async () => {
+        throw new Error('cached target transport failed');
+      },
+      recordAudit: async () => {
+        throw new Error('cached audit transport failed');
+      },
+    });
+    dStuck.freshLedger = () => poisonedFresh;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId: crypto.randomUUID() },
+        staff('requester-delete'),
+        dStuck
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+  });
+
+  it('bounds an execute-write shared read through InfisicalClient by the reserved deadline', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    const manager = d.crud;
+    if (manager === null) throw new Error('missing CRUD manager config');
+    let readStarted = false;
+    let readAborted = false;
+    let writeRequests = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        // Leave only the final 100 ms of the reserved pre-mutation budget for the folder read.
+        clock = base + 12_900;
+        return Response.json({ accessToken: 'synthetic-crud-token', expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        readStarted = true;
+        return await delayedFetchResponse(
+          init?.signal,
+          500,
+          () => Response.json({ secrets: [] }),
+          () => {
+            readAborted = true;
+          }
+        );
+      }
+      if (url.pathname.startsWith('/api/v4/secrets/')) {
+        writeRequests += 1;
+        return Response.json({ secret: { id: 'synthetic-secret-id', version: 9 } });
+      }
+      return new Response(null, { status: 502 });
+    });
+    const client = new InfisicalClient(manager, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+    d.client = client;
+    const written = vi.spyOn(client, 'writeSecretForCrud');
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            value: 'delayed-shared-read-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          staff('requester-serve'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(readStarted).toBe(true);
+      expect(readAborted).toBe(true);
+      expect(written).not.toHaveBeenCalled();
+      expect(writeRequests).toBe(0);
+      expect(await storedStatus(real, requestId)).toBe('failed');
+    } finally {
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('bounds an execute-write mutation through InfisicalClient by the reserved deadline', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const d = deps({
+      now: () => clock,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    const manager = d.crud;
+    if (manager === null) throw new Error('missing CRUD manager config');
+    let writeStarted = false;
+    let writeAborted = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        return Response.json({ accessToken: 'synthetic-crud-token', expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        return Response.json({ secrets: [] });
+      }
+      if (url.pathname.startsWith('/api/v4/secrets/')) {
+        writeStarted = true;
+        return await delayedFetchResponse(
+          init?.signal,
+          500,
+          () => Response.json({ secret: { id: 'synthetic-secret-id', version: 9 } }),
+          () => {
+            writeAborted = true;
+          }
+        );
+      }
+      return new Response(null, { status: 502 });
+    });
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async params => {
+        const entitled = await real.stillEntitled(params);
+        // The mutation gets only the final 100 ms of the reserved pre-mutation budget.
+        clock = base + 12_900;
+        return entitled;
+      },
+    });
+    const client = new InfisicalClient(manager, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+    d.client = client;
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            value: 'delayed-mutation-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          staff('requester-serve'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(writeStarted).toBe(true);
+      expect(writeAborted).toBe(true);
+      expect(await storedStatus(real, requestId)).toBe('failed');
+      expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('releases a delete claim when the pre-mutation budget expires before the DELETE', async () => {
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'DELETE_DEADLINE_RELEASE_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.fn(async () => ({ status: 'ok' as const, version: 1 }));
+    d.client.deleteSecretForCrud = deleted;
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async params => {
+        const entitled = await real.stillEntitled(params);
+        // DELETE_GATE_DEADLINE_MS (28 s) minus SETTLEMENT_RESERVE_MS (5 s).
+        clock = base + 23_000;
+        return entitled;
+      },
+    });
+    stubAxiomOk();
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(deleted).not.toHaveBeenCalled();
+      expect(await storedStatus(real, requestId)).toBe('approved_awaiting_write');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('settles a claimed write failed through a fresh ledger when stillEntitled fails on the cached stub', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    const d = deps({
+      now: () => base,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    if (d.client === null) throw new Error('missing CRUD client');
+    const written = vi.spyOn(d.client, 'writeSecretForCrud');
+    let freshCalls = 0;
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async () => {
+        throw new Error('cached stillEntitled transport failed');
+      },
+      markFailed: async () => {
+        throw new Error('cached markFailed must not be used');
+      },
+    });
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return real;
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'still-entitled-cleanup-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(freshCalls).toBeGreaterThan(0);
+    expect(written).not.toHaveBeenCalled();
+    expect(await storedStatus(real, requestId)).toBe('failed');
+    expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
+  });
+
+  it('audits a dev route failure through a fresh stub after an uncaught ledger RPC error', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.hasSecretForCrud = async () => ({ status: 'fresh', exists: true });
+    d.devClient = {
+      readFolderForCrud: async () => ({ status: 'fresh', entries: [], hidden: 0 }),
+      listMetadataForCrud: async () => ({ status: 'fresh', secrets: [], hidden: 0 }),
+      writeSecretForCrud: async () => ({ status: 'ok', version: 4 }),
+      deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }),
+      ensureFolderForCrud: async () => ({ status: 'ok' }),
+    };
+    let freshCalls = 0;
+    d.ledger = ledgerWith(real, {
+      authorizeDev: async () => {
+        throw new Error('cached authorizeDev transport failed');
+      },
+      recordAudit: async () => {
+        throw new Error('cached recordAudit transport failed');
+      },
+    });
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return real;
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: WRITE_FOLDER,
+          key: WRITE_KEY,
+          value: 'dev-audit-failure-value',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    expect(freshCalls).toBeGreaterThan(0);
+    const rows = await auditRows(real);
+    expect(
+      rows.some(
+        row =>
+          row.type === 'ai.kilo.sts.secret_crud.dev_write' &&
+          row.attributes.key === WRITE_KEY &&
+          row.attributes.refusalReason === 'unavailable'
+      )
+    ).toBe(true);
   });
 });

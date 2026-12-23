@@ -995,10 +995,12 @@ export class SecretCrudDO extends DurableObject<Env> {
       requesterSub: string;
       slotTokenHash?: string;
       protocolVersion?: 2;
+      attemptId?: string;
+      deadlineMs?: number;
       now: number;
     },
     capability?: string
-  ): Promise<CrudDoResult> {
+  ): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     if (await this.#capabilityRefused('consumeSlot', capability)) {
       return { ok: false, reason: 'not_configured' };
     }
@@ -1009,6 +1011,9 @@ export class SecretCrudDO extends DurableObject<Env> {
       // Same authoritative clock as `openSlot`, sampled inside the critical section so a
       // call queued before expiry cannot act on a stale pre-wait timestamp.
       const now = Math.max(params.now, Date.now());
+      if (params.deadlineMs !== undefined && now >= params.deadlineMs) {
+        return { ok: false, deadlineExceeded: true };
+      }
       const row = await this.#load(params.requestId, now);
       if (row === null) return { ok: false, reason: 'not_found' };
       const result = applyConsumeSlot(
@@ -1029,7 +1034,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       // The claim and its audit row commit atomically BEFORE the Worker may call
       // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
       // the slot token nor its hash ever enters the record.
-      const attemptId = params.protocolVersion === 2 ? crypto.randomUUID() : null;
+      const attemptId =
+        params.attemptId ?? (params.protocolVersion === 2 ? crypto.randomUUID() : null);
       await this.#commitAudit(
         [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
         () => this.#save({ ...result.row, claimAttemptId: attemptId }, attemptId)
@@ -1278,6 +1284,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       requestId: string;
       requesterSub: string;
       failureCode: string;
+      attemptId?: string;
       now: number;
     },
     capability?: string
@@ -1291,6 +1298,11 @@ export class SecretCrudDO extends DurableObject<Env> {
       // A terminal row is never overwritten: a lost reply from a committed execution makes the
       // caller retry settlement, and that retry must not turn `executed` back into `failed`.
       if (row.status !== 'executing') {
+        return { ok: false, reason: 'request_not_awaiting_write' };
+      }
+      // A timeout cleanup may only fail the executing attempt that owns this claim: a stale
+      // caller can never release a newer attempt's per-key lock and quota.
+      if (params.attemptId !== undefined && row.claimAttemptId !== params.attemptId) {
         return { ok: false, reason: 'request_not_awaiting_write' };
       }
       const next = applyFailed(row, params.failureCode, params.now);

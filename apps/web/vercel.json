@@ -323,7 +323,7 @@
       "requestMethod": "GET"
     },
     "cleanup-code-indexing-search": {
-      "schedule": "45 3 * * *",
+      "schedule": "55 3 * * *",
       "path": "/api/cron/cleanup-code-indexing-search",
       "requestMethod": "GET"
     }

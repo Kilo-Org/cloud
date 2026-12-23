@@ -2211,6 +2211,45 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     expect(database.updates[1]).toMatchObject({ last_used_at: expect.any(String) });
   });
 
+  it('skips the last_used_at update while authorization usage is fresh', async () => {
+    database.rows = [{ ...makeRow(), last_used_at: new Date(Date.now() - 60_000).toISOString() }];
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+    );
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toMatchObject({ selected: true, token: 'access-token' });
+    expect(database.updates).toHaveLength(0);
+  });
+
+  it('updates stale last_used_at metadata', async () => {
+    database.rows = [
+      { ...makeRow(), last_used_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
+    );
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toMatchObject({ selected: true, token: 'access-token' });
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toMatchObject({ last_used_at: expect.any(String) });
+  });
+
   it('normalizes owner/repo case in the cache key', async () => {
     const fetchMock = pushAccessFetch();
     vi.stubGlobal('fetch', fetchMock);

@@ -69,6 +69,10 @@ import {
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
 import { errorClass, GitHubApiError, redactedRepoRef } from './log-redaction.js';
+import {
+  hasSecurityReviewPermission,
+  hasSecurityReviewPermissionSql,
+} from './github-permissions.js';
 
 const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
@@ -749,7 +753,9 @@ function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
     isNull(platform_integrations.github_disconnected_at),
     isNotNull(platform_integrations.platform_installation_id),
     or(legacyInstallationHasNoCanonicalRecord, canonicalInstallationMatchesIntegration),
-    sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})->>'vulnerability_alerts' IN ('read', 'write')`,
+    hasSecurityReviewPermissionSql(
+      sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})`
+    ),
     sql`EXISTS (
       SELECT 1
       FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
@@ -856,7 +862,7 @@ export async function getOwnerConfig(
   if (!integration.platform_installation_id) return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
 
   const perms = integration.permissions;
-  if (!perms || (perms.vulnerability_alerts !== 'read' && perms.vulnerability_alerts !== 'write')) {
+  if (!perms || !hasSecurityReviewPermission(perms)) {
     console.warn(`Integration ${integration.id} missing vulnerability_alerts permission, skipping`);
     return { unavailable: 'GITHUB_TOKEN_UNAVAILABLE' };
   }

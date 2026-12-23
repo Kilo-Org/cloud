@@ -93,7 +93,7 @@ const mockGetSecurityAgentCommandStatus = jest.fn<(...args: unknown[]) => Promis
 const mockGetSecurityAgentCommandStatuses = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockMarkApplyAutoRemediationCommandAdmissionFailed =
   jest.fn<(...args: unknown[]) => Promise<unknown>>();
-const mockGetReauthorizeUrl = jest.fn<(installationId: string) => string>();
+const mockGetReauthorizeUrl = jest.fn<(installationId: string, appType?: string) => string>();
 const mockHasSecurityReviewPermissions = jest.fn<(...args: unknown[]) => boolean>(() => true);
 const mockFetchGitHubRepositories =
   jest.fn<(installationId: string, appType: string, integrationId: string) => Promise<unknown[]>>();
@@ -280,7 +280,9 @@ function createHandlers() {
   });
 }
 
-function createHandlersWithUnhealthyStatusIntegration() {
+function createHandlersWithUnhealthyStatusIntegration(
+  githubAppType: 'standard' | 'lite' | null = null
+) {
   return createSecurityAgentHandlers({
     resolveOwner: () => ({
       type: 'org',
@@ -297,6 +299,7 @@ function createHandlersWithUnhealthyStatusIntegration() {
         integration_status: 'active',
         platform_installation_id: 'installation-123',
         permissions: { dependabot_alerts: 'read' },
+        github_app_type: githubAppType,
         auth_invalid_at: '2026-06-25 18:00:00+00',
         auth_invalid_reason: 'installation_token_auth_failed',
       }) as never,
@@ -367,7 +370,16 @@ describe('getPermissionStatus', () => {
       authInvalidAt: '2026-06-25 18:00:00+00',
       authInvalidReason: 'installation_token_auth_failed',
     });
-    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123');
+    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123', 'standard');
+  });
+
+  it('passes the integration lite app type into reauthorization URL generation', async () => {
+    await createHandlersWithUnhealthyStatusIntegration('lite').getPermissionStatus({
+      ctx: context,
+      input: {},
+    });
+
+    expect(mockGetReauthorizeUrl).toHaveBeenCalledWith('installation-123', 'lite');
   });
 });
 

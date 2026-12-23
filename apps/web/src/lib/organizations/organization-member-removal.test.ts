@@ -751,7 +751,11 @@ describe('removeUserFromOrganization', () => {
     authoritySubjects.push(member.id);
     const parent = await createOrganization('Billing manager parent', owner.id);
     const inheritedOnlyChild = await createChild('Billing inherited child', parent.id, owner.id);
-    const retainedMemberChild = await createChild('Billing retained member child', parent.id, owner.id);
+    const retainedMemberChild = await createChild(
+      'Billing retained member child',
+      parent.id,
+      owner.id
+    );
     const retainedBillingChild = await createChild(
       'Billing retained billing child',
       parent.id,

@@ -940,8 +940,9 @@ describe('organization SSO router', () => {
     test.each(['member', 'billing_manager'] as const)(
       'denies a Kilo admin holding only the %s role in the organization',
       async role => {
-        const existingDomain = `non-manage-${role}-${crypto.randomUUID()}.example.com`;
-        const addedDomain = `non-manage-add-${role}-${crypto.randomUUID()}.example.com`;
+        const roleSlug = role.replaceAll('_', '-');
+        const existingDomain = `non-manage-${roleSlug}-${crypto.randomUUID()}.example.com`;
+        const addedDomain = `non-manage-add-${roleSlug}-${crypto.randomUUID()}.example.com`;
         const staffMember = await createEligibleDomainAdmin(existingDomain);
         const target = await createSsoOrganization(
           `Non-Manage ${role} Domain Organization`,
@@ -1018,7 +1019,6 @@ describe('organization SSO router', () => {
 
   describe('addSsoDomain limits and ownership', () => {
     test('refuses a domain whose only row belongs to a soft-deleted organization', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const domain = `retired-${crypto.randomUUID()}.example.com`;
       const retired = await createSsoOrganization('Retired Domain Organization', domain);
       // A row from the deploy window, before soft delete removed it.
@@ -1026,7 +1026,14 @@ describe('organization SSO router', () => {
         .update(organizations)
         .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, retired.id));
-      const claimant = await createSsoOrganization('Retired Domain Claimant', null);
+      const claimantOwner = await createEligibleDomainAdmin(domain);
+      const claimant = await createSsoOrganization('Retired Domain Claimant', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: claimant.id,
+        kilo_user_id: claimantOwner.id,
+        role: 'owner',
+      });
+      const caller = await createSessionCallerForUser(claimantOwner.id);
 
       await expect(
         caller.organizations.sso.addSsoDomain({ organizationId: claimant.id, domain })

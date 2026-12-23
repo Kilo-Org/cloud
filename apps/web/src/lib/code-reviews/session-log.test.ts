@@ -4,6 +4,7 @@ import {
   v1CloudMessagesToLogEntries,
   v2SnapshotToLogEntries,
 } from './session-log';
+import { applySessionLogCursor } from './session-log-cursor';
 
 test('converts a well-formed v2 snapshot into timestamped log entries', () => {
   const entries = v2SnapshotToLogEntries({
@@ -155,4 +156,166 @@ test('sanitizes malformed v1 blob timestamps and text', () => {
     { timestamp: '', eventType: 'text', message: 'out of range' },
     { timestamp: new Date(1000).toISOString(), eventType: 'text', message: 'content text' },
   ]);
+});
+
+describe('applySessionLogCursor', () => {
+  const baseEntries = [
+    { timestamp: 't1', eventType: 'text', message: 'first' },
+    { timestamp: 't2', eventType: 'tool', message: 'Tool: bash', content: 'ls' },
+  ];
+
+  test('returns the full transcript and a cursor when no cursor is provided', () => {
+    const page = applySessionLogCursor(baseEntries);
+
+    expect(page.incremental).toBe(false);
+    expect(page.fromIndex).toBe(0);
+    expect(page.entries).toBe(baseEntries);
+    expect(page.nextCursor).toMatch(/^v1:2:/);
+  });
+
+  test('returns only newly appended entries when the cursor prefix matches', () => {
+    const first = applySessionLogCursor(baseEntries);
+    const appended = { timestamp: 't3', eventType: 'text', message: 'third' };
+    const second = applySessionLogCursor([...baseEntries, appended], first.nextCursor);
+
+    expect(second).toEqual({
+      entries: [appended],
+      incremental: true,
+      fromIndex: 2,
+      nextCursor: expect.any(String),
+    });
+    expect(second.nextCursor).not.toBe(first.nextCursor);
+  });
+
+  test('returns an empty delta and stable cursor when nothing changed', () => {
+    const first = applySessionLogCursor(baseEntries);
+    const second = applySessionLogCursor(baseEntries, first.nextCursor);
+
+    expect(second).toEqual({
+      entries: [],
+      incremental: true,
+      fromIndex: 2,
+      nextCursor: first.nextCursor,
+    });
+  });
+
+  test('includes updated entries at or after the cursor index', () => {
+    const first = applySessionLogCursor([baseEntries[0]]);
+    const updatedTail = { ...baseEntries[1], content: 'ls -la' };
+    const second = applySessionLogCursor([baseEntries[0], updatedTail], first.nextCursor);
+
+    expect(second.incremental).toBe(true);
+    expect(second.fromIndex).toBe(1);
+    expect(second.entries).toEqual([updatedTail]);
+
+    const rewrittenPrefix = { ...baseEntries[0], message: 'changed first' };
+    const third = applySessionLogCursor([rewrittenPrefix, updatedTail], first.nextCursor);
+    expect(third.incremental).toBe(false);
+    expect(third.fromIndex).toBe(0);
+    expect(third.entries).toEqual([rewrittenPrefix, updatedTail]);
+  });
+
+  test('falls back to a full snapshot when the transcript prefix is rewritten', () => {
+    const first = applySessionLogCursor(baseEntries);
+    const rewritten = [{ ...baseEntries[0], message: 'rewritten first' }, baseEntries[1]];
+    const page = applySessionLogCursor(rewritten, first.nextCursor);
+
+    expect(page.incremental).toBe(false);
+    expect(page.fromIndex).toBe(0);
+    expect(page.entries).toBe(rewritten);
+  });
+
+  test('falls back to a full snapshot when the transcript is truncated', () => {
+    const first = applySessionLogCursor(baseEntries);
+    const truncated = [baseEntries[0]];
+    const page = applySessionLogCursor(truncated, first.nextCursor);
+
+    expect(page.incremental).toBe(false);
+    expect(page.fromIndex).toBe(0);
+    expect(page.entries).toBe(truncated);
+  });
+
+  test('falls back to a full snapshot for malformed cursors', () => {
+    const validHash = applySessionLogCursor(baseEntries).nextCursor.split(':')[2];
+    const malformedCursors = [
+      'not-a-cursor',
+      'v2:0:abc',
+      'v1:0:',
+      'v1:2',
+      'v1:-1:abc',
+      'v1:1.5:abc',
+      'v1:abc:abc',
+      'v1:2:abc:extra',
+      `v2:2:${validHash}`,
+      `v1:2:${validHash}:extra`,
+    ];
+
+    for (const cursor of malformedCursors) {
+      const page = applySessionLogCursor(baseEntries, cursor);
+
+      expect({ cursor, incremental: page.incremental, fromIndex: page.fromIndex }).toEqual({
+        cursor,
+        incremental: false,
+        fromIndex: 0,
+      });
+      expect(page.entries).toBe(baseEntries);
+      expect(page.nextCursor).toMatch(/^v1:2:/);
+    }
+  });
+
+  test('treats a zero-entry cursor as an incremental delta from the start', () => {
+    const emptyCursor = applySessionLogCursor([]).nextCursor;
+
+    expect(emptyCursor).toMatch(/^v1:0:/);
+
+    const page = applySessionLogCursor(baseEntries, emptyCursor);
+
+    expect(page.incremental).toBe(true);
+    expect(page.fromIndex).toBe(0);
+    expect(page.entries).toEqual(baseEntries);
+    expect(page.entries).not.toBe(baseEntries);
+  });
+
+  test('reads each entry field at most once when hashing for a poll', () => {
+    const createTrackedEntry = (message: string, content?: string) => {
+      const entry = {
+        get timestamp() {
+          reads += 1;
+          return 't';
+        },
+        get eventType() {
+          reads += 1;
+          return 'text';
+        },
+        get message() {
+          reads += 1;
+          return message;
+        },
+        get content() {
+          reads += 1;
+          return content ?? '';
+        },
+      };
+      return entry;
+    };
+    let reads = 0;
+    const trackedEntries = [createTrackedEntry('first'), createTrackedEntry('second', 'detail')];
+
+    const first = applySessionLogCursor(trackedEntries);
+    reads = 0;
+    const second = applySessionLogCursor(trackedEntries, first.nextCursor);
+
+    expect(second.incremental).toBe(true);
+    expect(reads).toBe(trackedEntries.length * 4);
+    expect(second.entries).toEqual([]);
+
+    reads = 0;
+    const appended = createTrackedEntry('third');
+    const third = applySessionLogCursor([...trackedEntries, appended], second.nextCursor);
+
+    expect(third.incremental).toBe(true);
+    expect(third.fromIndex).toBe(2);
+    expect(reads).toBe((trackedEntries.length + 1) * 4);
+    expect(third.entries).toEqual([appended]);
+  });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, memo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { AlertCircle, Loader2, Terminal, CheckCircle2, XCircle } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -25,7 +25,8 @@ import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-sh
 import { getCodeReviewDisplayBehavior } from './code-review-stream-behavior';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
-  appendCodeReviewDisplayEvent,
+  createCodeReviewEventBuffer,
+  formatCodeReviewTimestamp,
   toCodeReviewDisplayEvent,
   type CodeReviewDisplayEvent,
 } from './code-review-stream-events';
@@ -50,16 +51,57 @@ type CodeReviewAttemptSummary = {
 
 type DisplayEvent = CodeReviewDisplayEvent;
 
-const formatTimestamp = (timestamp: string): string => {
-  if (!timestamp) return '';
-  const date = new Date(timestamp);
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-};
+type SessionMessagesData =
+  | {
+      success: true;
+      entries: DisplayEvent[];
+      nextCursor?: string;
+      incremental?: boolean;
+      fromIndex?: number;
+    }
+  | { success: false; error: string };
+
+function mergeSessionMessages(
+  previous: SessionMessagesData | undefined,
+  incoming: SessionMessagesData
+): SessionMessagesData {
+  if (!incoming.success) return incoming;
+  if (incoming.incremental === true) {
+    const base = previous?.success ? previous.entries : [];
+    const fromIndex = Math.max(0, Math.min(incoming.fromIndex ?? base.length, base.length));
+    if (
+      incoming.entries.length === 0 &&
+      previous?.success &&
+      previous.entries.length === fromIndex &&
+      previous.nextCursor === incoming.nextCursor
+    ) {
+      return previous;
+    }
+    return { ...incoming, entries: base.slice(0, fromIndex).concat(incoming.entries) };
+  }
+  if (incoming.entries.length === 0 && previous?.success && previous.entries.length > 0) {
+    return previous;
+  }
+  return incoming;
+}
+
+const TranscriptRow = memo(function TranscriptRow({ event }: { event: DisplayEvent }) {
+  return (
+    <div className="rounded px-2 py-1 transition-colors hover:bg-slate-900/50">
+      <div className="flex gap-3 text-slate-300">
+        <span className="shrink-0 text-slate-500 select-none">
+          {formatCodeReviewTimestamp(event.timestamp)}
+        </span>
+        <span className="min-w-0 break-all whitespace-pre-wrap">{event.message}</span>
+      </div>
+      {event.content && (
+        <div className="mt-1 ml-[72px] font-mono text-[11px] break-all whitespace-pre-wrap text-slate-400">
+          {event.content}
+        </div>
+      )}
+    </div>
+  );
+});
 
 function formatStatusLabel(status: string): string {
   return status.slice(0, 1).toUpperCase() + status.slice(1);
@@ -94,6 +136,7 @@ export function CodeReviewStreamView({
   attempts = [],
 }: CodeReviewStreamViewProps) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -110,6 +153,8 @@ export function CodeReviewStreamView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const wsManagerRef = useRef<ReturnType<typeof createWebSocketManager> | null>(null);
+  const eventBufferRef = useRef<ReturnType<typeof createCodeReviewEventBuffer> | null>(null);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasRunningRef = useRef(false);
   const reconcileUntilRef = useRef(0);
   const previousStatusRef = useRef<string | null>(null);
@@ -154,6 +199,11 @@ export function CodeReviewStreamView({
   }, [attemptIds, effectiveAttemptId, orderedAttempts.length, queryAttemptId, updateAttemptParam]);
 
   useEffect(() => {
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    eventBufferRef.current = createCodeReviewEventBuffer();
     setEvents({ reviewId, attemptId: effectiveAttemptId, entries: [] });
     setAccessDenied(false);
     setConnectionState({ status: 'disconnected' });
@@ -164,6 +214,12 @@ export function CodeReviewStreamView({
     previousStatusRef.current = null;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
+    return () => {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
   }, [reviewId, effectiveAttemptId]);
 
   const {
@@ -246,14 +302,16 @@ export function CodeReviewStreamView({
       setWsError(null);
       const displayEvent = toCodeReviewDisplayEvent(event);
       if (displayEvent) {
-        setEvents(prev => ({
-          reviewId,
-          attemptId: effectiveAttemptId,
-          entries: appendCodeReviewDisplayEvent(
-            prev.reviewId === reviewId && prev.attemptId === effectiveAttemptId ? prev.entries : [],
-            displayEvent
-          ),
-        }));
+        const buffer = eventBufferRef.current ?? createCodeReviewEventBuffer();
+        eventBufferRef.current = buffer;
+        buffer.append(displayEvent);
+        if (flushTimerRef.current === null) {
+          flushTimerRef.current = setTimeout(() => {
+            flushTimerRef.current = null;
+            if (eventBufferRef.current !== buffer) return;
+            setEvents({ reviewId, attemptId: effectiveAttemptId, entries: buffer.snapshot() });
+          }, 0);
+        }
       }
       if (event.streamEventType === 'complete' || event.streamEventType === 'interrupted') {
         void refetchStreamInfo();
@@ -332,16 +390,36 @@ export function CodeReviewStreamView({
     handleWsError,
   ]);
 
+  const sessionMessagesOptions = trpc.codeReviews.getSessionMessages.queryOptions({
+    reviewId,
+    attemptId: effectiveAttemptId,
+  });
   const {
     data: sessionMessages,
     error: sessionMessagesError,
     isLoading: isLoadingMessages,
     refetch: refetchSessionMessages,
   } = useQuery({
-    ...trpc.codeReviews.getSessionMessages.queryOptions({
-      reviewId,
-      attemptId: effectiveAttemptId,
-    }),
+    ...sessionMessagesOptions,
+    queryFn: async context => {
+      const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
+      const cursor = cached?.success ? cached.nextCursor : undefined;
+      const requestOptions = cursor
+        ? trpc.codeReviews.getSessionMessages.queryOptions({
+            reviewId,
+            attemptId: effectiveAttemptId,
+            cursor,
+          })
+        : sessionMessagesOptions;
+      if (!requestOptions.queryFn) {
+        throw new Error('Session messages query is unavailable');
+      }
+      const result = (await requestOptions.queryFn({
+        ...context,
+        queryKey: requestOptions.queryKey,
+      } as never)) as SessionMessagesData;
+      return mergeSessionMessages(cached, result);
+    },
     enabled: !!reviewId && shouldLoadMessages && !accessDenied,
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
@@ -354,6 +432,11 @@ export function CodeReviewStreamView({
 
   useEffect(() => {
     if (shouldLoadMessages && sessionMessages?.success && sessionMessages.entries.length > 0) {
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      eventBufferRef.current = createCodeReviewEventBuffer(sessionMessages.entries);
       setEvents({ reviewId, attemptId: effectiveAttemptId, entries: sessionMessages.entries });
     }
   }, [reviewId, effectiveAttemptId, shouldLoadMessages, sessionMessages]);
@@ -548,22 +631,7 @@ export function CodeReviewStreamView({
           ) : (
             <div className="space-y-1">
               {displayEvents.map((event, index) => (
-                <div
-                  key={event.key ?? index}
-                  className="rounded px-2 py-1 transition-colors hover:bg-slate-900/50"
-                >
-                  <div className="flex gap-3 text-slate-300">
-                    <span className="shrink-0 text-slate-500 select-none">
-                      {formatTimestamp(event.timestamp)}
-                    </span>
-                    <span className="min-w-0 break-all whitespace-pre-wrap">{event.message}</span>
-                  </div>
-                  {event.content && (
-                    <div className="mt-1 ml-[72px] font-mono text-[11px] break-all whitespace-pre-wrap text-slate-400">
-                      {event.content}
-                    </div>
-                  )}
-                </div>
+                <TranscriptRow key={event.key ?? index} event={event} />
               ))}
               {!isComplete && !isHistoricalReview && (
                 <div className="flex items-center gap-2 px-2 py-1 text-slate-500">

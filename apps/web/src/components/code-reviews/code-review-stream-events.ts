@@ -48,6 +48,72 @@ function isCompletedStatus(status: string | undefined): boolean {
   return status === 'complete' || status === 'completed';
 }
 
+const timestampFormatter = new Intl.DateTimeFormat('en-US', {
+  hour12: false,
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+export function formatCodeReviewTimestamp(timestamp: string): string {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Invalid Date';
+  return timestampFormatter.format(date);
+}
+
+export type CodeReviewEventBuffer = {
+  readonly size: number;
+  append: (next: CodeReviewDisplayEvent) => void;
+  replaceWith: (entries: CodeReviewDisplayEvent[]) => void;
+  clear: () => void;
+  snapshot: () => CodeReviewDisplayEvent[];
+};
+
+export function createCodeReviewEventBuffer(
+  initial: CodeReviewDisplayEvent[] = []
+): CodeReviewEventBuffer {
+  let entries = initial.slice();
+  const indexByKey = new Map<string, number>();
+
+  const rebuildIndex = () => {
+    indexByKey.clear();
+    for (let index = 0; index < entries.length; index += 1) {
+      const key = entries[index].key;
+      if (key && !indexByKey.has(key)) indexByKey.set(key, index);
+    }
+  };
+  rebuildIndex();
+
+  return {
+    get size() {
+      return entries.length;
+    },
+    append(next) {
+      if (next.key) {
+        const index = indexByKey.get(next.key);
+        if (index !== undefined) {
+          entries[index] = next;
+          return;
+        }
+        indexByKey.set(next.key, entries.length);
+      }
+      entries.push(next);
+    },
+    replaceWith(nextEntries) {
+      entries = nextEntries.slice();
+      rebuildIndex();
+    },
+    clear() {
+      entries = [];
+      indexByKey.clear();
+    },
+    snapshot() {
+      return entries.slice();
+    },
+  };
+}
+
 export function appendCodeReviewDisplayEvent(
   events: CodeReviewDisplayEvent[],
   next: CodeReviewDisplayEvent

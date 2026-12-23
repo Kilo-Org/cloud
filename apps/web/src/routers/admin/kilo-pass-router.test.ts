@@ -14,6 +14,7 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { eq } from 'drizzle-orm';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { runBulkCancelAndRefundKiloPass as RunBulkCancelAndRefundKiloPass } from './kilo-pass-router';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -62,9 +63,11 @@ function getStripeMock(): StripeMock {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createSessionCallerForUser: (userId: string) => Promise<any>;
+let runBulkCancelAndRefundKiloPass: typeof RunBulkCancelAndRefundKiloPass;
 
 beforeAll(async () => {
   ({ createSessionCallerForUser } = await import('@/routers/test-utils'));
+  ({ runBulkCancelAndRefundKiloPass } = await import('./kilo-pass-router'));
 });
 
 async function insertActiveKiloPass(kiloUserId: string, stripeSubscriptionId: string) {
@@ -824,5 +827,130 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
       where: eq(kilo_pass_subscriptions.stripe_subscription_id, 'sub_reserved_bulk'),
     });
     expect(subRow?.status).toBe('active');
+  });
+
+  it('preloads users, subscription states and scheduled changes in at most three queries', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const email = `bulk-query-count-${i}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(user.id, `sub_query_count_${i}`);
+      emails.push(email);
+    }
+
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const result = await runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'batch-query-count',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as Parameters<
+          typeof runBulkCancelAndRefundKiloPass
+        >[0]['stripe'],
+        refundLatestPayment: false,
+      });
+
+      expect(result.summary).toEqual({
+        total: 5,
+        cancelled: 5,
+        skipped: 0,
+        errored: 0,
+        totalRefundedCents: 0,
+      });
+      // One batched user lookup, one batched state lookup (which builds its
+      // main query and its lateral store-purchase subquery), and one batched
+      // scheduled-change lookup — not O(N) per-email reads.
+      expect(selectSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('bounds concurrent Stripe cancellations to the configured limit', async () => {
+    const stripeMock = getStripeMock();
+    const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let maxActive = 0;
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await gate.promise;
+      } finally {
+        active -= 1;
+      }
+      return {};
+    });
+
+    const emails: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const email = `bulk-concurrency-${i}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(user.id, `sub_concurrency_${i}`);
+      emails.push(email);
+    }
+
+    const runPromise = runBulkCancelAndRefundKiloPass({
+      emails,
+      reason: 'bounded-concurrency',
+      adminKiloUserId: adminUser.id,
+      stripe: stripeMock as unknown as Parameters<
+        typeof runBulkCancelAndRefundKiloPass
+      >[0]['stripe'],
+      refundLatestPayment: false,
+      concurrency: 3,
+    });
+
+    let result: Awaited<ReturnType<typeof runBulkCancelAndRefundKiloPass>> | undefined;
+    try {
+      for (let attempt = 0; attempt < 500 && active === 0; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(maxActive).toBe(3);
+      gate.resolve();
+      result = await runPromise;
+    } finally {
+      gate.resolve();
+      await runPromise;
+    }
+
+    expect(result?.summary.cancelled).toBe(7);
+    expect(maxActive).toBe(3);
+  });
+
+  it('preserves input order in results when active cancellations finish out of order', async () => {
+    const stripeMock = getStripeMock();
+    stripeMock.subscriptions.cancel.mockImplementation(async (subscriptionId: string) => {
+      if (subscriptionId === 'sub_order_first') {
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return {};
+    });
+
+    const first = await insertTestUser({ google_user_email: 'bulk-order-1@example.com' });
+    const second = await insertTestUser({ google_user_email: 'bulk-order-2@example.com' });
+    await insertActiveKiloPass(first.id, 'sub_order_first');
+    await insertActiveKiloPass(second.id, 'sub_order_second');
+
+    const result = await runBulkCancelAndRefundKiloPass({
+      emails: ['bulk-order-1@example.com', 'bulk-order-2@example.com'],
+      reason: 'order-check',
+      adminKiloUserId: adminUser.id,
+      stripe: stripeMock as unknown as Parameters<
+        typeof runBulkCancelAndRefundKiloPass
+      >[0]['stripe'],
+      refundLatestPayment: false,
+      concurrency: 5,
+    });
+
+    expect(result.results.map(row => row.email)).toEqual([
+      'bulk-order-1@example.com',
+      'bulk-order-2@example.com',
+    ]);
+    expect(result.results.map(row => row.status)).toEqual(['cancelled', 'cancelled']);
   });
 });

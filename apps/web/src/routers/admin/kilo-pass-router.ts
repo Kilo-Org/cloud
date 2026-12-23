@@ -1,11 +1,13 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
-import { sql } from 'drizzle-orm';
+import { kilo_pass_scheduled_changes, kilocode_users } from '@kilocode/db/schema';
+import { and, inArray, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getKiloPassStatesForUsers } from '@kilocode/web-shared/lib/kilo-pass/state';
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import {
   cancelAndRefundKiloPassForUser,
   type CancelAndRefundKiloPassBlockOutcome,
@@ -53,7 +55,7 @@ function dedupeEmails(emails: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of emails) {
-    const normalized = raw.trim().toLowerCase();
+    const normalized = getDeliveredEmailAddress(raw);
     if (!normalized) continue;
     if (seen.has(normalized)) continue;
     seen.add(normalized);
@@ -69,6 +71,7 @@ export async function runBulkCancelAndRefundKiloPass({
   stripe,
   refundLatestPayment,
   onResult,
+  concurrency = 5,
 }: {
   emails: readonly string[];
   reason: string;
@@ -77,6 +80,8 @@ export async function runBulkCancelAndRefundKiloPass({
   refundLatestPayment: boolean;
   /** Called once per account as soon as its outcome is known, so a partial batch stays attributable. */
   onResult?: (row: BulkResultRow) => Promise<void>;
+  /** Maximum external Stripe calls that run in parallel. */
+  concurrency?: number;
 }): Promise<{
   results: BulkResultRow[];
   summary: {
@@ -88,26 +93,54 @@ export async function runBulkCancelAndRefundKiloPass({
   };
 }> {
   const uniqueEmails = dedupeEmails(emails);
-  const results: BulkResultRow[] = [];
+  const results: BulkResultRow[] = new Array(uniqueEmails.length);
 
-  async function record(row: BulkResultRow): Promise<void> {
-    results.push(row);
+  if (uniqueEmails.length === 0) {
+    return {
+      results: [],
+      summary: { total: 0, cancelled: 0, skipped: 0, errored: 0, totalRefundedCents: 0 },
+    };
+  }
+
+  async function record(index: number, row: BulkResultRow): Promise<void> {
+    results[index] = row;
     await onResult?.(row);
   }
 
-  for (const email of uniqueEmails) {
-    // `google_user_email` stores the provider email as-is (no case normalization)
-    // and is case-sensitively unique. Look up case-insensitively so pasted
-    // `user@example.com` matches a stored `User@example.com`. If two rows
-    // differ only in case, bail out for that email rather than picking one.
-    const matchingUsers = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(sql`lower(${kilocode_users.google_user_email}) = ${email}`)
-      .limit(2);
+  // `google_user_email` stores the provider email as-is (no case normalization)
+  // and is case-sensitively unique. Look up case-insensitively in one batched
+  // query so a pasted lowercase address matches a stored mixed-case address. If
+  // two rows differ only in case, bail out for that email rather than picking one.
+  const matchedUsers = await db
+    .select({
+      id: kilocode_users.id,
+      stripe_customer_id: kilocode_users.stripe_customer_id,
+      email: sql<string>`lower(${kilocode_users.google_user_email})`,
+    })
+    .from(kilocode_users)
+    .where(inArray(sql`lower(${kilocode_users.google_user_email})`, uniqueEmails));
+
+  const usersByEmail = new Map<string, { id: string; stripe_customer_id: string | null }[]>();
+  for (const matched of matchedUsers) {
+    const existing = usersByEmail.get(matched.email);
+    const user = { id: matched.id, stripe_customer_id: matched.stripe_customer_id };
+    if (existing) {
+      existing.push(user);
+    } else {
+      usersByEmail.set(matched.email, [user]);
+    }
+  }
+
+  const activeIndexes: number[] = [];
+  const activeEmails: string[] = [];
+  const activeUsers: { id: string; stripe_customer_id: string | null }[] = [];
+
+  for (let index = 0; index < uniqueEmails.length; index++) {
+    const email = uniqueEmails[index];
+    const matchingUsers = usersByEmail.get(email) ?? [];
 
     if (matchingUsers.length === 0) {
-      await record({
+      await record(index, {
         email,
         userId: null,
         status: 'skipped_no_user',
@@ -121,7 +154,7 @@ export async function runBulkCancelAndRefundKiloPass({
     }
 
     if (matchingUsers.length > 1) {
-      await record({
+      await record(index, {
         email,
         userId: null,
         status: 'error',
@@ -135,16 +168,68 @@ export async function runBulkCancelAndRefundKiloPass({
     }
 
     const user = matchingUsers[0];
+    activeIndexes.push(index);
+    activeEmails.push(email);
+    activeUsers.push(user);
+  }
+
+  // Batch the per-user reads needed before any Stripe call: subscription
+  // state and active scheduled changes. This keeps the pre-Stripe work at
+  // three queries regardless of batch size.
+  const subscriptionStates = await getKiloPassStatesForUsers(
+    db,
+    activeUsers.map(user => user.id)
+  );
+  const stripeSubscriptionIds = [
+    ...new Set(
+      [...subscriptionStates.values()]
+        .map(state => state.stripeSubscriptionId)
+        .filter((id): id is string => id != null)
+    ),
+  ];
+  const scheduledChangesByStripeSubscription = new Map<string, { stripe_schedule_id: string }>();
+  if (stripeSubscriptionIds.length > 0) {
+    const scheduledChanges = await db
+      .select({
+        stripe_subscription_id: kilo_pass_scheduled_changes.stripe_subscription_id,
+        stripe_schedule_id: kilo_pass_scheduled_changes.stripe_schedule_id,
+      })
+      .from(kilo_pass_scheduled_changes)
+      .where(
+        and(
+          inArray(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionIds),
+          isNull(kilo_pass_scheduled_changes.deleted_at)
+        )
+      );
+    for (const scheduledChange of scheduledChanges) {
+      if (!scheduledChangesByStripeSubscription.has(scheduledChange.stripe_subscription_id)) {
+        scheduledChangesByStripeSubscription.set(scheduledChange.stripe_subscription_id, {
+          stripe_schedule_id: scheduledChange.stripe_schedule_id,
+        });
+      }
+    }
+  }
+
+  async function processAccount(index: number): Promise<void> {
+    const email = activeEmails[index];
+    const user = activeUsers[index];
+    const userId = user.id;
+    const subscription = subscriptionStates.get(userId) ?? null;
+    const stripeSubscriptionId = subscription?.stripeSubscriptionId ?? null;
+    const scheduledChange = stripeSubscriptionId
+      ? (scheduledChangesByStripeSubscription.get(stripeSubscriptionId) ?? null)
+      : null;
 
     try {
       const result = await cancelAndRefundKiloPassForUser({
         db,
         stripe,
-        userId: user.id,
+        userId,
         reason,
         adminKiloUserId,
         refundLatestPayment,
         noteSuffix: '[bulk]',
+        preloaded: { user, subscription, scheduledChange },
       });
 
       if (result.status === 'skipped') {
@@ -155,9 +240,9 @@ export async function runBulkCancelAndRefundKiloPass({
             : reasonKind === 'already_canceled'
               ? 'skipped_already_canceled'
               : 'skipped_store_managed';
-        await record({
+        await record(activeIndexes[index], {
           email,
-          userId: user.id,
+          userId,
           status,
           refundedAmountCents: null,
           balanceResetAmountUsd: null,
@@ -165,12 +250,12 @@ export async function runBulkCancelAndRefundKiloPass({
           blockOutcome: null,
           error: null,
         });
-        continue;
+        return;
       }
 
-      await record({
+      await record(activeIndexes[index], {
         email,
-        userId: user.id,
+        userId,
         status: result.status,
         refundedAmountCents: result.refundedAmountCents,
         balanceResetAmountUsd: result.balanceResetAmountUsd,
@@ -181,11 +266,11 @@ export async function runBulkCancelAndRefundKiloPass({
     } catch (err) {
       captureException(err, {
         tags: { source: 'admin.kiloPass.cancelAndRefundKiloPassBulk' },
-        extra: { email, userId: user.id },
+        extra: { email, userId },
       });
-      await record({
+      await record(activeIndexes[index], {
         email,
-        userId: user.id,
+        userId,
         status: 'error',
         refundedAmountCents: null,
         balanceResetAmountUsd: null,
@@ -196,6 +281,20 @@ export async function runBulkCancelAndRefundKiloPass({
       });
     }
   }
+
+  const workerCount = Math.min(
+    activeIndexes.length,
+    Math.max(1, Math.floor(Number.isFinite(concurrency) ? concurrency : 5))
+  );
+  let nextActiveIndex = 0;
+  async function worker(): Promise<void> {
+    while (true) {
+      const index = nextActiveIndex++;
+      if (index >= activeIndexes.length) return;
+      await processAccount(index);
+    }
+  }
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   const summary = results.reduce(
     (acc, row) => {

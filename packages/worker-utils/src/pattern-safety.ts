@@ -392,6 +392,7 @@ const firstSets = new WeakMap<PatternNode, CharSet>();
 const lastSets = new WeakMap<PatternNode, CharSet>();
 const allCharSets = new WeakMap<PatternNode, CharSet>();
 const consumers = new WeakMap<PatternNode, boolean>();
+const lookarounds = new WeakMap<PatternNode, boolean>();
 
 function canBeEmpty(node: PatternNode): boolean {
   const cached = emptiness.get(node);
@@ -539,6 +540,32 @@ function computeConsumesChars(node: PatternNode): boolean {
   }
 }
 
+/** Whether the node contains a lookaround that can be re-evaluated on backtracking. */
+function hasLookaround(node: PatternNode): boolean {
+  const cached = lookarounds.get(node);
+  if (cached !== undefined) return cached;
+  const found = computeHasLookaround(node);
+  lookarounds.set(node, found);
+  return found;
+}
+
+function computeHasLookaround(node: PatternNode): boolean {
+  switch (node.kind) {
+    case 'zero':
+    case 'atom':
+    case 'reference':
+      return false;
+    case 'lookaround':
+      return true;
+    case 'repeat':
+      return node.max > 0 && hasLookaround(node.body);
+    case 'alternation':
+      return node.branches.some(hasLookaround);
+    case 'sequence':
+      return node.items.some(hasLookaround);
+  }
+}
+
 /** Product of two repetition counts, saturated at Infinity. */
 function product(left: number, right: number): number {
   if (left === Infinity || right === Infinity) return Infinity;
@@ -656,14 +683,15 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     let bestOne = factor > 1 ? factor : 0;
     let bestTwo = 0;
     let bridgeChars: CharSet = new Set<string>();
+    let afterPrevFirst: CharSet = itemFirst;
     for (let left = index - 1; left >= 0; left--) {
       const previous = items[left];
       if (previous === undefined) continue;
       const connected =
-        previous.kind === 'lookaround' ||
-        item.kind === 'lookaround' ||
-        overlaps(lastSet(previous), itemFirst) ||
-        (overlaps(firstSet(previous), itemFirst) &&
+        hasLookaround(previous) ||
+        hasLookaround(item) ||
+        overlaps(lastSet(previous), afterPrevFirst) ||
+        (overlaps(firstSet(previous), afterPrevFirst) &&
           overlaps(lastSet(previous), union([bridgeChars, itemAll])));
       if (connected) {
         const beforeTwo = two[left] ?? 0;
@@ -674,9 +702,14 @@ function concatenatedRepeatFactor(node: PatternNode): number {
           else bestOne = Math.max(bestOne, beforeOne);
         }
       }
-      if (canBeEmpty(previous)) continue;
-      if (repeatFactor(previous) === 1 && overlaps(allChars(previous), itemAll)) {
+      if (canBeEmpty(previous)) {
         bridgeChars = union([bridgeChars, allChars(previous)]);
+        afterPrevFirst = union([firstSet(previous), afterPrevFirst]);
+        continue;
+      }
+      if (overlaps(allChars(previous), itemAll)) {
+        bridgeChars = union([bridgeChars, allChars(previous)]);
+        afterPrevFirst = firstSet(previous);
         continue;
       }
       break;

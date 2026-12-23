@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funktion"
       }
+    },
+    "breakdown": {
+      "title": "Detaillierte Aufschlüsselung",
+      "entrySubtitle": "Sortierbare Nutzungstabelle mit CSV-Export",
+      "groupBy": "Gruppieren nach",
+      "groupByNone": "Keine Gruppierung",
+      "tableTitle": "Nutzungszeilen",
+      "exportSuccess": "CSV exportiert",
+      "exportFailed": "CSV konnte nicht exportiert werden. Versuche es erneut.",
+      "exportUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",
+      "exportA11y": "Nutzungstabelle als CSV exportieren",
+      "sortBy": "Nach {{column}} sortieren",
+      "sortAscending": "Nach {{column}} sortieren, aufsteigend",
+      "sortDescending": "Nach {{column}} sortieren, absteigend",
+      "columnDate": "Datum",
+      "columnHour": "Stunde",
+      "columnWeek": "Woche",
+      "columnMonth": "Monat",
+      "csvCost": "Kosten (USD)",
+      "rowSummary": "{{requests}} Anfragen · {{tokens}}",
+      "emptyTitle": "Keine Nutzungsdaten"
     }
   },
   "integrations": {

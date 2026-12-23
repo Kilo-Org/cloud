@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Recurso"
       }
+    },
+    "breakdown": {
+      "title": "Detalhamento detalhado",
+      "entrySubtitle": "Tabela de uso ordenável com exportação em CSV",
+      "groupBy": "Agrupar por",
+      "groupByNone": "Sem agrupamento",
+      "tableTitle": "Linhas de uso",
+      "exportSuccess": "CSV exportado",
+      "exportFailed": "Não foi possível exportar o CSV. Tente novamente.",
+      "exportUnavailable": "O compartilhamento não está disponível neste dispositivo.",
+      "exportA11y": "Exportar tabela de uso como CSV",
+      "sortBy": "Ordenar por {{column}}",
+      "sortAscending": "Ordenar por {{column}}, crescente",
+      "sortDescending": "Ordenar por {{column}}, decrescente",
+      "columnDate": "Data",
+      "columnHour": "Hora",
+      "columnWeek": "Semana",
+      "columnMonth": "Mês",
+      "csvCost": "Custo (USD)",
+      "rowSummary": "{{requests}} solicitações · {{tokens}}",
+      "emptyTitle": "Nenhum dado de uso"
     }
   },
   "integrations": {

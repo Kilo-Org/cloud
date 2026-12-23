@@ -16,6 +16,7 @@ let nextCreatedId = 'env-created';
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockDetails: Record<string, EnvironmentResponse | undefined> = {};
 let mockRepoChoices: EnvironmentRepositoryChoice[] = [];
+const mockUseEnvironmentRepositoryChoices = jest.fn((_organizationId?: string) => mockRepoChoices);
 let mockDetailErrorId: string | null = null;
 let mockListHasData = true;
 let mockListLoading = false;
@@ -184,7 +185,8 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
-  useEnvironmentRepositoryChoices: () => mockRepoChoices,
+  useEnvironmentRepositoryChoices: (organizationId?: string) =>
+    mockUseEnvironmentRepositoryChoices(organizationId),
   useEnvironmentRepositoryChoicesState: () => ({
     choices: mockRepoChoices,
     isLoading: false,
@@ -262,7 +264,13 @@ jest.mock('@/components/ui/command', () => {
   return {
     Command: content,
     CommandEmpty: content,
-    CommandGroup: content,
+    CommandGroup: ({ heading, children }: { heading?: ReactNode; children?: ReactNode }) =>
+      react.createElement(
+        'div',
+        null,
+        heading ? react.createElement('div', null, heading) : null,
+        children
+      ),
     CommandList: content,
     CommandInput: () => react.createElement('input'),
     CommandItem: ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) =>
@@ -850,6 +858,92 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
         'Edited environment'
       );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('defers repository choices for read-only viewers', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: false })
+    );
+    try {
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('defers repository choices for inactive sections even when the picker was open', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: true })
+    );
+    try {
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
+
+      mockUseEnvironmentRepositoryChoices.mockClear();
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: false,
+        })
+      );
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: true,
+        })
+      );
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('loads grouped repository choices only after an active manager opens the picker', () => {
+    mockRepoChoices = [
+      ...mockRepoChoices,
+      {
+        platform: 'gitlab',
+        label: 'group/project',
+        repository: { platform: 'gitlab', projectPath: 'group/project' },
+      },
+      {
+        platform: 'bitbucket',
+        label: 'workspace/repo',
+        repository: {
+          platform: 'bitbucket',
+          fullName: 'workspace/repo',
+          workspaceUuid: 'ws-1',
+          repositoryUuid: 'repo-1',
+        },
+      },
+    ];
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, { organizationId: 'org-1', canManage: true })
+    );
+    try {
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledWith('org-1');
+      expect(mounted.container.textContent).toContain('GitHub');
+      expect(mounted.container.textContent).toContain('GitLab');
+      expect(mounted.container.textContent).toContain('Bitbucket');
+      expect(findButton(mounted.container, 'Kilo-Org/new-repo')).toBeDefined();
+      expect(findButton(mounted.container, 'group/project')).toBeDefined();
+      expect(findButton(mounted.container, 'workspace/repo')).toBeDefined();
+
+      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/new-repo');
     } finally {
       mounted.cleanup();
     }

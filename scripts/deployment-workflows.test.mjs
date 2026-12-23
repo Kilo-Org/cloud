@@ -51,7 +51,7 @@ const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
 const blacksmithRunner =
-  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && vars\.KWF_WARM_RUNNER_LABEL \|\| \(vars\.RUNNER_(?:MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
+  /^(?:blacksmith-[a-z0-9-]+(?:;scheduling=[a-z]+)?|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+;scheduling=flex'|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+') \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && fromJSON\(format\('\["self-hosted","\{0\}"\]', vars\.KWF_WARM_RUNNER_LABEL\)\) \|\| \(vars\.RUNNER_(?:MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
@@ -1734,7 +1734,6 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // Sweep every workflow-consumed repository variable; only explicitly optional/unprovisioned
   // switches are exempt from being declared in config/env/github.yaml.
   const unprovisionedWorkflowVars = new Set([
-    'KWF_WARM_RUNNER_LABEL',
     'STS_WATCH_ALLOWED_TOKEN_IDS',
     'STS_WATCH_EXPECTED_SCRIPT_TAG',
     'STS_WATCH_ZONE_ID',

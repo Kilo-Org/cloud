@@ -14,10 +14,20 @@ runs:
   using: composite
   steps:
     - name: Mount node_modules
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
       uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
       with:
         key: ${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}
         path: ./node_modules
+
+    - name: Cache pnpm store (non-Blacksmith)
+      if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
 
     - name: Reset pnpm installed graph
       uses: ./.github/actions/pnpm-store/cleanup

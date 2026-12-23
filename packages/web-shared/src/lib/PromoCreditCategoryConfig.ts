@@ -3,6 +3,7 @@ import { millisecondsInHour } from 'date-fns/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { CustomerRequirement } from '@kilocode/web-shared/lib/promoCustomerRequirement';
 import type { OrganizationRequirement } from '@kilocode/web-shared/lib/organizations/organizationRequirement';
+import type { PaymentMethodStatus } from '@kilocode/web-shared/lib/payment-method-status';
 
 export type CreditTransactionWithUser = {
   kilo_user_id: string;
@@ -15,7 +16,7 @@ export type CreditTransactionWithUser = {
   is_admin: boolean;
   transaction_amount: number;
   transaction_date: string;
-  paymentMethodStatus: string;
+  paymentMethodStatus: PaymentMethodStatus;
 };
 
 type PromoCreditCategoryConfigCore = {

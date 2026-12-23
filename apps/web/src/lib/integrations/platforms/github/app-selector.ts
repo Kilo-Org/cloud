@@ -1,12 +1,9 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
-/**
- * Type of GitHub App to use
- * - 'standard': Full-featured KiloConnect app with read/write permissions
- * - 'lite': Read-only KiloConnect-Lite app
- */
-export type GitHubAppType = 'standard' | 'lite';
+import type { GitHubAppType } from './github-app-type';
+
+export type { GitHubAppType } from './github-app-type';
 
 export type GitHubAppCredentials = {
   appId: string;

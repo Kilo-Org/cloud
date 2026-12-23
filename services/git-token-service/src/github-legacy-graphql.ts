@@ -326,9 +326,16 @@ function inspectMutationInput(
  *
  * Unlike kgh3's strict field/shape allowlist, this filter does not restrict
  * operation or mutation names because gh, gh-stack, and wrapper callers send
- * varied operations (including createCommitOnBranch). Instead, it enforces
- * session-repository binding on every repository selector and mutation input
- * and blocks cross-repository or organization-member/team traversal at every depth.
+ * varied operations (including createCommitOnBranch). Instead, it:
+ * - allows only scalar-only selections on root viewer, user, and rateLimit fields;
+ * - binds repository, organization, repositoryOwner, search, and resource
+ *   arguments (owner/name, repositoryNameWithOwner, repo qualifiers, URLs) to
+ *   the session repository;
+ * - rejects organization member/team fields at every selection depth; and
+ * - checks mutation repository selectors while collecting repository node IDs
+ *   for caller verification, without rejecting foreign IDs inline.
+ * Root node/nodes selections are walked for forbidden fields but their IDs are
+ * not bound to the session repository.
  */
 export function authorizeLegacyGitHubGraphql(
   input: { contentType?: string; body?: Uint8Array },

@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Funzionalità"
       }
+    },
+    "breakdown": {
+      "title": "Ripartizione dettagliata",
+      "entrySubtitle": "Tabella di utilizzo ordinabile con esportazione CSV",
+      "groupBy": "Raggruppa per",
+      "groupByNone": "Nessun raggruppamento",
+      "tableTitle": "Righe di utilizzo",
+      "exportSuccess": "CSV esportato",
+      "exportFailed": "Impossibile esportare il CSV. Riprova.",
+      "exportUnavailable": "La condivisione non è disponibile su questo dispositivo.",
+      "exportA11y": "Esporta la tabella di utilizzo come CSV",
+      "sortBy": "Ordina per {{column}}",
+      "sortAscending": "Ordina per {{column}}, in ordine crescente",
+      "sortDescending": "Ordina per {{column}}, in ordine decrescente",
+      "columnDate": "Data",
+      "columnHour": "Ora",
+      "columnWeek": "Settimana",
+      "columnMonth": "Mese",
+      "csvCost": "Costo (USD)",
+      "rowSummary": "{{requests}} richieste · {{tokens}}",
+      "emptyTitle": "Nessun dato di utilizzo"
     }
   },
   "integrations": {

@@ -4905,6 +4905,27 @@
       "dimensions": {
         "feature": "មុខងារ"
       }
+    },
+    "breakdown": {
+      "title": "ការបំបែកលម្អិត",
+      "entrySubtitle": "តារាងការប្រើប្រាស់ដែលអាចតម្រៀបបានជាមួយការនាំចេញ CSV",
+      "groupBy": "ដាក់ក្រុមតាម",
+      "groupByNone": "គ្មានការដាក់ក្រុម",
+      "tableTitle": "ជួរការប្រើប្រាស់",
+      "exportSuccess": "បាននាំចេញ CSV",
+      "exportFailed": "មិនអាចនាំចេញ CSV បានទេ។ សូមព្យាយាមម្ដងទៀត។",
+      "exportUnavailable": "ការចែករំលែកមិនអាចប្រើបាននៅលើឧបករណ៍នេះទេ។",
+      "exportA11y": "នាំចេញតារាងការប្រើប្រាស់ជា CSV",
+      "sortBy": "តម្រៀបតាម {{column}}",
+      "sortAscending": "តម្រៀបតាម {{column}} តាមលំដាប់ឡើង",
+      "sortDescending": "តម្រៀបតាម {{column}} តាមលំដាប់ចុះ",
+      "columnDate": "កាលបរិច្ឆេទ",
+      "columnHour": "ម៉ោង",
+      "columnWeek": "សប្តាហ៍",
+      "columnMonth": "ខែ",
+      "csvCost": "ចំណាយ (USD)",
+      "rowSummary": "{{requests}} សំណើ · {{tokens}}",
+      "emptyTitle": "គ្មានទិន្នន័យការប្រើប្រាស់ទេ"
     }
   },
   "integrations": {

@@ -72,6 +72,7 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockAddSsoUserToOrganization = jest.mocked(addSsoUserToOrganization);
@@ -189,6 +190,7 @@ describe('processSSOUserLogin', () => {
     );
     expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
       isNewUser: true,
+      afterJoin: expect.any(Function),
     });
   });
 
@@ -217,6 +219,7 @@ describe('processSSOUserLogin', () => {
 
     expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
       isNewUser: true,
+      afterJoin: expect.any(Function),
     });
   });
 
@@ -250,6 +253,7 @@ describe('processSSOUserLogin', () => {
       expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
         isNewUser: isNew,
         invitationToken: 'invite-token',
+        afterJoin: expect.any(Function),
       });
       expect(mockSkipCustomerSourceSurveyForOrgJoin).not.toHaveBeenCalled();
     }
@@ -651,10 +655,14 @@ describe('processSSOUserLogin', () => {
     ).rejects.toThrow('WorkOS organization does not match the active SSO authority');
   });
 
-  it('runs post-provisioning follow-ups concurrently when the user joins', async () => {
-    mockAddSsoUserToOrganization.mockResolvedValueOnce(true);
-    const gate = deferred<void>();
+  it('records auto_provision audit inside the join transaction and runs post-provisioning follow-ups concurrently', async () => {
+    const fakeTx = {} as DrizzleTransaction;
     const started: string[] = [];
+    mockAddSsoUserToOrganization.mockImplementationOnce(async (_orgId, _userId, options) => {
+      await options?.afterJoin?.(fakeTx);
+      return true;
+    });
+    const gate = deferred<void>();
     jest.mocked(skipCustomerSourceSurveyForOrgJoin).mockImplementationOnce(async () => {
       started.push('survey');
       await gate.promise;
@@ -666,11 +674,12 @@ describe('processSSOUserLogin', () => {
     });
     jest.mocked(createAuditLog).mockImplementationOnce(async entry => {
       started.push(entry.action);
-      await gate.promise;
+      expect(entry.tx).toBe(fakeTx);
       return {} as Awaited<ReturnType<typeof createAuditLog>>;
     });
     jest.mocked(createAuditLog).mockImplementationOnce(async entry => {
       started.push(entry.action);
+      expect(entry.tx).toBeUndefined();
       await gate.promise;
       return {} as Awaited<ReturnType<typeof createAuditLog>>;
     });
@@ -691,19 +700,23 @@ describe('processSSOUserLogin', () => {
     gate.resolve();
     await expect(login).resolves.toBe(true);
     expect(startedBeforeRelease).toEqual(
-      expect.arrayContaining(['survey', 'members', 'organization.sso.auto_provision'])
+      expect.arrayContaining(['organization.sso.auto_provision', 'survey', 'members'])
     );
     expect(startedBeforeRelease).toHaveLength(3);
     expect(started).toEqual([
+      'organization.sso.auto_provision',
       'survey',
       'members',
-      'organization.sso.auto_provision',
       'organization.user.login',
     ]);
   });
 
   it('waits for all post-provisioning follow-ups to settle before returning the OAuth error redirect', async () => {
-    mockAddSsoUserToOrganization.mockResolvedValueOnce(true);
+    const fakeTx = {} as DrizzleTransaction;
+    mockAddSsoUserToOrganization.mockImplementationOnce(async (_orgId, _userId, options) => {
+      await options?.afterJoin?.(fakeTx);
+      return true;
+    });
     jest
       .mocked(skipCustomerSourceSurveyForOrgJoin)
       .mockRejectedValueOnce(new Error('survey write failed'));
@@ -743,6 +756,32 @@ describe('processSSOUserLogin', () => {
     const actions = jest.mocked(createAuditLog).mock.calls.map(([entry]) => entry.action);
     expect(actions).toContain('organization.sso.auto_provision');
     expect(actions).not.toContain('organization.user.login');
+  });
+
+  it('aborts login without running follow-ups when the transactional auto_provision audit write fails', async () => {
+    const fakeTx = {} as DrizzleTransaction;
+    mockAddSsoUserToOrganization.mockImplementationOnce(async (_orgId, _userId, options) => {
+      await options?.afterJoin?.(fakeTx);
+      return true;
+    });
+    jest.mocked(createAuditLog).mockRejectedValueOnce(new Error('audit write failed'));
+
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+
+    expect(mockSkipCustomerSourceSurveyForOrgJoin).not.toHaveBeenCalled();
+    expect(getOrganizationMembers).not.toHaveBeenCalled();
+    expect(jest.mocked(createAuditLog)).toHaveBeenCalledTimes(1);
   });
 
   it('waits for all owner join emails to settle before failing the login', async () => {

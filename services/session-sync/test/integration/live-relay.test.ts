@@ -2044,7 +2044,7 @@ it('recomputes cached socket deadlines when persisting a live attachment rejects
       >;
       earliestViewerExpAt: number | null;
       earliestReauthAt: number | null;
-      saveAttachment: (ws: WebSocket, state: unknown) => void;
+      saveAttachment: (ws: WebSocket, state: unknown) => boolean;
     };
     const ws = state.getWebSockets()[0];
     const attachment = ws && relay.attachments.get(ws);
@@ -2055,9 +2055,7 @@ it('recomputes cached socket deadlines when persisting a live attachment rejects
     const exp = Math.floor(Date.now() / 1000) + 120;
     attachment.ticket.exp = exp;
     attachment.reauthNotified = true;
-    expect(() => relay.saveAttachment(ws, attachment)).toThrow(
-      'Socket closed during attachment persistence'
-    );
+    expect(relay.saveAttachment(ws, attachment)).toBe(false);
     expect(relay.earliestViewerExpAt).toBe(exp * 1000);
     expect(relay.earliestReauthAt).toBeNull();
   });

@@ -3,6 +3,7 @@ import { security_findings } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityReviewOwner } from '../core/types';
+import type { Owner } from '@/lib/owner';
 import {
   SecurityFindingStatus,
   SecuritySeverity,
@@ -79,8 +80,6 @@ export type DashboardStats = {
   }>;
   repositoryCount: number;
 };
-
-type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
 function toOwner(owner: SecurityReviewOwner): Owner {
   if ('organizationId' in owner && owner.organizationId) {

@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { GitHubAppTypeSchema } from '@/lib/integrations/platforms/github/github-app-type';
 
 const positiveSafeDecimal = z
   .string()
@@ -11,7 +12,7 @@ export const GitHubInstallationUninstallInputSchema = z
     integrationId: z.uuid(),
     installationId: positiveSafeDecimal,
     accountId: positiveSafeDecimal,
-    appType: z.enum(['standard', 'lite']),
+    appType: GitHubAppTypeSchema,
     owner: z
       .object({
         type: z.enum(['user', 'organization']),

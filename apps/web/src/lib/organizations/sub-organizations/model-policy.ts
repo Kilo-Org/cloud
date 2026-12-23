@@ -382,11 +382,9 @@ function summarizeOrganization(params: {
       : null,
     defaultPolicy: {
       configured: configuredDefaultPolicy,
-      effectiveGrant: effectiveDefaultPolicy ?? {
-        mode: 'all',
-        selectedModelCount: 0,
-        selectedProviderCount: 0,
-      },
+      effectiveGrant: ModelAccessPolicySummarySchema.parse(
+        effectiveDefaultPolicy ?? summarizePolicy(DEFAULT_GROUP_POLICIES)
+      ),
     },
     groupPolicies: {
       enforcement: enforced ? 'enforced' : 'inactive_plan',

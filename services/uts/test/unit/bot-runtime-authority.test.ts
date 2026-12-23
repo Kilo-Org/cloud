@@ -39,6 +39,7 @@ type SourceRow = {
   target: string;
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
+  accountHeld?: boolean;
 };
 
 type TxOptions = {
@@ -47,6 +48,8 @@ type TxOptions = {
   lease?: { grantId: string; scope: string; issuedAt: string; deadline: string };
   pepperMissing?: boolean;
   locked?: boolean;
+  /** The row is visible only when the query allows an active-began prepared hold mask. */
+  masked?: boolean;
   fenced?: (query: string, params: unknown[]) => boolean;
 };
 
@@ -119,20 +122,39 @@ function makeTx(options: TxOptions = {}) {
           lockTables,
           joins,
         });
+        const allowsPreparedHoldMask =
+          compiled.sql.includes('authority_holds') &&
+          compiled.sql.includes("saved_status = 'active'");
+        const visible = options.masked !== true || allowsPreparedHoldMask;
+        const projectSource = (source: SourceRow) => {
+          const row: Record<string, unknown> = {
+            subject: source.subject,
+            organizationId: source.organizationId,
+            purpose: source.purpose,
+            target: source.target,
+            ssoConnectionId: source.ssoConnectionId,
+            ssoOrganizationId: source.ssoOrganizationId,
+          };
+          if (keys.includes('accountHeld')) row.accountHeld = source.accountHeld ?? false;
+          return row;
+        };
         let rows: Record<string, unknown>[] = [];
         if (keys.includes('scope')) {
           rows =
-            options.source === undefined || options.lease === undefined || options.pepperMissing
+            !visible ||
+            options.source === undefined ||
+            options.lease === undefined ||
+            options.pepperMissing
               ? []
               : [
                   {
-                    ...options.source,
+                    ...projectSource(options.source),
                     ...options.lease,
                     pepperGeneration: options.generation ?? 1,
                   },
                 ];
         } else if (keys.includes('ssoConnectionId')) {
-          rows = options.source === undefined ? [] : [options.source];
+          rows = !visible || options.source === undefined ? [] : [projectSource(options.source)];
         } else if (keys.includes('generation')) {
           rows = [{ generation: options.generation ?? 1 }];
         } else if (keys.includes('grantId')) {
@@ -472,7 +494,8 @@ describe('bot runtime authority fence failures are retryable', () => {
   it('keeps terminal authorization failures as null invalid_grant without probing authority state', async () => {
     const grantId = randomUUID();
     const sourceTx = makeTx({
-      source: { ...orgSource(), purpose: 'github-bot' },
+      source: { ...orgSource(), purpose: 'github-bot', accountHeld: true },
+      masked: true,
       fenced: () => true,
     });
 
@@ -487,6 +510,57 @@ describe('bot runtime authority fence failures are retryable', () => {
     ).resolves.toBeNull();
     expect(sourceTx.selectLogs).toHaveLength(1);
     expect(sourceTx.executeLogs).toHaveLength(0);
+  });
+});
+
+describe('active-began prepared hold masking', () => {
+  it('refuses botRuntimeSource retryably even when a hold commits before the fence', async () => {
+    const grantId = randomUUID();
+    const { tx, selectLogs, executeLogs } = makeTx({
+      source: { ...orgSource(), accountHeld: true },
+      masked: true,
+      fenced: () => false,
+    });
+
+    const error = await botRuntimeSource(
+      tx,
+      'production',
+      grantId,
+      LAUNCH_SCOPE,
+      member('owner', 7)
+    ).catch(error => error);
+
+    await expectRetryable503(error).then(body =>
+      expect(body).toEqual({ error: 'temporarily_unavailable' })
+    );
+    expect(sourceSelect(selectLogs).keys).toContain('accountHeld');
+    expect(executeLogs).toHaveLength(0);
+  });
+
+  it('refuses liveBotRuntimeLease retryably even when a hold commits before the fence', async () => {
+    const id = randomUUID();
+    const { tx, selectLogs, executeLogs } = makeTx({
+      source: { ...orgSource(), accountHeld: true },
+      lease: LEASE,
+      generation: 3,
+      masked: true,
+      fenced: () => false,
+    });
+
+    const error = await liveBotRuntimeLease(
+      tx,
+      'production',
+      id,
+      member('owner', 7),
+      null,
+      'slack-bot'
+    ).catch(error => error);
+
+    await expectRetryable503(error).then(body =>
+      expect(body).toEqual({ error: 'temporarily_unavailable' })
+    );
+    expect(sourceSelect(selectLogs).keys).toContain('accountHeld');
+    expect(executeLogs).toHaveLength(0);
   });
 });
 

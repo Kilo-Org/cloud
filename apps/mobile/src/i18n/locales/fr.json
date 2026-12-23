@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Fonctionnalité"
       }
+    },
+    "breakdown": {
+      "title": "Répartition détaillée",
+      "entrySubtitle": "Tableau d'utilisation triable avec export CSV",
+      "groupBy": "Regrouper par",
+      "groupByNone": "Aucun regroupement",
+      "tableTitle": "Lignes d'utilisation",
+      "exportSuccess": "CSV exporté",
+      "exportFailed": "Impossible d'exporter le CSV. Réessayez.",
+      "exportUnavailable": "Le partage n'est pas disponible sur cet appareil.",
+      "exportA11y": "Exporter le tableau d'utilisation au format CSV",
+      "sortBy": "Trier par {{column}}",
+      "sortAscending": "Trier par {{column}}, par ordre croissant",
+      "sortDescending": "Trier par {{column}}, par ordre décroissant",
+      "columnDate": "Date",
+      "columnHour": "Heure",
+      "columnWeek": "Semaine",
+      "columnMonth": "Mois",
+      "csvCost": "Coût (USD)",
+      "rowSummary": "{{requests}} requêtes · {{tokens}}",
+      "emptyTitle": "Aucune donnée d'utilisation"
     }
   },
   "integrations": {

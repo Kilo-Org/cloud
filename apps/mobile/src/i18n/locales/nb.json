@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funksjon"
       }
+    },
+    "breakdown": {
+      "title": "Detaljert oversikt",
+      "entrySubtitle": "Sorterbar forbrukstabell med CSV-eksport",
+      "groupBy": "Grupper etter",
+      "groupByNone": "Ingen gruppering",
+      "tableTitle": "Forbruksrader",
+      "exportSuccess": "CSV eksportert",
+      "exportFailed": "Kunne ikke eksportere CSV. Prøv igjen.",
+      "exportUnavailable": "Deling er ikke tilgjengelig på denne enheten.",
+      "exportA11y": "Eksporter forbrukstabell som CSV",
+      "sortBy": "Sorter etter {{column}}",
+      "sortAscending": "Sorter etter {{column}}, stigende",
+      "sortDescending": "Sorter etter {{column}}, synkende",
+      "columnDate": "Dato",
+      "columnHour": "Time",
+      "columnWeek": "Uke",
+      "columnMonth": "Måned",
+      "csvCost": "Kostnad (USD)",
+      "rowSummary": "{{requests}} forespørsler · {{tokens}}",
+      "emptyTitle": "Ingen forbruksdata"
     }
   },
   "integrations": {

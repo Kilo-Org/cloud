@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Funkcija"
       }
+    },
+    "breakdown": {
+      "title": "Išsamus suskirstymas",
+      "entrySubtitle": "Rikiuojama naudojimo lentelė su CSV eksportu",
+      "groupBy": "Grupuoti pagal",
+      "groupByNone": "Be grupavimo",
+      "tableTitle": "Naudojimo eilutės",
+      "exportSuccess": "CSV eksportuotas",
+      "exportFailed": "Nepavyko eksportuoti CSV. Bandykite dar kartą.",
+      "exportUnavailable": "Bendrinimas šiame įrenginyje negalimas.",
+      "exportA11y": "Eksportuoti naudojimo lentelę kaip CSV",
+      "sortBy": "Rikiuoti pagal {{column}}",
+      "sortAscending": "Rikiuoti pagal {{column}}, didėjančia tvarka",
+      "sortDescending": "Rikiuoti pagal {{column}}, mažėjančia tvarka",
+      "columnDate": "Data",
+      "columnHour": "Valanda",
+      "columnWeek": "Savaitė",
+      "columnMonth": "Mėnuo",
+      "csvCost": "Kaina (USD)",
+      "rowSummary": "{{requests}} užklausos · {{tokens}}",
+      "emptyTitle": "Naudojimo duomenų nėra"
     }
   },
   "integrations": {

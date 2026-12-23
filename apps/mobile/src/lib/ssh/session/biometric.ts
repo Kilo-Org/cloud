@@ -1,5 +1,14 @@
 import { AppState } from 'react-native';
 
+import {
+  currentKeyAccessPeriod,
+  getPendingKeyAccess,
+  isKeyAccessUnlocked,
+  resetKeyAccess,
+  setKeyAccessUnlocked,
+  setPendingKeyAccess,
+} from './biometric-state';
+
 /**
  * The device-auth gate in front of a stored SSH key.
  *
@@ -8,10 +17,7 @@ import { AppState } from 'react-native';
  * train them to dismiss the prompt. Sending the app to the background ends the
  * period, so the next key use asks again.
  */
-let unlocked = false;
 let watching = false;
-let foreground = 0;
-let pending: Promise<boolean> | null = null;
 
 function watchAppState(): void {
   if (watching) {
@@ -20,9 +26,7 @@ function watchAppState(): void {
   watching = true;
   AppState.addEventListener('change', state => {
     if (state === 'background') {
-      unlocked = false;
-      foreground += 1;
-      pending = null;
+      resetKeyAccess();
     }
   });
 }
@@ -41,20 +45,21 @@ export async function requireKeyAccess(
   if (signal?.aborted || (foregroundWait !== null && !(await foregroundWait))) {
     return false;
   }
-  if (unlocked) {
+  if (isKeyAccessUnlocked()) {
     return true;
   }
-  if (pending !== null) {
-    return pending;
+  const active = getPendingKeyAccess();
+  if (active !== null) {
+    return active;
   }
-  const period = foreground;
+  const period = currentKeyAccessPeriod();
   const request = unlock(promptMessage, period);
-  pending = request;
+  setPendingKeyAccess(request);
   try {
     return await request;
   } finally {
-    if (pending === request) {
-      pending = null;
+    if (getPendingKeyAccess() === request) {
+      setPendingKeyAccess(null);
     }
   }
 }
@@ -101,11 +106,11 @@ async function unlock(promptMessage: string, period: number): Promise<boolean> {
       promptMessage,
       disableDeviceFallback: false,
     });
-    if (foreground !== period || AppState.currentState === 'background') {
+    if (currentKeyAccessPeriod() !== period || AppState.currentState === 'background') {
       return false;
     }
-    unlocked = result.success;
-    return unlocked;
+    setKeyAccessUnlocked(result.success);
+    return result.success;
   } catch {
     return false;
   }

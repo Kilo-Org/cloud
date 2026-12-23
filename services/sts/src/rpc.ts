@@ -25,9 +25,10 @@ export function deadlineFailureReason(outcome: DeadlineOutcome<unknown>): string
  * RPC call returns a disposer, and a method that returns an object with a disposer keeps its own
  * context open until its caller disposes that object: STS would end only when the calling Worker
  * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ A result
- * that lands after the deadline, while this context lives, is disposed too.
+ * that lands after the deadline, while this context lives, is disposed too. Primitive results are
+ * returned verbatim rather than spread as objects.
  */
-export async function callWithDeadline<T extends object | null | void>(
+export async function callWithDeadline<T>(
   call: () => Promise<T>,
   deadlineMs: number
 ): Promise<DeadlineOutcome<T>> {
@@ -48,5 +49,9 @@ export async function callWithDeadline<T extends object | null | void>(
     void pending.then(disposeRpcResult, () => undefined);
     return { status: 'deadline' };
   }
-  return { status: 'answered', value: plainRpcCopy(result) };
+  if (typeof result === 'object' && result !== null) {
+    return { status: 'answered', value: plainRpcCopy(result) as T };
+  }
+  disposeRpcResult(result);
+  return { status: 'answered', value: result };
 }

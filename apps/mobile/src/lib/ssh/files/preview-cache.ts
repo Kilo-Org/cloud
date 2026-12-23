@@ -2,13 +2,8 @@ import { Directory, File, Paths } from 'expo-file-system';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 
-/*
- * Preview copies live in their own directory: a download or share copy under
- * `ssh-files` outlives the screen, so the startup sweep must never reach it.
- */
-const PREVIEW_CACHE_DIRECTORY = 'ssh-file-previews';
+import { livePreviewUris, SSH_FILE_PREVIEWS_CACHE_DIRECTORY } from './cache-cleanup';
 
-const liveUris = new Set<string>();
 let counter = 0;
 
 export type PreviewCacheFile = Readonly<{
@@ -17,11 +12,11 @@ export type PreviewCacheFile = Readonly<{
 }>;
 
 function previewDirectory(): Directory {
-  return new Directory(Paths.cache, PREVIEW_CACHE_DIRECTORY);
+  return new Directory(Paths.cache, SSH_FILE_PREVIEWS_CACHE_DIRECTORY);
 }
 
 function deletePreviewFile(uri: string): void {
-  liveUris.delete(uri);
+  livePreviewUris.delete(uri);
   try {
     const file = new File(uri);
     if (file.exists) {
@@ -44,7 +39,7 @@ export function allocatePreviewCache(name: string): PreviewCacheFile {
     directory,
     getSafeCacheFilename({ id: `preview-${Date.now()}-${counter}`, filename: name })
   ).uri;
-  liveUris.add(uri);
+  livePreviewUris.add(uri);
   return {
     uri,
     release: () => {
@@ -64,7 +59,7 @@ export function sweepPreviewCache(): void {
       return;
     }
     for (const entry of directory.list()) {
-      if (!liveUris.has(entry.uri)) {
+      if (!livePreviewUris.has(entry.uri)) {
         entry.delete();
       }
     }

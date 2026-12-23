@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import type * as BotRuntimeAuthorityModule from '../../src/exchange/bot-runtime-authority';
+import type * as SelectedSsoModule from '../../src/subjects/selected-sso';
 
 const dialect = new PgDialect();
 
@@ -36,16 +37,20 @@ vi.mock('../../src/exchange/bot-runtime-authority', async importOriginal => {
   };
 });
 
-vi.mock('../../src/subjects/selected-sso', () => ({
-  lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
-  assertMembershipAuthorityFence: async () => {},
-  membershipAuthorityFenced: async () => false,
-  authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
-  orgAuthorityIsMember: () => true,
-  orgAuthorityRole: () => null,
-  originalConnectionLive: mocks.originalConnectionLive,
-  selectedOrgAuthorityIsCurrent: () => true,
-}));
+vi.mock('../../src/subjects/selected-sso', async importOriginal => {
+  const actual = await importOriginal<typeof SelectedSsoModule>();
+  return {
+    ...actual,
+    lockSelectedOrgAuthority: mocks.lockSelectedOrgAuthority,
+    assertMembershipAuthorityFence: async () => {},
+    membershipAuthorityFenced: async () => false,
+    authorityForBoundRow: (_orgId: string | null, answer: unknown) => answer,
+    orgAuthorityIsMember: () => true,
+    orgAuthorityRole: () => null,
+    originalConnectionLive: mocks.originalConnectionLive,
+    selectedOrgAuthorityIsCurrent: () => true,
+  };
+});
 
 vi.mock('../../src/bff/session-audit', () => ({
   writeSessionAudit: mocks.writeSessionAudit,

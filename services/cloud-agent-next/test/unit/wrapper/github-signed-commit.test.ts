@@ -1,0 +1,518 @@
+import { getEventListeners } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishSignedCommit } from '../../../wrapper/src/github-signed-commit.js';
+import type * as Utils from '../../../wrapper/src/utils.js';
+
+vi.mock('../../../wrapper/src/utils.js', async () => {
+  const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
+  return { ...actual, git: vi.fn() };
+});
+
+import { git } from '../../../wrapper/src/utils.js';
+
+const mockGit = vi.mocked(git);
+
+const ok = (stdout = '', stderr = ''): Utils.ExecResult => ({ stdout, stderr, exitCode: 0 });
+const raw = (stdout: string): Utils.ExecResult => ({ ...ok(), stdoutBytes: Buffer.from(stdout) });
+
+const branch = 'feature/topic';
+const localHead = 'c'.repeat(40);
+const parent = 'd'.repeat(40);
+const remoteSignedCommit = 'e'.repeat(40);
+const blobSha = 'a'.repeat(40);
+const localTree = '1'.repeat(40);
+const parentTree = '2'.repeat(40);
+const changedBlob = Buffer.from('hello signed world\n');
+const commitMessage = 'test commit\n\nbody line\n';
+
+function logicalGitArgs(args: string[]): string[] {
+  let index = 0;
+  while (index < args.length) {
+    if (args[index] === '--no-pager' || args[index] === '--no-optional-locks') {
+      index += 1;
+    } else if (args[index] === '-c') {
+      index += 2;
+    } else {
+      break;
+    }
+  }
+  return args.slice(index);
+}
+
+function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {}): {
+  calls: string[][];
+  setRemoteHead: (head: string | null, tree?: string) => void;
+} {
+  const calls: string[][] = [];
+  let remoteHead = input.remoteHead === undefined ? parent : input.remoteHead;
+  let remoteTree = input.remoteTree;
+
+  const treeFor = (commit: string): string | undefined => {
+    if (commit === localHead) return localTree;
+    if (commit === parent) return parentTree;
+    if (commit === remoteHead) return remoteTree ?? '3'.repeat(40);
+    return undefined;
+  };
+
+  mockGit.mockImplementation(async (args, options) => {
+    const command = logicalGitArgs(args);
+    calls.push(command);
+    if (command.includes('remote') && command.includes('get-url'))
+      return ok('https://github.com/kilo-org/repo.git\n');
+    if (command.includes('ls-remote'))
+      return ok(remoteHead === null ? '' : `${remoteHead}\trefs/heads/${branch}\n`);
+    if (command[0] === 'fetch') return ok();
+    if (command.includes('rev-list')) return ok(`${localHead}\n`);
+    if (command.includes('rev-parse')) {
+      const ref = command.at(-1) ?? '';
+      if (ref === 'HEAD^{commit}') return ok(`${localHead}\n`);
+      if (ref.endsWith('^^{commit}')) return ok(`${parent}\n`);
+      if (ref.endsWith('^{tree}')) {
+        const tree = treeFor(ref.slice(0, -'^{tree}'.length));
+        return tree === undefined ? { ...ok(), exitCode: 1 } : ok(`${tree}\n`);
+      }
+      if (ref.startsWith('refs/remotes/'))
+        return remoteHead === null ? { ...ok(), exitCode: 1 } : ok(`${remoteHead}\n`);
+      return { ...ok(), exitCode: 1 };
+    }
+    if (command.includes('merge-base')) return ok();
+    if (command.includes('diff-tree'))
+      return raw(`:100644 100644 ${'2'.repeat(40)} ${blobSha} M\0file.ts\0`);
+    if (command.includes('cat-file') && command.includes('commit'))
+      return raw(`tree ${localTree}\n\n${commitMessage}`);
+    if (command.includes('cat-file') && command.some(arg => arg.startsWith('--batch-check'))) {
+      const shas = String(options?.stdin ?? '')
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      return raw(shas.map(sha => `${sha} blob ${changedBlob.length}\n`).join(''));
+    }
+    if (command.includes('cat-file') && command.includes('--batch')) {
+      const shas = String(options?.stdin ?? '')
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      return {
+        ...ok(),
+        stdoutBytes: Buffer.concat(
+          shas.flatMap(sha => [
+            Buffer.from(`${sha} blob ${changedBlob.length}\n`),
+            changedBlob,
+            Buffer.from('\n'),
+          ])
+        ),
+      };
+    }
+    return ok();
+  });
+
+  return {
+    calls,
+    setRemoteHead: (head, tree) => {
+      remoteHead = head;
+      remoteTree = tree;
+    },
+  };
+}
+
+function publish(fetchImpl: typeof fetch, signal?: AbortSignal) {
+  return publishSignedCommit({
+    workspacePath: '/workspace',
+    branch,
+    upstream: `origin/${branch}`,
+    env: { GH_TOKEN: 'token' },
+    ...(signal === undefined ? {} : { signal }),
+    log: () => {},
+    fetchImpl,
+  });
+}
+
+function fixedResponse(response: Response): typeof fetch {
+  return vi.fn(async () => response) as unknown as typeof fetch;
+}
+
+const encoder = new TextEncoder();
+
+function truncatedJsonResponse(): Response {
+  return new Response('{"data":{"createCommitOnBranch":{"commit":{"oid":"', {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function erroredStreamResponse(error: Error, status = 200): Response {
+  let pulls = 0;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(encoder.encode('{"data":'));
+        else controller.error(error);
+      },
+    }),
+    { status }
+  );
+}
+
+function stalledStreamResponse(input: {
+  onStalled: () => void;
+  onCancel: () => void;
+  status?: number;
+}): {
+  response: Response;
+  errorBody: (error: Error) => void;
+} {
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(encoder.encode('{"data":'));
+      },
+      pull() {
+        input.onStalled();
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        input.onCancel();
+      },
+    }),
+    { status: input.status ?? 200 }
+  );
+  return {
+    response,
+    errorBody: error => {
+      try {
+        streamController?.error(error);
+      } catch {
+        // The reader may already have cancelled or released the stream.
+      }
+    },
+  };
+}
+
+describe('publishSignedCommit response handling', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('treats a truncated 200 OK JSON body as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(fixedResponse(truncatedJsonResponse()));
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an invalid JSON response (HTTP 200)',
+      unknown: true,
+    });
+  });
+
+  it('treats an empty 200 OK body as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(fixedResponse(new Response('', { status: 200 })));
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an empty response (HTTP 200)',
+      unknown: true,
+    });
+  });
+
+  it('treats a mid-stream response body error as an uncertain failure', async () => {
+    setupGit();
+    let requestSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return erroredStreamResponse(new Error('socket hang up'));
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({ kind: 'failed', reason: 'socket hang up', unknown: true });
+    if (requestSignal === undefined) throw new Error('missing request signal');
+    expect(getEventListeners(requestSignal, 'abort')).toHaveLength(0);
+  });
+
+  it('keeps a 403 GraphQL rejection definitive when reading the response body fails', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(erroredStreamResponse(new Error('socket hang up'), 403))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 403)',
+      unknown: false,
+    });
+  });
+
+  it('keeps a 429 branch-creation rejection definitive when reading the response body times out', async () => {
+    vi.useFakeTimers();
+    setupGit({ remoteHead: null });
+    const stalled = Promise.withResolvers<void>();
+    let cancelled = false;
+    const { response, errorBody } = stalledStreamResponse({
+      status: 429,
+      onStalled: () => stalled.resolve(),
+      onCancel: () => {
+        cancelled = true;
+      },
+    });
+    let requestSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return response;
+    }) as unknown as typeof fetch;
+
+    const pending = publish(fetchImpl);
+    await stalled.promise;
+    requestSignal?.addEventListener(
+      'abort',
+      () => {
+        errorBody(new Error('request timed out'));
+      },
+      { once: true }
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    const outcome = await pending;
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub could not create the branch: HTTP 429',
+      unknown: false,
+    });
+    expect(cancelled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a response body timeout as an uncertain failure and cancels the reader', async () => {
+    vi.useFakeTimers();
+    setupGit();
+    const stalled = Promise.withResolvers<void>();
+    let cancelled = false;
+    const { response, errorBody } = stalledStreamResponse({
+      onStalled: () => stalled.resolve(),
+      onCancel: () => {
+        cancelled = true;
+      },
+    });
+    let requestSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return response;
+    }) as unknown as typeof fetch;
+
+    const pending = publish(fetchImpl);
+    await stalled.promise;
+    expect(cancelled).toBe(false);
+    requestSignal?.addEventListener(
+      'abort',
+      () => {
+        errorBody(new Error('request timed out'));
+      },
+      { once: true }
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    const outcome = await pending;
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API request timed out',
+      unknown: true,
+    });
+    expect(cancelled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('propagates an AbortSignal cancellation while reading the response body', async () => {
+    vi.useFakeTimers();
+    setupGit();
+    const controller = new AbortController();
+    const stalled = Promise.withResolvers<void>();
+    let cancelled = false;
+    const { response, errorBody } = stalledStreamResponse({
+      onStalled: () => stalled.resolve(),
+      onCancel: () => {
+        cancelled = true;
+      },
+    });
+    let requestSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return response;
+    }) as unknown as typeof fetch;
+
+    const pending = publish(fetchImpl, controller.signal);
+    await stalled.promise;
+    requestSignal?.addEventListener(
+      'abort',
+      () => {
+        errorBody(new Error('caller aborted'));
+      },
+      { once: true }
+    );
+    controller.abort(new Error('task cancelled'));
+    const outcome = await pending;
+
+    expect(outcome).toEqual({ kind: 'failed', reason: 'cancelled', unknown: true });
+    expect(cancelled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('treats a 502 GraphQL response as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(Response.json({ message: 'Bad Gateway' }, { status: 502 }))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+  });
+
+  it('treats a 502 branch-creation response as an uncertain failure', async () => {
+    setupGit({ remoteHead: null });
+    const requests: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      requests.push(String(url));
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub could not create the branch: Bad Gateway',
+      unknown: true,
+    });
+    expect(requests).toEqual(['https://api.github.com/repos/kilo-org/repo/git/refs']);
+  });
+
+  it('treats an unexpected 200 OK GraphQL payload as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(Response.json({ data: 'not-an-object' }, { status: 200 }))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 200)',
+      unknown: true,
+    });
+  });
+
+  it('treats a 200 OK GraphQL response missing the commit OID as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(Response.json({ data: { createCommitOnBranch: null } }, { status: 200 }))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 200)',
+      unknown: true,
+    });
+  });
+
+  it('treats a 200 OK GraphQL response with an invalid commit OID as an uncertain failure', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(
+        Response.json(
+          { data: { createCommitOnBranch: { commit: { oid: 'not-a-commit' } } } },
+          { status: 200 }
+        )
+      )
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub returned an invalid commit object',
+      unknown: true,
+    });
+  });
+
+  it('keeps a 200 OK GraphQL STALE_DATA rejection definitive', async () => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(
+        Response.json({
+          errors: [{ type: 'STALE_DATA', message: 'The expectedHeadOid is not the current head' }],
+        })
+      )
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'The expectedHeadOid is not the current head',
+      unknown: false,
+      remoteBranchChanged: true,
+    });
+  });
+
+  it.each([403, 429])('keeps a %s GraphQL rejection definitive', async status => {
+    setupGit();
+    const outcome = await publish(
+      fixedResponse(Response.json({ message: 'rejected' }, { status }))
+    );
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: `GitHub API returned an unexpected response (HTTP ${status})`,
+      unknown: false,
+    });
+  });
+
+  it('detects a commit that landed remotely after an uncertain 200 OK response', async () => {
+    const fixture = setupGit({ remoteHead: parent });
+    const requests: Array<{ url: string; body: unknown }> = [];
+    let graphqlResponse: () => Response = truncatedJsonResponse;
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      });
+      if (!String(url).endsWith('/graphql')) throw new Error(`unexpected request ${String(url)}`);
+      return graphqlResponse();
+    }) as unknown as typeof fetch;
+
+    const first = await publish(fetchImpl);
+    expect(first).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an invalid JSON response (HTTP 200)',
+      unknown: true,
+    });
+    expect(requests).toHaveLength(1);
+
+    fixture.setRemoteHead(remoteSignedCommit, localTree);
+    graphqlResponse = () => {
+      throw new Error('the already-published commit must not be published twice');
+    };
+    const callsBeforeRetry = fixture.calls.length;
+    const second = await publish(fetchImpl);
+
+    expect(second).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: '',
+      localSync: 'synced',
+    });
+    expect(requests).toHaveLength(1);
+    const retryCalls = fixture.calls.slice(callsBeforeRetry);
+    expect(retryCalls.some(args => args[0] === 'fetch')).toBe(true);
+    expect(
+      retryCalls.some(args => args[0] === 'update-ref' && args.includes(`refs/heads/${branch}`))
+    ).toBe(true);
+    expect(retryCalls).toContainEqual([
+      'update-ref',
+      `refs/remotes/origin/${branch}`,
+      remoteSignedCommit,
+    ]);
+  });
+});

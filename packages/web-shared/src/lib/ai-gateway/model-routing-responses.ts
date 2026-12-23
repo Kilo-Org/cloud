@@ -137,6 +137,19 @@ export function modelNotAllowedResponse() {
   );
 }
 
+export function classifierNotAllowedResponse() {
+  const error =
+    "Your organization's model, provider or data collection settings do not allow the Auto classifier, so routing cannot be previewed.";
+  return NextResponse.json(
+    {
+      error,
+      error_type: ProxyErrorType.model_not_allowed,
+      message: `${error} Auto requests still work and use a fallback model. An organization admin can review these settings on the Providers & Models page.`,
+    },
+    { status: 404 }
+  );
+}
+
 export function efficientPoolBlockedResponse() {
   const error = 'Auto-routing could not select an eligible model for this request.';
   const message = `${error} Please try again or contact support if the problem persists.`;

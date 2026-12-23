@@ -16,12 +16,17 @@ import { JWKS_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
-import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
+import {
+  TOKEN_KEY_SET_DEADLINE_MS,
+  WEBHOOK_KEY_RELOAD_MS,
+  WEBHOOK_REFRESHER_DEADLINE_MS,
+} from '../../src/constants';
 import { consumeGithubOidcJti, consumeOidcJti } from '../../src/dos/common';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
   MANAGER_WEBHOOK_PATH,
   bundleResponse,
+  clearWebhookGateCache,
   dbMigrationLeaseResponse,
   deployTokenResponse,
   handleRequest,
@@ -39,6 +44,7 @@ import { signWebhook, webhookBody } from './webhook';
 
 beforeEach(async () => {
   clearDenialBuffers();
+  clearWebhookGateCache();
   stubOfflineNetwork();
   await resetBundleObject(getBundleStub(env, config, 'o11y'));
   await resetDenialObject(getDenialStub(env, config));
@@ -315,6 +321,236 @@ describe('bundle HTTP route', () => {
 });
 
 describe('manager webhook route', () => {
+  const WEBHOOK_SECRET = 'synthetic-webhook-secret';
+
+  function refresherNamespace(options: {
+    webhookSecret: () => Promise<string>;
+    requestWebhookRefresh?: () => Promise<void>;
+  }): typeof env.STS_REFRESHER_DO {
+    return new Proxy(env.STS_REFRESHER_DO, {
+      get(target, property): unknown {
+        if (property === 'getByName') {
+          return () => ({
+            webhookSecret: options.webhookSecret,
+            requestWebhookRefresh: options.requestWebhookRefresh ?? (async () => {}),
+          });
+        }
+        return Reflect.get(target, property);
+      },
+    });
+  }
+
+  async function webhookRequest(secret: string): Promise<Request> {
+    const body = webhookBody({ timestamp: Date.now() });
+    return new Request(`${config.issuer}${MANAGER_WEBHOOK_PATH}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-infisical-signature': await signWebhook(secret, body),
+      },
+      body,
+    });
+  }
+
+  const realSetTimeout = globalThis.setTimeout;
+
+  async function waitFor(predicate: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (predicate()) return;
+      await new Promise<void>(resolve => realSetTimeout(resolve, 0));
+    }
+    throw new Error('webhook fault injection condition was not reached');
+  }
+
+  async function settledResponse(response: Promise<Response>): Promise<Response | null> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const settled = await Promise.race([response, Promise.resolve(null)]);
+      if (settled !== null) return settled;
+      await Promise.resolve();
+    }
+    return null;
+  }
+
+  it('answers a retryable 503 when a cold webhook secret load stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stalled = Promise.withResolvers<string>();
+      let loadCalled = false;
+      const webhookSecret = vi.fn(() => {
+        loadCalled = true;
+        return stalled.promise;
+      });
+      const webhookEnv = {
+        ...env,
+        STS_REFRESHER_DO: refresherNamespace({ webhookSecret }),
+      };
+      const pending = handleRequest(
+        await webhookRequest(WEBHOOK_SECRET),
+        webhookEnv,
+        createExecutionContext()
+      );
+      await waitFor(() => loadCalled);
+      await vi.advanceTimersByTimeAsync(WEBHOOK_REFRESHER_DEADLINE_MS);
+      const response = await settledResponse(pending);
+      expect(response?.status).toBe(503);
+      expect(response?.headers.get('cache-control')).toBe('no-store');
+      expect(response?.headers.get('retry-after')).toBe('30');
+      expect(await response?.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(warn).toHaveBeenCalledWith('sts: manager webhook secret could not be loaded', {
+        outcome: 'deadline',
+        reason: 'none',
+      });
+      expect(webhookSecret).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers a retryable 503 when a warm-isolate webhook reload stalls and recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let currentSecret = 'first-secret';
+      let stalled: { promise: Promise<string> } | null = null;
+      const webhookSecret = vi.fn(() =>
+        stalled === null ? Promise.resolve(currentSecret) : stalled.promise
+      );
+      const webhookEnv = {
+        ...env,
+        STS_REFRESHER_DO: refresherNamespace({ webhookSecret }),
+      };
+
+      const warm = await handleRequest(
+        await webhookRequest('first-secret'),
+        webhookEnv,
+        createExecutionContext()
+      );
+      expect(warm.status).toBe(200);
+
+      await vi.advanceTimersByTimeAsync(WEBHOOK_KEY_RELOAD_MS);
+      stalled = Promise.withResolvers<string>();
+      const callsBeforeStall = webhookSecret.mock.calls.length;
+      const pending = handleRequest(
+        await webhookRequest('rotated-secret'),
+        webhookEnv,
+        createExecutionContext()
+      );
+      await waitFor(() => webhookSecret.mock.calls.length > callsBeforeStall);
+      await vi.advanceTimersByTimeAsync(WEBHOOK_REFRESHER_DEADLINE_MS);
+      const stalledResponse = await settledResponse(pending);
+      expect(stalledResponse?.status).toBe(503);
+      expect(stalledResponse?.headers.get('retry-after')).toBe('30');
+
+      // During the reload cooldown a rotated secret still cannot be proven: 503, not 401.
+      const cooling = await handleRequest(
+        await webhookRequest('rotated-secret'),
+        webhookEnv,
+        createExecutionContext()
+      );
+      expect(cooling.status).toBe(503);
+
+      stalled = null;
+      currentSecret = 'rotated-secret';
+      await vi.advanceTimersByTimeAsync(WEBHOOK_KEY_RELOAD_MS);
+      const recovered = await handleRequest(
+        await webhookRequest('rotated-secret'),
+        webhookEnv,
+        createExecutionContext()
+      );
+      expect(recovered.status).toBe(200);
+      expect(await recovered.json()).toEqual({ status: 'refresh' });
+      expect(webhookSecret).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers 503 to a stalled refresh request and keeps the warm webhook key', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stalled = Promise.withResolvers<void>();
+      let stall = true;
+      const webhookSecret = vi.fn(async () => WEBHOOK_SECRET);
+      const requestWebhookRefresh = vi.fn(() => (stall ? stalled.promise : Promise.resolve()));
+      const webhookEnv = {
+        ...env,
+        STS_REFRESHER_DO: refresherNamespace({ webhookSecret, requestWebhookRefresh }),
+      };
+
+      const pending = handleRequest(
+        await webhookRequest(WEBHOOK_SECRET),
+        webhookEnv,
+        createExecutionContext()
+      );
+      await waitFor(() => requestWebhookRefresh.mock.calls.length === 1);
+      await vi.advanceTimersByTimeAsync(WEBHOOK_REFRESHER_DEADLINE_MS);
+      const response = await settledResponse(pending);
+      expect(response?.status).toBe(503);
+      expect(response?.headers.get('cache-control')).toBe('no-store');
+      expect(warn).toHaveBeenCalledWith('sts: manager webhook refresh request failed', {
+        outcome: 'deadline',
+        reason: 'none',
+      });
+
+      stall = false;
+      const next = await handleRequest(
+        await webhookRequest(WEBHOOK_SECRET),
+        webhookEnv,
+        createExecutionContext()
+      );
+      expect(next.status).toBe(200);
+      expect(await next.json()).toEqual({ status: 'refresh' });
+      expect(webhookSecret).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers 503 and logs immediate refresher RPC failures', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const failedSecretEnv = {
+      ...env,
+      STS_REFRESHER_DO: refresherNamespace({
+        webhookSecret: async () => {
+          throw new Error('refresher unavailable');
+        },
+      }),
+    };
+    const failedSecret = await handleRequest(
+      await webhookRequest(WEBHOOK_SECRET),
+      failedSecretEnv,
+      createExecutionContext()
+    );
+    expect(failedSecret.status).toBe(503);
+    expect(warn).toHaveBeenLastCalledWith('sts: manager webhook secret could not be loaded', {
+      outcome: 'failed',
+      reason: 'Error',
+    });
+
+    clearWebhookGateCache();
+    const failedRefreshEnv = {
+      ...env,
+      STS_REFRESHER_DO: refresherNamespace({
+        webhookSecret: async () => WEBHOOK_SECRET,
+        requestWebhookRefresh: async () => {
+          throw new Error('refresher unavailable');
+        },
+      }),
+    };
+    const failedRefresh = await handleRequest(
+      await webhookRequest(WEBHOOK_SECRET),
+      failedRefreshEnv,
+      createExecutionContext()
+    );
+    expect(failedRefresh.status).toBe(503);
+    expect(warn).toHaveBeenLastCalledWith('sts: manager webhook refresh request failed', {
+      outcome: 'failed',
+      reason: 'Error',
+    });
+  });
+
   it('passes a signed webhook to the refresher and refuses an unsigned one', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     installManager({ secrets: [] });

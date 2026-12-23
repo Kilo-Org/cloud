@@ -127,6 +127,13 @@ describe('fetchAutoRoutingPreview', () => {
     );
   });
 
+  it('tells a classifier refusal from an unavailable worker', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      Response.json({ error: 'classifier_not_allowed' }, { status: 403 })
+    );
+    await expect(fetchAutoRoutingPreview(draft(), options)).resolves.toBe('classifier_not_allowed');
+  });
+
   it('logs cfRay and contentType when preview returns a non-OK response', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     mockedFetch.mockResolvedValueOnce(

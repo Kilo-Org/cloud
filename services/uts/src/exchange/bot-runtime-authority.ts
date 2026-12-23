@@ -13,15 +13,21 @@ import {
   workSources,
 } from '../db/schema';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { preparedHoldAccountMaskSql } from '../subjects/predicates';
 import {
   assertMembershipAuthorityFence,
   authorityForBoundRow,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
+
+const liveBotRuntimeAccount = sql<boolean>`
+  (${accounts.status} = 'active' OR ${preparedHoldAccountMaskSql(accounts.status, accounts.id)})
+`;
 
 const grants = alias(workflowGrants, 'grant_row');
 const leaseRows = alias(leases, 'lease_row');
@@ -38,6 +44,8 @@ export type BotRuntimeSourceRow = {
   target: string;
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
+  /** True when the row matched only because an active-began prepared hold masked the account. */
+  accountHeld?: boolean;
 };
 
 type BotRuntimeLeaseRow = BotRuntimeSourceRow & {
@@ -129,6 +137,9 @@ async function authorizeBotRuntimeSource(
 ) {
   const authorized = authorizeBotRuntimeAuthority(authority, launchScope, source, sessionSso);
   if (authorized === null) return null;
+  // A row selected while a prepared hold masked an active account must refuse retryably even if
+  // the hold commits (permanently blocking the account) before the authority fence runs below.
+  if (source.accountHeld === true) orgAuthorityUnavailable();
   // This read feeds minting (lease registration and live-lease token issue), so take the shared
   // subject lock and refuse a prepared hold before the version check: the grant-row `FOR SHARE`
   // alone does not block a writer that only inserts a hold or a subject operation. Both table
@@ -157,7 +168,7 @@ export function botRuntimeLeasePredicates(tx: UtsDb, environment: string, purpos
     eq(workSources.kind, 'installation'),
     eq(workSources.principal, 'session'),
     isNull(workSources.parentGrantId),
-    eq(accounts.status, 'active'),
+    liveBotRuntimeAccount,
     sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${cutoff})`,
     notExists(
       tx
@@ -220,6 +231,7 @@ export async function botRuntimeSource(
       purpose: grants.purpose,
       target: workSources.target,
       ...effectiveSsoBinding(grants),
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
     })
     .from(grants)
     .innerJoin(workSources, eq(workSources.grantId, grants.id))
@@ -233,7 +245,7 @@ export async function botRuntimeSource(
         eq(workSources.principal, 'session'),
         isNull(workSources.parentGrantId),
         sql`${launchScope} = any(${grants.allowedScopes})`,
-        eq(accounts.status, 'active'),
+        liveBotRuntimeAccount,
         or(isNull(accounts.revokedBefore), sql`${accounts.revokedBefore} < ${cutoff}`),
         notExists(
           tx
@@ -263,7 +275,10 @@ export async function liveBotRuntimeLease(
   purpose?: string
 ) {
   const [row] = await tx
-    .select(botRuntimeLeaseColumns)
+    .select({
+      ...botRuntimeLeaseColumns,
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
+    })
     .from(leaseRows)
     .innerJoin(
       pepperRows,

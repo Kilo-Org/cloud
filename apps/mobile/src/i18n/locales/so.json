@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Astaanta"
       }
+    },
+    "breakdown": {
+      "title": "Faahfaahin tafaasiil ah",
+      "entrySubtitle": "Shaxda isticmaalka ee la kala saari karo oo leh dhoofinta CSV",
+      "groupBy": "Ku kooxee",
+      "groupByNone": "Kooxayn la'aan",
+      "tableTitle": "Safafka isticmaalka",
+      "exportSuccess": "CSV waa la dhoofiyay",
+      "exportFailed": "CSV lama dhoofin karin. Isku day mar kale.",
+      "exportUnavailable": "Wadaagista laguma heli karo qalabkan.",
+      "exportA11y": "U dhoofi shaxda isticmaalka sida CSV",
+      "sortBy": "Ku kala saar {{column}}",
+      "sortAscending": "Ku kala saar {{column}}, kor u kac",
+      "sortDescending": "Ku kala saar {{column}}, hoos u dhaadhac",
+      "columnDate": "Taariikh",
+      "columnHour": "Saacad",
+      "columnWeek": "Toddobaad",
+      "columnMonth": "Bil",
+      "csvCost": "Kharash (USD)",
+      "rowSummary": "{{requests}} codsi · {{tokens}}",
+      "emptyTitle": "Xog isticmaalka ma jirto"
     }
   },
   "integrations": {

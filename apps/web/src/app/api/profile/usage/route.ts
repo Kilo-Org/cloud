@@ -1,7 +1,23 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  NO_SSO_PROOF,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  loadEffectiveMembershipRows,
+  loadEffectiveMembershipRowsForUser,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  resolveEffectiveOrganizationSsoPolicies,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -9,37 +25,133 @@ import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 
 const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
+const refusalHeaders = { 'Cache-Control': 'no-store' };
+
+function refusal(error: string, status: number) {
+  return NextResponse.json({ error }, { status, headers: refusalHeaders });
+}
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
-  const viewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
+  const rawViewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
   const periodParam = searchParams.get('period') || 'week';
   const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
 
-  const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+  let viewType: string;
+  if (rawViewType === 'personal' || rawViewType === 'all') {
+    viewType = rawViewType;
+  } else {
+    const parsed = z.uuid().safeParse(rawViewType);
+    if (!parsed.success) return refusal('Invalid organization ID', 400);
+    viewType = parsed.data.toLowerCase();
+  }
+  const requestedOrganizationId =
+    viewType === 'personal' || viewType === 'all' ? undefined : viewType;
+
+  const auth = await getUserFromAuth({
     adminOnly: false,
     uts: {
       scope: KILO_API_UTS_SCOPES.profileRead,
       // An organization view acts in that organization, so an org-bound token must name it.
-      ...(viewType !== 'personal' && viewType !== 'all' && { organizationId: viewType }),
+      ...(requestedOrganizationId !== undefined && { organizationId: requestedOrganizationId }),
     },
   });
 
-  if (authFailedResponse) return authFailedResponse;
+  if (auth.authFailedResponse) return auth.authFailedResponse;
+  const { user, userBearerFamily } = auth;
 
-  // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
-  // other than the route's, which `all` leaves unset. That personal credential proves no
-  // organization, so it reads personal rows only, never rows attributed to an organization,
-  // including one the user has since left. Other credentials keep the existing `all` view.
-  const personalRowsOnly =
-    viewType === 'personal' || (viewType === 'all' && userBearerFamily === 'uts');
+  const signedOrganizationId = auth.signedOrganizationId?.toLowerCase();
+  if (signedOrganizationId !== undefined && signedOrganizationId !== requestedOrganizationId) {
+    return refusal('org_mismatch', 403);
+  }
 
-  const scope: ProfileUsageScope = personalRowsOnly
-    ? { kind: 'personal' }
-    : viewType === 'all'
-      ? { kind: 'all' }
-      : { kind: 'organization', organizationId: viewType };
+  const isUtsBearer = userBearerFamily === 'uts';
+  const isBotCredential = user.is_bot || auth.botId !== undefined;
+  const isBrowserSession =
+    auth.webSessionId !== undefined ||
+    auth.browserSessionFamily !== undefined ||
+    auth.ssoSourceOrganizationId !== undefined ||
+    auth.browserSessionSsoOrganization !== undefined;
+  const ssoProof: SsoProof = isBrowserSession
+    ? browserSsoProof({
+        kiloSourceOrganizationId: auth.ssoSourceOrganizationId,
+        workosOrganizationId: auth.browserSessionSsoOrganization,
+      })
+    : NO_SSO_PROOF;
+
+  const scope = await resolveScope();
+
+  async function resolveScope(): Promise<ProfileUsageScope | NextResponse<{ error: string }>> {
+    if (viewType === 'personal') {
+      if (!isUtsBearer && isBotCredential) return refusal('Access denied', 403);
+      return { kind: 'personal' };
+    }
+
+    if (viewType === 'all') {
+      if (!isUtsBearer && isBotCredential) return refusal('Access denied', 403);
+      // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
+      // other than the route's, which `all` leaves unset. That personal credential proves no
+      // organization, so it reads personal rows only, never rows attributed to an organization,
+      // including one the user has since left.
+      if (isUtsBearer) return { kind: 'personal' };
+
+      let memberships: { organizationId: string }[];
+      try {
+        memberships = await loadEffectiveMembershipRowsForUser(user.id);
+      } catch {
+        return refusal('Organization membership is unavailable', 503);
+      }
+      const organizationIds = [
+        ...new Set(memberships.map(row => row.organizationId.toLowerCase())),
+      ];
+      let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+      if (organizationIds.length === 0) {
+        policies = new Map();
+      } else {
+        try {
+          policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+        } catch {
+          return refusal('Organization SSO policy is unavailable', 503);
+        }
+      }
+      const admittedOrganizationIds = organizationIds.filter(organizationId => {
+        const policy = policies.get(organizationId);
+        return policy !== undefined && admitsSsoPolicy(policy, ssoProof);
+      });
+      return { kind: 'personal_and_organizations', organizationIds: admittedOrganizationIds };
+    }
+
+    // Organization view.
+    if (isUtsBearer) {
+      return { kind: 'organization', organizationId: viewType };
+    }
+    if (isBotCredential) {
+      if (auth.organizationId?.toLowerCase() !== viewType) {
+        return refusal('Access denied', 403);
+      }
+      return { kind: 'organization', organizationId: viewType };
+    }
+
+    let memberships: { organizationId: string }[];
+    try {
+      memberships = await loadEffectiveMembershipRows(user.id, viewType);
+    } catch {
+      return refusal('Organization membership is unavailable', 503);
+    }
+    if (memberships.length === 0) return refusal('Access denied', 403);
+
+    let policy: EffectiveOrganizationSsoPolicy;
+    try {
+      policy = await resolveEffectiveOrganizationSsoPolicy(viewType);
+    } catch {
+      return refusal('Organization SSO policy is unavailable', 503);
+    }
+    if (!admitsSsoPolicy(policy, ssoProof)) return refusal('sso_required', 403);
+    return { kind: 'organization', organizationId: viewType };
+  }
+
+  if (scope instanceof NextResponse) return scope;
 
   const since = getDateThreshold(period);
   // This is a legacy API that first-party clients no longer call, so it reads only the usage

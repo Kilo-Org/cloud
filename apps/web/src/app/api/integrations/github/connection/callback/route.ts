@@ -20,6 +20,11 @@ import { eq } from 'drizzle-orm';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
+import {
+  OrganizationSsoRequiredError,
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+} from '@/lib/integrations/oauth/common';
 
 type CallbackStage =
   | 'authorize_owner'
@@ -74,8 +79,10 @@ function reportCallbackFailure(options: {
 }
 
 export async function GET(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-  if (authFailedResponse) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
+  const auth = await getUserFromAuth({ adminOnly: false });
+  if (auth.authFailedResponse) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
+  const { user } = auth;
+  const ssoContext = buildInteractiveOrganizationSsoContext(auth);
   const state = await consumeGitHubConnectionOAuthState(
     request.nextUrl.searchParams.get('state'),
     user.id
@@ -105,10 +112,14 @@ export async function GET(request: NextRequest) {
     // staff grants never stand in for a manage membership.
     if (attempt.owner_type === 'org') {
       await ensureMemberOrganizationAccess(user, attempt.owner_id, ORGANIZATION_MANAGE_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, attempt.owner_id);
     } else if (attempt.owner_id !== user.id) {
       return redirect(path, 'authorization_revoked');
     }
   } catch (error) {
+    if (error instanceof OrganizationSsoRequiredError) {
+      return redirect(path, 'sso_required');
+    }
     reportCallbackFailure({
       error,
       stage: 'authorize_owner',
@@ -166,6 +177,7 @@ export async function GET(request: NextRequest) {
       authorizeOwner: async owner => {
         if (owner.type === 'org') {
           await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+          await assertOAuthOrganizationSso(ssoContext, owner.id);
         } else if (owner.id !== user.id) {
           throw new Error('GitHub connection owner authorization changed');
         }
@@ -174,6 +186,9 @@ export async function GET(request: NextRequest) {
     if (!completed.ok) return redirect(path, completed.reason);
     return redirect(`${path}?github_connection=success`);
   } catch (error) {
+    if (error instanceof OrganizationSsoRequiredError) {
+      return redirect(path, 'sso_required');
+    }
     const reason = isInstallationAdministrationListingOverflow(error)
       ? 'installation_listing_too_large'
       : 'connection_failed';

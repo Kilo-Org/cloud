@@ -36,6 +36,7 @@ jobs:
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
+      ttsc_plugin_missing: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '' && 'true' || 'false' }}
       ai_gateway: ${{ steps.filters.outputs.ai_gateway }}
       ai_gateway_secure_proxy: ${{ steps.filters.outputs.ai_gateway_secure_proxy }}
       mobile_diagram_host: ${{ steps.filters.outputs.mobile_diagram_host }}
@@ -76,6 +77,21 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+
+      # On canonical main pushes, probe the active Actions/Blacksmith cache
+      # backend directly (no node_modules needed) via lookup-only restore-keys
+      # for any compiled ttsc/typia plugin for this runner architecture. When no
+      # entry exists, harness-sdk runs once to seed refs/heads/main so
+      # merge_group and PR runs avoid 285s cold Go builds.
+      - name: Probe compiler plugin cache on main
+        id: ttsc_probe
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: node_modules/.cache/ttsc/plugins
+          key: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-probe
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-
+          lookup-only: true
 
       # On canonical main pushes, verify via GitHub API whether a merge_group CI
       # run already succeeded for the exact Git tree SHA at HEAD^{tree}. Fails
@@ -251,10 +267,10 @@ jobs:
             fi
           fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
-            ["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"] as $all |
+            ["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
             else [.test_only_files[] | select(startswith("services/cloud-agent-next/"))
-              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2" else $all[] end
+              | if test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") then "unit-1", "unit-2", "unit-3", "unit-4" else $all[] end
             ] | unique end' <<< "$affected")
           if [ "$TEST_SCRIPTS_DB" = "true" ]; then
             test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'
@@ -285,7 +301,7 @@ jobs:
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk }}
+          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '') }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
         run: |
@@ -560,7 +576,7 @@ jobs:
   trpc-checks:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -799,7 +815,7 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.typecheck_groups_non_trpc) }}
     name: typecheck (${{ matrix.group }})
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -911,7 +927,7 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1645,7 +1661,7 @@ jobs:
         # its own part.
         part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}
     name: cloud-agent-next (${{ matrix.part }})
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     env:
@@ -1725,7 +1741,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           SHARD="${PART#unit-}"
-          pnpm --filter cloud-agent-next test --shard="$SHARD/2"
+          pnpm --filter cloud-agent-next test --shard="$SHARD/4"
 
       - name: Build runtime artifacts for Worker integration tests
         if: startsWith(matrix.part, 'workers-')
@@ -1737,7 +1753,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           SHARD="${PART#workers-}"
-          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/4"
+          pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/8"
 
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
@@ -1795,7 +1811,7 @@ jobs:
 
   harness-sdk:
     needs: changes
-    if: needs.changes.outputs.harness_sdk == 'true'
+    if: needs.changes.outputs.harness_sdk == 'true' || needs.changes.outputs.ttsc_plugin_missing == 'true'
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -2587,7 +2603,7 @@ jobs:
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.
       - name: Save compiler plugins
-        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'
+        if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: node_modules/.cache/ttsc/plugins

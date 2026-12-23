@@ -4909,6 +4909,27 @@
       "dimensions": {
         "feature": "ຄຸນສົມບັດ"
       }
+    },
+    "breakdown": {
+      "title": "ລາຍລະອຽດການແບ່ງແຍກ",
+      "entrySubtitle": "ຕາຕະລາງການນຳໃຊ້ທີ່ຈັດລຳດັບໄດ້ ພ້ອມການສົ່ງອອກ CSV",
+      "groupBy": "ຈັດກຸ່ມຕາມ",
+      "groupByNone": "ບໍ່ຈັດກຸ່ມ",
+      "tableTitle": "ແຖວການນຳໃຊ້",
+      "exportSuccess": "ສົ່ງອອກ CSV ແລ້ວ",
+      "exportFailed": "ບໍ່ສາມາດສົ່ງອອກ CSV ໄດ້. ລອງອີກຄັ້ງ.",
+      "exportUnavailable": "ການແບ່ງປັນບໍ່ພ້ອມໃຊ້ງານໃນອຸປະກອນນີ້.",
+      "exportA11y": "ສົ່ງອອກຕາຕະລາງການນຳໃຊ້ເປັນ CSV",
+      "sortBy": "ຈັດລຳດັບຕາມ {{column}}",
+      "sortAscending": "ຈັດລຳດັບຕາມ {{column}}, ຈາກໜ້ອຍໄປຫາຫຼາຍ",
+      "sortDescending": "ຈັດລຳດັບຕາມ {{column}}, ຈາກຫຼາຍໄປຫາໜ້ອຍ",
+      "columnDate": "ວັນທີ",
+      "columnHour": "ຊົ່ວໂມງ",
+      "columnWeek": "ອາທິດ",
+      "columnMonth": "ເດືອນ",
+      "csvCost": "ຄ່າໃຊ້ຈ່າຍ (USD)",
+      "rowSummary": "{{requests}} ຄຳຂໍ · {{tokens}}",
+      "emptyTitle": "ບໍ່ມີຂໍ້ມູນການນຳໃຊ້"
     }
   },
   "integrations": {

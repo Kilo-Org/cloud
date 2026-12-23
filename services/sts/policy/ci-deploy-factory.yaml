@@ -12,7 +12,8 @@ identity:
   environment: production
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/factory/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push, workflow_dispatch]
+  # Factory deploys the newest main commit that passed CI every 10 minutes, or by hand. It never deploys on push.
+  events: [schedule, workflow_dispatch]
   directWorkflow: true
   requireRefProtected: true
 secrets: []

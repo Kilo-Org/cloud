@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ځانګړنه"
       }
+    },
+    "breakdown": {
+      "title": "تفصیلي تجزیه",
+      "entrySubtitle": "د ترتیب وړ د کارونې جدول د CSV صادرولو سره",
+      "groupBy": "ډلبندي",
+      "groupByNone": "بې ډلبندۍ",
+      "tableTitle": "د کارونې قطارونه",
+      "exportSuccess": "CSV صادر شو",
+      "exportFailed": "CSV صادر نه شو. بیا هڅه وکړئ.",
+      "exportUnavailable": "په دې وسیله کې شریکول شتون نلري.",
+      "exportA11y": "د کارونې جدول د CSV په توګه صادر کړئ",
+      "sortBy": "د {{column}} له مخې ترتیب کړئ",
+      "sortAscending": "د {{column}} له مخې ترتیب کړئ، صعودي",
+      "sortDescending": "د {{column}} له مخې ترتیب کړئ، نزولي",
+      "columnDate": "نېټه",
+      "columnHour": "ساعت",
+      "columnWeek": "اونۍ",
+      "columnMonth": "میاشت",
+      "csvCost": "لګښت (USD)",
+      "rowSummary": "{{requests}} غوښتنې · {{tokens}}",
+      "emptyTitle": "د کارونې ډاټا نشته"
     }
   },
   "integrations": {

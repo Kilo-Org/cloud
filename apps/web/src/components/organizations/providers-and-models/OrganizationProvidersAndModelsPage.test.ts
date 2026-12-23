@@ -204,6 +204,9 @@ jest.mock('@/components/models/ModelSelectionStatusBar', () => ({
   ModelSelectionStatusBar: () => null,
   ModelSelectionDialogFooter: () => null,
 }));
+jest.mock('@/components/auto-routing/ClassifierBlockNotice', () => ({
+  ClassifierBlockNotice: () => createElement('output', { 'data-notice': 'classifier-block' }),
+}));
 jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   return {

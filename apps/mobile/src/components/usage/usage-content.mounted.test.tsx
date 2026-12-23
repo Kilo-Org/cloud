@@ -72,6 +72,8 @@ vi.mock('@/components/usage/usage-breakdown-list', () => ({
 }));
 vi.mock('@/components/usage/usage-filters-bar', () => ({ UsageFiltersBar: 'UsageFiltersBar' }));
 vi.mock('@/components/usage/usage-filter-sheet', () => ({ UsageFilterSheet: 'UsageFilterSheet' }));
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('react-native', () => ({ View: 'View' }));
 
 const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
@@ -313,6 +315,42 @@ describe('UsageContent dimension filters', () => {
     } finally {
       usage.summary = originalSummary;
     }
+  });
+});
+
+describe('UsageContent detailed breakdown entry', () => {
+  it('hands off the selected range and active dimension filters', async () => {
+    usage.calls = [];
+    const onOpenBreakdown = vi.fn<() => void>();
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' }, onOpenBreakdown })
+    );
+    const rangePicker = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    );
+    act(() => {
+      (rangePicker.props.onChange as (value: string) => void)('7d');
+    });
+    const sheet = renderer.root.findByType('UsageFilterSheet');
+    act(() => {
+      (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+        'model',
+        'include',
+        'acme/model'
+      );
+    });
+    const entry = renderer.root.findByType('ConfigureRow');
+    expect(entry.props.title).toBe(i18n.t('usage.breakdown.title'));
+    act(() => {
+      (entry.props.onPress as () => void)();
+    });
+    expect(onOpenBreakdown).toHaveBeenCalledWith({
+      range: '7d',
+      filters: expect.objectContaining({ models: ['acme/model'] }),
+    });
+    unmount();
   });
 });
 

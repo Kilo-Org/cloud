@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "அம்சம்"
       }
+    },
+    "breakdown": {
+      "title": "விரிவான பிரிவு",
+      "entrySubtitle": "CSV ஏற்றுமதியுடன் வரிசைப்படுத்தக்கூடிய பயன்பாட்டு அட்டவணை",
+      "groupBy": "குழுவாக்கு",
+      "groupByNone": "குழுவாக்கம் இல்லை",
+      "tableTitle": "பயன்பாட்டு வரிசைகள்",
+      "exportSuccess": "CSV ஏற்றுமதி செய்யப்பட்டது",
+      "exportFailed": "CSV ஏற்றுமதி செய்ய முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
+      "exportUnavailable": "இந்தச் சாதனத்தில் பகிர்வு கிடைக்கவில்லை.",
+      "exportA11y": "பயன்பாட்டு அட்டவணையை CSV ஆக ஏற்றுமதி செய்க",
+      "sortBy": "{{column}} வாரியாக வரிசைப்படுத்து",
+      "sortAscending": "{{column}} வாரியாக ஏறுவரிசையில் வரிசைப்படுத்து",
+      "sortDescending": "{{column}} வாரியாக இறங்குவரிசையில் வரிசைப்படுத்து",
+      "columnDate": "தேதி",
+      "columnHour": "மணிநேரம்",
+      "columnWeek": "வாரம்",
+      "columnMonth": "மாதம்",
+      "csvCost": "செலவு (USD)",
+      "rowSummary": "{{requests}} கோரிக்கைகள் · {{tokens}}",
+      "emptyTitle": "பயன்பாட்டுத் தரவு இல்லை"
     }
   },
   "integrations": {

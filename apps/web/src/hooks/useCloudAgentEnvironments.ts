@@ -154,13 +154,15 @@ export function useCloudAgentEnvironmentMutations() {
   const queryClient = useQueryClient();
 
   const invalidate = async () => {
-    await queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.list.queryKey() });
-    await queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.listAll.queryKey() });
-    await queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.get.queryKey() });
-    // A saved change bumps the configuration revision the build detail shows.
-    await queryClient.invalidateQueries({
-      queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.list.queryKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.listAll.queryKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.cloudEnvironments.get.queryKey() }),
+      // A saved change bumps the configuration revision the build detail shows.
+      queryClient.invalidateQueries({
+        queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+      }),
+    ]);
   };
 
   const createEnvironment = useMutation(

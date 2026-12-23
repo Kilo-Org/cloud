@@ -5,6 +5,7 @@ import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallatio
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
 let mockEgressEnabled: boolean | undefined;
+let mockSearchParams = new URLSearchParams();
 const previousReact = Reflect.get(globalThis, 'React');
 beforeAll(() => Object.assign(globalThis, { React }));
 afterAll(() => {
@@ -12,7 +13,7 @@ afterAll(() => {
   else Reflect.set(globalThis, 'React', previousReact);
 });
 
-jest.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
+jest.mock('next/navigation', () => ({ useSearchParams: () => mockSearchParams }));
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: () => ({
     data: { name: 'Test org', settings: { github_egress_enabled: mockEgressEnabled } },
@@ -81,6 +82,10 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 
+beforeEach(() => {
+  mockSearchParams = new URLSearchParams();
+});
+
 test.each([true, false, undefined])(
   'shows both shared IPs only when GitHub egress is enabled (%s)',
   enabled => {
@@ -143,4 +148,19 @@ test('disconnected agent access is not represented as currently available', () =
   expect(html).toContain('Disconnected from this Kilo organization');
   expect(html).toContain('access is unavailable until fresh verification');
   expect(html).not.toContain('github-model-selector');
+});
+
+test('tells a user that organization SSO sign-in is required instead of asking for a retry', () => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  mockSearchParams = new URLSearchParams({ github_connection_error: 'sso_required' });
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+  expect(html).toContain(
+    'This organization requires SSO sign-in. Sign in with SSO, then start the GitHub connection again.'
+  );
+  expect(html).not.toContain(
+    'The GitHub connection could not be completed. Start again or install the App on GitHub.'
+  );
 });

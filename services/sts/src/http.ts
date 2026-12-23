@@ -46,6 +46,7 @@ import {
   TOKEN_REQUEST_MAX_BODY_BYTES,
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
+  WEBHOOK_REFRESHER_DEADLINE_MS,
 } from './constants';
 import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';
 import {
@@ -77,7 +78,7 @@ import {
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
-import { callWithDeadline, deadlineFailureReason } from './rpc';
+import { callWithDeadline, deadlineFailureReason, type DeadlineOutcome } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
@@ -111,6 +112,11 @@ let tokenJwksCache: {
 } | null = null;
 
 let gateCache: { environment: string; gate: WebhookGate } | null = null;
+
+/** Test seam: drops the isolate's cached webhook gate so each test starts cold. */
+export function clearWebhookGateCache(): void {
+  gateCache = null;
+}
 
 /**
  * Provider discovery and key sets are cached in the verifier, so one instance serves the isolate.
@@ -867,6 +873,29 @@ function webhookGate(config: StsConfig): WebhookGate {
   return gate;
 }
 
+/** Marks a webhook secret load failure already logged with its structured outcome. */
+class LoggedWebhookRefresherFailure extends Error {
+  constructor() {
+    super('refresher RPC did not answer before its deadline or failed');
+    this.name = 'LoggedWebhookRefresherFailure';
+  }
+}
+
+function logWebhookRefresherFailure(
+  rpc: 'webhookSecret' | 'requestWebhookRefresh',
+  outcome: Exclude<DeadlineOutcome<unknown>, { status: 'answered' }>
+): void {
+  console.warn(
+    rpc === 'webhookSecret'
+      ? 'sts: manager webhook secret could not be loaded'
+      : 'sts: manager webhook refresh request failed',
+    {
+      outcome: outcome.status,
+      reason: deadlineFailureReason(outcome),
+    }
+  );
+}
+
 /**
  * The Worker checks size and signature itself; only a verified `secrets.modified` for this
  * environment costs a refresher hop. Once the isolate holds the secret, a forged request costs at
@@ -886,31 +915,45 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: async () =>
-        await getRefresherStub(env, config).webhookSecret(
-          await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
-        ),
+      loadSecret: async () => {
+        const result = await callWithDeadline(
+          async () =>
+            await getRefresherStub(env, config).webhookSecret(
+              await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
+            ),
+          WEBHOOK_REFRESHER_DEADLINE_MS
+        );
+        if (result.status !== 'answered') {
+          logWebhookRefresherFailure('webhookSecret', result);
+          throw new LoggedWebhookRefresherFailure();
+        }
+        return result.value;
+      },
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
   } catch (error) {
-    console.warn('sts: manager webhook secret could not be loaded', {
-      reason: errorName(error),
-    });
+    if (!(error instanceof LoggedWebhookRefresherFailure)) {
+      console.warn('sts: manager webhook secret could not be loaded', {
+        outcome: 'failed',
+        reason: errorName(error),
+      });
+    }
     return unavailableResponse();
   }
   if (outcome.status === 'rejected') {
     return jsonResponse({ error: 'invalid_signature' }, 401, 'no-store');
   }
   if (outcome.status === 'refresh') {
-    try {
-      await getRefresherStub(env, config).requestWebhookRefresh(
-        await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
-      );
-    } catch (error) {
-      console.warn('sts: manager webhook refresh request failed', {
-        reason: errorName(error),
-      });
+    const result = await callWithDeadline(
+      async () =>
+        await getRefresherStub(env, config).requestWebhookRefresh(
+          await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
+        ),
+      WEBHOOK_REFRESHER_DEADLINE_MS
+    );
+    if (result.status !== 'answered') {
+      logWebhookRefresherFailure('requestWebhookRefresh', result);
       return unavailableResponse();
     }
   }

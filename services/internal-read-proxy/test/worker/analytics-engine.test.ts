@@ -503,7 +503,7 @@ describe('Analytics Engine data plane', () => {
     [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1',
       10,
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1 FORMAT JSON',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1 LIMIT 11 FORMAT JSON',
     ],
     [
       'SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics LIMIT 9999) AS src',
@@ -880,14 +880,14 @@ describe('Analytics Engine data plane', () => {
       expect(res.status, sql).toBe(400);
       expect(fetchImpl, sql).not.toHaveBeenCalled();
     }
-    // `LIMIT n OFFSET m BY …` keeps its per-group contract verbatim.
+    // `LIMIT n OFFSET m BY …` keeps its per-group cap and gains a global row cap.
     const bySql = 'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 0 BY blob1';
     const byFetch = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
     );
     const byRes = await query({ sql: bySql, maxRows: 100 }, byFetch);
     expect(byRes.status).toBe(200);
-    expect(byFetch.mock.calls[0]?.[1]?.body).toBe(`${bySql} FORMAT JSON`);
+    expect(byFetch.mock.calls[0]?.[1]?.body).toBe(`${bySql} LIMIT 101 FORMAT JSON`);
     // Simple `LIMIT n OFFSET m` still clamps `n` safely.
     const fetchOffset = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
@@ -900,5 +900,61 @@ describe('Analytics Engine data plane', () => {
     expect(fetchOffset.mock.calls[0]?.[1]?.body).toBe(
       'SELECT blob1 FROM o11y_api_metrics LIMIT 101 OFFSET 5 FORMAT JSON'
     );
+  });
+
+  it.each([
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 50',
+      100,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 50 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 5000',
+      100,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 101 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10 BY blob1 LIMIT 5000 OFFSET 5',
+      100,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10 BY blob1 LIMIT 101 OFFSET 5 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000',
+      100,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 101 OFFSET 10000 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000 BY blob1',
+      100,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 10000 BY blob1 LIMIT 101 FORMAT JSON',
+    ],
+  ])('bounds LIMIT BY and top-level OFFSET queries: %s', async (sql, maxRows, expectedBody) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const result = await query({ sql, maxRows }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(expectedBody);
+  });
+
+  it('rejects excessive or malformed top-level OFFSET and duplicate LIMIT clauses', async () => {
+    for (const sql of [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 10 OFFSET 10001',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 10 OFFSET 99999999999999999999',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 10 OFFSET 10001 BY blob1',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 OFFSET 10',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 BY blob1 LIMIT 10 OFFSET 10001',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 LIMIT 10',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 BY blob1 LIMIT 10 BY blob1',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 BY blob1 LIMIT 10 LIMIT 20',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 OFFSET 1 LIMIT 10',
+    ]) {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+      );
+      const res = await query({ sql, maxRows: 100 }, fetchImpl);
+      expect(res.status, sql).toBe(400);
+      expect(fetchImpl, sql).not.toHaveBeenCalled();
+    }
   });
 });

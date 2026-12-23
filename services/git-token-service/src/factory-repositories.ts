@@ -8,6 +8,7 @@ import {
   platform_integrations as integrations,
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/worker-utils/organization-membership';
 import {
   factoryAccessRequest,
   factoryAccessResponse as accessSchema,
@@ -75,7 +76,7 @@ async function currentInstallation(connection: string, scope: z.infer<typeof sco
     .where(
       and(
         eq(memberships.kilo_user_id, scope.kiloUserId),
-        inArray(memberships.role, ['owner', 'admin', 'member']),
+        inArray(memberships.role, ORGANIZATION_SESSION_ACCESS_ROLES),
         availableAccountCondition(),
         isNull(organizations.deleted_at),
         eq(integrations.owned_by_organization_id, scope.organizationId),

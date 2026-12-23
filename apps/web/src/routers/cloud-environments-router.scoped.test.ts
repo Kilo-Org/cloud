@@ -37,6 +37,20 @@ function callerFor(user: User, cloudAgentAuthority?: CloudAgentAuthority) {
   } as TRPCContext);
 }
 
+function signedCallerFor(
+  user: User,
+  scope:
+    | { signedOrganizationId: string }
+    | { utsSignedOrganizationId: string }
+    | { utsPersonalScopeOnly: true }
+) {
+  return createCaller({
+    user,
+    headersList: new Headers({ authorization: 'Bearer scoped-token' }),
+    ...scope,
+  } as TRPCContext);
+}
+
 afterEach(cleanupDbForTest);
 
 describe('scoped cloud environment listing', () => {
@@ -107,5 +121,145 @@ describe('scoped cloud environment listing', () => {
         repository: REPOSITORY,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+const ORGANIZATION_ID = '77777777-7777-4777-8777-777777777777';
+const OTHER_ORGANIZATION_ID = '88888888-8888-4888-8888-888888888888';
+const ENVIRONMENT_ID = '99999999-9999-4999-8999-999999999999';
+const RUN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+type ScopedCredential = { signedOrganizationId: string } | { utsSignedOrganizationId: string };
+
+const SCOPED_CREDENTIALS: [string, ScopedCredential][] = [
+  ['signedOrganizationId', { signedOrganizationId: ORGANIZATION_ID }],
+  ['utsSignedOrganizationId', { utsSignedOrganizationId: ORGANIZATION_ID }],
+];
+
+describe('signed organization scope enforcement', () => {
+  it.each(SCOPED_CREDENTIALS)(
+    'rejects an omitted organization across cloudEnvironments procedures for %s',
+    async (_name, scope) => {
+      const user = await insertTestUser({ id: USER_ID });
+      const caller = signedCallerFor(user, scope).cloudEnvironments;
+
+      const calls: Array<() => Promise<unknown>> = [
+        () => caller.list({ repository: REPOSITORY }),
+        () => caller.listAll({}),
+        () => caller.get({ environmentId: ENVIRONMENT_ID }),
+        () => caller.create({ name: 'omitted', repository: REPOSITORY }),
+        () => caller.update({ environmentId: ENVIRONMENT_ID, name: 'omitted' }),
+        () => caller.delete({ environmentId: ENVIRONMENT_ID }),
+        () => caller.buildStatus({ environmentId: ENVIRONMENT_ID }),
+        () =>
+          caller.build({
+            environmentId: ENVIRONMENT_ID,
+            expectedRevision: 1,
+            requestId: RUN_ID,
+          }),
+        () => caller.buildLogs({ environmentId: ENVIRONMENT_ID, buildId: RUN_ID }),
+        () => caller.cancelBuild({ environmentId: ENVIRONMENT_ID, buildId: RUN_ID }),
+      ];
+
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+    }
+  );
+
+  it.each(SCOPED_CREDENTIALS)(
+    'rejects an omitted organization across setupRuns procedures for %s',
+    async (_name, scope) => {
+      const user = await insertTestUser({ id: USER_ID });
+      const setupRuns = signedCallerFor(user, scope).cloudEnvironments.setupRuns;
+
+      const calls: Array<() => Promise<unknown>> = [
+        () => setupRuns.isEnabled({}),
+        () => setupRuns.start({ repositories: [REPOSITORY], model: 'test-model' }),
+        () => setupRuns.get({ runId: RUN_ID }),
+        () => setupRuns.getBySession({ cloudAgentSessionId: 'session-id' }),
+        () => setupRuns.listForEnvironment({ environmentId: ENVIRONMENT_ID }),
+        () => setupRuns.resolveSecretRequests({ runId: RUN_ID, skipped: [] }),
+        () => setupRuns.resolveNetworkRequests({ runId: RUN_ID, approved: [], declined: [] }),
+        () => setupRuns.publish({ runId: RUN_ID }),
+        () => setupRuns.revert({ runId: RUN_ID }),
+        () => setupRuns.cancel({ runId: RUN_ID }),
+        () => setupRuns.resume({ runId: RUN_ID }),
+        () => setupRuns.buildSnapshot({ runId: RUN_ID }),
+      ];
+
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+    }
+  );
+
+  it('rejects a different organization than the signed credential', async () => {
+    const user = await insertTestUser({ id: USER_ID });
+    const caller = signedCallerFor(user, {
+      signedOrganizationId: ORGANIZATION_ID,
+    }).cloudEnvironments;
+
+    await expect(
+      caller.list({ organizationId: OTHER_ORGANIZATION_ID, repository: REPOSITORY })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      caller.setupRuns.isEnabled({ organizationId: OTHER_ORGANIZATION_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  });
+
+  it('allows a matching signed credential to access its organization', async () => {
+    const user = await insertTestUser({ id: USER_ID });
+    const organization = await createTestOrganization('Signed credential org', user.id, 0);
+    const { id } = await callerFor(user).cloudEnvironments.create({
+      organizationId: organization.id,
+      name: 'signed',
+      repository: REPOSITORY,
+    });
+
+    const summaries = await signedCallerFor(user, {
+      signedOrganizationId: organization.id,
+    }).cloudEnvironments.list({
+      organizationId: organization.id,
+      repository: REPOSITORY,
+    });
+
+    expect(summaries.map(summary => summary.id)).toEqual([id]);
+  });
+
+  it('requires a personal-only delegated credential to omit the organization', async () => {
+    const user = await insertTestUser({ id: USER_ID });
+    const organization = await createTestOrganization('Personal-only org', user.id, 0);
+    const caller = signedCallerFor(user, { utsPersonalScopeOnly: true }).cloudEnvironments;
+
+    await expect(
+      caller.list({ organizationId: organization.id, repository: REPOSITORY })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.list({ repository: REPOSITORY })).resolves.toEqual([]);
+    await expect(
+      caller.setupRuns.isEnabled({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.setupRuns.isEnabled({})).resolves.toEqual({
+      enabled: true,
+      canStart: true,
+    });
   });
 });

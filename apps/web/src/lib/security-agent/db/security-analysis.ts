@@ -36,10 +36,9 @@ import {
   AUTO_ANALYSIS_OWNER_CAP,
   SECURITY_ANALYSIS_OWNER_CAP,
 } from '../core/constants';
+import type { Owner } from '@/lib/owner';
 
 export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
-
-type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
 function toOwner(owner: SecurityReviewOwner): Owner {
   if ('organizationId' in owner && owner.organizationId) {

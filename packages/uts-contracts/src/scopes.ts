@@ -1702,6 +1702,21 @@ export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
 }
 
 /**
+ * The scopes a work-grant exchange for `purpose` may target, derived from every non-`access_token`
+ * rule in `UTS_EXCHANGE_POLICY` with that purpose, in first-seen order and de-duplicated.
+ */
+export function utsWorkGrantScopesForPurpose(purpose: string): string[] {
+  const scopes: string[] = [];
+  for (const rules of Object.values(UTS_EXCHANGE_POLICY)) {
+    for (const rule of rules ?? []) {
+      if (rule.source === 'access_token' || rule.purpose !== purpose) continue;
+      if (!scopes.includes(rule.targetScope)) scopes.push(rule.targetScope);
+    }
+  }
+  return scopes;
+}
+
+/**
  * The actor whose work-grant exchange policy names `scope`: null when no actor lists it or when
  * more than one actor does, so an ambiguous policy refuses instead of picking an actor.
  */

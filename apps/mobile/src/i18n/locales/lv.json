@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Funkcija"
       }
+    },
+    "breakdown": {
+      "title": "Detalizēts sadalījums",
+      "entrySubtitle": "Kārtojama lietojuma tabula ar CSV eksportu",
+      "groupBy": "Grupēt pēc",
+      "groupByNone": "Bez grupēšanas",
+      "tableTitle": "Lietojuma rindas",
+      "exportSuccess": "CSV eksportēts",
+      "exportFailed": "Neizdevās eksportēt CSV. Mēģiniet vēlreiz.",
+      "exportUnavailable": "Kopīgošana šajā ierīcē nav pieejama.",
+      "exportA11y": "Eksportēt lietojuma tabulu kā CSV",
+      "sortBy": "Kārtot pēc {{column}}",
+      "sortAscending": "Kārtot pēc {{column}}, augošā secībā",
+      "sortDescending": "Kārtot pēc {{column}}, dilstošā secībā",
+      "columnDate": "Datums",
+      "columnHour": "Stunda",
+      "columnWeek": "Nedēļa",
+      "columnMonth": "Mēnesis",
+      "csvCost": "Izmaksas (USD)",
+      "rowSummary": "{{requests}} pieprasījumi · {{tokens}}",
+      "emptyTitle": "Nav lietojuma datu"
     }
   },
   "integrations": {

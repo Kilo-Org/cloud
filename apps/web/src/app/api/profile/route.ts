@@ -113,7 +113,11 @@ export async function GET(request: NextRequest): Promise<
     );
   }
 
-  const organizationScope = includeClientContext ? auth.organizationId?.toLowerCase() : undefined;
+  const organizationScope = (
+    includeClientContext
+      ? (auth.signedOrganizationId ?? auth.organizationId)
+      : auth.signedOrganizationId
+  )?.toLowerCase();
   const clientProfile = includeClientContext
     ? await getClientProfile(user.id, organizationScope).catch(() => {
         errorExceptInTest('Failed to resolve client account context');
@@ -135,7 +139,7 @@ export async function GET(request: NextRequest): Promise<
   const organizations =
     clientProfile?.organizations ?? (await getProfileOrganizations(user.id, profileOptions));
   const profileOrganizations = organizationScope
-    ? organizations.filter(({ id }) => id === organizationScope)
+    ? organizations.filter(({ id }) => id.toLowerCase() === organizationScope)
     : organizations;
   const clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
 

@@ -16,7 +16,11 @@ import {
   type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { spendAlertScopeKey, type SpendAlertScope } from './scope';
+import {
+  parseSpendAlertScopeKey as parseScopeKey,
+  spendAlertScopeKey,
+  type SpendAlertScope,
+} from './scope';
 import { readSpendTotals } from './spend';
 
 /**
@@ -446,4 +450,75 @@ export async function authorizedBillingContactsForOrganizations(
     contacts.emails.push(row.email);
   }
   return contactsByOrganizationId;
+}
+
+/**
+ * Resolves billing contacts for a batch of personal and organization scope
+ * keys. Personal scopes resolve through one `kilocode_users` lookup and
+ * organization scopes through one {@link authorizedBillingContactsForOrganizations}
+ * lookup, run in parallel when both kinds are present. Unknown keys map to
+ * `null` so the caller can omit their deliveries; valid scopes with no
+ * authorized user map to empty recipients.
+ */
+export async function authorizedBillingContactsForScopes(
+  database: DbOrTx,
+  scopeKeys: string[]
+): Promise<Map<string, SpendAlertRecipients | null>> {
+  const contactsByScopeKey = new Map<string, SpendAlertRecipients | null>();
+  const personalScopeKeysByUserId = new Map<string, string[]>();
+  const organizationScopeKeysByCanonicalId = new Map<string, string[]>();
+  const organizationIds = new Set<string>();
+
+  for (const scopeKey of scopeKeys) {
+    if (contactsByScopeKey.has(scopeKey)) continue;
+    const scope = parseScopeKey(scopeKey);
+    if (scope === null) {
+      contactsByScopeKey.set(scopeKey, null);
+      continue;
+    }
+    contactsByScopeKey.set(scopeKey, { userIds: [], emails: [] });
+    if (scope.type === 'personal') {
+      const keys = personalScopeKeysByUserId.get(scope.userId) ?? [];
+      keys.push(scopeKey);
+      personalScopeKeysByUserId.set(scope.userId, keys);
+    } else {
+      const canonicalId = canonicalOrganizationId(scope.organizationId);
+      organizationIds.add(canonicalId);
+      const keys = organizationScopeKeysByCanonicalId.get(canonicalId) ?? [];
+      keys.push(scopeKey);
+      organizationScopeKeysByCanonicalId.set(canonicalId, keys);
+    }
+  }
+
+  const personalUserIds = [...personalScopeKeysByUserId.keys()];
+
+  async function loadPersonalContacts(): Promise<void> {
+    if (personalUserIds.length === 0) return;
+    const rows = await database
+      .select({ userId: kilocode_users.id, email: kilocode_users.google_user_email })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, personalUserIds));
+    const rowsByUserId = new Map(rows.map(row => [row.userId, row]));
+    for (const [userId, keys] of personalScopeKeysByUserId) {
+      const row = rowsByUserId.get(userId);
+      const contacts: SpendAlertRecipients = row
+        ? { userIds: [row.userId], emails: [row.email] }
+        : { userIds: [], emails: [] };
+      for (const key of keys) contactsByScopeKey.set(key, contacts);
+    }
+  }
+
+  async function loadOrganizationContacts(): Promise<void> {
+    if (organizationIds.size === 0) return;
+    const contactsByOrganizationId = await authorizedBillingContactsForOrganizations(database, [
+      ...organizationIds,
+    ]);
+    for (const [canonicalId, keys] of organizationScopeKeysByCanonicalId) {
+      const contacts = contactsByOrganizationId.get(canonicalId) ?? { userIds: [], emails: [] };
+      for (const key of keys) contactsByScopeKey.set(key, contacts);
+    }
+  }
+
+  await Promise.all([loadPersonalContacts(), loadOrganizationContacts()]);
+  return contactsByScopeKey;
 }

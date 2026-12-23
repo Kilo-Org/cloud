@@ -79,7 +79,7 @@ describe('sales demo admin list', () => {
       stripe_status: 'active',
       search: '',
       page: 1,
-      limit: 100_000,
+      limit: 100,
       sortBy: 'name',
       sortOrder: 'desc',
     });

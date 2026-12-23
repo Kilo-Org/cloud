@@ -343,6 +343,33 @@ describe('CardLinkFooter', () => {
     expect(rectReads).toBe(3);
   });
 
+  it('forwards a callback ref cleanup function on unmount', async () => {
+    let receivedNode: HTMLAnchorElement | null | undefined;
+    const refCleanup = jest.fn<() => void>();
+    const ref = (node: HTMLAnchorElement | null) => {
+      receivedNode = node;
+      return node ? refCleanup : undefined;
+    };
+    const dom = installDom();
+    container = dom.container;
+    cleanup = dom.cleanup;
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(createElement(CardLinkFooter, { href: '/test', ref, children: 'Footer' }));
+    });
+    const link = container.querySelector<HTMLAnchorElement>('a');
+    expect(receivedNode).toBe(link);
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = undefined;
+
+    expect(receivedNode).toBe(link);
+    expect(refCleanup).toHaveBeenCalledTimes(1);
+  });
+
   it('cancels a pending frame on unmount', async () => {
     const link = await renderCard();
 

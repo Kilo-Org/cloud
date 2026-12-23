@@ -46,8 +46,17 @@ export const CardLinkFooter = React.forwardRef<HTMLAnchorElement, CardLinkFooter
     const setAnchorRef = React.useCallback(
       (node: HTMLAnchorElement | null) => {
         anchorRef.current = node;
-        if (typeof ref === 'function') ref(node);
-        else if (ref) ref.current = node;
+        if (typeof ref === 'function') {
+          const cleanup = (ref as React.RefCallback<HTMLAnchorElement>)(node);
+          if (typeof cleanup === 'function') {
+            return () => {
+              anchorRef.current = null;
+              cleanup();
+            };
+          }
+          return cleanup;
+        }
+        if (ref) ref.current = node;
       },
       [ref]
     );

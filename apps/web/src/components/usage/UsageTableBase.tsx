@@ -111,6 +111,8 @@ export function UsageTableBase({
     });
   }, [data, sortable, sort, columnByKey]);
 
+  const hasExpandableRows = useMemo(() => sortedData.some(row => row.expandable), [sortedData]);
+
   useEffect(() => {
     const region = scrollRegionElement;
     if (!region) return;
@@ -197,7 +199,7 @@ export function UsageTableBase({
           <table className="w-full">
             <thead>
               <tr className="bg-background border-muted border-b">
-                {sortedData.some(row => row.expandable) && (
+                {hasExpandableRows && (
                   <th className="text-muted-foreground w-12 px-2 py-3 text-left text-xs font-medium tracking-wider uppercase sm:px-6"></th>
                 )}
                 {columns.map(column => {
@@ -249,7 +251,7 @@ export function UsageTableBase({
                       }`}
                       onClick={row.expandable ? () => toggleRowExpansion(rowKey) : undefined}
                     >
-                      {sortedData.some(r => r.expandable) && (
+                      {hasExpandableRows && (
                         <td className="px-2 py-3 sm:px-6 sm:py-4">
                           {row.expandable && (
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
@@ -277,7 +279,7 @@ export function UsageTableBase({
                               column.align === 'right' ? 'text-right' : 'text-left'
                             } ${
                               isLastRow && !isExpanded
-                                ? isFirstCol && !sortedData.some(r => r.expandable)
+                                ? isFirstCol && !hasExpandableRows
                                   ? 'rounded-bl-lg'
                                   : isLastCol
                                     ? 'rounded-br-lg'
@@ -305,7 +307,7 @@ export function UsageTableBase({
                                 isLastExpandedRow && isLastMainRow ? 'rounded-b-lg' : ''
                               }`}
                             >
-                              {sortedData.some(r => r.expandable) && <td></td>}
+                              {hasExpandableRows && <td></td>}
                               {columns.map((column, colIndex) => {
                                 const isFirstCol = colIndex === 0;
                                 const isLastCol = colIndex === columns.length - 1;
@@ -321,7 +323,7 @@ export function UsageTableBase({
                                       column.align === 'right' ? 'text-right' : 'text-left'
                                     } ${isFirstCol ? 'pl-14' : ''} ${
                                       isLastExpandedRow && isLastMainRow
-                                        ? isFirstCol && !sortedData.some(r => r.expandable)
+                                        ? isFirstCol && !hasExpandableRows
                                           ? 'rounded-bl-lg'
                                           : isLastCol
                                             ? 'rounded-br-lg'

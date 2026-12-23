@@ -1126,6 +1126,9 @@ describe('passkey', () => {
         .select({ web_session_pepper: kilocode_users.web_session_pepper })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, userId));
+      const recoveryGate = Promise.withResolvers<void>();
+      let recoveryTx: Promise<void> | undefined;
+      let consumePromise: Promise<unknown> | undefined;
       try {
         await db
           .update(kilocode_users)
@@ -1133,12 +1136,11 @@ describe('passkey', () => {
           .where(eq(kilocode_users.id, userId));
         const ticket = await createSignInTicket(userId);
 
-        const recoveryGate = Promise.withResolvers<void>();
         const userLockAcquired = Promise.withResolvers<number>();
 
         // Mirror resetAccountToMagicLink's exact lock order: lock kilocode_users
         // (rotate pepper), then delete unconsumed passkey_sign_in_tickets.
-        const recoveryTx = db.transaction(async tx => {
+        recoveryTx = db.transaction(async tx => {
           const pidResult = await tx.execute<{ pid: number | string }>(
             sql`SELECT pg_backend_pid() AS pid`
           );
@@ -1156,7 +1158,7 @@ describe('passkey', () => {
 
         const recoveryPid = await userLockAcquired.promise;
         let consumeSettled = false;
-        const consumePromise = consumeSignInTicket(ticket).finally(() => {
+        consumePromise = consumeSignInTicket(ticket).finally(() => {
           consumeSettled = true;
         });
 
@@ -1169,6 +1171,12 @@ describe('passkey', () => {
             sql`SELECT 1 FROM pg_stat_activity WHERE ${recoveryPid} = ANY(pg_blocking_pids(pid))`
           );
           blockedByRecovery = waiters.rows.length > 0;
+          if (!blockedByRecovery && !consumeSettled) {
+            // Brief backoff between real Postgres lock-table polls so CI does not busy-spin.
+            const { promise: backoff, resolve: resume } = Promise.withResolvers<void>();
+            setTimeout(resume, 10);
+            await backoff;
+          }
         }
         expect(blockedByRecovery).toBe(true);
         expect(consumeSettled).toBe(false);
@@ -1179,6 +1187,9 @@ describe('passkey', () => {
         // Recovery committed first and deleted the ticket, so redemption returns null without deadlocking.
         await expect(consumePromise).resolves.toBeNull();
       } finally {
+        recoveryGate.resolve();
+        await recoveryTx?.catch(() => undefined);
+        await consumePromise?.catch(() => undefined);
         await db
           .update(kilocode_users)
           .set({ web_session_pepper: previousUser?.web_session_pepper ?? null })

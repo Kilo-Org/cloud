@@ -209,12 +209,17 @@ export async function POST(request: NextRequest): Promise<Response> {
     // can auto-link by email when the provider identity is not yet attached.
     // WorkOS first-time linking rotates `web_session_pepper` itself in
     // `settleWorkosMethod`, so only non-WorkOS email auto-links bind to the
-    // pre-settlement pepper. A park that named the account instead retains the
-    // consumed sibling receipt's `pepperBinding` in this same variable below,
-    // so both settlement branches recheck it after settlement — a rotation
-    // during settlement (sign-out everywhere, recovery) refuses publication.
+    // pre-settlement pepper. Gate the email lookup on the same mailbox-proof
+    // condition (`verifiedEmail || githubMailboxProof === true`) as the holder
+    // check below: in production `createOrUpdateUser` auto-links by email only
+    // with mailbox proof (`onlyHasFakeLogin` is dev-only placeholder auth). A
+    // park that named the account instead retains the consumed sibling
+    // receipt's `pepperBinding` in this same variable below, so both settlement
+    // branches recheck it after settlement — a rotation during settlement
+    // (sign-out everywhere, recovery) refuses publication.
+    const canAutoLinkByEmail = verifiedEmail || githubMailboxProof === true;
     const autoLinkCandidate =
-      proof.user_id === null && !existing && provider !== 'workos'
+      proof.user_id === null && !existing && provider !== 'workos' && canAutoLinkByEmail
         ? ((await findUserByEmail(account.google_user_email)) ?? null)
         : null;
     const recoveryCandidate = existing ?? autoLinkCandidate;
@@ -250,7 +255,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         return unavailable(current.sessionCheckUnavailable.retryAfterSeconds);
       const holder =
         existing ??
-        (verifiedEmail || githubMailboxProof === true
+        (canAutoLinkByEmail
           ? (autoLinkCandidate ??
             (provider === 'workos' ? await findUserByEmail(account.google_user_email) : null))
           : null);

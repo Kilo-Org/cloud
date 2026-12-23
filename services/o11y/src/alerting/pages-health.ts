@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import type { O11ySecretsEnv } from '../secrets';
 import { sendAlertNotification, type PagesHealthAlertPayload } from './notify';
 import type { AlertSeverity } from './slo-config';
@@ -88,7 +89,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   if (contentLength !== null) {
     const declared = Number(contentLength);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       return undefined;
     }
   }
@@ -96,32 +97,8 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
     const text = await response.text();
     return text.length <= maxBytes ? text : undefined;
   }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const readResult = await reader.read();
-      if (readResult.done) break;
-      const value: unknown = readResult.value;
-      if (!(value instanceof Uint8Array)) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return undefined;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
+  const read = await readBoundedBody(response.body, maxBytes);
+  return read.ok ? new TextDecoder().decode(read.bytes) : undefined;
 }
 
 export async function probePagesHealthTarget(

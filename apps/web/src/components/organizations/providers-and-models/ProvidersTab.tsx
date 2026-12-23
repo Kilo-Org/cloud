@@ -1,6 +1,15 @@
+import { useId } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Separator } from '@/components/ui/separator';
 import { RadioButtonGroup } from '@/components/ui/RadioGroup';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
@@ -11,6 +20,7 @@ import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
+  DataPrivacyCells,
   RouteRequirements,
   ProviderPolicyTags,
   ZDR_DESCRIPTION,
@@ -77,6 +87,7 @@ export function ProvidersTab({
   scope?: 'organization' | 'group';
   showDetails?: boolean;
 }) {
+  const id = useId();
   const providersToEnable = filteredProviderRows
     .filter(row => !row.unavailableReason && !enabledProviderSlugs.has(row.providerSlug))
     .map(row => row.providerSlug);
@@ -93,7 +104,7 @@ export function ProvidersTab({
             : 'Grant models offered by enabled providers through this policy.'}
         </p>
         <p>
-          Badges and filters show protections shared by all models a provider offers, including
+          No training and ZDR show protections shared by all models a provider offers, including
           disabled models. Zero data retention (ZDR) allows exceptions for abuse monitoring and
           legal obligations.
         </p>
@@ -199,87 +210,138 @@ export function ProvidersTab({
                     </Button>
                   </div>
                 </div>
-                <div className="max-h-[560px] overflow-y-auto">
-                  {filteredProviderRows.map(row => {
-                    const checked = enabledProviderSlugs.has(row.providerSlug);
-                    const modelLabel = row.modelCount === 1 ? 'model' : 'models';
-                    const enabledModelCount =
-                      enabledModelCountByProviderSlug.get(row.providerSlug) ?? 0;
-                    const unavailable = Boolean(row.unavailableReason);
+                <div className="@container relative max-h-[560px] overflow-y-auto">
+                  <Table aria-label="Providers" className="table-fixed [&_td]:py-1">
+                    <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
+                      <TableRow>
+                        <TableHead scope="col" className="w-11 pl-4">
+                          <span className="sr-only">Allowed</span>
+                        </TableHead>
+                        <TableHead scope="col">Provider</TableHead>
+                        <TableHead scope="col" className="hidden w-36 @2xl:table-cell">
+                          Headquarters
+                        </TableHead>
+                        <TableHead scope="col" className="hidden w-24 text-center @2xl:table-cell">
+                          No training
+                        </TableHead>
+                        <TableHead
+                          scope="col"
+                          className="hidden w-14 text-center @2xl:table-cell"
+                          title={ZDR_DESCRIPTION}
+                        >
+                          ZDR
+                        </TableHead>
+                        <TableHead scope="col" className="hidden w-20 text-right @2xl:table-cell">
+                          Models
+                        </TableHead>
+                        <TableHead scope="col" className="hidden w-20 text-right @2xl:table-cell">
+                          Enabled
+                        </TableHead>
+                        {showDetails && (
+                          <TableHead scope="col" className="w-14">
+                            <span className="sr-only">Details</span>
+                          </TableHead>
+                        )}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredProviderRows.map(row => {
+                        const checkboxId = `${id}-${row.providerSlug}`;
+                        const checked = enabledProviderSlugs.has(row.providerSlug);
+                        const enabledModelCount =
+                          enabledModelCountByProviderSlug.get(row.providerSlug) ?? 0;
+                        const unavailable = Boolean(row.unavailableReason);
 
-                    return (
-                      <label
-                        key={row.providerSlug}
-                        className="hover:bg-muted/50 flex cursor-pointer items-start gap-3 border-b px-4 py-3 last:border-b-0"
-                      >
-                        <Checkbox
-                          checked={checked}
-                          disabled={!canEdit || isSaving || (unavailable && !checked)}
-                          onCheckedChange={nextChecked => {
-                            onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
-                          }}
-                          className="mt-1"
-                        />
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start gap-2">
-                            <div className="mt-0.5 size-5 shrink-0">
-                              <ProviderLogo provider={row} className="size-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <div className="min-w-0 truncate text-sm font-medium">
-                                  {row.providerDisplayName}
-                                </div>
+                        return (
+                          <TableRow key={row.providerSlug}>
+                            <TableCell className="pl-4">
+                              <Checkbox
+                                id={checkboxId}
+                                className="block"
+                                checked={checked}
+                                disabled={!canEdit || isSaving || (unavailable && !checked)}
+                                onCheckedChange={nextChecked => {
+                                  onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
+                                }}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <label
+                                  htmlFor={checkboxId}
+                                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+                                >
+                                  <span className="size-5 shrink-0">
+                                    <ProviderLogo provider={row} className="size-5" />
+                                  </span>
+                                  <span className="min-w-0">
+                                    <span className="block truncate text-sm font-medium">
+                                      {row.providerDisplayName}
+                                    </span>
+                                    <span className="text-muted-foreground block truncate text-xs">
+                                      {row.providerSlug}
+                                    </span>
+                                  </span>
+                                </label>
                                 <RouteRequirements byok={row.byokOnly} />
-                                <ProviderPolicyTags provider={row} />
                               </div>
-                              <div className="text-muted-foreground mt-0.5 truncate text-xs">
-                                {row.providerSlug}
+                              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs @2xl:hidden">
+                                <ProviderPolicyTags provider={row} />
+                                {row.headquarters && <ProviderCountry code={row.headquarters} />}
+                                <span>
+                                  {row.modelCount} {row.modelCount === 1 ? 'model' : 'models'} •{' '}
+                                  {enabledModelCount} enabled
+                                </span>
                               </div>
                               {row.unavailableReason && (
                                 <div className="type-label text-status-warning mt-1">
                                   {row.unavailableReason}
                                 </div>
                               )}
-                            </div>
-                          </div>
-
-                          <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
+                            </TableCell>
+                            <TableCell className="hidden truncate @2xl:table-cell">
+                              {row.headquarters ? (
+                                <ProviderCountry code={row.headquarters} />
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                            <DataPrivacyCells policy={row} className="hidden @2xl:table-cell" />
+                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                              {row.modelCount}
+                            </TableCell>
+                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                              {enabledModelCount}
+                            </TableCell>
                             {showDetails && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-5 w-5 shrink-0 p-0"
-                                aria-label="View provider details"
-                                onPointerDown={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                }}
-                                onMouseDown={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                }}
-                                onClick={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  onOpenProviderDetails(row.providerSlug);
-                                }}
-                              >
-                                <Info className="h-4 w-4" />
-                              </Button>
+                              <TableCell>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8"
+                                  aria-label={`View details for ${row.providerDisplayName}`}
+                                  onClick={() => onOpenProviderDetails(row.providerSlug)}
+                                >
+                                  <Info className="size-4" />
+                                </Button>
+                              </TableCell>
                             )}
-
-                            <span>
-                              Offers {row.modelCount} {modelLabel}
-                              {enabledModelCount > 0 ? <> • {enabledModelCount} enabled</> : null}
-                            </span>
-                          </div>
-                        </div>
-                      </label>
-                    );
-                  })}
+                          </TableRow>
+                        );
+                      })}
+                      {filteredProviderRows.length === 0 && (
+                        <TableRow>
+                          <TableCell
+                            colSpan={showDetails ? 8 : 7}
+                            className="text-muted-foreground text-center"
+                          >
+                            No matching providers
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
                 </div>
               </div>
             </div>

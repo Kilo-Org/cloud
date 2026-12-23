@@ -267,6 +267,68 @@ describe('providers and models tabs', () => {
     expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith(['CN']);
   });
 
+  const headers = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('th')).map(item => item.textContent);
+
+  it('labels each model checkbox and warns when no enabled provider offers it', () => {
+    const container = mount(
+      createElement(
+        ModelsTab,
+        modelProps({
+          showDetails: true,
+          pricingByModelId: new Map([
+            ['vendor/enable', { promptPrice: '$1.00/1M', completionPrice: '$5.00/1M' }],
+          ]),
+        })
+      )
+    );
+    expect(headers(container)).toEqual([
+      'Allowed',
+      'Model',
+      'Input from',
+      'Output from',
+      'Providers',
+      'Enabled',
+      'Details',
+    ]);
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    for (const row of rows) {
+      expect(row.querySelector('label')?.getAttribute('for')).toBe(
+        row.querySelector('input')?.getAttribute('id')
+      );
+    }
+    expect(rows[0].textContent).toContain('$5.00/1M');
+    expect(rows[0].textContent).not.toContain('no enabled provider offers this model');
+    expect(rows[1].textContent).toContain('no enabled provider offers this model');
+  });
+
+  it('omits organization-only model columns in group scope', () => {
+    const container = mount(createElement(ModelsTab, modelProps({ scope: 'group' })));
+    expect(headers(container)).toEqual(['Allowed', 'Model', 'Providers']);
+  });
+
+  it('shows provider headquarters and shared protections in columns', () => {
+    const container = mount(
+      createElement(
+        ProvidersTab,
+        providerProps({
+          filteredProviderRows: [{ ...providerRows[0], headquarters: 'CN', retainsPrompts: true }],
+        })
+      )
+    );
+    expect(headers(container)).toEqual([
+      'Allowed',
+      'Provider',
+      'Headquarters',
+      'No training',
+      'ZDR',
+      'Models',
+      'Enabled',
+    ]);
+    const cells = Array.from(container.querySelectorAll('tbody td')).map(item => item.textContent);
+    expect(cells.slice(2)).toEqual(['🇨🇳 China', 'Reported', 'Not guaranteed—', '1', '0']);
+  });
+
   for (const scope of ['organization', 'group'] as const) {
     it(`counts and changes only eligible shown models in ${scope} scope`, () => {
       const props = modelProps({ scope });

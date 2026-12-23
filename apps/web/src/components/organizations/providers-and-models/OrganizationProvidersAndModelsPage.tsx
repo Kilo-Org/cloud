@@ -26,6 +26,7 @@ import { ModelDetailsDialog } from '@/components/organizations/providers-and-mod
 import { ProviderDetailsDialog } from '@/components/organizations/providers-and-models/ProviderDetailsDialog';
 import type {
   ModelRow,
+  OfferingPricing,
   ProviderModelRow,
   ProviderOffering,
   ProviderRow,
@@ -42,7 +43,10 @@ import {
   modelRetainsPrompts,
   modelTrains,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
-import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
+import {
+  getLowestOfferingPricing,
+  getOfferingPricing,
+} from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -375,6 +379,32 @@ function EnterpriseModelAccess({
     return map;
   }, [allowedModelIds, openRouterProviders]);
 
+  const pricingByModelId = useMemo(() => {
+    const endpoints = new Map<string, Parameters<typeof getLowestOfferingPricing>[0][number][]>();
+    for (const provider of openRouterProviders) {
+      const providerSlug = normalizeInferenceProviderId(provider.slug);
+      if (provider.byokOnly || !enabledProviderSlugs.has(providerSlug)) continue;
+      for (const model of provider.models) {
+        if (!model.endpoint) continue;
+        const modelId = normalizeModelId(model.slug);
+        if (isKiloByokOnlyOffering(modelId, providerSlug)) continue;
+        const modelEndpoints = endpoints.get(modelId) ?? [];
+        modelEndpoints.push({
+          pricing: model.endpoint.pricing,
+          outputModalities: model.output_modalities,
+        });
+        endpoints.set(modelId, modelEndpoints);
+      }
+    }
+
+    const map = new Map<string, OfferingPricing>();
+    for (const [modelId, modelEndpoints] of endpoints) {
+      const pricing = getLowestOfferingPricing(modelEndpoints);
+      if (pricing) map.set(modelId, pricing);
+    }
+    return map;
+  }, [enabledProviderSlugs, isKiloByokOnlyOffering, openRouterProviders]);
+
   const byokOnlyProviderSlugs = useMemo(
     () =>
       new Set(
@@ -531,6 +561,7 @@ function EnterpriseModelAccess({
               byokOnlyProviderSlugs={byokOnlyProviderSlugs}
               isKiloByokOnlyOffering={isKiloByokOnlyOffering}
               filteredModelRows={filteredModelRows}
+              pricingByModelId={pricingByModelId}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}

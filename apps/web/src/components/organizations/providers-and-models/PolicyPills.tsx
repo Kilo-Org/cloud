@@ -2,6 +2,7 @@ import { Check, KeyRound } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { TableCell } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import type { OfferingPricing, ProviderOffering, ProviderRow } from './providersAndModels.types';
 
 const PILL_BASE =
@@ -44,15 +45,18 @@ function PolicyStatus({ reported }: { reported: boolean }) {
 
 export function DataPrivacyCells({
   policy,
+  className,
 }: {
-  policy: Pick<ProviderOffering, 'trains' | 'retainsPrompts' | 'safetyRetention'>;
+  policy: Pick<ProviderOffering, 'trains' | 'retainsPrompts'> &
+    Partial<Pick<ProviderOffering, 'safetyRetention'>>;
+  className?: string;
 }) {
   return (
     <>
-      <TableCell className="text-center">
+      <TableCell className={cn('text-center', className)}>
         <PolicyStatus reported={!policy.trains} />
       </TableCell>
-      <TableCell className="text-center">
+      <TableCell className={cn('text-center', className)}>
         {!policy.retainsPrompts && policy.safetyRetention ? (
           <span
             className={`${PILL_BASE} border-status-warning-border bg-status-warning-surface text-status-warning whitespace-nowrap`}

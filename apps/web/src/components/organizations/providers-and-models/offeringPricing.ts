@@ -21,3 +21,45 @@ export function getOfferingPricing(
     '/1M'
   );
 }
+
+type PricedEndpoint = {
+  pricing: OpenRouterPricing;
+  outputModalities: readonly string[];
+};
+
+const isTokenPrice = (price: string) => price === 'Free' || price.endsWith('/1M');
+
+/** The price of the endpoint with the lowest input price, then the lowest output price. */
+export function getLowestOfferingPricing(
+  endpoints: readonly PricedEndpoint[]
+): OfferingPricing | undefined {
+  const offerings = endpoints.map(({ pricing, outputModalities }) => {
+    const { prompt, completion } = getModelDisplayPricing(pricing) ?? pricing;
+    return {
+      price: getOfferingPricing(pricing, outputModalities),
+      prompt: Number(prompt),
+      completion: Number(completion),
+    };
+  });
+  const [first] = offerings;
+  if (!first) return undefined;
+
+  // Prices per image, second or request cannot be ranked against token prices.
+  const comparable = offerings.every(
+    ({ price }) => isTokenPrice(price.promptPrice) && isTokenPrice(price.completionPrice)
+  );
+  if (!comparable) {
+    const same = offerings.every(
+      ({ price }) =>
+        price.promptPrice === first.price.promptPrice &&
+        price.completionPrice === first.price.completionPrice
+    );
+    return same ? first.price : { promptPrice: 'Varies', completionPrice: 'Varies' };
+  }
+  return offerings.reduce((lowest, offering) =>
+    offering.prompt < lowest.prompt ||
+    (offering.prompt === lowest.prompt && offering.completion < lowest.completion)
+      ? offering
+      : lowest
+  ).price;
+}

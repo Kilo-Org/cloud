@@ -1,9 +1,21 @@
+import { useId } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
-import { Info } from 'lucide-react';
-import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Info, TriangleAlert } from 'lucide-react';
+import type {
+  ModelRow,
+  OfferingPricing,
+} from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { RouteRequirements } from '@/components/organizations/providers-and-models/PolicyPills';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
@@ -11,6 +23,9 @@ import {
   NO_KILO_BYOK_ONLY_OFFERINGS,
   type IsKiloByokOnlyOffering,
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
+
+const LOWEST_PRICE_DESCRIPTION =
+  'The enabled provider with the lowest input price. Requests can use other enabled providers at a higher price.';
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
@@ -28,6 +43,7 @@ export function ModelsTab({
   byokOnlyProviderSlugs = NO_PROVIDERS,
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
+  pricingByModelId,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onOpenModelDetails,
@@ -49,6 +65,8 @@ export function ModelsTab({
   byokOnlyProviderSlugs?: ReadonlySet<string>;
   isKiloByokOnlyOffering?: IsKiloByokOnlyOffering;
   filteredModelRows: ReadonlyArray<ModelRow>;
+  /** The lowest price among each model's enabled providers. Omit to hide the price columns. */
+  pricingByModelId?: ReadonlyMap<string, OfferingPricing>;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
   onOpenModelDetails: (modelId: string) => void;
@@ -56,6 +74,10 @@ export function ModelsTab({
   showDetails?: boolean;
   newModelsDisabledByDefault: boolean;
 }) {
+  const id = useId();
+  const showEnabledProviders = scope === 'organization';
+  const columnCount =
+    3 + (showEnabledProviders ? 1 : 0) + (pricingByModelId ? 2 : 0) + (showDetails ? 1 : 0);
   const modelsToEnable = filteredModelRows
     .filter(row => !row.unavailableReason && !allowedModelIds.has(row.modelId))
     .map(row => row.modelId);
@@ -118,101 +140,191 @@ export function ModelsTab({
                 </Button>
               </div>
             </div>
-            <div className="max-h-[560px] overflow-y-auto">
-              {filteredModelRows.map(row => {
-                const checked = allowedModelIds.has(row.modelId);
-                const providerCount = row.providerSlugs.length;
-                const providerLabel = providerCount === 1 ? 'provider' : 'providers';
-                const enabledProviders = row.providerSlugs.filter(slug =>
-                  enabledProviderSlugs.has(slug)
-                );
-                const enabledProviderCount = enabledProviders.length;
-                const enabledByokOnly =
-                  enabledProviderCount > 0 &&
-                  enabledProviders.every(
-                    slug =>
-                      byokOnlyProviderSlugs.has(slug) || isKiloByokOnlyOffering(row.modelId, slug)
-                  );
-                const enabledProviderEmoji = enabledProviderCount === 0 ? '⚠️' : '✅';
-                const unavailable = Boolean(row.unavailableReason);
-                return (
-                  <label
-                    key={row.modelId}
-                    className="hover:bg-muted/50 flex cursor-pointer items-start gap-3 border-b px-4 py-3 last:border-b-0"
-                  >
-                    <Checkbox
-                      checked={checked}
-                      disabled={!canEdit || isSaving || (unavailable && !checked)}
-                      onCheckedChange={nextChecked => {
-                        onToggleModelAllowed(row.modelId, Boolean(nextChecked));
-                      }}
-                      className="mt-1"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium">{row.modelName}</div>
-                      <div className="text-muted-foreground mt-0.5 text-xs">{row.modelId}</div>
-                      {pendingAutoEnable?.has(row.modelId) && (
-                        <PendingModelNotice
-                          isSaving={isSaving}
-                          onKeepDisabled={
-                            canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined
-                          }
-                        />
-                      )}
-                      {row.unavailableReason && (
-                        <div className="type-label text-status-warning mt-1">
-                          {row.unavailableReason}
-                        </div>
-                      )}
-                      <div className="text-muted-foreground mt-1 flex items-center gap-2 text-xs">
-                        {showDetails && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-5 w-5 shrink-0 p-0"
-                            aria-label="View model details"
-                            onPointerDown={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
+            <div className="@container relative max-h-[560px] overflow-y-auto">
+              <Table aria-label="Models" className="table-fixed [&_td]:py-1">
+                <TableHeader className="bg-card sticky top-0 z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0">
+                  <TableRow>
+                    <TableHead scope="col" className="w-11 pl-4">
+                      <span className="sr-only">Allowed</span>
+                    </TableHead>
+                    <TableHead scope="col">Model</TableHead>
+                    {pricingByModelId && (
+                      <>
+                        <TableHead
+                          scope="col"
+                          className="hidden w-32 text-right @2xl:table-cell"
+                          title={LOWEST_PRICE_DESCRIPTION}
+                        >
+                          Input from
+                        </TableHead>
+                        <TableHead
+                          scope="col"
+                          className="hidden w-32 text-right @2xl:table-cell"
+                          title={LOWEST_PRICE_DESCRIPTION}
+                        >
+                          Output from
+                        </TableHead>
+                      </>
+                    )}
+                    <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
+                      Providers
+                    </TableHead>
+                    {showEnabledProviders && (
+                      <TableHead scope="col" className="hidden w-24 text-right @2xl:table-cell">
+                        Enabled
+                      </TableHead>
+                    )}
+                    {showDetails && (
+                      <TableHead scope="col" className="w-14">
+                        <span className="sr-only">Details</span>
+                      </TableHead>
+                    )}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredModelRows.map(row => {
+                    const checkboxId = `${id}-${row.modelId}`;
+                    const checked = allowedModelIds.has(row.modelId);
+                    const providerCount = row.providerSlugs.length;
+                    const enabledProviders = row.providerSlugs.filter(slug =>
+                      enabledProviderSlugs.has(slug)
+                    );
+                    const enabledProviderCount = enabledProviders.length;
+                    const enabledByokOnly =
+                      enabledProviderCount > 0 &&
+                      enabledProviders.every(
+                        slug =>
+                          byokOnlyProviderSlugs.has(slug) ||
+                          isKiloByokOnlyOffering(row.modelId, slug)
+                      );
+                    const noEnabledProviders =
+                      showEnabledProviders && checked && enabledProviderCount === 0;
+                    const pricing = pricingByModelId?.get(row.modelId);
+                    const unavailable = Boolean(row.unavailableReason);
+                    return (
+                      <TableRow key={row.modelId}>
+                        <TableCell className="pl-4">
+                          <Checkbox
+                            id={checkboxId}
+                            className="block"
+                            checked={checked}
+                            disabled={!canEdit || isSaving || (unavailable && !checked)}
+                            onCheckedChange={nextChecked => {
+                              onToggleModelAllowed(row.modelId, Boolean(nextChecked));
                             }}
-                            onMouseDown={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                            }}
-                            onClick={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              onOpenModelDetails(row.modelId);
-                            }}
-                          >
-                            <Info className="h-4 w-4" />
-                          </Button>
-                        )}
-                        <span>
-                          Available from {providerCount} {providerLabel}
-                          {scope === 'organization' && checked ? (
-                            <>
-                              {' '}
-                              • {enabledProviderEmoji} {enabledProviderCount} enabled
-                            </>
-                          ) : null}
-                        </span>
-                        {scope === 'organization' && checked ? (
-                          <RouteRequirements
-                            byok={enabledByokOnly}
-                            byokDescription={
-                              enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
-                                ? undefined
-                                : KILO_BYOK_ONLY_OFFERING_DESCRIPTION
-                            }
                           />
-                        ) : null}
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <label htmlFor={checkboxId} className="min-w-0 flex-1 cursor-pointer">
+                              <span className="block truncate text-sm font-medium">
+                                {row.modelName}
+                              </span>
+                              <span className="text-muted-foreground block truncate text-xs">
+                                {row.modelId}
+                              </span>
+                            </label>
+                            {showEnabledProviders && checked ? (
+                              <RouteRequirements
+                                byok={enabledByokOnly}
+                                byokDescription={
+                                  enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
+                                    ? undefined
+                                    : KILO_BYOK_ONLY_OFFERING_DESCRIPTION
+                                }
+                              />
+                            ) : null}
+                          </div>
+                          <div className="text-muted-foreground text-xs @2xl:hidden">
+                            {providerCount} {providerCount === 1 ? 'provider' : 'providers'}
+                            {showEnabledProviders && checked && (
+                              <span className={noEnabledProviders ? 'text-status-warning' : ''}>
+                                {' '}
+                                • {enabledProviderCount} enabled
+                              </span>
+                            )}
+                            {pricing && (
+                              <>
+                                {' '}
+                                • from {pricing.promptPrice} in, {pricing.completionPrice} out
+                              </>
+                            )}
+                          </div>
+                          {pendingAutoEnable?.has(row.modelId) && (
+                            <PendingModelNotice
+                              isSaving={isSaving}
+                              onKeepDisabled={
+                                canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined
+                              }
+                            />
+                          )}
+                          {row.unavailableReason && (
+                            <div className="type-label text-status-warning mt-1">
+                              {row.unavailableReason}
+                            </div>
+                          )}
+                        </TableCell>
+                        {pricingByModelId && (
+                          <>
+                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                              {pricing?.promptPrice ?? '—'}
+                            </TableCell>
+                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                              {pricing?.completionPrice ?? '—'}
+                            </TableCell>
+                          </>
+                        )}
+                        <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                          {providerCount}
+                        </TableCell>
+                        {showEnabledProviders && (
+                          <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                            {noEnabledProviders ? (
+                              <span
+                                className="text-status-warning inline-flex items-center gap-1"
+                                title="No enabled provider offers this model"
+                              >
+                                <TriangleAlert aria-hidden="true" className="size-4" />0
+                                <span className="sr-only">
+                                  : no enabled provider offers this model
+                                </span>
+                              </span>
+                            ) : checked ? (
+                              enabledProviderCount
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        )}
+                        {showDetails && (
+                          <TableCell>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8"
+                              aria-label={`View details for ${row.modelName}`}
+                              onClick={() => onOpenModelDetails(row.modelId)}
+                            >
+                              <Info className="size-4" />
+                            </Button>
+                          </TableCell>
+                        )}
+                      </TableRow>
+                    );
+                  })}
+                  {filteredModelRows.length === 0 && (
+                    <TableRow>
+                      <TableCell
+                        colSpan={columnCount}
+                        className="text-muted-foreground text-center"
+                      >
+                        No matching models
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
             </div>
           </div>
 

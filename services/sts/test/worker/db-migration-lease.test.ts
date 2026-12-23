@@ -2164,6 +2164,123 @@ describe('db migration lease drop ambiguity and audit', () => {
   });
 });
 
+describe('db migration lease delayed alarm cleanup window', () => {
+  it('drops a zero-attempt expired lease past the cleanup window when the alarm is delayed', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889401' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+    expect(await leaseRow()).toMatchObject({ state: 'active', drop_attempts: 0 });
+
+    // No alarm ran before the 24h cleanup window: the expired row still owes its first attempt.
+    vi.setSystemTime(start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([issued.body.roleName]);
+    expect(await leaseRow()).toMatchObject({
+      state: 'dropped',
+      drop_cause: null,
+      drop_attempts: 0,
+    });
+    expect(await droppedEvents()).toEqual(['success:expired']);
+  });
+
+  it('attempts a zero-attempt expired lease past the cleanup window before giving up next alarm', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const issued = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', ttlSeconds: 300 },
+      makeClaims({ run_id: '889402' })
+    );
+    if (issued.body.status !== 'ok') throw new Error('expected an issued lease');
+
+    fakePg.dropResult = { status: 'unavailable', detail: 'SQLSTATE 08006' };
+    const giveUpAt = start + 301_000 + DB_MIGRATION_LEASE_DROP_CLEANUP_MS;
+    vi.setSystemTime(giveUpAt);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([issued.body.roleName]);
+    expect(await leaseRow()).toMatchObject({
+      state: 'active',
+      drop_cause: 'expired',
+      drop_attempts: 1,
+    });
+    expect(await droppedEvents()).toEqual(['failure:drop_failed']);
+
+    // With one recorded attempt, the next alarm past the window gives up instead of retrying.
+    vi.setSystemTime(giveUpAt + 60_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toHaveLength(1);
+    expect(await leaseRow()).toMatchObject({
+      state: 'unconfirmed',
+      drop_cause: null,
+      drop_retry_at: null,
+      drop_attempts: 1,
+    });
+    expect(await droppedEvents()).toEqual(['failure:drop_failed', 'failure:unconfirmed']);
+  });
+
+  it('drops a zero-attempt crashed pending lease past the cleanup window as failed/late', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key.startsWith('db-migration-lease:grant:')) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          instance.issue({
+            environment: config.environment,
+            caller: {
+              workload: 'ci-db-migrate-app-test',
+              identity: 'github',
+              channel: 'http',
+              run: { jobWorkflowRef: TEST_APP_WF, runId: '889403', runAttempt: '1' },
+            },
+            grant: {
+              grant: 'db-migration-lease',
+              target: 'app',
+              ttlSeconds: 900,
+              maxPerRun: 2,
+              maxPerHour: 4,
+            },
+            ttlSeconds: 900,
+            requestedAt: Date.now(),
+          })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'pending', drop_cause: null });
+
+    vi.setSystemTime(
+      start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + DB_MIGRATION_LEASE_DROP_CLEANUP_MS + 1
+    );
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+
+    expect(fakePg.dropped).toEqual([fakePg.created[0]!.roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({
+      state: 'failed',
+      drop_cause: null,
+      drop_attempts: 0,
+    });
+    expect(await droppedEvents()).toEqual(['success:late']);
+  });
+});
+
 describe('db migration lease grant withdrawal revocation', () => {
   type IssuedLease = Extract<
     Awaited<ReturnType<ReturnType<typeof getDbMigrationLeaseStub>['issue']>>,

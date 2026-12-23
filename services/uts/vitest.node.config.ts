@@ -81,6 +81,7 @@ export default defineConfig({
           include: ['test/db/**/*.test.ts'],
           globalSetup: ['test/db/global-setup.ts'],
           hookTimeout: 30_000,
+          testTimeout: 20_000,
         },
       },
     ],

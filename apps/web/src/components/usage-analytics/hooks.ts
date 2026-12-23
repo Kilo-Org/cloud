@@ -225,6 +225,29 @@ export function useUsageBreakdown(
   });
 }
 
+export function useSubOrganizationUsage(args: {
+  organizationId: string;
+  dateRange: DateRange;
+  granularity: Granularity;
+  enabled?: boolean;
+}) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.organizations.subOrganizations.usage.queryOptions(
+      {
+        organizationId: args.organizationId,
+        startDate: args.dateRange.startDate,
+        endDate: args.dateRange.endDate,
+        granularity: args.granularity,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
+    enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
+  });
+}
+
 export function useUsageTable(
   args: CommonArgs & {
     groupBy: Dimension[];

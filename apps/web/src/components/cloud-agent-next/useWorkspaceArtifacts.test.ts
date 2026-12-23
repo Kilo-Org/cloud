@@ -11,6 +11,7 @@ import {
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import type { useWorkspaceArtifacts as UseWorkspaceArtifacts } from './useWorkspaceArtifacts';
 import { getLatestSandboxStatus, publishSandboxStatusPush } from './sandbox-status-push';
+import { getWorkspaceArtifactsQueryKey } from './workspace-artifacts';
 
 type SandboxStatusQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
 type WorkspaceListQuery = (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -18,9 +19,14 @@ const mockPersonalGetSandboxStatus = jest.fn<SandboxStatusQuery>();
 const mockOrganizationGetSandboxStatus = jest.fn<SandboxStatusQuery>();
 const mockPersonalListWorkspaceArtifacts = jest.fn<WorkspaceListQuery>();
 const mockOrganizationListWorkspaceArtifacts = jest.fn<WorkspaceListQuery>();
+let mockRefreshSignal: {
+  cloudSessionId: string;
+  revision?: number;
+  connectionVersion?: number;
+} | null = null;
 
 jest.mock('jotai', () => ({
-  useAtomValue: () => undefined,
+  useAtomValue: () => mockRefreshSignal,
 }));
 
 jest.mock('./CloudAgentProvider', () => ({
@@ -176,6 +182,7 @@ describe('useWorkspaceArtifacts', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    mockRefreshSignal = null;
     latestRefresh = null;
     queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retry: false } },
@@ -411,6 +418,90 @@ describe('useWorkspaceArtifacts', () => {
     expect(getLatestSandboxStatus(session)).toBeNull();
     // Re-create a root so afterEach unmount is a no-op.
     root = createRoot(dom.container);
+  });
+
+  it('reuses fresh artifact list data across toggles, remounts, focus, and reconnect', async () => {
+    const session = uniqueId('workspace_fresh');
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockPersonalGetSandboxStatus.mockResolvedValue(active);
+    mockPersonalListWorkspaceArtifacts.mockResolvedValue({ entries: [], revision: 1 });
+
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    render({ cloudAgentSessionId: session, enabled: false });
+    await settle();
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+    root = createRoot(dom.container);
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    now += 31_000;
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
+    nowSpy.mockRestore();
+  });
+
+  it('invalidates the list on newer revisions and reconnect but not stale pushes', async () => {
+    const session = uniqueId('workspace_push');
+    mockRefreshSignal = { cloudSessionId: session, revision: 1, connectionVersion: 1 };
+    mockPersonalGetSandboxStatus.mockResolvedValue(active);
+    mockPersonalListWorkspaceArtifacts
+      .mockResolvedValueOnce({ entries: [], revision: 1 })
+      .mockResolvedValueOnce({ entries: [], revision: 2 })
+      .mockResolvedValueOnce({ entries: [], revision: 3 });
+
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+
+    mockRefreshSignal = { cloudSessionId: session, revision: 2, connectionVersion: 1 };
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
+
+    mockRefreshSignal = { cloudSessionId: session, revision: 1, connectionVersion: 1 };
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(2);
+
+    mockRefreshSignal = { cloudSessionId: session, revision: 1, connectionVersion: 2 };
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates a cached list already superseded by a refresh signal on mount', async () => {
+    const session = uniqueId('workspace_mount_signal');
+    const queryKey = getWorkspaceArtifactsQueryKey({
+      userId: 'user_1',
+      cloudAgentSessionId: session,
+    });
+    queryClient.setQueryData(queryKey, { entries: [], revision: 1 });
+    mockRefreshSignal = { cloudSessionId: session, revision: 2, connectionVersion: 1 };
+    mockPersonalGetSandboxStatus.mockResolvedValue(active);
+    mockPersonalListWorkspaceArtifacts.mockResolvedValue({ entries: [], revision: 2 });
+
+    render({ cloudAgentSessionId: session, enabled: true });
+    await settle();
+    expect(mockPersonalListWorkspaceArtifacts).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData<{ revision: number }>(queryKey)?.revision).toBe(2);
   });
 
   it('uses the organization-scoped read when an organization is given', async () => {

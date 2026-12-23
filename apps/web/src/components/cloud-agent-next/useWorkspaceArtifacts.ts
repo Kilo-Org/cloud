@@ -12,6 +12,8 @@ import { useManager } from './CloudAgentProvider';
 import { publishSandboxStatusPush } from './sandbox-status-push';
 import { getWorkspaceArtifactsQueryKey } from './workspace-artifacts';
 
+const WORKSPACE_ARTIFACTS_STALE_TIME_MS = 30_000;
+
 export function useWorkspaceArtifacts({
   userId,
   cloudAgentSessionId,
@@ -50,8 +52,8 @@ export function useWorkspaceArtifacts({
             { signal, context: { skipBatch: true } }
           ),
     enabled,
-    staleTime: 0,
-    refetchOnMount: 'always',
+    staleTime: WORKSPACE_ARTIFACTS_STALE_TIME_MS,
+    refetchOnMount: true,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     retry: (failureCount, error) => {
@@ -139,21 +141,34 @@ export function useWorkspaceArtifacts({
   const handledSignal = useRef(refreshSignal);
   useEffect(() => {
     const previous = handledSignal.current;
-    if (previous === refreshSignal) return;
-    handledSignal.current = refreshSignal;
-    if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
-    const reconnected =
-      previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
-      previous?.connectionVersion !== refreshSignal.connectionVersion;
-    const cached = queryClient.getQueryData<ListWorkspaceArtifactsOutput>(queryKey);
-    if (
-      !reconnected &&
-      refreshSignal.revision !== undefined &&
-      (cached?.revision ?? 0) >= refreshSignal.revision
-    ) {
+    if (previous !== refreshSignal) {
+      handledSignal.current = refreshSignal;
+      if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
+      const reconnected =
+        previous?.cloudSessionId !== refreshSignal.cloudSessionId ||
+        previous?.connectionVersion !== refreshSignal.connectionVersion;
+      const cached = queryClient.getQueryData<ListWorkspaceArtifactsOutput>(queryKey);
+      if (
+        !reconnected &&
+        refreshSignal.revision !== undefined &&
+        (cached?.revision ?? 0) >= refreshSignal.revision
+      ) {
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
       return;
     }
-    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+    // On mount (or a query key change), do not serve a cached list that a push
+    // revision already observed before this hook mounted has superseded.
+    if (refreshSignal?.cloudSessionId !== cloudAgentSessionId) return;
+    const cached = queryClient.getQueryData<ListWorkspaceArtifactsOutput>(queryKey);
+    if (
+      cached !== undefined &&
+      refreshSignal.revision !== undefined &&
+      (cached.revision ?? 0) < refreshSignal.revision
+    ) {
+      void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+    }
   }, [refreshSignal, cloudAgentSessionId, queryClient, queryKey]);
 
   return { list, refreshSandboxStatus, queryKey };

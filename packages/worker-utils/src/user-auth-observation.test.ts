@@ -137,13 +137,21 @@ describe('user auth observation', () => {
     expect(totalCount()).toBe(4);
   });
 
-  it('swallows sink errors and never throws', () => {
-    const sink = () => {
+  it('supplements console.info with sink and swallows sink errors', () => {
+    const received: unknown[] = [];
+    observeUserAuth('cloud-agent-next', 'session_start', 'uts', line => {
+      received.push(line);
+    });
+    expect(lines()).toHaveLength(1);
+    expect(received).toEqual(lines());
+
+    const throwingSink = () => {
       throw new Error('sink down');
     };
 
     expect(() =>
-      observeUserAuth('cloud-agent-next', 'session_start', 'legacy', sink)
+      observeUserAuth('cloud-agent-next', 'session_start', 'legacy', throwingSink)
     ).not.toThrow();
+    expect(lines()).toHaveLength(2);
   });
 });

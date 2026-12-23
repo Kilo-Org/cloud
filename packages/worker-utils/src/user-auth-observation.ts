@@ -43,13 +43,16 @@ let lastMinute = 0;
 /** Writes one line. Never throws: telemetry must not refuse or delay a request. */
 function writeUserAuthLine(line: UserAuthLine, sink: UserAuthSink | undefined): void {
   try {
-    if (sink !== undefined) {
-      sink(line);
-    } else {
-      console.info(JSON.stringify(line));
-    }
+    console.info(JSON.stringify(line));
   } catch {
     // Dropped; the verdict stands.
+  }
+  if (sink !== undefined) {
+    try {
+      sink(line);
+    } catch {
+      // Dropped; the verdict stands.
+    }
   }
 }
 

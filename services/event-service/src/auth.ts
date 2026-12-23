@@ -265,7 +265,9 @@ export async function authenticateBearer(
       ),
     };
   }
-  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  if (!account || account.blocked || decision.claims.exp * 1000 <= Date.now()) {
+    return { outcome: 'unauthorized' };
+  }
   observeUserAuth('event-service', 'events.subscribe', 'uts');
   return {
     outcome: 'user',

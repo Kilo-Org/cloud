@@ -1,8 +1,6 @@
 import {
   buildExaUsageLogPartitionIndexDefinitions,
   buildExaUsageLogPartitionIndexDropStatement,
-  buildMicrodollarUsageOrganizationIndexDefinition,
-  MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX,
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
@@ -330,7 +328,7 @@ describe('microdollar usage partitions', () => {
            JOIN pg_class c ON c.oid = i.indexrelid
            WHERE i.indrelid = child.oid AND i.indisvalid AND i.indisready AND i.indislive
              AND NOT c.relispartition
-             AND c.relname = child.relname::text || ${MICRODOLLAR_USAGE_ORGANIZATION_INDEX_SUFFIX})
+             AND c.relname = child.relname::text || '_org_numeric_created_at_idx')
            AS organization_index
         FROM pg_inherits p JOIN pg_class child ON child.oid = p.inhrelid
         CROSS JOIN pg_class bootstrap
@@ -341,7 +339,6 @@ describe('microdollar usage partitions', () => {
       `);
         expect(rows).toHaveLength(expected.length);
         for (const [position, relname] of expected.entries()) {
-          const index = buildMicrodollarUsageOrganizationIndexDefinition(relname, false);
           const row = rows[position];
           expect(row).toMatchObject({
             relname,
@@ -349,7 +346,9 @@ describe('microdollar usage partitions', () => {
             attached_indexes: 4,
             total_indexes: 5,
           });
-          expect(index.catalogDefinitions).toContain(row.organization_index);
+          expect(row.organization_index).toContain(
+            'USING btree (organization_numeric_id, created_at) WHERE (organization_numeric_id IS NOT NULL)'
+          );
         }
         const probe = await tx.execute(sql`
         INSERT INTO microdollar_usage_v2 (id, created_at, cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)

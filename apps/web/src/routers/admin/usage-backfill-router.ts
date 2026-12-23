@@ -11,17 +11,8 @@ import {
   MIN_START_INTERVAL_MS,
   SETTLE_INTERVAL,
 } from '@/lib/microdollar-usage-backfill';
-import { getUsageOrganizationIndexProgress } from '@/lib/usage-v2-organization-indexes';
 
-const BackfillState = z.enum([
-  'unconfigured',
-  'paused',
-  'indexing',
-  'blocked',
-  'unsettled',
-  'running',
-  'complete',
-]);
+const BackfillState = z.enum(['unconfigured', 'paused', 'unsettled', 'running', 'complete']);
 type BackfillState = z.infer<typeof BackfillState>;
 
 const singleton = eq(checkpointTable.singleton, true);
@@ -45,14 +36,11 @@ async function readCheckpoint(connection: DrizzleConnection, forUpdate = false) 
 }
 
 type Checkpoint = NonNullable<Awaited<ReturnType<typeof readCheckpoint>>>;
-type IndexProgress = Awaited<ReturnType<typeof getUsageOrganizationIndexProgress>>;
 
-function backfillState(checkpoint: Checkpoint | undefined, indexes: IndexProgress): BackfillState {
-  if (checkpoint?.complete) return 'complete';
-  if (indexes.indexConflict) return 'blocked';
+function backfillState(checkpoint: Checkpoint | undefined): BackfillState {
   if (!checkpoint) return 'unconfigured';
+  if (checkpoint.complete) return 'complete';
   if (checkpoint.paused) return 'paused';
-  if (indexes.indexesTotal === 0 || indexes.indexesReady < indexes.indexesTotal) return 'indexing';
   return checkpoint.settled ? 'running' : 'unsettled';
 }
 
@@ -69,19 +57,15 @@ function toIso(timestamp: string | null | undefined) {
 
 export const adminUsageBackfillRouter = createTRPCRouter({
   get: adminProcedure.query(async () => {
-    const [checkpoint, indexes] = await Promise.all([
-      readCheckpoint(db),
-      getUsageOrganizationIndexProgress(db),
-    ]);
+    const checkpoint = await readCheckpoint(db);
     return {
-      state: backfillState(checkpoint, indexes),
+      state: backfillState(checkpoint),
       enabled: checkpoint ? !checkpoint.paused && !checkpoint.complete : false,
       scanned: checkpoint?.scanned ?? 0,
       inserted: checkpoint?.inserted ?? 0,
       cursorAt: toIso(checkpoint?.cursorAt),
       endAt: toIso(checkpoint?.endAt),
       lastStartedAt: toIso(checkpoint?.lastStartedAt),
-      ...indexes,
       batchRows: BATCH_ROWS,
       intervalMs: MIN_START_INTERVAL_MS,
       maxBatches: MAX_BATCHES,
@@ -96,9 +80,8 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       addAdminAuditMetadata({ enabled, expectedState });
 
       // There is no row to lock on first activation. The unique key arbitrates concurrent
-      // inserts without updating an existing row, including one the cron already paused.
+      // inserts without overriding another operator's pause.
       if (enabled && expectedState === 'unconfigured') {
-        if ((await getUsageOrganizationIndexProgress(db)).indexConflict) throw checkpointChanged();
         const inserted = await db.execute(sql`
           INSERT INTO ${checkpointTable} DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING
         `);
@@ -107,12 +90,10 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       }
 
       await db.transaction(async tx => {
-        // The cron also locks this row to copy a batch or updates it to pause on an unsafe probe.
+        // The cron holds this row lock while copying a batch.
         const checkpoint = await readCheckpoint(tx, true);
-        const indexes = await getUsageOrganizationIndexProgress(tx);
-        const state = backfillState(checkpoint, indexes);
+        const state = backfillState(checkpoint);
         if (state !== expectedState) throw checkpointChanged();
-        if (enabled && indexes.indexConflict) throw checkpointChanged();
         if (!checkpoint) return;
         if (state === 'complete') {
           if (enabled) {

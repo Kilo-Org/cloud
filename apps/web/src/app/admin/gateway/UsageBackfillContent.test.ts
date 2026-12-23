@@ -4,14 +4,7 @@ import React, { act, createElement, type ComponentProps } from 'react';
 import type { Root } from 'react-dom/client';
 import type { UsageBackfillContent as ContentComponent } from './UsageBackfillContent';
 
-type BackfillState =
-  | 'unconfigured'
-  | 'paused'
-  | 'indexing'
-  | 'blocked'
-  | 'unsettled'
-  | 'running'
-  | 'complete';
+type BackfillState = 'unconfigured' | 'paused' | 'unsettled' | 'running' | 'complete';
 
 type BackfillStatus = {
   state: BackfillState;
@@ -21,8 +14,6 @@ type BackfillStatus = {
   cursorAt: string | null;
   endAt: string | null;
   lastStartedAt: string | null;
-  indexesTotal: number;
-  indexesReady: number;
   batchRows: number;
   intervalMs: number;
   maxBatches: number;
@@ -36,8 +27,6 @@ const baseStatus = (): BackfillStatus => ({
   cursorAt: null,
   endAt: null,
   lastStartedAt: null,
-  indexesTotal: 2,
-  indexesReady: 2,
   batchRows: 5000,
   intervalMs: 60_000,
   maxBatches: 10,
@@ -148,16 +137,14 @@ describe('UsageBackfillContent', () => {
     return found;
   }
 
-  function progress() {
-    const found = container.querySelector<HTMLElement>('[role="progressbar"]');
-    if (!found) throw new Error('Indexes progress missing');
-    return found;
-  }
-
-  it.each(['unconfigured', 'indexing', 'unsettled', 'running', 'paused'] as const)(
+  it.each(['unconfigured', 'unsettled', 'running', 'paused'] as const)(
     'allows toggling while %s and sends the current state with the next enabled value',
     state => {
-      const data = { ...baseStatus(), state, enabled: state !== 'unconfigured', indexesReady: 1 };
+      const data = {
+        ...baseStatus(),
+        state,
+        enabled: state === 'unsettled' || state === 'running',
+      };
       mockStatusQuery.data = data;
       render();
 
@@ -174,26 +161,8 @@ describe('UsageBackfillContent', () => {
     }
   );
 
-  it('keeps a blocked backfill switch enabled when enabled so it can be paused', () => {
-    mockStatusQuery.data = { ...baseStatus(), state: 'blocked', enabled: true };
-    render();
-
-    const control = toggleSwitch();
-    expect(control.hasAttribute('disabled')).toBe(false);
-    act(() => control.click());
-    expect(mockMutate).toHaveBeenCalledWith({ enabled: false, expectedState: 'blocked' });
-  });
-
-  it('disables a blocked backfill switch when it is not enabled', () => {
-    mockStatusQuery.data = { ...baseStatus(), state: 'blocked', enabled: false };
-    render();
-
-    expect(toggleSwitch().hasAttribute('disabled')).toBe(true);
-    expect(toggleSwitch().getAttribute('aria-checked')).toBe('false');
-  });
-
   it('disables the switch when the backfill is complete', () => {
-    mockStatusQuery.data = { ...baseStatus(), state: 'complete', enabled: true, indexesReady: 2 };
+    mockStatusQuery.data = { ...baseStatus(), state: 'complete', enabled: false };
     render();
 
     expect(toggleSwitch().hasAttribute('disabled')).toBe(true);
@@ -219,26 +188,5 @@ describe('UsageBackfillContent', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Showing the last known status. Refresh before changing the backfill.'
     );
-  });
-
-  it('renders zero progress without dividing by zero when there are no indexes', () => {
-    mockStatusQuery.data = { ...baseStatus(), indexesTotal: 0, indexesReady: 0 };
-    render();
-
-    const bar = progress();
-    const indicator = bar.querySelector<HTMLElement>('[data-slot="progress-indicator"]');
-    expect(bar.getAttribute('aria-valuenow')).toBe('0');
-    expect(indicator?.getAttribute('style') ?? '').toContain('translateX(-100%)');
-    expect(indicator?.getAttribute('style') ?? '').not.toContain('NaN');
-  });
-
-  it('renders progress as the percentage of ready indexes when indexes exist', () => {
-    mockStatusQuery.data = { ...baseStatus(), indexesTotal: 4, indexesReady: 1 };
-    render();
-
-    const bar = progress();
-    const indicator = bar.querySelector<HTMLElement>('[data-slot="progress-indicator"]');
-    expect(bar.getAttribute('aria-valuenow')).toBe('25');
-    expect(indicator?.getAttribute('style') ?? '').toContain('translateX(-75%)');
   });
 });

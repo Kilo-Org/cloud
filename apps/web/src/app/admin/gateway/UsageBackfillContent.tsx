@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
@@ -27,32 +26,22 @@ const states = {
   unconfigured: {
     label: 'Not started',
     variant: 'secondary',
-    help: 'Enable to build partition indexes, then copy historical usage into the v2 ledger.',
-  },
-  indexing: {
-    label: 'Indexing',
-    variant: 'beta',
-    help: 'Preparing one partition per minute. Copying starts once all indexes are ready and the cutoff is at least 24 hours old.',
-  },
-  blocked: {
-    label: 'Blocked',
-    variant: 'destructive',
-    help: 'Partition or index conflict. Check the organization indexes before resuming.',
+    help: 'Enable the backfill to copy historical usage into the v2 ledger.',
   },
   unsettled: {
     label: 'Waiting',
     variant: 'secondary',
-    help: 'Copying starts 24 hours after the exclusive cutoff to allow late records to arrive.',
+    help: 'Copying starts one hour after the exclusive cutoff to allow late records to arrive.',
   },
   running: {
-    label: 'Running',
+    label: 'Enabled',
     variant: 'new',
-    help: 'Pause to stop after the current batch. Live usage continues to be recorded.',
+    help: 'The backfill waits for replication and vacuum to catch up, then resumes automatically. Turn it off to stop after the current batch.',
   },
   paused: {
     label: 'Paused',
     variant: 'warning',
-    help: 'Check replica lag and vacuum progress before resuming from the saved position.',
+    help: 'Enable the backfill to resume from the saved position once safety checks pass.',
   },
   complete: {
     label: 'Complete',
@@ -121,12 +110,7 @@ export function UsageBackfillContent() {
             Enable backfill
             <Switch
               checked={data.enabled}
-              disabled={
-                toggle.isPending ||
-                status.isError ||
-                data.state === 'complete' ||
-                (data.state === 'blocked' && !data.enabled)
-              }
+              disabled={toggle.isPending || status.isError || data.state === 'complete'}
               aria-describedby="backfill-help"
               aria-busy={toggle.isPending}
               onCheckedChange={enabled => toggle.mutate({ enabled, expectedState: data.state })}
@@ -141,7 +125,7 @@ export function UsageBackfillContent() {
         )}
       </CardHeader>
       <CardContent className="space-y-6 p-4 pt-0 sm:p-6 sm:pt-0">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-5 border-y py-5 md:grid-cols-4">
+        <dl className="grid gap-x-4 gap-y-5 border-y py-5 sm:grid-cols-3">
           {[
             ['Rows scanned', count.format(data.scanned)],
             ['Rows inserted', count.format(data.inserted)],
@@ -152,19 +136,6 @@ export function UsageBackfillContent() {
               <dd className="mt-1 text-lg font-semibold tabular-nums sm:text-2xl">{value}</dd>
             </div>
           ))}
-          <div>
-            <dt className="text-muted-foreground text-sm">Indexes ready</dt>
-            <dd className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">
-              {data.indexesReady}{' '}
-              <span className="text-muted-foreground font-normal">/ {data.indexesTotal}</span>
-              <Progress
-                aria-label="Partition indexes ready"
-                className="mt-2 h-1.5 max-w-36 bg-muted"
-                indicatorClassName="bg-foreground"
-                value={data.indexesTotal ? (100 * data.indexesReady) / data.indexesTotal : 0}
-              />
-            </dd>
-          </div>
         </dl>
         <dl className="grid gap-4 text-sm tabular-nums lg:grid-cols-3">
           <div>

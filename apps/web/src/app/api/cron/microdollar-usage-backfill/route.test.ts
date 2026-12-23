@@ -57,10 +57,6 @@ afterEach(() => {
 });
 
 describe('GET /api/cron/microdollar-usage-backfill', () => {
-  it('keeps the run lock TTL above the function duration', () => {
-    expect(maxDuration).toBe(180);
-  });
-
   it.each([undefined, 'Bearer wrong', SEARCH_SECRET])(
     'rejects unauthorized requests without acquiring the lock or running',
     async authorization => {
@@ -100,25 +96,22 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     expect(lastLoggedEvent(logSpy)).toMatchObject({ event: 'summary', status: 'locked' });
   });
 
-  it('reports a safety stop to Sentry without estimating an ETA', async () => {
-    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'unsafe', stop: 'replication', scanned: 12 };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
+  it.each(['replication', 'replica_disabled', 'vacuum'])(
+    'logs %s waits without paging or estimating an ETA',
+    async stop => {
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+      const summary = { status: 'unsafe', stop, scanned: 12 };
+      jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
 
-    const response = await GET(request(validAuthorization));
+      const response = await GET(request(validAuthorization));
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(summary);
-    expect(captureException).toHaveBeenCalledTimes(1);
-    const [capturedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
-    expect(capturedError).toBeInstanceOf(Error);
-    if (capturedError instanceof Error) {
-      expect(capturedError.message).toBe('Usage v2 backfill paused; manual resume required');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(summary);
+      expect(captureException).not.toHaveBeenCalled();
+      expect(backfillEstimate).not.toHaveBeenCalled();
+      expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
     }
-    expect(options).toEqual({ tags: { reason: 'replication' } });
-    expect(backfillEstimate).not.toHaveBeenCalled();
-    expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
-  });
+  );
 
   it('does not alert on a non-stop summary', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});

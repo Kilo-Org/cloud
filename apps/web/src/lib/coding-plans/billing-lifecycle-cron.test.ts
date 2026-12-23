@@ -896,6 +896,8 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(credential.status).toBe('revocation_pending');
     expect(credential.upstream_plan_id).toEqual(expect.any(String));
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
     expect(maybePerformAutoTopUp).not.toHaveBeenCalled();
   });
 
@@ -971,6 +973,8 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(subscription.cancellation_reason).toBe('insufficient_credits');
     expect(credential.status).toBe('revocation_pending');
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.assigned_to_user_id).toBeNull();
+    expect(credential.assigned_at).toBeNull();
   });
 
   it('allows one past-due grace period and one auto-top-up attempt', async () => {

@@ -1992,6 +1992,8 @@ describe('functions', () => {
       'uts.guard_web_invalidation_floor()',
       'uts.guard_web_mirror_version()',
       'uts.guard_workflow_grant_revocation()',
+      'uts.guard_workspace_sidebar_expires_at()',
+      'uts.guard_workspace_sidebar_grant_delete()',
       'uts.guard_worktree_retirement_feed()',
       'uts.is_audit_event(jsonb)',
       'uts.is_current_credential_reset(text,text)',

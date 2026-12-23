@@ -11,6 +11,40 @@ $$;
 REVOKE ALL ON FUNCTION uts.deny_live_workspace_grant_delete() FROM PUBLIC;
 --> statement-breakpoint
 
+-- Sidebar grants clamp expires_at to browser_sessions.expires_at while revocations and
+-- cross-session renewals key off immutable parent_binding->>'deadline'. Keep rows until both
+-- expires_at and parent_binding.deadline have elapsed so ended grants cannot be resurrected and
+-- un-ended grants keep their parent_binding immutability through parent.deadline.
+CREATE FUNCTION uts.guard_workspace_sidebar_grant_delete() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  parent_deadline timestamptz;
+BEGIN
+  IF jsonb_typeof(OLD.parent_binding -> 'deadline') = 'number' THEN
+    parent_deadline := to_timestamp((OLD.parent_binding ->> 'deadline')::double precision);
+  ELSE
+    parent_deadline := OLD.expires_at + interval '24 hours';
+  END IF;
+  IF OLD.expires_at > now() OR parent_deadline > now() THEN
+    RAISE EXCEPTION 'live workspace sidebar grant cannot be deleted' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.guard_workspace_sidebar_grant_delete() FROM PUBLIC;
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_workspace_sidebar_expires_at() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  RAISE EXCEPTION 'live workspace sidebar grant expiry cannot be backdated' USING ERRCODE = '23514';
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.guard_workspace_sidebar_expires_at() FROM PUBLIC;
+--> statement-breakpoint
+
 -- Acquire the CREATE TRIGGER locks on the live tables with `NOWAIT` inside a savepointed retry
 -- loop so the migration never queues ahead of writers that run with a 1-second `lock_timeout`.
 DO $$
@@ -41,8 +75,13 @@ EXECUTE FUNCTION uts.deny_live_workspace_grant_delete();
 --> statement-breakpoint
 CREATE TRIGGER workspace_sidebar_grant_live_delete_guard
 BEFORE DELETE ON uts.workspace_sidebar_grants
-FOR EACH ROW WHEN (current_user <> 'uts_owner' AND OLD.expires_at > now())
-EXECUTE FUNCTION uts.deny_live_workspace_grant_delete();
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_workspace_sidebar_grant_delete();
+--> statement-breakpoint
+CREATE TRIGGER workspace_sidebar_grant_expires_at_guard
+BEFORE UPDATE OF expires_at ON uts.workspace_sidebar_grants
+FOR EACH ROW WHEN (current_user <> 'uts_owner' AND OLD.expires_at > now() AND NEW.expires_at <= now())
+EXECUTE FUNCTION uts.guard_workspace_sidebar_expires_at();
 --> statement-breakpoint
 
 GRANT DELETE ON uts.worktree_runtime_grants TO uts_app;

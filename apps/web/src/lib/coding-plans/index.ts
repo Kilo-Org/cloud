@@ -17,6 +17,7 @@ import {
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import {
+  CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
   CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
   createCodingPlanInventoryDataKey,
   openCodingPlanInventoryCredential,
@@ -64,6 +65,10 @@ export {
   revokeCodingPlanCredentials,
   type CodingPlanCancellationReason,
 } from '@/lib/coding-plans/subscription-lifecycle';
+export {
+  CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
+  CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+} from '@/lib/coding-plans/inventory-credential-encryption';
 
 export class CodingPlanInventoryUploadError extends Error {
   constructor(message: string) {
@@ -809,6 +814,7 @@ export async function reassignSubscriptionCredential(
         .set({
           status: 'revocation_pending',
           ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+          ...CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT,
           revocation_requested_at: sql`now()`,
           last_revocation_error: null,
         })

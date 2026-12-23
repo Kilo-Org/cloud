@@ -13,11 +13,12 @@ import {
   signInPendingSignups,
   signInSignupJa4,
 } from '../../db/schema';
+import { ROW_MAINTENANCE_BATCH } from '../../audit/row-maintenance';
 import { RATE_ATTESTATION_DAY_AGO, RATE_DAY_AGO, RATE_HOUR_AGO } from '../rate-limits';
 
 export async function maintainProviderSignInRows(store: IdentityStore) {
   const hourAgo = RATE_HOUR_AGO;
-  const batch = 5000;
+  const batch = ROW_MAINTENANCE_BATCH;
 
   const f = signInFlows;
   const flow = await store.transaction(async tx => {

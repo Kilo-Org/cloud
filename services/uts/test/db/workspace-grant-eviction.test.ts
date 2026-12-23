@@ -75,10 +75,11 @@ async function insertSidebarGrant(
   account: string,
   session: string,
   offset: string,
-  ended = false
+  options?: { ended?: boolean; parentDeadlineOffsetSeconds?: number }
 ): Promise<string> {
   const grantId = randomUUID();
   const authorizationId = randomUUID();
+  const parentDeadlineOffsetSeconds = options?.parentDeadlineOffsetSeconds ?? 600;
   const parent = WorkspaceParentBindingSchema.parse({
     grantId,
     authorizationId,
@@ -86,24 +87,33 @@ async function insertSidebarGrant(
     worktreeId: `worktree_${randomUUID()}`,
     ownerId: account,
     organizationId: null,
-    deadline: Math.floor(Date.now() / 1000) + 600,
+    deadline: Math.floor(Date.now() / 1000) + parentDeadlineOffsetSeconds,
   });
   await owner.query(
     `INSERT INTO uts.workspace_sidebar_grants
        (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at, ended_at)
      VALUES ($1, $2, $3, $4, now(), 'workspace-fixture', $5, now() + $6::interval, $7)`,
-    [grantId, authorizationId, account, session, parent, offset, ended ? new Date() : null]
+    [grantId, authorizationId, account, session, parent, offset, options?.ended ? new Date() : null]
   );
   return grantId;
 }
 
 describe('workspace grant TTL eviction and live-delete guards', () => {
-  it('blocks uts_app from deleting live worktree or sidebar grants', async () => {
+  it('blocks uts_app from deleting live grants, grants with live parent_binding.deadline, or backdating expires_at', async () => {
     const account = await insertAccount(owner);
     const session = await insertBrowserSession(owner, account);
     const liveWorktree = await insertWorktreeGrant(account, session, '10 minutes');
     const liveSidebar = await insertSidebarGrant(account, session, '10 minutes');
-    const endedUnexpiredSidebar = await insertSidebarGrant(account, session, '10 minutes', true);
+    const endedExpiredSessionLiveParent = await insertSidebarGrant(account, session, '-1 minute', {
+      ended: true,
+      parentDeadlineOffsetSeconds: 600,
+    });
+    const unendedExpiredSessionLiveParent = await insertSidebarGrant(
+      account,
+      session,
+      '-1 minute',
+      { parentDeadlineOffsetSeconds: 600 }
+    );
 
     const app = await db.connect('uts_app_a');
     expect(
@@ -118,7 +128,24 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     ).toBe(CHECK_VIOLATION);
     expect(
       await sqlStateOf(() =>
-        app.query('DELETE FROM uts.workspace_sidebar_grants WHERE id = $1', [endedUnexpiredSidebar])
+        app.query('DELETE FROM uts.workspace_sidebar_grants WHERE id = $1', [
+          endedExpiredSessionLiveParent,
+        ])
+      )
+    ).toBe(CHECK_VIOLATION);
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.workspace_sidebar_grants WHERE id = $1', [
+          unendedExpiredSessionLiveParent,
+        ])
+      )
+    ).toBe(CHECK_VIOLATION);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          "UPDATE uts.workspace_sidebar_grants SET expires_at = now() - interval '1 second' WHERE id = $1",
+          [liveSidebar]
+        )
       )
     ).toBe(CHECK_VIOLATION);
 
@@ -128,19 +155,30 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     );
     const remainingSidebar = await owner.query(
       'SELECT id FROM uts.workspace_sidebar_grants WHERE id = ANY($1::uuid[])',
-      [[liveSidebar, endedUnexpiredSidebar]]
+      [[liveSidebar, endedExpiredSessionLiveParent, unendedExpiredSessionLiveParent]]
     );
     expect(remainingWorktree.rowCount).toBe(1);
-    expect(remainingSidebar.rowCount).toBe(2);
+    expect(remainingSidebar.rowCount).toBe(3);
   });
 
-  it('evicts expired workspace grants during runMaintenance while keeping live grants', async () => {
+  it('evicts fully expired workspace grants during runMaintenance while retaining live and live-parent grants', async () => {
     const account = await insertAccount(owner);
     const session = await insertBrowserSession(owner, account);
     const expiredWorktree = await insertWorktreeGrant(account, session, '-1 minute');
     const liveWorktree = await insertWorktreeGrant(account, session, '10 minutes');
-    const expiredSidebar = await insertSidebarGrant(account, session, '-1 minute');
-    const liveSidebar = await insertSidebarGrant(account, session, '10 minutes');
+    const fullyExpiredSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      parentDeadlineOffsetSeconds: -60,
+    });
+    const endedLiveParentSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      ended: true,
+      parentDeadlineOffsetSeconds: 600,
+    });
+    const unendedLiveParentSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      parentDeadlineOffsetSeconds: 600,
+    });
+    const liveSidebar = await insertSidebarGrant(account, session, '10 minutes', {
+      parentDeadlineOffsetSeconds: 600,
+    });
 
     await withStore(store => runMaintenance(store));
 
@@ -150,10 +188,12 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     );
     const sidebarRows = await owner.query<{ id: string }>(
       'SELECT id FROM uts.workspace_sidebar_grants WHERE id = ANY($1::uuid[])',
-      [[expiredSidebar, liveSidebar]]
+      [[fullyExpiredSidebar, endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar]]
     );
     expect(worktreeRows.rows).toEqual([{ id: liveWorktree }]);
-    expect(sidebarRows.rows).toEqual([{ id: liveSidebar }]);
+    expect(sidebarRows.rows.map(row => row.id).sort()).toEqual(
+      [endedLiveParentSidebar, unendedLiveParentSidebar, liveSidebar].sort()
+    );
   });
 
   it('deletes unlocked expired workspace grants and skips locked rows', async () => {
@@ -164,8 +204,12 @@ describe('workspace grant TTL eviction and live-delete guards', () => {
     const session = await insertBrowserSession(owner, account);
     const lockedWorktree = await insertWorktreeGrant(account, session, '-1 minute');
     const eligibleWorktree = await insertWorktreeGrant(account, session, '-1 minute');
-    const lockedSidebar = await insertSidebarGrant(account, session, '-1 minute');
-    const eligibleSidebar = await insertSidebarGrant(account, session, '-1 minute');
+    const lockedSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      parentDeadlineOffsetSeconds: -60,
+    });
+    const eligibleSidebar = await insertSidebarGrant(account, session, '-1 minute', {
+      parentDeadlineOffsetSeconds: -60,
+    });
 
     const app = await db.connect('uts_app_b');
     await owner.query('BEGIN');

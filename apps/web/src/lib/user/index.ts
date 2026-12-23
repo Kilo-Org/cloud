@@ -13,6 +13,7 @@ import {
   codingPlanTerminationValues,
   revokeCodingPlanCredentials,
 } from '@/lib/coding-plans/subscription-lifecycle';
+import { CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT } from '@/lib/coding-plans/inventory-credential-encryption';
 import {
   advanceUserAuthorityVersion,
   captureDeletedUserAuthority,
@@ -210,6 +211,7 @@ import {
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
   coding_plan_availability_intents,
+  coding_plan_key_inventory,
   coding_plan_subscriptions,
   operation_ledgers,
   analytics_event_outbox,
@@ -2860,27 +2862,67 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  const liveCodingPlanSubscriptions = await tx
+  const userCodingPlanSubscriptions = await tx
     .select({
+      status: coding_plan_subscriptions.status,
       key_inventory_id: coding_plan_subscriptions.key_inventory_id,
       installed_byok_key_id: coding_plan_subscriptions.installed_byok_key_id,
     })
     .from(coding_plan_subscriptions)
-    .where(
-      and(
-        eq(coding_plan_subscriptions.user_id, userId),
-        inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
+    .where(eq(coding_plan_subscriptions.user_id, userId))
+    // Serialize with credential reassignment and termination, which lock the
+    // subscription row before changing its inventory reference.
+    .for('update');
+  const liveCodingPlanSubscriptions = userCodingPlanSubscriptions.filter(
+    row => row.status === 'active' || row.status === 'past_due'
+  );
+  const liveInventoryIds = [
+    ...new Set(
+      liveCodingPlanSubscriptions.flatMap(row =>
+        row.key_inventory_id ? [row.key_inventory_id] : []
       )
+    ),
+  ];
+  // Canceled subscriptions retain key_inventory_id as provenance, but the row may have been
+  // recycled and reassigned to another user. Only rows still owned by the erased user, plus
+  // live subscription rows the user never lost ownership of, belong to this erasure.
+  const inventoryReferenceConditions = [eq(coding_plan_key_inventory.assigned_to_user_id, userId)];
+  if (liveInventoryIds.length > 0) {
+    const liveUnassignedCondition = and(
+      inArray(coding_plan_key_inventory.id, liveInventoryIds),
+      isNull(coding_plan_key_inventory.assigned_to_user_id)
     );
+    if (liveUnassignedCondition) inventoryReferenceConditions.push(liveUnassignedCondition);
+  }
+  const referencedInventoryRows = await tx
+    .select({
+      id: coding_plan_key_inventory.id,
+      status: coding_plan_key_inventory.status,
+    })
+    .from(coding_plan_key_inventory)
+    .where(or(...inventoryReferenceConditions));
+  const eligibleLiveInventoryIds = liveInventoryIds.filter(id =>
+    referencedInventoryRows.some(row => row.id === id && row.status !== 'revoked')
+  );
+  const inventoryIdsToQueue = [
+    ...new Set([
+      ...eligibleLiveInventoryIds,
+      ...referencedInventoryRows.filter(row => row.status === 'assigned').map(row => row.id),
+    ]),
+  ];
   await revokeCodingPlanCredentials(tx, {
     installedByokKeyIds: liveCodingPlanSubscriptions.flatMap(row =>
       row.installed_byok_key_id ? [row.installed_byok_key_id] : []
     ),
-    inventoryIds: liveCodingPlanSubscriptions.flatMap(row =>
-      row.key_inventory_id ? [row.key_inventory_id] : []
-    ),
-    clearAssignedToUserId: true,
+    inventoryIds: inventoryIdsToQueue,
   });
+  const referencedInventoryIds = referencedInventoryRows.map(row => row.id);
+  if (referencedInventoryIds.length > 0) {
+    await tx
+      .update(coding_plan_key_inventory)
+      .set(CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT)
+      .where(inArray(coding_plan_key_inventory.id, referencedInventoryIds));
+  }
   await tx
     .update(coding_plan_subscriptions)
     .set(codingPlanTerminationValues('account_deleted'))

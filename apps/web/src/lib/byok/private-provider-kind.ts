@@ -129,7 +129,12 @@ export type ProviderFieldVisibility = {
   reasoningEffortMap: boolean;
 };
 
-function standardSettings(form: PrivateProviderForm, apiKinds = form.api_kinds) {
+type ModelProviderContext = Pick<PrivateProviderForm, 'type' | 'api_kinds'>;
+
+type ModelVisibilityContext = ModelProviderContext &
+  Partial<Pick<PrivateProviderForm, 'reasoning_effort_map'>>;
+
+function standardSettings(form: ModelProviderContext, apiKinds = form.api_kinds) {
   const standard = form.type === 'standard';
   const chatCompletions = standard && apiKinds.includes('chat_completions');
   return {
@@ -193,7 +198,7 @@ export type ModelFieldVisibility = ReturnType<typeof standardSettings> & {
 /** Which model settings apply to the current provider and its supported APIs. */
 export function getModelFieldVisibility(
   row: PrivateModelRow,
-  form: PrivateProviderForm
+  form: ModelVisibilityContext
 ): ModelFieldVisibility {
   const reasoning = row.flags.includes('reasoning');
   const apiKinds =
@@ -205,13 +210,13 @@ export function getModelFieldVisibility(
     apiKinds,
     reasoningOptions: reasoning,
     reasoningEffortMap:
-      reasoning || row.reasoning_effort_map !== null || form.reasoning_effort_map.length > 0,
+      reasoning ||
+      row.reasoning_effort_map !== null ||
+      (form.reasoning_effort_map?.length ?? 0) > 0,
   };
 }
 
-/** Keep an empty API override invalid rather than silently enabling all provider APIs. */
-export function standardModelOverrides(row: PrivateModelRow, form: PrivateProviderForm) {
-  const visible = getModelFieldVisibility(row, form);
+function overridesFromVisibility(row: PrivateModelRow, visible: ModelFieldVisibility) {
   return {
     ...(visible.apiKinds && { api_kinds: visible.apiKinds }),
     ...(visible.reasoningFormat &&
@@ -225,9 +230,20 @@ export function standardModelOverrides(row: PrivateModelRow, form: PrivateProvid
   };
 }
 
+/** Keep an empty API override invalid rather than silently enabling all provider APIs. */
+export function standardModelOverrides(row: PrivateModelRow, form: ModelProviderContext) {
+  return overridesFromVisibility(row, getModelFieldVisibility(row, form));
+}
+
 /** Without a form, count every draft value, including those hidden by a change of provider. */
-export function countModelOverrides(row: PrivateModelRow, form?: PrivateProviderForm): number {
-  const standard = form ? standardModelOverrides(row, form) : row;
+export function countModelOverrides(
+  row: PrivateModelRow,
+  form?: ModelProviderContext,
+  visible?: ModelFieldVisibility
+): number {
+  const standard = form
+    ? overridesFromVisibility(row, visible ?? getModelFieldVisibility(row, form))
+    : row;
   return [
     row.serve_catalog_models !== null,
     standard.api_kinds != null,

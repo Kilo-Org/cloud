@@ -254,11 +254,19 @@ function evictSubjectTokens(subject: string): void {
   }
 }
 
-function evictTokenId(tokenId: string): void {
+function evictTokenIds(tokenIds: readonly string[]): void {
   evictColdRateLimits();
+  if (tokenIds.length === 0) return;
+  const revokedIds = new Set(tokenIds);
   for (const [key, entry] of tokenMetaCache) {
-    if (entry.token?.tokenId === tokenId) tokenMetaCache.delete(key);
+    if (entry.token !== undefined && revokedIds.has(entry.token.tokenId)) {
+      tokenMetaCache.delete(key);
+    }
   }
+}
+
+function evictTokenId(tokenId: string): void {
+  evictTokenIds([tokenId]);
 }
 
 /** The retryable 503 every ledger-admission failure answers; admission is never retried here. */
@@ -1388,7 +1396,12 @@ export async function sweepActiveTokensAgainstUtsFeed(
               await ledgerAuth(env, ledger, 'applyFeedSweepBatch')
             )
           );
-          for (const check of batch) evictTokenId(check.tokenId);
+          // Only a batch that changed ledger state can have invalidated cached token metadata.
+          // Purging cold rate-limit deadlines once per revoking batch avoids flushing the cache
+          // on every routine sweep.
+          if (res.revoked > 0) {
+            evictTokenIds(batch.map(check => check.tokenId));
+          }
           if (res.authFailure !== undefined) {
             ledger = tokenLedgerStub(env, config, service);
             console.warn(

@@ -2162,6 +2162,271 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(await revoked.json()).toEqual({ status: 'unauthorized' });
     expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
   });
+
+  it('preserves warm metadata and cold rate-limit deadlines across a sweep that revokes nothing', async () => {
+    const baseNow = Date.now();
+    const coldSubject = 'admin-sweep-noop-cold';
+    const warmSubject = 'admin-sweep-noop-warm';
+    const authDeps = fakeAuthDeps({}, warmSubject);
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const coldMinted = await dbLedger.mint({
+      subject: coldSubject,
+      service: 'db',
+      name: 'SweepCacheCold',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    const warmMinted = await dbLedger.mint({
+      subject: warmSubject,
+      service: 'db',
+      name: 'SweepCacheWarm',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    if (coldMinted.status !== 'minted' || warmMinted.status !== 'minted') {
+      throw new Error('expected two minted tokens');
+    }
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const ledgerCalls: string[] = [];
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'test-db-replica',
+      } as Hyperdrive,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const real = env.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'authenticateAndConsumeRate') {
+                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAndConsumeRate(input);
+                };
+              }
+              if (prop === 'authenticateAdmitAndConfirm') {
+                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAdmitAndConfirm(input);
+                };
+              }
+              if (prop === 'releaseConcurrencyLease') {
+                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.releaseConcurrencyLease(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof env.TOKEN_LEDGER_DO,
+    };
+    const query = async (token: string, atMs: number) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    // Warm one token's metadata with a successful query, then exhaust both rate windows.
+    expect((await query(warmMinted.token, baseNow)).status).toBe(200);
+    const coldHash = await sha256Hex(coldMinted.token);
+    for (let i = 0; i < 60; i += 1) {
+      const auth = await dbLedger.authenticateAndConsumeRate({
+        tokenHash: coldHash,
+        service: 'db',
+        nowMs: baseNow,
+      });
+      expect(auth.status).toBe('ok');
+    }
+    const warmHash = await sha256Hex(warmMinted.token);
+    for (let i = 0; i < 59; i += 1) {
+      const auth = await dbLedger.authenticateAndConsumeRate({
+        tokenHash: warmHash,
+        service: 'db',
+        nowMs: baseNow,
+      });
+      expect(auth.status).toBe('ok');
+    }
+
+    // Populate the cold deadline entry and the warm deadline entry.
+    const coldLimited = await query(coldMinted.token, baseNow + 1_000);
+    expect(coldLimited.status).toBe(429);
+    expect(await coldLimited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    const warmLimited = await query(warmMinted.token, baseNow + 1_000);
+    expect(warmLimited.status).toBe(429);
+    expect(await warmLimited.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+
+    const sweepDeps = fakeAuthDeps({}, warmSubject);
+    vi.mocked(sweepDeps.verifier.checkBrowserSession).mockImplementation(async () => ({
+      ok: true as const,
+      feedHeadAt: baseNow,
+    }));
+    const sweep = await sweepActiveTokensAgainstUtsFeed(env, {
+      authDeps: () => sweepDeps,
+      nowMs: () => baseNow,
+    });
+    expect(sweep.revoked).toBe(0);
+
+    ledgerCalls.length = 0;
+    const coldStillLimited = await query(coldMinted.token, baseNow + 2_000);
+    expect(coldStillLimited.status).toBe(429);
+    expect(await coldStillLimited.json()).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 58,
+    });
+    expect(ledgerCalls).toEqual([]);
+
+    ledgerCalls.length = 0;
+    const warmStillLimited = await query(warmMinted.token, baseNow + 2_000);
+    expect(warmStillLimited.status).toBe(429);
+    expect(await warmStillLimited.json()).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 58,
+    });
+    expect(ledgerCalls).toEqual([]);
+  });
+
+  it('evicts cached warm metadata and cold rate-limit deadlines when a sweep revokes tokens', async () => {
+    const baseNow = Date.now();
+    const coldSubject = 'admin-sweep-revoke-cold';
+    const warmSubject = 'admin-sweep-revoke-warm';
+    const authDeps = fakeAuthDeps({}, warmSubject);
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const coldMinted = await dbLedger.mint({
+      subject: coldSubject,
+      service: 'db',
+      name: 'SweepRevokeCold',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    const warmMinted = await dbLedger.mint({
+      subject: warmSubject,
+      service: 'db',
+      name: 'SweepRevokeWarm',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    if (coldMinted.status !== 'minted' || warmMinted.status !== 'minted') {
+      throw new Error('expected two minted tokens');
+    }
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const ledgerCalls: string[] = [];
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'test-db-replica',
+      } as Hyperdrive,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const real = env.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'authenticateAndConsumeRate') {
+                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.authenticateAndConsumeRate(input);
+                };
+              }
+              if (prop === 'releaseConcurrencyLease') {
+                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
+                  ledgerCalls.push(prop);
+                  return await target.releaseConcurrencyLease(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof env.TOKEN_LEDGER_DO,
+    };
+    const query = async (token: string, atMs: number) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    // Populate a warm token metadata entry and a cold rate-limit entry.
+    expect((await query(warmMinted.token, baseNow)).status).toBe(200);
+    const coldHash = await sha256Hex(coldMinted.token);
+    for (let i = 0; i < 60; i += 1) {
+      const auth = await dbLedger.authenticateAndConsumeRate({
+        tokenHash: coldHash,
+        service: 'db',
+        nowMs: baseNow,
+      });
+      expect(auth.status).toBe('ok');
+    }
+    const coldLimited = await query(coldMinted.token, baseNow + 1_000);
+    expect(coldLimited.status).toBe(429);
+
+    const sweepDeps = fakeAuthDeps({}, warmSubject);
+    vi.mocked(sweepDeps.verifier.checkBrowserSession).mockImplementation(async record => {
+      if (record.sid === coldMinted.summary.tokenId || record.sid === warmMinted.summary.tokenId) {
+        return { ok: false, status: 401, reason: 'revoked_session' };
+      }
+      return { ok: true, feedHeadAt: baseNow };
+    });
+    const sweep = await sweepActiveTokensAgainstUtsFeed(env, {
+      authDeps: () => sweepDeps,
+      nowMs: () => baseNow,
+    });
+    expect(sweep.revoked).toBeGreaterThanOrEqual(2);
+
+    ledgerCalls.length = 0;
+    const coldRevoked = await query(coldMinted.token, baseNow + 2_000);
+    expect(coldRevoked.status).toBe(401);
+    expect(await coldRevoked.json()).toEqual({ status: 'unauthorized' });
+    expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
+
+    ledgerCalls.length = 0;
+    const warmRevoked = await query(warmMinted.token, baseNow + 2_000);
+    expect(warmRevoked.status).toBe(401);
+    expect(await warmRevoked.json()).toEqual({ status: 'unauthorized' });
+    expect(ledgerCalls).toEqual(['authenticateAndConsumeRate']);
+  });
 });
 
 describe('STS issuer configuration', () => {

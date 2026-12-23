@@ -16,6 +16,10 @@ import {
 } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import {
+  excludeModelNotFoundSqlCondition,
+  modelNotFoundSqlCondition,
+} from '@/lib/code-reviews/model-not-found';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
   organizationActionTarget,
@@ -58,15 +62,15 @@ const isBillingAttemptError = billingErrorCondition(
   cloud_agent_code_review_attempts.error_message
 );
 
-const isModelNotFound = sql`(
-  ${cloud_agent_code_reviews.terminal_reason} = 'model_not_found'
-  OR ${cloud_agent_code_reviews.error_message} ILIKE '%model not found%'
-)`;
+const isModelNotFound = modelNotFoundSqlCondition(
+  cloud_agent_code_reviews.terminal_reason,
+  cloud_agent_code_reviews.error_message
+);
 
-const isModelNotFoundAttempt = sql`(
-  ${cloud_agent_code_review_attempts.terminal_reason} = 'model_not_found'
-  OR ${cloud_agent_code_review_attempts.error_message} ILIKE '%model not found%'
-)`;
+const isModelNotFoundAttempt = modelNotFoundSqlCondition(
+  cloud_agent_code_review_attempts.terminal_reason,
+  cloud_agent_code_review_attempts.error_message
+);
 
 const excludeBillingErrors = excludeBillingErrorCondition(
   cloud_agent_code_reviews.terminal_reason,
@@ -78,11 +82,15 @@ const excludeBillingAttemptErrors = excludeBillingErrorCondition(
   cloud_agent_code_review_attempts.error_message
 );
 
-const excludeModelNotFound = sql`COALESCE(${cloud_agent_code_reviews.terminal_reason}, '') <> 'model_not_found'
-  AND COALESCE(${cloud_agent_code_reviews.error_message}, '') NOT ILIKE '%model not found%'`;
+const excludeModelNotFound = excludeModelNotFoundSqlCondition(
+  cloud_agent_code_reviews.terminal_reason,
+  cloud_agent_code_reviews.error_message
+);
 
-const excludeModelNotFoundAttempt = sql`COALESCE(${cloud_agent_code_review_attempts.terminal_reason}, '') <> 'model_not_found'
-  AND COALESCE(${cloud_agent_code_review_attempts.error_message}, '') NOT ILIKE '%model not found%'`;
+const excludeModelNotFoundAttempt = excludeModelNotFoundSqlCondition(
+  cloud_agent_code_review_attempts.terminal_reason,
+  cloud_agent_code_review_attempts.error_message
+);
 
 /**
  * Display label for each structured terminal reason.
@@ -599,7 +607,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     ] as SQL[];
 
     const cancellationReasonExpr = sql<string>`CASE
-      WHEN ${statusTable.terminal_reason} = 'model_not_found' OR ${statusTable.error_message} ILIKE '%model not found%' THEN 'Model no longer available'
+      WHEN ${modelUnavailable} THEN 'Model no longer available'
       WHEN ${statusTable.terminal_reason} = 'superseded' OR ${statusTable.error_message} ILIKE '%superseded%' THEN 'Superseded by new commit'
       WHEN ${statusTable.error_message} ILIKE '%stream timeout%' THEN 'Stream timeout'
       WHEN ${statusTable.terminal_reason} = 'user_cancelled' OR ${statusTable.error_message} ILIKE '%cancelled%' OR ${statusTable.error_message} ILIKE '%canceled%' THEN 'Explicitly cancelled'

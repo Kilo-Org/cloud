@@ -118,6 +118,7 @@ import {
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
 import { terminalReasonFromCloudAgentFailure } from '@/lib/code-reviews/terminal-reason-from-failure';
+import { isModelNotFoundFailure } from '@/lib/code-reviews/model-not-found';
 import {
   getCodeReviewTerminalReasonCopy,
   MODEL_NOT_FOUND_SUMMARY_BODY,
@@ -350,7 +351,7 @@ function normalizePayload(raw: StatusUpdatePayload): {
 
   if (
     (raw.status === 'failed' || raw.status === 'interrupted') &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, raw.errorMessage)
+    isModelNotFoundFailure(terminalReason, raw.errorMessage)
   ) {
     status = 'cancelled';
     terminalReason = 'model_not_found';
@@ -434,17 +435,6 @@ function isBillingCodeReviewTerminalReason(
   }
 
   return isCloudAgentNextBillingErrorBody(errorMessage);
-}
-
-function isModelNotFoundCodeReviewTerminalReason(
-  terminalReason?: CodeReviewTerminalReason,
-  errorMessage?: string | null
-): boolean {
-  if (terminalReason === 'model_not_found') {
-    return true;
-  }
-
-  return /\bmodel\s+not\s+found\b/i.test(errorMessage ?? '');
 }
 
 function getActionRequiredTerminalReason(
@@ -543,7 +533,7 @@ function isKnownUnretryableCodeReviewFailure(
     hasKnownUnretryableTerminalReason(terminalReason) ||
     classifyCodeReviewActionRequiredFailure(errorMessage) !== null ||
     isBillingCodeReviewTerminalReason(terminalReason, errorMessage) ||
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage) ||
+    isModelNotFoundFailure(terminalReason, errorMessage) ||
     hasKnownUnretryableFailureMessage(errorMessage)
   );
 }
@@ -922,8 +912,7 @@ function mapStatusToCheckRun(
       ? getActionRequiredTerminalReason(terminalReason, errorMessage)
       : null;
   const modelNotFoundCancellation =
-    reviewStatus === 'cancelled' &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage);
+    reviewStatus === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
   const actionRequiredCopy = actionRequiredReason
     ? getCodeReviewActionRequiredCopy(actionRequiredReason)
     : null;
@@ -1006,10 +995,7 @@ function getGitLabStatusDescription(
     return 'Kilo Code Review found issues that require attention';
   }
   if (reviewStatus === 'completed') return 'Kilo Code Review completed';
-  if (
-    reviewStatus === 'cancelled' &&
-    isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage)
-  ) {
+  if (reviewStatus === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage)) {
     return MODEL_NOT_FOUND_GITLAB_DESCRIPTION;
   }
   if (reviewStatus === 'cancelled') return 'Kilo Code Review cancelled';
@@ -2407,8 +2393,7 @@ export async function POST(
           : undefined,
     };
     const isModelNotFoundCancellation =
-      status === 'cancelled' &&
-      isModelNotFoundCodeReviewTerminalReason(terminalReason, errorMessage);
+      status === 'cancelled' && isModelNotFoundFailure(terminalReason, errorMessage);
 
     // Non-analytics completion path only: persist the council outcome BEFORE marking the
     // review completed. Writing it first means a `completed` council review always has a

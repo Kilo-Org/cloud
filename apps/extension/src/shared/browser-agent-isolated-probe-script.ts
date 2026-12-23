@@ -467,6 +467,7 @@ export const runIsolatedAgentProbe = (
       'article',
       'aside',
       'blockquote',
+      'body',
       'div',
       'footer',
       'h1',

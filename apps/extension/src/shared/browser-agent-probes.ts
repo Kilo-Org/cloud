@@ -1035,6 +1035,7 @@ const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
   'ARTICLE',
   'ASIDE',
   'BLOCKQUOTE',
+  'BODY',
   'DIV',
   'FOOTER',
   'H1',
@@ -1063,7 +1064,7 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
   var shadowHostable = {
-    article: true, aside: true, blockquote: true, div: true, footer: true,
+    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
     h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
     header: true, main: true, nav: true, p: true, section: true, span: true
   };
@@ -1131,6 +1132,9 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
         return null;
       }
       if (shadowHostable[name] === true) {
+        if (name === 'body') {
+          return element;
+        }
         if (!isEditable(element) && !element.hasAttribute('tabindex')) {
           return null;
         }

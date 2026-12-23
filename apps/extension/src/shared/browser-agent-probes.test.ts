@@ -446,6 +446,47 @@ describe('sensitive classification', () => {
     });
   });
 
+  it('inspects document.body via DOM.describeNode to fail closed on a closed shadow root while keeping plain body plain', async () => {
+    const closedBodyDom = new JSDOM('<!doctype html><body><slot></slot></body>');
+    closedBodyDom.window.document.body.attachShadow({ mode: 'closed' }).innerHTML =
+      '<input type="password">';
+    Object.defineProperty(closedBodyDom.window.document, 'activeElement', {
+      configurable: true,
+      value: closedBodyDom.window.document.body,
+    });
+    const closedBodySession = createSession(
+      evaluateDomHandlers(closedBodyDom, {
+        'DOM.describeNode': () => ({
+          node: { nodeName: 'BODY', shadowRoots: [{ shadowRootType: 'closed' }] },
+        }),
+      })
+    ).session;
+
+    await expect(classifyFocusedElement(closedBodySession, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+
+    const plainBodyDom = new JSDOM('<!doctype html><body><p>Hello</p></body>');
+    Object.defineProperty(plainBodyDom.window.document, 'activeElement', {
+      configurable: true,
+      value: plainBodyDom.window.document.body,
+    });
+    const plainBodySession = createSession(
+      evaluateDomHandlers(plainBodyDom, {
+        'DOM.describeNode': () => ({
+          node: { nodeName: 'BODY' },
+        }),
+        'Runtime.callFunctionOn': () => ({
+          result: { value: JSON.stringify({ fields: [], paymentFormSubmit: false }) },
+        }),
+      })
+    ).session;
+
+    await expect(classifyFocusedElement(plainBodySession, 'main')).resolves.toStrictEqual({
+      kind: 'plain',
+    });
+  });
+
   it('walks into a same-origin focused frame to classify its focused field', async () => {
     const dom = new JSDOM('<!doctype html><body></body>');
     // eslint-disable-next-line react/iframe-missing-sandbox -- a same-origin fixture frame whose document the test writes directly

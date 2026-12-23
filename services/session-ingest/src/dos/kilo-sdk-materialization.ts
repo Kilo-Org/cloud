@@ -66,6 +66,8 @@ export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 export const KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES = 256;
 const KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE = 64;
 const COMPACT_INLINE_MAX_BYTES = 1024;
+// At most this many R2 objects are fetched concurrently while materializing a page.
+export const R2_HYDRATION_PREFETCH_CONCURRENCY = 8;
 // Bound cold positive-limit scans to two SQLite batches before failing unsafe continuation.
 export const KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP =
   2 * KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE;
@@ -253,32 +255,70 @@ export async function readKiloSdkMessages(
   }> = [];
   let omittedItemCount = enumerated.omittedItemCount;
   let partHydrationStopped = false;
+  let r2PartsObserved = false;
+  let messageIndex = 0;
 
-  for (const message of enumerated.pageNewestFirst) {
-    if (partHydrationStopped) {
-      const omittedParts = countKiloSdkMessagePartRows(db, message.identity, includePreviousLayout);
-      if (omittedParts.kind === 'invalid_data') {
-        return omittedParts;
+  while (messageIndex < enumerated.pageNewestFirst.length) {
+    // Once a page has proven to hold R2-backed parts, look ahead across upcoming messages
+    // and prefetch up to one concurrency wave of part objects before hydrating them in order.
+    // Messages without R2 parts never pay for the lookahead.
+    let nextMessageIndex = messageIndex + 1;
+    let prefetch: R2PrefetchWindow | undefined;
+    if (!partHydrationStopped && r2PartsObserved) {
+      const upcoming = collectUpcomingPartR2Keys(
+        db,
+        enumerated.pageNewestFirst,
+        messageIndex,
+        includePreviousLayout,
+        budget
+      );
+      nextMessageIndex = upcoming.endIndex;
+      if (upcoming.plan.keys.length > 0 && budgetHasRoomForCandidate(budget)) {
+        prefetch = await createR2PrefetchWindow(
+          r2,
+          upcoming.plan.keys,
+          upcoming.plan.maximumBytesByKey
+        );
       }
-      omittedItemCount += omittedParts.count;
-      storedMessagesNewestFirst.push({ info: message.info, parts: [] });
-      continue;
     }
-    const hydratedParts = await hydrateKiloSdkMessageParts(
-      db,
-      r2,
-      budget,
-      message.identity,
-      limit > 0 ? 'skip' : 'fail',
-      includePreviousLayout,
-      limit > 0
-    );
-    if (isKiloSdkHistoryReadFailure(hydratedParts)) {
-      return hydratedParts;
+    try {
+      for (let index = messageIndex; index < nextMessageIndex; index += 1) {
+        const message = enumerated.pageNewestFirst[index];
+        if (partHydrationStopped) {
+          const omittedParts = countKiloSdkMessagePartRows(
+            db,
+            message.identity,
+            includePreviousLayout
+          );
+          if (omittedParts.kind === 'invalid_data') {
+            return omittedParts;
+          }
+          omittedItemCount += omittedParts.count;
+          storedMessagesNewestFirst.push({ info: message.info, parts: [] });
+          continue;
+        }
+        const hydratedParts = await hydrateKiloSdkMessageParts(
+          db,
+          r2,
+          budget,
+          message.identity,
+          limit > 0 ? 'skip' : 'fail',
+          includePreviousLayout,
+          limit > 0,
+          prefetch
+        );
+        if (isKiloSdkHistoryReadFailure(hydratedParts)) {
+          return hydratedParts;
+        }
+        omittedItemCount += hydratedParts.omittedItemCount;
+        partHydrationStopped = hydratedParts.aggregateBudgetExhausted;
+        if (hydratedParts.sawR2Parts) r2PartsObserved = true;
+        storedMessagesNewestFirst.push({ info: message.info, parts: hydratedParts.parts });
+      }
+    } finally {
+      await prefetch?.cancelUnconsumed();
     }
-    omittedItemCount += hydratedParts.omittedItemCount;
-    partHydrationStopped = hydratedParts.aggregateBudgetExhausted;
-    storedMessagesNewestFirst.push({ info: message.info, parts: hydratedParts.parts });
+    messageIndex = nextMessageIndex;
   }
 
   return {
@@ -543,6 +583,7 @@ async function enumerateBoundedKiloSdkMessageInfos(
       .select({
         id: ingestItems.id,
         item_id: ingestItems.item_id,
+        item_data_r2_key: ingestItems.item_data_r2_key,
         compact_item_data: compactInlineEligible
           ? sql<
               string | null
@@ -567,84 +608,106 @@ async function enumerateBoundedKiloSdkMessageInfos(
       )
       .all();
     if (pageRows.length === 0) break;
-    for (const row of pageRows) {
-      const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(row.item_id);
-      if (!storageIdentity) {
-        return { kind: 'invalid_data' };
-      }
-      const compactItemData =
-        compactInlineEligible && row.compact_item_data !== null ? row.compact_item_data : null;
-      let compactItemDataConsumed = false;
-      let awaitedExternalIo = false;
-      const materialized = await readKiloSdkHistoryCandidate(
-        row.id,
-        rowId => {
-          if (compactItemData !== null && !compactItemDataConsumed) {
-            compactItemDataConsumed = true;
-            return { item_data: compactItemData, item_data_r2_key: null };
-          }
-          const reference = readItemReference(db, rowId);
-          if (reference?.item_data_r2_key) awaitedExternalIo = true;
-          return reference;
-        },
-        r2,
-        budget,
-        'message_scan'
-      );
-      if (awaitedExternalIo) compactInlineEligible = false;
-      if (materialized.kind === 'too_large') {
-        if (pageNewestFirst.length === 0) {
-          return materialized;
-        }
-        return finishBoundedKiloSdkMessageInfoEnumeration(
-          db,
-          pageNewestFirst,
-          omittedItemCount,
-          frontier
-        );
-      } else {
-        const outcome = resolveKiloSdkHistoryCandidateOutcome(materialized, 'skip', 'message_scan');
-        if (outcome.kind === 'skip') {
-          if (materialized.kind === 'intrinsically_too_large') {
-            const omittedRows = countOmittedKiloSdkMessageRows(
-              db,
-              row.item_id,
-              includePreviousLayout
-            );
-            if (omittedRows.kind === 'invalid_data') {
-              return omittedRows;
-            }
-            omittedItemCount += omittedRows.count;
-          } else {
-            omittedItemCount += 1;
-          }
-          frontier = { rowId: row.id };
-        } else if (outcome.kind !== 'value') {
-          return outcome;
-        } else {
-          const identity = readMessageIdentity(outcome.value);
-          if (!identity || identity.id !== storageIdentity.messageId) {
+    for (
+      let chunkStart = 0;
+      chunkStart < pageRows.length;
+      chunkStart += R2_HYDRATION_PREFETCH_CONCURRENCY
+    ) {
+      const chunk = pageRows.slice(chunkStart, chunkStart + R2_HYDRATION_PREFETCH_CONCURRENCY);
+      const plan = collectR2PrefetchPlan(chunk, budget);
+      const prefetch =
+        plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
+          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+          : undefined;
+      try {
+        for (const row of chunk) {
+          const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(row.item_id);
+          if (!storageIdentity) {
             return { kind: 'invalid_data' };
           }
-          if (!fitsKiloSdkMessagesCursorId(identity.id)) {
-            const omittedRows = countOmittedKiloSdkMessageRows(
-              db,
-              row.item_id,
-              includePreviousLayout
-            );
-            if (omittedRows.kind === 'invalid_data') {
-              return omittedRows;
+          const compactItemData =
+            compactInlineEligible && row.compact_item_data !== null ? row.compact_item_data : null;
+          let compactItemDataConsumed = false;
+          let awaitedExternalIo = false;
+          const materialized = await readKiloSdkHistoryCandidate(
+            row.id,
+            rowId => {
+              if (compactItemData !== null && !compactItemDataConsumed) {
+                compactItemDataConsumed = true;
+                return { item_data: compactItemData, item_data_r2_key: null };
+              }
+              const reference = readItemReference(db, rowId);
+              if (reference?.item_data_r2_key) awaitedExternalIo = true;
+              return reference;
+            },
+            r2,
+            budget,
+            'message_scan',
+            prefetch
+          );
+          if (awaitedExternalIo) compactInlineEligible = false;
+          if (materialized.kind === 'too_large') {
+            if (pageNewestFirst.length === 0) {
+              return materialized;
             }
-            omittedItemCount += omittedRows.count;
-            frontier = { rowId: row.id };
+            return finishBoundedKiloSdkMessageInfoEnumeration(
+              db,
+              pageNewestFirst,
+              omittedItemCount,
+              frontier
+            );
           } else {
-            pageNewestFirst.push({ info: outcome.value, identity });
-            frontier = { rowId: row.id, cursor: identity };
+            const outcome = resolveKiloSdkHistoryCandidateOutcome(
+              materialized,
+              'skip',
+              'message_scan'
+            );
+            if (outcome.kind === 'skip') {
+              if (materialized.kind === 'intrinsically_too_large') {
+                const omittedRows = countOmittedKiloSdkMessageRows(
+                  db,
+                  row.item_id,
+                  includePreviousLayout
+                );
+                if (omittedRows.kind === 'invalid_data') {
+                  return omittedRows;
+                }
+                omittedItemCount += omittedRows.count;
+              } else {
+                omittedItemCount += 1;
+              }
+              frontier = { rowId: row.id };
+            } else if (outcome.kind !== 'value') {
+              return outcome;
+            } else {
+              const identity = readMessageIdentity(outcome.value);
+              if (!identity || identity.id !== storageIdentity.messageId) {
+                return { kind: 'invalid_data' };
+              }
+              if (!fitsKiloSdkMessagesCursorId(identity.id)) {
+                const omittedRows = countOmittedKiloSdkMessageRows(
+                  db,
+                  row.item_id,
+                  includePreviousLayout
+                );
+                if (omittedRows.kind === 'invalid_data') {
+                  return omittedRows;
+                }
+                omittedItemCount += omittedRows.count;
+                frontier = { rowId: row.id };
+              } else {
+                pageNewestFirst.push({ info: outcome.value, identity });
+                frontier = { rowId: row.id, cursor: identity };
+              }
+            }
           }
+          scanBeforeRowId = row.id;
+          consumedRowCount += 1;
+          if (pageNewestFirst.length === limit) break;
         }
+      } finally {
+        await prefetch?.cancelUnconsumed();
       }
-      scanBeforeRowId = row.id;
-      consumedRowCount += 1;
       if (pageNewestFirst.length === limit) break;
     }
     if (
@@ -671,37 +734,62 @@ async function enumerateUnboundedKiloSdkMessageInfos(
   let lastMessageRowId = 0;
   for (;;) {
     const messageRowIds = db
-      .select({ id: ingestItems.id, item_id: ingestItems.item_id })
+      .select({
+        id: ingestItems.id,
+        item_id: ingestItems.item_id,
+        item_data_r2_key: ingestItems.item_data_r2_key,
+      })
       .from(ingestItems)
       .where(and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, lastMessageRowId)))
       .orderBy(ingestItems.id)
       .limit(KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE)
       .all();
     if (messageRowIds.length === 0) break;
-    for (const messageRowId of messageRowIds) {
-      const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(messageRowId.item_id);
-      if (!storageIdentity) {
-        return { kind: 'invalid_data' };
-      }
-      const materialized = await readKiloSdkHistoryCandidate(
-        messageRowId.id,
-        rowId => readItemReference(db, rowId),
-        r2,
-        budget,
-        'message_scan'
-      );
-      const outcome = resolveKiloSdkHistoryCandidateOutcome(materialized, 'fail', 'message_scan');
-      if (outcome.kind !== 'skip' && outcome.kind !== 'value') {
-        return outcome;
-      }
-      if (outcome.kind === 'value') {
-        const identity = readMessageIdentity(outcome.value);
-        if (!identity || identity.id !== storageIdentity.messageId) {
-          return { kind: 'invalid_data' };
+    for (
+      let chunkStart = 0;
+      chunkStart < messageRowIds.length;
+      chunkStart += R2_HYDRATION_PREFETCH_CONCURRENCY
+    ) {
+      const chunk = messageRowIds.slice(chunkStart, chunkStart + R2_HYDRATION_PREFETCH_CONCURRENCY);
+      const plan = collectR2PrefetchPlan(chunk, budget);
+      const prefetch =
+        plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
+          ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+          : undefined;
+      try {
+        for (const messageRowId of chunk) {
+          const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(messageRowId.item_id);
+          if (!storageIdentity) {
+            return { kind: 'invalid_data' };
+          }
+          const materialized = await readKiloSdkHistoryCandidate(
+            messageRowId.id,
+            rowId => readItemReference(db, rowId),
+            r2,
+            budget,
+            'message_scan',
+            prefetch
+          );
+          const outcome = resolveKiloSdkHistoryCandidateOutcome(
+            materialized,
+            'fail',
+            'message_scan'
+          );
+          if (outcome.kind !== 'skip' && outcome.kind !== 'value') {
+            return outcome;
+          }
+          if (outcome.kind === 'value') {
+            const identity = readMessageIdentity(outcome.value);
+            if (!identity || identity.id !== storageIdentity.messageId) {
+              return { kind: 'invalid_data' };
+            }
+            messages.push({ info: outcome.value, identity });
+          }
+          lastMessageRowId = messageRowId.id;
         }
-        messages.push({ info: outcome.value, identity });
+      } finally {
+        await prefetch?.cancelUnconsumed();
       }
-      lastMessageRowId = messageRowId.id;
     }
     if (messageRowIds.length < KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE) break;
   }
@@ -816,7 +904,10 @@ function countOmittedKiloSdkMessageRows(
 
 type PartStorageRow = { id: number; ingested_at: number | null; item_id: string };
 
-type PartHydrationRow = PartStorageRow & { compact_item_data: string | null };
+type PartHydrationRow = PartStorageRow & {
+  item_data_r2_key: string | null;
+  compact_item_data: string | null;
+};
 
 async function hydrateKiloSdkMessageParts(
   db: DrizzleSqliteDODatabase,
@@ -825,19 +916,22 @@ async function hydrateKiloSdkMessageParts(
   identity: KiloSdkMessagesCursor,
   oversizedItemPolicy: KiloSdkOversizedItemPolicy,
   includePreviousLayout: PreviousPartLayoutChecker,
-  projectCompactInline: boolean
+  projectCompactInline: boolean,
+  prefetch?: R2PrefetchWindow
 ): Promise<
   | {
       parts: Array<Record<string, unknown>>;
       omittedItemCount: number;
       aggregateBudgetExhausted: boolean;
+      sawR2Parts: boolean;
     }
   | KiloSdkHistoryReadFailure
 > {
   const parts: Array<Record<string, unknown>> = [];
   let omittedItemCount = 0;
   let compactInlineEligible = projectCompactInline;
-  for (const partRowId of streamMessagePartRows<PartHydrationRow>({
+  let sawR2Parts = false;
+  const partRows = streamMessagePartRows<PartHydrationRow>({
     messageId: identity.id,
     order: 'row-id',
     batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
@@ -848,6 +942,7 @@ async function hydrateKiloSdkMessageParts(
           id: ingestItems.id,
           item_id: ingestItems.item_id,
           ingested_at: ingestItems.ingested_at,
+          item_data_r2_key: ingestItems.item_data_r2_key,
           compact_item_data: compactInlineEligible
             ? sql<
                 string | null
@@ -866,77 +961,114 @@ async function hydrateKiloSdkMessageParts(
         .orderBy(ingestItems.id)
         .limit(limit)
         .all(),
-  })) {
-    const storageIdentity = parsePersistedKiloSdkPartStorageIdentity(
-      partRowId.item_id,
-      identity.id
-    );
-    if (!storageIdentity) {
-      return { kind: 'invalid_data' };
+  });
+  const iterator = partRows[Symbol.iterator]();
+  for (;;) {
+    const chunk: PartHydrationRow[] = [];
+    let r2RowCount = 0;
+    while (chunk.length < KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE) {
+      const next = iterator.next();
+      if (next.done) break;
+      chunk.push(next.value);
+      if (next.value.item_data_r2_key !== null) {
+        r2RowCount += 1;
+        if (r2RowCount >= R2_HYDRATION_PREFETCH_CONCURRENCY) break;
+      }
     }
-    const compactItemData =
-      compactInlineEligible && partRowId.compact_item_data !== null
-        ? partRowId.compact_item_data
-        : null;
-    let compactItemDataConsumed = false;
-    let awaitedExternalIo = false;
-    const materialized = await readKiloSdkHistoryCandidate(
-      partRowId.id,
-      rowId => {
-        if (compactItemData !== null && !compactItemDataConsumed) {
-          compactItemDataConsumed = true;
-          return { item_data: compactItemData, item_data_r2_key: null };
+    if (chunk.length === 0) break;
+    const plan = collectR2PrefetchPlan(chunk, budget, prefetch);
+    const localPrefetch =
+      plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
+        ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
+        : undefined;
+    const chunkPrefetch: R2PrefetchLookup | undefined =
+      prefetch !== undefined || localPrefetch !== undefined
+        ? {
+            has: key => prefetch?.has(key) === true || localPrefetch?.has(key) === true,
+            take: key => prefetch?.take(key) ?? localPrefetch?.take(key),
+          }
+        : undefined;
+    try {
+      for (const partRowId of chunk) {
+        const storageIdentity = parsePersistedKiloSdkPartStorageIdentity(
+          partRowId.item_id,
+          identity.id
+        );
+        if (!storageIdentity) {
+          return { kind: 'invalid_data' };
         }
-        const reference = readItemReference(db, rowId);
-        if (reference?.item_data_r2_key) awaitedExternalIo = true;
-        return reference;
-      },
-      r2,
-      budget,
-      'page_parts'
-    );
-    if (awaitedExternalIo) compactInlineEligible = false;
-    if (materialized.kind === 'too_large') {
-      if (oversizedItemPolicy === 'fail') return materialized;
-      const remainingParts = countKiloSdkMessagePartRows(
-        db,
-        identity,
-        includePreviousLayout,
-        partRowId.id
-      );
-      if (remainingParts.kind === 'invalid_data') {
-        return remainingParts;
+        const compactItemData =
+          compactInlineEligible && partRowId.compact_item_data !== null
+            ? partRowId.compact_item_data
+            : null;
+        let compactItemDataConsumed = false;
+        let awaitedExternalIo = false;
+        const materialized = await readKiloSdkHistoryCandidate(
+          partRowId.id,
+          rowId => {
+            if (compactItemData !== null && !compactItemDataConsumed) {
+              compactItemDataConsumed = true;
+              return { item_data: compactItemData, item_data_r2_key: null };
+            }
+            const reference = readItemReference(db, rowId);
+            if (reference?.item_data_r2_key) awaitedExternalIo = true;
+            return reference;
+          },
+          r2,
+          budget,
+          'page_parts',
+          chunkPrefetch
+        );
+        if (awaitedExternalIo) {
+          compactInlineEligible = false;
+          sawR2Parts = true;
+        }
+        if (materialized.kind === 'too_large') {
+          if (oversizedItemPolicy === 'fail') return materialized;
+          const remainingParts = countKiloSdkMessagePartRows(
+            db,
+            identity,
+            includePreviousLayout,
+            partRowId.id
+          );
+          if (remainingParts.kind === 'invalid_data') {
+            return remainingParts;
+          }
+          return {
+            parts: parts.sort(compareKiloSdkPart),
+            omittedItemCount: omittedItemCount + 1 + remainingParts.count,
+            aggregateBudgetExhausted: true,
+            sawR2Parts,
+          };
+        }
+        const outcome = resolveKiloSdkHistoryCandidateOutcome(
+          materialized,
+          oversizedItemPolicy,
+          'page_parts'
+        );
+        if (outcome.kind === 'skip') {
+          omittedItemCount += 1;
+        } else if (outcome.kind !== 'value') {
+          return outcome;
+        } else {
+          const bodyIdentity = readPartIdentity(outcome.value);
+          if (
+            !bodyIdentity ||
+            bodyIdentity.messageId !== identity.id ||
+            bodyIdentity.messageId !== storageIdentity.messageId ||
+            bodyIdentity.partId !== storageIdentity.partId
+          ) {
+            return { kind: 'invalid_data' };
+          }
+          parts.push(outcome.value);
+        }
       }
-      return {
-        parts: parts.sort(compareKiloSdkPart),
-        omittedItemCount: omittedItemCount + 1 + remainingParts.count,
-        aggregateBudgetExhausted: true,
-      };
-    }
-    const outcome = resolveKiloSdkHistoryCandidateOutcome(
-      materialized,
-      oversizedItemPolicy,
-      'page_parts'
-    );
-    if (outcome.kind === 'skip') {
-      omittedItemCount += 1;
-    } else if (outcome.kind !== 'value') {
-      return outcome;
-    } else {
-      const bodyIdentity = readPartIdentity(outcome.value);
-      if (
-        !bodyIdentity ||
-        bodyIdentity.messageId !== identity.id ||
-        bodyIdentity.messageId !== storageIdentity.messageId ||
-        bodyIdentity.partId !== storageIdentity.partId
-      ) {
-        return { kind: 'invalid_data' };
-      }
-      parts.push(outcome.value);
+    } finally {
+      await localPrefetch?.cancelUnconsumed();
     }
   }
   parts.sort(compareKiloSdkPart);
-  return { parts, omittedItemCount, aggregateBudgetExhausted: false };
+  return { parts, omittedItemCount, aggregateBudgetExhausted: false, sawR2Parts };
 }
 
 type BoundedItemTextRead =
@@ -957,10 +1089,193 @@ function isSameItemReference(
   return left?.item_data === right?.item_data && left?.item_data_r2_key === right?.item_data_r2_key;
 }
 
+type R2HeadValue = R2Object | null;
+type R2GetValue = R2ObjectBody | R2Object | null;
+type R2PrefetchSettled<T> = { kind: 'value'; value: T } | { kind: 'error'; error: unknown };
+
+type R2PrefetchEntry = {
+  head: R2PrefetchSettled<R2HeadValue>;
+  get?: R2PrefetchSettled<R2GetValue>;
+};
+
+type R2PrefetchLookup = {
+  has(key: string): boolean;
+  take(key: string): R2PrefetchEntry | undefined;
+};
+
+type R2PrefetchWindow = R2PrefetchLookup & {
+  cancelUnconsumed(): Promise<void>;
+};
+
+type R2PrefetchPlan = {
+  keys: string[];
+  maximumBytesByKey: Map<string, number>;
+};
+
+async function settleR2Call<T>(call: () => Promise<T>): Promise<R2PrefetchSettled<T>> {
+  try {
+    return { kind: 'value', value: await call() };
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+}
+
+async function cancelR2PrefetchEntry(entry: R2PrefetchEntry | undefined): Promise<void> {
+  if (entry === undefined || entry.get?.kind !== 'value') return;
+  const object = entry.get.value;
+  if (!object || !('body' in object)) return;
+  const body = object.body;
+  if (typeof body?.cancel !== 'function') return;
+  await body.cancel().catch(() => undefined);
+}
+
+/**
+ * Prefetches one bounded wave: metadata for every key concurrently, then bodies
+ * only for keys that can still fit the remaining read budget. Each result is
+ * tagged so a later key's rejection never escapes before sequential hydration
+ * reaches that key, and unconsumed bodies are cancelled when the wave ends.
+ */
+async function createR2PrefetchWindow(
+  r2: R2Bucket,
+  keys: Iterable<string>,
+  maximumBytesByKey: ReadonlyMap<string, number>
+): Promise<R2PrefetchWindow> {
+  const uniqueKeys = [...new Set(keys)].slice(0, R2_HYDRATION_PREFETCH_CONCURRENCY);
+  const settledHeads = await Promise.all(
+    uniqueKeys.map(async key => ({
+      key,
+      head: await settleR2Call(() => r2.head(key)),
+    }))
+  );
+  const getKeys = settledHeads
+    .filter(({ key, head }) => {
+      if (head.kind !== 'value' || !head.value) return false;
+      const maximumBytes = maximumBytesByKey.get(key);
+      return maximumBytes !== undefined && head.value.size <= maximumBytes;
+    })
+    .map(({ key }) => key);
+  const settledGets = await Promise.all(
+    getKeys.map(async key => ({
+      key,
+      get: await settleR2Call(() => r2.get(key)),
+    }))
+  );
+  const getByKey = new Map(settledGets.map(entry => [entry.key, entry.get]));
+  const pending = new Map(
+    settledHeads.map(({ key, head }) => {
+      const get = getByKey.get(key);
+      const entry: R2PrefetchEntry = get === undefined ? { head } : { head, get };
+      return [key, entry];
+    })
+  );
+  return {
+    has: key => pending.has(key),
+    take: key => {
+      const entry = pending.get(key);
+      if (entry === undefined) return undefined;
+      pending.delete(key);
+      return entry;
+    },
+    cancelUnconsumed: async () => {
+      const entries = [...pending.values()];
+      pending.clear();
+      await Promise.all(entries.map(cancelR2PrefetchEntry));
+    },
+  };
+}
+
+/**
+ * Builds a prefetch plan for rows in processing order. Every preceding row pays
+ * candidate overhead before the key is read, so a head larger than the remaining
+ * budget can never be consumed and its body is not fetched.
+ */
+function collectR2PrefetchPlan(
+  rows: Iterable<{ item_data_r2_key: string | null }>,
+  budget: KiloSdkHistoryReadBudget,
+  alreadyPrefetched?: R2PrefetchLookup
+): R2PrefetchPlan {
+  const keys: string[] = [];
+  const maximumBytesByKey = new Map<string, number>();
+  let remainingUpperBound = budget.maximumBytes - budget.consumedBytes;
+  for (const row of rows) {
+    remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
+    const key = row.item_data_r2_key;
+    if (key === null || maximumBytesByKey.has(key) || alreadyPrefetched?.has(key) === true) {
+      continue;
+    }
+    maximumBytesByKey.set(key, Math.max(0, remainingUpperBound));
+    keys.push(key);
+    if (keys.length >= R2_HYDRATION_PREFETCH_CONCURRENCY) break;
+  }
+  return { keys, maximumBytesByKey };
+}
+
+function budgetHasRoomForCandidate(budget: KiloSdkHistoryReadBudget): boolean {
+  return budget.consumedBytes + KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES <= budget.maximumBytes;
+}
+
+type PartPrefetchRow = PartStorageRow & { item_data_r2_key: string | null };
+
+function collectUpcomingPartR2Keys(
+  db: DrizzleSqliteDODatabase,
+  messages: MaterializedKiloSdkMessage[],
+  startIndex: number,
+  includePreviousLayout: PreviousPartLayoutChecker,
+  budget: KiloSdkHistoryReadBudget
+): { endIndex: number; plan: R2PrefetchPlan } {
+  const keys: string[] = [];
+  const maximumBytesByKey = new Map<string, number>();
+  let remainingUpperBound = budget.maximumBytes - budget.consumedBytes;
+  let index = startIndex;
+  while (
+    index < messages.length &&
+    index - startIndex < R2_HYDRATION_PREFETCH_CONCURRENCY &&
+    keys.length < R2_HYDRATION_PREFETCH_CONCURRENCY
+  ) {
+    const message = messages[index];
+    index += 1;
+    for (const row of streamMessagePartRows<PartPrefetchRow>({
+      messageId: message.identity.id,
+      order: 'row-id',
+      batchSize: KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE,
+      includePreviousLayout: includePreviousLayout(message.identity.id),
+      fetchPage: (range, after, limit) =>
+        db
+          .select({
+            id: ingestItems.id,
+            ingested_at: ingestItems.ingested_at,
+            item_id: ingestItems.item_id,
+            item_data_r2_key: ingestItems.item_data_r2_key,
+          })
+          .from(ingestItems)
+          .where(
+            and(
+              eq(ingestItems.item_type, 'part'),
+              gte(ingestItems.item_id, range.start),
+              lt(ingestItems.item_id, range.end),
+              after ? gt(ingestItems.id, after.id) : undefined
+            )
+          )
+          .orderBy(ingestItems.id)
+          .limit(limit)
+          .all(),
+    })) {
+      remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
+      const key = row.item_data_r2_key;
+      if (key === null || maximumBytesByKey.has(key)) continue;
+      maximumBytesByKey.set(key, Math.max(0, remainingUpperBound));
+      keys.push(key);
+      if (keys.length >= R2_HYDRATION_PREFETCH_CONCURRENCY) break;
+    }
+  }
+  return { endIndex: index, plan: { keys, maximumBytesByKey } };
+}
+
 async function readBoundedItemText(
   ref: ItemDataRef,
   r2: R2Bucket,
-  maximumBytes: number
+  maximumBytes: number,
+  prefetch?: R2PrefetchLookup
 ): Promise<BoundedItemTextRead> {
   if (!ref.item_data_r2_key) {
     const byteLength = new TextEncoder().encode(ref.item_data).byteLength;
@@ -970,15 +1285,34 @@ async function readBoundedItemText(
     return { kind: 'text', text: ref.item_data, byteLength };
   }
 
-  const metadata = await r2.head(ref.item_data_r2_key);
+  const key = ref.item_data_r2_key;
+  const prefetched = prefetch?.take(key);
+  let metadata: R2HeadValue;
+  if (prefetched === undefined) {
+    metadata = await r2.head(key);
+  } else if (prefetched.head.kind === 'error') {
+    await cancelR2PrefetchEntry(prefetched);
+    throw prefetched.head.error;
+  } else {
+    metadata = prefetched.head.value;
+  }
   if (!metadata) {
+    await cancelR2PrefetchEntry(prefetched);
     return { kind: 'r2_missing' };
   }
   if (metadata.size > maximumBytes) {
+    await cancelR2PrefetchEntry(prefetched);
     return { kind: 'too_large', byteLength: metadata.size };
   }
 
-  const object = await r2.get(ref.item_data_r2_key);
+  let object: R2GetValue;
+  if (prefetched === undefined || prefetched.get === undefined) {
+    object = await r2.get(key);
+  } else if (prefetched.get.kind === 'error') {
+    throw prefetched.get.error;
+  } else {
+    object = prefetched.get.value;
+  }
   if (!object || !('body' in object)) {
     return { kind: 'r2_missing' };
   }
@@ -998,9 +1332,10 @@ async function readBoundedItemText(
 async function readBoundedItemData(
   ref: ItemDataRef,
   r2: R2Bucket,
-  maximumBytes: number
+  maximumBytes: number,
+  prefetch?: R2PrefetchLookup
 ): Promise<BoundedItemRead> {
-  const result = await readBoundedItemText(ref, r2, maximumBytes);
+  const result = await readBoundedItemText(ref, r2, maximumBytes, prefetch);
   if (result.kind !== 'text') return result;
   const value = parseItemObject(result.text);
   return value ? { kind: 'value', value, byteLength: result.byteLength } : { kind: 'invalid_data' };
@@ -1139,7 +1474,8 @@ export async function readKiloSdkHistoryCandidate(
   resolveItem: (rowId: number) => ItemDataRef | undefined,
   r2: R2Bucket,
   budget: KiloSdkHistoryReadBudget,
-  phase: KiloSdkHistoryReadPhase
+  phase: KiloSdkHistoryReadPhase,
+  prefetch?: R2PrefetchLookup
 ): Promise<KiloSdkHistoryCandidateRead> {
   if (budget.consumedBytes + KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES > budget.maximumBytes) {
     return { kind: 'too_large', maximumBytes: budget.maximumBytes, phase };
@@ -1149,7 +1485,7 @@ export async function readKiloSdkHistoryCandidate(
   if (!item) {
     return { kind: 'missing' };
   }
-  const materialized = await readKiloSdkHistoryItem(item, r2, budget, phase);
+  const materialized = await readKiloSdkHistoryItem(item, r2, budget, phase, prefetch);
   if (materialized.kind !== 'retryable_failure') {
     return materialized;
   }
@@ -1158,14 +1494,15 @@ export async function readKiloSdkHistoryCandidate(
   if (!current || isSameItemReference(item, current)) {
     return materialized;
   }
-  return readKiloSdkHistoryItem(current, r2, budget, phase);
+  return readKiloSdkHistoryItem(current, r2, budget, phase, prefetch);
 }
 
 export async function readKiloSdkHistoryItem(
   ref: ItemDataRef,
   r2: R2Bucket,
   budget: KiloSdkHistoryReadBudget,
-  phase: KiloSdkHistoryReadPhase
+  phase: KiloSdkHistoryReadPhase,
+  prefetch?: R2PrefetchLookup
 ): Promise<
   | { kind: 'value'; value: Record<string, unknown> }
   | KiloSdkIntrinsicallyTooLarge
@@ -1176,7 +1513,8 @@ export async function readKiloSdkHistoryItem(
   const materialized = await readBoundedItemData(
     ref,
     r2,
-    budget.maximumBytes - budget.consumedBytes
+    budget.maximumBytes - budget.consumedBytes,
+    prefetch
   );
   if (materialized.kind === 'too_large') {
     return materialized.byteLength > budget.maximumBytes

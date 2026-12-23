@@ -26,6 +26,8 @@ jest.mock('@/components/ui/select', () => {
     Select: (props: { children: React.ReactNode; onValueChange: (value: string) => void }) =>
       createElement(Change.Provider, { value: props.onValueChange }, props.children),
     SelectContent: ({ children }: { children: React.ReactNode }) => children,
+    SelectGroup: ({ children }: { children: React.ReactNode }) => children,
+    SelectLabel: () => null,
     SelectItem: function SelectItem(props: { children: React.ReactNode; value: string }) {
       const change = useContext(Change);
       return createElement('button', { onClick: () => change(props.value) }, props.children);
@@ -267,15 +269,15 @@ describe('providers and models tabs', () => {
       search: '',
       enabledOnly: false,
       filters: NO_POLICY_FILTERS,
-      providerLocationsFilter: [],
-      providerLocationOptions: [],
+      providerHeadquartersFilter: [],
+      providerHeadquartersOptions: [],
       filteredProviderRows: providerRows,
       enabledProviderSlugs: new Set(['enabled', 'enabled-unavailable', 'hidden']),
       enabledModelCountByProviderSlug: new Map<string, number>(),
       onSearchChange: jest.fn(),
       onEnabledOnlyChange: jest.fn(),
       onFiltersChange: jest.fn(),
-      onProviderLocationsFilterChange: jest.fn(),
+      onProviderHeadquartersFilterChange: jest.fn(),
       onToggleProviderEnabled: jest.fn(),
       onSetProvidersEnabled: jest.fn(),
       onOpenProviderDetails: jest.fn(),
@@ -285,7 +287,7 @@ describe('providers and models tabs', () => {
   }
 
   it('keeps decorative flags out of filter values and non-country labels', () => {
-    const props = providerProps({ providerLocationOptions: ['CN', 'Global', 'Unknown'] });
+    const props = providerProps({ providerHeadquartersOptions: ['CN', 'Global', 'Unknown'] });
     const container = mount(createElement(ProvidersTab, props));
     const labels = Array.from(container.querySelectorAll('label'));
     const china = labels.find(label => label.textContent === '🇨🇳 China');
@@ -299,7 +301,7 @@ describe('providers and models tabs', () => {
     // linkedom does not toggle a clicked checkbox.
     checkbox.setAttribute('checked', '');
     click(checkbox);
-    expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith(['CN']);
+    expect(props.onProviderHeadquartersFilterChange).toHaveBeenCalledWith(['CN']);
   });
 
   const headers = (container: HTMLElement) =>
@@ -325,6 +327,7 @@ describe('providers and models tabs', () => {
                 openRouterRequired: true,
                 byokRequired: false,
                 hasUnrestrictedRoute: true,
+                inferenceRegions: [],
               },
             ],
           ]),
@@ -359,11 +362,11 @@ describe('providers and models tabs', () => {
   });
 
   it('clears every provider filter, and offers it only while one is active', () => {
-    const props = providerProps({ providerLocationsFilter: ['CN'] });
+    const props = providerProps({ providerHeadquartersFilter: ['CN'] });
     const container = mount(createElement(ProvidersTab, props));
     click(button(container, 'Clear filters'));
     expect(props.onFiltersChange).toHaveBeenCalledWith(NO_POLICY_FILTERS);
-    expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith([]);
+    expect(props.onProviderHeadquartersFilterChange).toHaveBeenCalledWith([]);
     act(() => root?.render(createElement(ProvidersTab, providerProps())));
     expect(container.textContent).not.toContain('Clear filters');
   });
@@ -494,6 +497,52 @@ describe('providers and models tabs', () => {
     expect(button(container, 'BYOK')).toBeTruthy();
   });
 
+  it('shows regions and offers both directions of the region filter only when enabled', () => {
+    const props = modelProps({
+      filters: { ...NO_POLICY_FILTERS, region: 'not-eu' },
+      onFiltersChange: jest.fn(),
+      showRegions: true,
+      filteredModelRows: modelRows.slice(0, 2),
+      routePolicyByModelId: new Map([
+        [
+          'vendor/enable',
+          {
+            trains: false,
+            retainsPrompts: false,
+            safetyRetention: false,
+            openRouterRequired: false,
+            byokRequired: false,
+            hasUnrestrictedRoute: true,
+            inferenceRegions: ['us', 'jp'],
+          },
+        ],
+      ]),
+    });
+    const container = mount(createElement(ModelsTab, props));
+    expect(headers(container)[4]).toBe('Regions');
+    const cells = [...container.querySelectorAll('tbody tr')].map(
+      row => row.querySelectorAll('td')[4]
+    );
+    expect([...cells[0].querySelectorAll('li')].map(item => item.title)).toEqual([
+      'United States',
+      'Japan',
+    ]);
+    expect(cells[1].textContent).toBe('—');
+    expect(container.textContent).toContain('If you set the inference region to European Union');
+    for (const [label, region] of [
+      ['Japan', 'jp'],
+      ['Not in Japan', 'not-jp'],
+    ]) {
+      click(button(container, label));
+      expect(props.onFiltersChange).toHaveBeenLastCalledWith({ ...NO_POLICY_FILTERS, region });
+    }
+    click(button(container, 'Clear filters'));
+    expect(props.onFiltersChange).toHaveBeenLastCalledWith(NO_POLICY_FILTERS);
+    act(() => root?.render(createElement(ModelsTab, { ...props, showRegions: false })));
+    expect(headers(container)).not.toContain('Regions');
+    expect(() => button(container, 'Not in Japan')).toThrow();
+  });
+
   it('does not show safety-only retention as ZDR', () => {
     const model = defaultProviders[0].models[0];
     const [row] = buildProviderRows([
@@ -522,6 +571,7 @@ describe('providers and models tabs', () => {
                   openRouterRequired: false,
                   byokRequired: false,
                   hasUnrestrictedRoute: true,
+                  inferenceRegions: [],
                 },
               ],
             ]),

@@ -68,15 +68,24 @@ test('scoped PR and merge_group web source changes select related web test mode 
 
 test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
   const cases = [
-    ['a migration', ['apps/web/src/lib/utils.ts', 'packages/db/src/migrations/0001_new.sql']],
-    ['a root manifest', ['apps/web/src/lib/utils.ts', 'package.json']],
-    ['the lockfile', ['apps/web/src/lib/utils.ts', 'pnpm-lock.yaml']],
-    ['a global workflow', ['apps/web/src/lib/utils.ts', '.github/workflows/ci.yml']],
-    ['web jest config', ['apps/web/src/lib/utils.ts', 'apps/web/jest.config.ts']],
-    ['a test setup file', ['apps/web/src/lib/utils.ts', 'apps/web/src/tests/setup/workerSetup.ts']],
+    [
+      'a migration',
+      ['apps/web/src/routers/user-router.ts', 'packages/db/src/migrations/0001_new.sql'],
+    ],
+    ['a root manifest', ['apps/web/src/routers/user-router.ts', 'package.json']],
+    ['the lockfile', ['apps/web/src/routers/user-router.ts', 'pnpm-lock.yaml']],
+    ['a global workflow', ['apps/web/src/routers/user-router.ts', '.github/workflows/ci.yml']],
+    ['web jest config', ['apps/web/src/routers/user-router.ts', 'apps/web/jest.config.ts']],
+    [
+      'a test setup file',
+      ['apps/web/src/routers/user-router.ts', 'apps/web/src/tests/setup/workerSetup.ts'],
+    ],
     [
       'another workspace',
-      ['apps/web/src/lib/utils.ts', 'services/cloud-agent-next/src/shared/preview-port.ts'],
+      [
+        'apps/web/src/routers/user-router.ts',
+        'services/cloud-agent-next/src/shared/preview-port.ts',
+      ],
     ],
     ['a high-fanout shared web lib file', ['apps/web/src/lib/auth/session.ts']],
     ['a high-fanout web-shared file', ['packages/web-shared/src/lib/user.ts']],
@@ -93,7 +102,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   }
 
   const invalidBase = evaluateFilters({
-    changedFiles: ['apps/web/src/lib/utils.ts'],
+    changedFiles: ['apps/web/src/routers/user-router.ts'],
     baseValid: false,
     eventName: 'merge_group',
   });
@@ -200,7 +209,7 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
 test('PR touching both web source and another workspace falls back to full 12-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
-      'apps/web/src/lib/utils.ts',
+      'apps/web/src/routers/user-router.ts',
       'services/cloud-agent-next/src/shared/preview-port.ts',
     ],
     baseValid: true,

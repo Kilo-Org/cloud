@@ -33,6 +33,9 @@ The token is an STS service token with audience `github-egress-rest` for `api.gi
 audience, scope, lifetime and the service-token profile. The path caller must equal the token's
 `client_id` and the permission part of its scope. There is **no organization claim** in the token.
 
+A new caller needs its scope in `STS_SCOPE_REGISTRY` and a grant in its own STS policy. This service
+bundles the registry, so it refuses a new scope with `scope_unknown` until it is redeployed.
+
 The `X-Kilo-Org` header must be a UUID. It is used only in the log line and as the per-organization
 limit key; it grants and denies nothing. A missing or malformed value is `400`.
 
@@ -127,9 +130,6 @@ pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file th
   deployment if that flow is enabled.
 - The service terminates no TLS and has no public address; it is reachable only from the load
   balancer's security group. The CloudFormation stack is in [deploy/aws](deploy/aws/README.md).
-- The `github-egress-*` scopes are registered in `STS_SCOPE_REGISTRY`, but no STS policy grants them
-  yet. A caller cannot mint a token until its own policy change lands; a token for a scope outside
-  the registry is refused with `scope_unknown`.
 - The caller supplies `X-Kilo-Org`, so an authenticated caller can choose a different organization
   per request and avoid the per-organization limit. The decision that removed the token's
   organization binding accepts this: the per-caller limit still bounds the caller, and the org

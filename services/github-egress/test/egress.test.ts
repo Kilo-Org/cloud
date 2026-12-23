@@ -482,6 +482,41 @@ describe('caller authentication', () => {
   });
 });
 
+describe('factory caller', () => {
+  let factoryToken: string;
+
+  beforeAll(async () => {
+    factoryToken = await serviceToken(issuer, {
+      caller: 'factory',
+      audience: GITHUB_EGRESS_REST_AUDIENCE,
+    });
+  });
+
+  it('forwards to api.github.com on its own path', async () => {
+    const { egress, calls } = setup();
+    const response = await egress(
+      request({ token: factoryToken, target: '/factory/api.github.com/repos/o/r' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls[0].request.host).toBe('api.github.com');
+    expect(calls[0].request.path).toBe('/repos/o/r');
+  });
+
+  it.each([
+    ["another caller's path", '/web/api.github.com/repos/o/r', 'scope_mismatch'],
+    ['github.com', '/factory/github.com/o/r.git/info/refs', 'audience'],
+  ])('refuses %s', async (_label, target, code) => {
+    const { egress, calls, lines } = setup();
+    const response = await egress(request({ token: factoryToken, target }));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_auth_rejected');
+    expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code });
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('organization header', () => {
   it('refuses a missing organization', async () => {
     const { egress, lines } = setup();

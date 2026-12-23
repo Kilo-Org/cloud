@@ -4,6 +4,7 @@ import {
   encodeBase64Url,
   feedKid,
   feedListHash,
+  UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -328,7 +329,7 @@ describe('the caller check', () => {
       const bootstrap = await get('/revocation/bootstrap', env, headers);
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.headers.get('Cache-Control')).toBe('no-store');
-      expect(Number(bootstrap.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
+      expect(Number(bootstrap.headers.get(UTS_FEED_HEAD_AGE_HEADER))).toBeGreaterThanOrEqual(3);
       const body: unknown = await bootstrap.json();
       // The body keeps the strict shape every reader release parses; the incomplete signers
       // travel only in the response header.
@@ -772,7 +773,7 @@ describe('conditional answers', () => {
     expect(first.headers.get('ETag')).toBe(etag);
     expect(first.headers.get('Cache-Control')).toBe('private, no-cache');
     expect(first.headers.get('Content-Type')).toBe('application/jwt');
-    expect(Number(first.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
+    expect(Number(first.headers.get(UTS_FEED_HEAD_AGE_HEADER))).toBeGreaterThanOrEqual(3);
     for (const condition of [etag, `"${issuedAt}-${listHash}"`, `"other", ${etag}`, '*']) {
       const again = await get('/revocation/head', env, { ...headers, 'If-None-Match': condition });
       expect(again.status, condition).toBe(304);

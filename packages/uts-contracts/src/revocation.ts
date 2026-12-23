@@ -92,7 +92,13 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
 /** Whole seconds since the served head's `iat`, on every HTTPS head and bootstrap answer. */
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
 
-/** The oldest head the feed Worker serves, in milliseconds. */
+/**
+ * The oldest head the feed Worker serves, in milliseconds. A head's `iat` is the start of its
+ * object's last good backfill, which runs every 5 seconds and is given up after 10; the cache
+ * adds 5 seconds. A head an object answers older than this counts as that object failing, so a
+ * stalled object hands over to the other one, and a verifier (which refuses heads over 30
+ * seconds old) keeps 10 seconds of margin.
+ */
 export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
 
 /**

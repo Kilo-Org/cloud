@@ -35,6 +35,7 @@ import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_HEDGE_DELAY_MS,
+  FEED_HEAD_MAX_SERVED_AGE_MS,
   FEED_HEAD_TIMEOUT_MS,
   FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
@@ -247,6 +248,10 @@ afterEach(() => {
 });
 
 describe('head', () => {
+  it('keeps the Worker-local head age bound as an alias of the shared contract', () => {
+    expect(FEED_HEAD_MAX_SERVED_AGE_MS).toBe(UTS_FEED_HEAD_MAX_SERVED_AGE_MS);
+  });
+
   it('reads feed 0 and serves the cached head without another read', async () => {
     const reads = feedReads([okHead('head-0'), okHead('head-1')]);
     expect(await head(reads.binding)).toMatchObject({

@@ -19,6 +19,9 @@ import {
 import type { FeedConfig } from './env';
 import { callWithFeedRpcProof, timedRpcCall, type TimedRpcResult } from './rpc';
 
+/** The shared head age bound, kept under its Worker-local name for existing importers. */
+export { UTS_FEED_HEAD_MAX_SERVED_AGE_MS as FEED_HEAD_MAX_SERVED_AGE_MS };
+
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
  * first feed object that answers in time and serves it from isolate-local L1 state for 5

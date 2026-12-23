@@ -92,6 +92,12 @@ const SECRET_CHANGE_FIELD_COLUMNS = {
 const SECRET_CHANGE_FIELD_NAMES = Object.keys(
   SECRET_CHANGE_FIELD_COLUMNS
 ) as (keyof SecretChangeRow)[];
+/**
+ * Settlement authorization marker: the attempt id recorded by a protocol-version 2 claim
+ * (`consumeSlot` / `claimDelete`) and preserved across ordinary transitions until a claim
+ * release clears it. Legacy rows may leave it NULL, but settlement RPCs still require the
+ * owning requester via `#settlementRow`, so a NULL marker never authorizes settlement.
+ */
 const SETTLEMENT_AUTH_ATTEMPT_COLUMN = ['settlement_auth_attempt_id', 'TEXT', true] as const;
 const SECRET_CHANGE_COLUMNS = [
   ...SECRET_CHANGE_FIELD_NAMES.map(field => SECRET_CHANGE_FIELD_COLUMNS[field]),
@@ -304,6 +310,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     return rows.length === 0 ? null : fromStored(rows[0]);
   }
 
+  /**
+   * Persists `row`, with a tri-state `settlementAuthAttemptId` matching the upsert's derived
+   * presence flag: omitted (`undefined`) preserves the stored settlement-auth attempt so
+   * ordinary transitions keep it; an explicit string writes it; explicit `null` clears it.
+   */
   #save(row: SecretChangeRow, settlementAuthAttemptId?: string | null): void {
     this.ctx.storage.sql.exec(
       SECRET_CHANGE_UPSERT_SQL,
@@ -1090,7 +1101,9 @@ export class SecretCrudDO extends DurableObject<Env> {
       if (!literalGate.ok) return { ok: false, reason: literalGate.reason };
       // The claim and its audit row commit atomically BEFORE the Worker may call
       // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
-      // the slot token nor its hash ever enters the record.
+      // the slot token nor its hash ever enters the record. Protocol-v2 claims record the
+      // attempt id as the row's settlement authorization marker (explicit null for a
+      // legacy claim without one), which `#save` preserves across later transitions.
       const attemptId =
         params.attemptId ?? (params.protocolVersion === 2 ? crypto.randomUUID() : null);
       await this.#commitAudit(
@@ -1139,6 +1152,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
       await this.#commitAudit(
         [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
+        // Protocol-v2 delete claims record their attempt id as the settlement authorization
+        // marker; legacy claims explicitly clear it to NULL.
         () =>
           this.#save(result.row, params.protocolVersion === 2 ? result.row.claimAttemptId : null)
       );
@@ -1375,6 +1390,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Resolves the target row for settlement RPCs. Every settlement caller must pass the
+   * owning requester subject: this check is what authorizes settlement independently of the
+   * `settlement_auth_attempt_id` marker, including legacy rows where that column is NULL.
+   */
   async #settlementRow(params: {
     requestId: string;
     requesterSub: string;

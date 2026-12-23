@@ -246,6 +246,17 @@ describe('PostHogProvider', () => {
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 
+  it.each(['/admin%2Fusers', '/foo/../admin/users', '/%61dmin/users'])(
+    'does not initialize PostHog on normalized restricted route %s',
+    pathname => {
+      const entry = mountProvider(pathname);
+
+      expect(entry.container.textContent).toBe('child');
+      expect(mockPostHog.init).not.toHaveBeenCalled();
+      expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
+    }
+  );
+
   it('disables PostHog Web Experiments whenever PostHog initializes', () => {
     mountProvider('/pricing');
 

@@ -1,6 +1,11 @@
 import { SESSION_LIVE_TODO_STATUSES } from '@kilocode/session-ingest-contracts';
 
-import { getTodoPresentation } from './tool-todos';
+import {
+  getTodoPresentation,
+  invalidateTodoPresentationCache,
+  TODO_PRESENTATION_CACHE_MAX_ENTRIES,
+  TODO_PRESENTATION_CACHE_TTL_MS,
+} from './tool-todos';
 
 const pending = { content: 'Pending task', status: 'pending', priority: 'medium' };
 const completed = { content: 'Finished task', status: 'completed', priority: 'low' };
@@ -179,5 +184,108 @@ describe('getTodoPresentation', () => {
     expect(todoFieldReads).toBe(todosReadsBeforeInput + 1);
     expect(inputSecond).toEqual(inputFirst);
     expect(inputSecond.shown).toBe(inputFirst.shown);
+  });
+
+  it('bounds cached inputs by evicting the oldest entry', () => {
+    invalidateTodoPresentationCache();
+    let reads = 0;
+    const lists = Array.from({ length: TODO_PRESENTATION_CACHE_MAX_ENTRIES + 1 }, (_, index) => {
+      const todo = {
+        get content() {
+          reads++;
+          return `Task ${index}`;
+        },
+        status: 'pending',
+      };
+      return [todo];
+    });
+
+    for (const list of lists) getTodoPresentation(list);
+    const readsAfterFill = reads;
+    expect(readsAfterFill).toBe(lists.length);
+
+    getTodoPresentation(lists[lists.length - 1]);
+    expect(reads).toBe(readsAfterFill);
+
+    getTodoPresentation(lists[0]);
+    expect(reads).toBe(readsAfterFill + 1);
+  });
+
+  it('expires cached inputs after the cache TTL', () => {
+    invalidateTodoPresentationCache();
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      let reads = 0;
+      const todo = {
+        get content() {
+          reads++;
+          return 'Expiring task';
+        },
+        status: 'pending',
+      };
+      const todos = [todo];
+
+      getTodoPresentation(todos);
+      expect(reads).toBe(1);
+
+      now += TODO_PRESENTATION_CACHE_TTL_MS - 1;
+      getTodoPresentation(todos);
+      expect(reads).toBe(1);
+
+      now += 1;
+      getTodoPresentation(todos);
+      expect(reads).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+      invalidateTodoPresentationCache();
+    }
+  });
+
+  it('reparses after explicit invalidation or an in-place list change', () => {
+    invalidateTodoPresentationCache();
+    let todoReads = 0;
+    let viewReads = 0;
+    const todo = {
+      get content() {
+        todoReads++;
+        return 'Mutable task';
+      },
+      status: 'pending',
+    };
+    const todos = [todo];
+    const view = {
+      get mode() {
+        viewReads++;
+        return 'compact';
+      },
+      todos: [],
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+    };
+
+    getTodoPresentation(todos, { view });
+    expect(todoReads).toBe(1);
+    expect(viewReads).toBe(1);
+
+    todos.push({ content: 'Second task', status: 'completed' });
+    expect(getTodoPresentation(todos, { view })).toMatchObject({ total: 2, completed: 1 });
+    expect(todoReads).toBe(2);
+    expect(viewReads).toBe(1);
+
+    invalidateTodoPresentationCache();
+    getTodoPresentation(todos, { view });
+    expect(todoReads).toBe(3);
+    expect(viewReads).toBe(2);
+
+    todos[0] = {
+      get content() {
+        todoReads++;
+        return 'Replaced task';
+      },
+      status: 'completed',
+    };
+    expect(getTodoPresentation(todos, { view })).toMatchObject({ completed: 2 });
+    expect(todoReads).toBe(4);
   });
 });

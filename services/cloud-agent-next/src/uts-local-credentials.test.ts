@@ -41,10 +41,10 @@ const env = {
 };
 const END = { session_id: 'session-1:0', authorization_id: 'a', allocation_id: 'b' };
 
-function answer(status: number, body: string | null = null) {
+function answer(status: number, body: string | null = null, headers?: HeadersInit) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => new Response(body, { status }))
+    vi.fn(async () => new Response(body, { status, headers }))
   );
 }
 
@@ -387,6 +387,94 @@ describe('requestUtsLocalCredential', () => {
         END
       )
     ).resolves.toEqual({ status: 'unavailable', dispatched: true });
+  });
+
+  it('propagates valid delta-seconds and HTTP-date Retry-After headers', async () => {
+    answer(429, null, { 'Retry-After': '120' });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true, retryAfterMs: 120_000 });
+
+    answer(503, null, { 'Retry-After': ' 45 ' });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END,
+        undefined,
+        'DELETE'
+      )
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true, retryAfterMs: 45_000 });
+
+    const httpDate = 'Sun, 06 Nov 1994 08:49:37 GMT';
+    answer(429, null, { 'Retry-After': httpDate });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({
+      status: 'unavailable',
+      dispatched: true,
+      retryAfterAt: Date.parse(httpDate),
+    });
+
+    answer(429, null, { 'Retry-After': '9999999999' });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({
+      status: 'unavailable',
+      dispatched: true,
+      retryAfterMs: 9_999_999_999_000,
+    });
+  });
+
+  it.each([
+    'soon',
+    '-5',
+    '1.5',
+    'Sun, 30 Feb 1994 08:49:37 GMT',
+    'Mon, 06 Nov 1994 08:49:37 GMT',
+    'Sun, 06 Nov 1994 08:49:37 UTC',
+    '9'.repeat(400),
+  ])('ignores a malformed Retry-After %j', async header => {
+    answer(502, null, { 'Retry-After': header });
+    await expect(
+      requestUtsLocalCredential(
+        freshEnv(),
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', dispatched: true });
+  });
+
+  it('propagates an STS retryAfterSeconds hint without contacting UTS', async () => {
+    const rateLimited = stsWithMint(async () => ({ status: 'unavailable', retryAfterSeconds: 7 }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      requestUtsLocalCredential(
+        { ...env, STS: rateLimited },
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterMs: 7_000 });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps an end queued when UTS answers an unexpected 200', async () => {

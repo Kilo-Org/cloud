@@ -36,6 +36,48 @@ function canMint(binding: Partial<MintBinding> | undefined): binding is MintBind
  * One deadline signal over a whole local credential request, clearable so a finished request
  * leaves neither a timer nor a listener on the caller's signal.
  */
+type RetryHint = { retryAfterMs?: number; retryAfterAt?: number };
+
+const IMF_FIXDATE =
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** Parses a valid HTTP `Retry-After` delta-seconds or strict IMF-fixdate; invalid values are ignored. */
+function retryAfterHint(response: Response): RetryHint {
+  const raw = response.headers.get('Retry-After');
+  if (raw === null) return {};
+  const value = raw.trim();
+  if (/^\d+$/.test(value)) {
+    const retryAfterMs = Number(value) * 1000;
+    return Number.isFinite(retryAfterMs) ? { retryAfterMs } : {};
+  }
+  const match = IMF_FIXDATE.exec(value);
+  if (!match) return {};
+  const month = MONTHS.indexOf(match[3]);
+  const day = Number(match[2]);
+  const year = Number(match[4]);
+  const hour = Number(match[5]);
+  const minute = Number(match[6]);
+  const second = Number(match[7]);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, day);
+  date.setUTCHours(hour, minute, second, 0);
+  const epoch = date.getTime();
+  if (
+    !Number.isFinite(epoch) ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second ||
+    `${WEEKDAYS[date.getUTCDay()]},` !== `${match[1]},`
+  )
+    return {};
+  return { retryAfterAt: epoch };
+}
+
 function requestDeadline(
   signal: AbortSignal | undefined,
   timeoutMs: number
@@ -71,7 +113,12 @@ export async function requestUtsLocalCredential(
 ): Promise<
   | { status: 'ok'; body: unknown; headers?: Headers }
   | { status: 'denied'; error: string | null; description: string | null }
-  | { status: 'unavailable'; dispatched?: true }
+  | {
+      status: 'unavailable';
+      dispatched?: true;
+      retryAfterMs?: number;
+      retryAfterAt?: number;
+    }
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
@@ -87,7 +134,20 @@ export async function requestUtsLocalCredential(
   } finally {
     tokenDeadline.clear();
   }
-  if (token.kind !== 'token') return { status: 'unavailable' };
+  if (token.kind !== 'token') {
+    // A caller abort or our own token deadline is a local wait ending, not a server hint: the
+    // token client's retryAfterSeconds is then its local backoff, so return the bare shape.
+    const retryAfterMs =
+      !tokenDeadline.signal.aborted &&
+      token.retryAfterSeconds !== undefined &&
+      Number.isFinite(token.retryAfterSeconds) &&
+      token.retryAfterSeconds >= 0
+        ? token.retryAfterSeconds * 1000
+        : undefined;
+    return retryAfterMs === undefined || !Number.isFinite(retryAfterMs)
+      ? { status: 'unavailable' }
+      : { status: 'unavailable', retryAfterMs };
+  }
   const deadline = requestDeadline(options?.signal, options?.timeoutMs ?? 3_000);
   let response: Response | undefined;
   let bodyClaimed = false;
@@ -103,6 +163,7 @@ export async function requestUtsLocalCredential(
         },
         body: JSON.stringify(body),
       });
+      const hint = retryAfterHint(response);
       if (response.status === 403) {
         // The OAuth error tells a refusal of the request (`access_denied`) from a refusal of the
         // caller (`insufficient_scope`), which says nothing about the grant.
@@ -110,7 +171,7 @@ export async function requestUtsLocalCredential(
         if (response.body) {
           bodyClaimed = true;
           refusal = await readBoundedBody(response.body, 8192, { signal: deadline.signal });
-          if (!refusal.ok) return { status: 'unavailable', dispatched: true };
+          if (!refusal.ok) return { status: 'unavailable', dispatched: true, ...hint };
         }
         const parsed = refusal?.ok
           ? DenialSchema.safeParse(JSON.parse(new TextDecoder().decode(refusal.bytes)))
@@ -127,10 +188,12 @@ export async function requestUtsLocalCredential(
       if (method === 'DELETE') {
         return response.status === 204
           ? { status: 'ok', body: null }
-          : { status: 'unavailable', dispatched: true };
+          : { status: 'unavailable', dispatched: true, ...hint };
       }
       if (response.status === 204) return { status: 'ok', body: null };
-      if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
+      if (!response.ok || !response.body) {
+        return { status: 'unavailable', dispatched: true, ...hint };
+      }
       bodyClaimed = true;
       const result = await readBoundedBody(response.body, 8192, { signal: deadline.signal });
       return result.ok
@@ -139,9 +202,13 @@ export async function requestUtsLocalCredential(
             body: JSON.parse(new TextDecoder().decode(result.bytes)),
             headers: response.headers,
           }
-        : { status: 'unavailable', dispatched: true };
+        : { status: 'unavailable', dispatched: true, ...hint };
     } catch {
-      return { status: 'unavailable', dispatched: true };
+      return {
+        status: 'unavailable',
+        dispatched: true,
+        ...(response === undefined ? {} : retryAfterHint(response)),
+      };
     }
   } finally {
     deadline.clear();

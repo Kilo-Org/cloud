@@ -689,7 +689,22 @@ function composeRuleMap(
       refusals.push([deny.pattern, 'deny']);
     }
     if (action !== 'ask') {
-      composed.push(...refusals);
+      const restrictions: Array<[number, string, PermissionAction]> = [];
+      for (const deny of activeDenies) {
+        if (!(index < 0 || deny.index > index || deny.pattern === pattern)) continue;
+        if (!context.mayCover(deny.pattern, pattern)) continue;
+        restrictions.push([deny.index, deny.pattern, 'deny']);
+      }
+      for (let entryIndex = Math.max(0, index + 1); entryIndex < entries.length; entryIndex++) {
+        const [entryPattern, entryAction] = entries[entryIndex];
+        if (entryAction !== 'ask') continue;
+        if (!context.mayCover(entryPattern, pattern)) continue;
+        restrictions.push([entryIndex, entryPattern, 'ask']);
+      }
+      restrictions.sort((left, right) => left[0] - right[0]);
+      for (const [, restrictionPattern, restrictionAction] of restrictions) {
+        composed.push([restrictionPattern, restrictionAction]);
+      }
       continue;
     }
     // The session's own refusal on the ask's key states the whole pattern, and
@@ -1081,11 +1096,12 @@ function narrowPermissionWithContext(
       const coveringEntries = entries.filter(
         ([sessionTool]) => context.coveredBy(tool, sessionTool) === 'covered'
       );
-      const hasUncoveredDenial = entries.some(
+      const hasUncoveredRestriction = entries.some(
         ([sessionTool, sessionValue]) =>
-          context.coveredBy(tool, sessionTool) !== 'covered' && valueHasDenial(sessionValue)
+          context.coveredBy(tool, sessionTool) !== 'covered' &&
+          (valueHasDenial(sessionValue) || valueHasAsk(sessionValue))
       );
-      if (!hasUncoveredDenial && coveringEntries.length > 0) {
+      if (!hasUncoveredRestriction && coveringEntries.length > 0) {
         const combined = combineSessionToolPolicy(coveringEntries);
         if (combined !== undefined && isSessionOrderNarrowing(combined, agentRules)) {
           narrowed[tool] = { ...agentRules };

@@ -933,7 +933,12 @@ describe('code-review command guard policy', () => {
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > "$HOME/.gitconfig"\n${body}\nEND`,
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > ~/.gitcon"fig"\n${body}\nEND`,
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > ~/.config/git/config\n${body}\nEND`,
-      `gh api repos/o/r/pulls/7/reviews --input - << 'END' > $XDG_CONFIG_HOME/git/config\n${body}\nEND`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' > $XDG_CONFIG_HOME/git/config\n${body}\nEND`,
+      'gh api repos/o/r/issues/comments/31>/tmp/pwn -X PATCH --input -',
+      'gh api repos/o/r/issues/comments/1$(id) -X PATCH --input -',
+      `gh api repos/o/r/pulls/7$(id)/reviews --input - << 'EOF'\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<EOF\n$(touch /tmp/pwn)\nEOF`,
+      `glab api --method POST "projects/o%2Fr/merge_requests/7$(id)/notes" --input - << 'EOF'\n${body}\nEOF`,
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
     }
@@ -942,7 +947,7 @@ describe('code-review command guard policy', () => {
       heredoc('gh api repos/o/r/pulls/7/reviews --input -'),
       `gh api repos/o/r/pulls/7/reviews --input - <<'EOF'\n${body}\nEOF`,
       `gh api repos/o/r/pulls/7/reviews --input - <<-'EOF'\n${body}\nEOF`,
-      `gh api repos/o/r/pulls/7/reviews --input - <<EOF\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<"EOF"\n${body}\nEOF`,
       heredoc('gh api repos/o/r/issues/7/comments --input -'),
       heredoc('gh api repos/o/r/issues/comments/31 -X PATCH --input -'),
       heredoc('glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input -'),

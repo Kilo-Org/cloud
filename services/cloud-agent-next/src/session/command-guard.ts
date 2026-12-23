@@ -736,7 +736,7 @@ const CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS = [
   ...CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES.flatMap(prefix =>
     ['<<', '<<-'].flatMap(operator =>
       [' ', ''].flatMap(space =>
-        ["'EOF'", '"EOF"', 'EOF'].map(
+        ["'EOF'", '"EOF"'].map(
           delimiter => `${prefix} --input - ${operator}${space}${delimiter}\n*`
         )
       )
@@ -769,7 +769,15 @@ const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
 // before `--input -` on `glab api` commands as well as attempts to spoof an
 // allowed `--input - << 'EOF'\n` header inside a heredoc body after a command-
 // line redirect.
-const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = ['*>*--input -*<<*'];
+const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
+  '*>*--input -*',
+  'gh api *$(*--input -*',
+  'gh api *${*--input -*',
+  'gh api *`*--input -*',
+  'glab api *$(*--input -*',
+  'glab api *${*--input -*',
+  'glab api *`*--input -*',
+];
 
 // The policy denies the edit tool, so a review session writes no file. An output
 // redirect on an allow-listed command is the one write form a pattern can name,

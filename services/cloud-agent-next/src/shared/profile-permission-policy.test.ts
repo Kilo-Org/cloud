@@ -1477,6 +1477,28 @@ describe('glob coverage edge cases', () => {
     expect(narrowed).toEqual({ bash: { 'git push *': 'deny' } });
     expect(mapSetCalls).toBeLessThanOrEqual(Object.keys(bashPolicy).length + 10);
   });
+
+  it('preserves session ask rules during multi-entry tool composition and glob fast path', () => {
+    const multiEntrySession: PermissionMap = {
+      '*': 'allow',
+      bash: { '*': 'allow', 'rm *': 'ask' },
+    };
+    const multiEntryNarrowed = narrowProfilePermission(multiEntrySession, {
+      bash: { '*': 'allow' },
+    });
+    expect(multiEntryNarrowed).toEqual({
+      bash: { '*': 'allow', 'rm *': 'ask' },
+    });
+
+    const globSession: PermissionMap = {
+      'mcp_*': 'allow',
+      mcp_a: 'ask',
+    };
+    const globNarrowed = narrowProfilePermission(globSession, {
+      'mcp_*': { '*': 'allow' },
+    });
+    expect(globNarrowed).toBeUndefined();
+  });
 });
 
 describe('built-in agent overrides', () => {

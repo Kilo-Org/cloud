@@ -1,5 +1,5 @@
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { getTableName, sql, type SQL } from 'drizzle-orm';
+import { getTableName, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../../src/db/client';
@@ -43,6 +43,9 @@ type SelectQuery = {
   table: string;
   keys: string[];
   joins: number;
+  joinTables: string[];
+  lock?: { strength: string; of: string[] };
+  lockTargets?: string[];
   sql: string;
 };
 
@@ -77,6 +80,13 @@ const state = {
 const seededFaults = {
   preparedHold: false,
   exclusiveSubjectLock: false,
+  grantRevocationLock: null as {
+    wait: Promise<void>;
+    waiting: Promise<void>;
+    markWaiting: () => void;
+    release: () => void;
+    observed: boolean;
+  } | null,
 };
 
 function reset() {
@@ -86,6 +96,7 @@ function reset() {
   state.grant = undefined;
   seededFaults.preparedHold = false;
   seededFaults.exclusiveSubjectLock = false;
+  seededFaults.grantRevocationLock = null;
 }
 
 function deferred<T>() {
@@ -94,6 +105,32 @@ function deferred<T>() {
     resolve = res;
   });
   return { promise, resolve };
+}
+
+function holdWorkflowGrantRowLock() {
+  const wait = deferred<void>();
+  const waiting = deferred<void>();
+  const lock = {
+    wait: wait.promise,
+    waiting: waiting.promise,
+    markWaiting: () => waiting.resolve(undefined),
+    release: () => wait.resolve(undefined),
+    observed: false,
+  };
+  seededFaults.grantRevocationLock = lock;
+  return {
+    waiting: lock.waiting,
+    observed: () => lock.observed,
+    commitRevoked: () => {
+      if (state.grant !== undefined) state.grant = { ...state.grant, grantStatus: 'revoked' };
+      seededFaults.grantRevocationLock = null;
+      lock.release();
+    },
+    rollback: () => {
+      seededFaults.grantRevocationLock = null;
+      lock.release();
+    },
+  };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -108,21 +145,37 @@ function makeDb(phase: SelectQuery['phase']): UtsDb {
       let table = '';
       let condition: SQL | undefined;
       let joins = 0;
+      const joinTables: string[] = [];
+      let lock: SelectQuery['lock'];
+      let lockTargets: string[] | undefined;
       const builder = {
         from(source: unknown) {
           table = getTableName(source as never);
           return builder;
         },
-        innerJoin() {
+        innerJoin(source: unknown) {
           joins += 1;
+          joinTables.push(getTableName(source as never));
           return builder;
         },
-        leftJoin() {
+        leftJoin(source: unknown) {
           joins += 1;
+          joinTables.push(getTableName(source as never));
           return builder;
         },
         where(where: SQL) {
           condition = where;
+          return builder;
+        },
+        for(strength: string, config?: { of?: unknown }) {
+          const of = config?.of;
+          const targets = Array.isArray(of) ? of : of === undefined ? [] : [of];
+          lock = {
+            strength,
+            of: targets.map(target => getTableName(target as never)),
+          };
+          // Mirror PostgreSQL: `FOR SHARE OF` accepts only unqualified relation names.
+          lockTargets = targets.map(target => dialect.sqlToQuery(sql`${target as SQLWrapper}`).sql);
           return builder;
         },
         then<Result = Record<string, unknown>[]>(
@@ -130,14 +183,43 @@ function makeDb(phase: SelectQuery['phase']): UtsDb {
           onRejected?: (reason: unknown) => unknown
         ) {
           const compiled = dialect.sqlToQuery(condition ?? sql`true`);
-          state.queries.push({ phase, table, keys, joins, sql: compiled.sql });
-          let rows: Record<string, unknown>[] = [];
-          if (table === 'workflow_grants' && joins === 0 && keys.includes('ssoConnectionId')) {
-            rows = state.binding === undefined ? [] : [{ ...state.binding }];
-          } else if (table === 'workflow_grants') {
-            rows = state.grant === undefined ? [] : [{ ...state.grant }];
-          }
-          return Promise.resolve(rows).then(onFulfilled, onRejected);
+          state.queries.push({
+            phase,
+            table,
+            keys,
+            joins,
+            joinTables,
+            lock,
+            lockTargets,
+            sql: compiled.sql,
+          });
+          const run = async (): Promise<Record<string, unknown>[]> => {
+            if (lockTargets?.some(target => target.includes('.')))
+              throw new IdentityStoreError('permanent', {
+                sqlState: '42601',
+                constraint: undefined,
+                table: undefined,
+                systemCode: undefined,
+              });
+            if (table === 'workflow_grants' && joins === 0 && keys.includes('ssoConnectionId')) {
+              return state.binding === undefined ? [] : [{ ...state.binding }];
+            }
+            if (table === 'workflow_grants') {
+              const held = seededFaults.grantRevocationLock;
+              const locksGrant =
+                lock !== undefined &&
+                lock.strength === 'share' &&
+                lock.of.includes('workflow_grants');
+              if (held !== null && locksGrant) {
+                held.observed = true;
+                held.markWaiting();
+                await held.wait;
+              }
+              return state.grant === undefined ? [] : [{ ...state.grant }];
+            }
+            return [];
+          };
+          return run().then(onFulfilled, onRejected);
         },
       };
       return builder;
@@ -295,6 +377,53 @@ describe('workflow grant mint prefetch', () => {
     expect(
       txExecutes.some(execute => execute.sql.includes('pg_try_advisory_xact_lock_shared'))
     ).toBe(true);
+  });
+
+  it('locks the transactional workflow_grant row FOR SHARE OF workflow_grants across the joins', async () => {
+    state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
+    state.grant = grantRow();
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    await expect(grants.mint(mintInput)).resolves.toMatchObject({ outcome: 'issued' });
+
+    const grantQuery = transactionQueries().find(query => query.table === 'workflow_grants');
+    expect(grantQuery).toBeDefined();
+    expect(grantQuery?.joinTables).toEqual(['accounts', 'work_sources']);
+    // PostgreSQL rejects FOR SHARE over the nullable work_sources side, so lock only the grant;
+    // it also rejects schema-qualified names in the OF list, so the target must stay unqualified.
+    expect(grantQuery?.lock).toEqual({ strength: 'share', of: ['workflow_grants'] });
+    expect(grantQuery?.lockTargets).toEqual(['"workflow_grants"']);
+  });
+
+  it('seeded fault: a concurrent revocation holding the workflow_grants row lock blocks minting until commit', async () => {
+    state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
+    state.grant = grantRow();
+    const revocation = holdWorkflowGrantRowLock();
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    const minted = grants.mint(mintInput);
+    await Promise.race([revocation.waiting, minted.then(() => 'mint settled')]);
+
+    // The revocation commits status = 'revoked' while still holding its exclusive row lock.
+    revocation.commitRevoked();
+    await expect(minted).resolves.toEqual({ outcome: 'grant_inactive' });
+    expect(revocation.observed()).toBe(true);
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.denied']);
+  });
+
+  it('seeded fault: minting resumes and issues after a concurrent revocation rolls back', async () => {
+    state.binding = { accountId: ACCOUNT, orgId: ORG, ssoConnectionId: CONNECTION };
+    state.grant = grantRow();
+    const revocation = holdWorkflowGrantRowLock();
+
+    const grants = identityStoreWorkflowGrants(fakeStore(), ports);
+    const minted = grants.mint(mintInput);
+    await Promise.race([revocation.waiting, minted.then(() => 'mint settled')]);
+
+    revocation.rollback();
+    await expect(minted).resolves.toMatchObject({ outcome: 'issued' });
+    expect(revocation.observed()).toBe(true);
+    expect(workflowTokenAudits()).toEqual(['ai.kilo.uts.workflow_token.issued']);
   });
 
   it('enforces the shared subject lock and prepared-hold fence for a personal grant', async () => {

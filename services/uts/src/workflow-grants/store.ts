@@ -18,6 +18,7 @@ import {
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { lockWebSessionForWriteWithAssertion } from '../bff/session-queries';
@@ -216,6 +217,13 @@ export type WorkflowGrantAccess = <Result>(
 
 const MAX_STORED_SCOPES = 64;
 const MIN_TOKEN_LIFETIME_SECONDS = 60;
+
+/**
+ * PostgreSQL rejects schema-qualified names in `FOR SHARE OF` (SQLSTATE 42601), and Drizzle
+ * renders a schema-qualified table there as `"uts"."workflow_grants"`. Alias the table with its
+ * own name so the locking clause names the unqualified relation while FROM stays qualified.
+ */
+const lockedWorkflowGrants = alias(workflowGrants, 'workflow_grants');
 
 /** How far ahead of this server the Web backfill's `authorized_at` may be. */
 const AUTHORIZED_AT_CLOCK_SKEW_MS = 5 * 60_000;
@@ -1008,29 +1016,33 @@ export function identityStoreWorkflowGrants(
           ? []
           : await tx
               .select({
-                accountId: workflowGrants.accountId,
-                orgId: workflowGrants.orgId,
-                purpose: workflowGrants.purpose,
-                requestingWorkload: workflowGrants.requestingWorkload,
-                scopes: workflowGrants.allowedScopes,
-                factory: workflowGrants.factoryBinding,
-                serverMigration: workflowGrants.serverMigration,
-                ssoConnectionId: workflowGrants.ssoConnectionId,
-                ssoOrganizationId: workflowGrants.ssoOrganizationId,
-                grantStatus: workflowGrants.status,
+                accountId: lockedWorkflowGrants.accountId,
+                orgId: lockedWorkflowGrants.orgId,
+                purpose: lockedWorkflowGrants.purpose,
+                requestingWorkload: lockedWorkflowGrants.requestingWorkload,
+                scopes: lockedWorkflowGrants.allowedScopes,
+                factory: lockedWorkflowGrants.factoryBinding,
+                serverMigration: lockedWorkflowGrants.serverMigration,
+                ssoConnectionId: lockedWorkflowGrants.ssoConnectionId,
+                ssoOrganizationId: lockedWorkflowGrants.ssoOrganizationId,
+                grantStatus: lockedWorkflowGrants.status,
                 accountStatus: accounts.status,
                 notRevoked: subjectRevocationFenceSql(
-                  workflowGrants.accountId,
-                  workflowGrants.createdAt
+                  lockedWorkflowGrants.accountId,
+                  lockedWorkflowGrants.createdAt
                 ),
-                bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
+                bound: sql<boolean>`${lockedWorkflowGrants.sourceBound} or ${workSources.grantId} is not null`,
               })
-              .from(workflowGrants)
-              .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
-              .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+              .from(lockedWorkflowGrants)
+              .innerJoin(accounts, eq(accounts.id, lockedWorkflowGrants.accountId))
+              .leftJoin(workSources, eq(workSources.grantId, lockedWorkflowGrants.id))
               .where(
-                and(eq(workflowGrants.id, grantId), eq(workflowGrants.accountId, binding.accountId))
-              );
+                and(
+                  eq(lockedWorkflowGrants.id, grantId),
+                  eq(lockedWorkflowGrants.accountId, binding.accountId)
+                )
+              )
+              .for('share', { of: lockedWorkflowGrants });
       const deny = (reason: Exclude<MintWorkflowTokenResult['outcome'], 'issued'>) =>
         complete(tx, grant, reason, null);
       if (!grant || grant.bound || grant.orgId !== binding?.orgId) return deny('grant_inactive');

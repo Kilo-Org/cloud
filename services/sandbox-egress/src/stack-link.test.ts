@@ -138,6 +138,8 @@ class FakeSocket implements LinkSocket {
   closed?: number;
   /** Drops the peer's close handshake, as a half-open WebSocket can. */
   dropCloseHandshake = false;
+  /** Throws from close(), as a socket with a broken close path can. */
+  throwOnClose = false;
   private listeners = new Map<string, Array<(event: FakeSocketEvent) => void>>();
   constructor(readonly url: string) {}
   send(data: string) {
@@ -146,6 +148,7 @@ class FakeSocket implements LinkSocket {
     this.sent.push(JSON.parse(data));
   }
   close(code = 1000) {
+    if (this.throwOnClose) throw new Error('close failed');
     if (this.closed !== undefined) return;
     this.readyState = 3;
     this.closed = code;
@@ -1998,6 +2001,142 @@ describe('stack proxy link fault injection', () => {
       await f.stop();
     });
   }
+
+  for (const mode of seededOrder(
+    [
+      { throwClose: false, label: 'drops the close handshake' },
+      { throwClose: true, label: 'throws on close' },
+    ] as const,
+    FAULT_SEED
+  )) {
+    const halfOpen = (socket: FakeSocket) => {
+      if (mode.throwClose) socket.throwOnClose = true;
+      else socket.dropCloseHandshake = true;
+    };
+
+    it(`finishes an aborted ready link that ${mode.label}`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onDisconnected = vi.fn();
+      const f = link({ log: line => lines.push(line), onDisconnected });
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      await handshake(socket);
+      const pending = f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      const pendingAssertion = expect(pending).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      await flushMicrotasks();
+      expect(socket.sent.at(-1)).toMatchObject({ type: 'git_sign' });
+      halfOpen(socket);
+      const stopping = f.stop();
+      await flushMicrotasks();
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+      await pendingAssertion;
+      expect(lines).toEqual([]);
+      await stopping;
+    });
+
+    it(`finishes a ready link after a protocol error when the socket ${mode.label}`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onDisconnected = vi.fn();
+      const f = link({ log: line => lines.push(line), onDisconnected });
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      await handshake(socket);
+      const pending = f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      const pendingAssertion = expect(pending).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      await flushMicrotasks();
+      halfOpen(socket);
+      socket.receive('not json');
+      await flushMicrotasks();
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+      await pendingAssertion;
+      expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'protocol_error' });
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+      await f.stop();
+    });
+
+    it(`reconnects after a proof failure when the socket ${mode.label}`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onDisconnected = vi.fn();
+      const f = link({
+        log: line => lines.push(line),
+        onDisconnected,
+        prove: vi.fn(async () => {
+          throw new Error('proof rejected');
+        }),
+      });
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      halfOpen(socket);
+      socket.receive({ type: 'challenge', nonce });
+      await flushMicrotasks();
+      expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'proof_error' });
+      expect(onDisconnected).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+      await f.stop();
+    });
+
+    it(`finishes a ready link after a socket error when the socket ${mode.label}`, async () => {
+      vi.useFakeTimers();
+      const lines: string[] = [];
+      const onDisconnected = vi.fn();
+      const f = link({ log: line => lines.push(line), onDisconnected });
+      const [socket] = f.sockets;
+      if (!socket) throw new Error('Missing socket');
+      await handshake(socket);
+      const pending = f.stack.gitSign(
+        grant,
+        'handle-token',
+        new TextEncoder().encode('commit'),
+        new AbortController().signal
+      );
+      const pendingAssertion = expect(pending).rejects.toBeInstanceOf(ControlPlaneUnavailable);
+      await flushMicrotasks();
+      halfOpen(socket);
+      socket.emitError(new Error('socket boom'));
+      await flushMicrotasks();
+      expect(onDisconnected).toHaveBeenCalledTimes(1);
+      await pendingAssertion;
+      expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'socket_error' });
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+      await f.stop();
+    });
+  }
+
+  it('tears down and reconnects when a heartbeat send throws on a half-open socket', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const onDisconnected = vi.fn();
+    const f = link({ log: line => lines.push(line), onDisconnected });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    socket.dropCloseHandshake = true;
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'heartbeat') throw new Error('heartbeat send failed');
+      send(data);
+    };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    expect(parseFailureLog(lines[0])).toMatchObject({ reason: 'socket_error' });
+    expect(socket.closed).toBe(1000);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await f.stop();
+  });
 
   it('closes a half-open link when a same-tick renewal lands on the grant expiry boundary', async () => {
     vi.useFakeTimers();

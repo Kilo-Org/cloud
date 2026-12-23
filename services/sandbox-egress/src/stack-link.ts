@@ -452,10 +452,10 @@ export function createStackLink(input: {
     };
     const fail = (detail?: string) => {
       reportFailure('protocol_error', detail);
-      socket.close(PROTOCOL_ERROR, 'protocol error');
+      closeAndFinish(PROTOCOL_ERROR, 'protocol error');
     };
     const abort = () => {
-      if (!finished) socket.close(1000, 'proxy stopping');
+      if (!finished) closeAndFinish(1000, 'proxy stopping');
     };
     signal.addEventListener('abort', abort, { once: true });
 
@@ -481,7 +481,7 @@ export function createStackLink(input: {
           .catch(error => {
             if (finished) return;
             if (!proving.signal.aborted) reportFailure('proof_error', error);
-            socket.close(PROTOCOL_ERROR, 'protocol error');
+            closeAndFinish(PROTOCOL_ERROR, 'protocol error');
           });
         return;
       }
@@ -497,10 +497,17 @@ export function createStackLink(input: {
         flushPendingEgressDiagnostics(socket);
         input.onReady?.();
         heartbeat = setInterval(() => {
+          if (finished) return;
           // The grant registry is the single source of truth for link freshness.
           if (!grants.fresh()) return closeStale();
+          try {
+            send(socket, { type: 'heartbeat' });
+          } catch (error) {
+            reportFailure('socket_error', error);
+            closeAndFinish();
+            return;
+          }
           pendingHeartbeats.push(now());
-          send(socket, { type: 'heartbeat' });
         }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
       }
@@ -571,20 +578,25 @@ export function createStackLink(input: {
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
       closed.resolve(reachedReady);
     };
-    const closeStale = () => {
-      if (finished || (state !== 'ready' && state !== 'proving')) return;
-      reportFailure('stale_link');
+    /** Closes the socket best-effort, then always tears down the session even on a half-open link. */
+    function closeAndFinish(code?: number, reason?: string) {
       try {
-        socket.close(4408, 'stale link');
+        if (code === undefined) socket.close();
+        else socket.close(code, reason);
       } catch {
         // A half-open socket may refuse close; finish still releases the session below.
       }
       finish();
+    }
+    const closeStale = () => {
+      if (finished || (state !== 'ready' && state !== 'proving')) return;
+      reportFailure('stale_link');
+      closeAndFinish(4408, 'stale link');
     };
     const onSocketError = (event?: unknown) => {
       if (finished) return;
       reportFailure('socket_error', socketEventDetail(event));
-      socket.close();
+      closeAndFinish();
     };
     socket.addEventListener('open', () => {
       if (finished || phase !== 'connecting') return;
@@ -596,12 +608,7 @@ export function createStackLink(input: {
       if (finished || state === 'ready') return;
       reportFailure('handshake_timeout', phase);
       proving.abort();
-      try {
-        socket.close(4408, 'handshake timeout');
-      } catch {
-        // A half-open socket may refuse close; finish still releases the session below.
-      }
-      finish();
+      closeAndFinish(4408, 'handshake timeout');
     }, handshakeTimeoutMs);
     return closed.promise;
   }

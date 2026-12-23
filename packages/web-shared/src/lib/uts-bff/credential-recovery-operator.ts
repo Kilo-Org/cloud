@@ -4,6 +4,7 @@ import {
   ClearCredentialRecoveryAnswerSchema,
   ClearCredentialRecoveryRefusalSchema,
   ClearCredentialRecoveryRequestSchema,
+  UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
   type ClearCredentialRecoveryAnswer,
@@ -47,9 +48,6 @@ export type UtsCredentialRecoveryOperator = {
 const ErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 /** Clean refusals the operator can act on; every other status is a retryable unavailability. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404, 409]);
-/** The wait a block's 60-second floor needs, when the refusal names no other. */
-const DEFAULT_RETRY_SECONDS = 60;
-
 export function createUtsCredentialRecoveryOperator({
   issuer,
   mintServiceToken,
@@ -109,8 +107,8 @@ export function createUtsCredentialRecoveryOperator({
           return {
             outcome: 'block_too_recent',
             retryAfterSeconds: retry.success
-              ? (retry.data.retry_after_seconds ?? DEFAULT_RETRY_SECONDS)
-              : DEFAULT_RETRY_SECONDS,
+              ? (retry.data.retry_after_seconds ?? UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS)
+              : UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
           };
         }
         return { outcome: 'refused', error, httpStatus: response.status };

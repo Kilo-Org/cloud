@@ -54,6 +54,7 @@ import {
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { utsAuthorityErrorCode } from './authority-error';
 import {
   signClientAssertion,
   signBrowserRecoveryRequest,
@@ -80,8 +81,6 @@ const DEVICE_LIST_MAX_RESPONSE_BYTES = 256 * 1024;
 const CALL_BUDGET_MS = 8_000;
 /** How far this server's clock may disagree with UTS's. */
 const CLOCK_SKEW_SECONDS = 60;
-/** An RFC 6749 error body: only its stable code is kept, never its description. */
-const OAuthErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 const SECONDS_PATTERN = /^\d{1,7}$/;
 
 /** The session fields every exchange and read answer carries. */
@@ -382,7 +381,7 @@ export function createKiloWebClient(config: {
           const refusal = await readBounded(response, MAX_RESPONSE_BYTES)
             .then(body => {
               try {
-                return OAuthErrorBodySchema.safeParse(JSON.parse(body ?? '')).data?.error ?? null;
+                return utsAuthorityErrorCode(JSON.parse(body ?? ''));
               } catch {
                 return null;
               }
@@ -441,7 +440,7 @@ export function createKiloWebClient(config: {
       }
       const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
       if (response.status !== 200) {
-        const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
+        const error = utsAuthorityErrorCode(json);
         if (error === UTS_BROWSER_INVALID_SESSION_ERROR) return { kind: 'invalid_session' };
         return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
       }

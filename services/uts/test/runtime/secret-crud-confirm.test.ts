@@ -5,9 +5,10 @@ import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import {
+  SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS,
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
@@ -15,12 +16,33 @@ import {
 } from '../../src/signin/secret-crud-confirm';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
+import type { WebBrokerProof } from '../../src/web-internal';
 import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const NONCE = 'n'.repeat(43);
 const QUERY = `request_id=${REQUEST_ID}&nonce=${NONCE}`;
+
+const BROKER_PROOF: WebBrokerProof = {
+  key: 'synthetic-uts-secret-crud-test-broker-key',
+  caller: 'uts',
+  environment: 'production',
+};
+
+function disposable<T extends object>(value: T): { result: T; disposed: () => number } {
+  let count = 0;
+  const disposeKey = Reflect.get(Symbol, 'dispose') as symbol | undefined;
+  const result = { ...value } as T;
+  if (disposeKey !== undefined) {
+    Object.defineProperty(result, disposeKey, {
+      value: () => {
+        count += 1;
+      },
+    });
+  }
+  return { result, disposed: () => count };
+}
 
 const CANONICAL: Exclude<SecretCrudChallengeLookupResult, null> = {
   decision: 'approve',
@@ -72,6 +94,10 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('opts in to the STS challenge context on the broker lookup', async () => {
     const calls: unknown[] = [];
     const lookup = secretCrudChallengeLookup(
@@ -96,6 +122,183 @@ describe('secret-crud confirmation', () => {
       [{ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) }, { includeContext: true }],
     ]);
   });
+
+  it('times out a never-settling broker lookup at the lookup deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lookup = secretCrudChallengeLookup(
+      { secretCrudChallenge: () => new Promise(() => undefined) },
+      BROKER_PROOF
+    );
+    if (!lookup) throw new Error('expected lookup');
+    let settled = false;
+    const pending = lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) });
+    void pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    const rejection = expect(pending).rejects.toThrow(/timed out/);
+
+    await vi.advanceTimersByTimeAsync(SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears the deadline timer after a fast lookup and disposes its RPC result once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { result, disposed } = disposable(CANONICAL);
+    const lookup = secretCrudChallengeLookup(
+      { secretCrudChallenge: async () => result },
+      BROKER_PROOF
+    );
+    if (!lookup) throw new Error('expected lookup');
+    await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).resolves.toEqual(
+      CANONICAL
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    expect(disposed()).toBe(1);
+  });
+
+  it('preserves validation failure and disposal for an invalid broker answer', async () => {
+    const { result, disposed } = disposable({ unexpected: true });
+    const lookup = secretCrudChallengeLookup(
+      { secretCrudChallenge: async () => result as unknown as SecretCrudChallengeLookupResult },
+      BROKER_PROOF
+    );
+    if (!lookup) throw new Error('expected lookup');
+    await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).rejects.toThrow(
+      'Invalid secret challenge broker response'
+    );
+    expect(disposed()).toBe(1);
+  });
+
+  it('disposes a late broker answer exactly once after the lookup deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const deferred = Promise.withResolvers<SecretCrudChallengeLookupResult>();
+    const started = Promise.withResolvers<void>();
+    const lookup = secretCrudChallengeLookup(
+      {
+        secretCrudChallenge: () => {
+          started.resolve();
+          return deferred.promise;
+        },
+      },
+      BROKER_PROOF
+    );
+    if (!lookup) throw new Error('expected lookup');
+    const pending = lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) });
+    const rejection = expect(pending).rejects.toThrow(/timed out/);
+    await vi.advanceTimersByTimeAsync(SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS);
+    await rejection;
+    await started.promise;
+
+    const { result, disposed } = disposable(CANONICAL);
+    deferred.resolve(result);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(disposed()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('handles a late broker rejection after the lookup deadline without unhandled rejection', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const deferred = Promise.withResolvers<SecretCrudChallengeLookupResult>();
+    const started = Promise.withResolvers<void>();
+    const lookup = secretCrudChallengeLookup(
+      {
+        secretCrudChallenge: () => {
+          started.resolve();
+          return deferred.promise;
+        },
+      },
+      BROKER_PROOF
+    );
+    if (!lookup) throw new Error('expected lookup');
+    const pending = lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) });
+    const rejection = expect(pending).rejects.toThrow(/timed out/);
+    await vi.advanceTimersByTimeAsync(SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS);
+    await rejection;
+    await started.promise;
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      deferred.reject(new Error('late broker failure'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  it('page answers a bounded retryable 503 when the broker lookup stalls', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const accountId = `oauth/lookup-timeout-${crypto.randomUUID()}`;
+    const { deps } = fakeSignIn({
+      readSession: async () => ({ ...session(), accountId }),
+    });
+    deps.secretCrudChallenge = secretCrudChallengeLookup(
+      { secretCrudChallenge: () => new Promise(() => undefined) },
+      BROKER_PROOF
+    );
+    const responsePromise = handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS);
+    const response = await responsePromise;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('not available right now');
+    expect(html).not.toContain('secret-crud-confirm-button');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('start answers a bounded retryable 503 when the broker lookup stalls', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const accountId = `oauth/lookup-timeout-${crypto.randomUUID()}`;
+    const { deps } = fakeSignIn({
+      readSession: async () => ({ ...session(), accountId }),
+    });
+    deps.secretCrudChallenge = secretCrudChallengeLookup(
+      { secretCrudChallenge: () => new Promise(() => undefined) },
+      BROKER_PROOF
+    );
+    const responsePromise = handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS);
+    const response = await responsePromise;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('answers 405 to a POST before any session is read', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;

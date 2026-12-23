@@ -27,6 +27,7 @@ import {
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { buildKiloPassCheckoutMetadata } from '@/lib/kilo-pass/checkout-metadata';
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
@@ -290,6 +291,44 @@ describe('createOrReuseKiloPassCheckoutSession durable reporting', () => {
     expect(mockExpireSession).toHaveBeenCalledWith('cs_legacy_terms', expect.anything());
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(result.url).toBe('https://checkout.stripe.test/cs_one_year_terms');
+  });
+
+  it('expires an open session created for a different KiloClaw instance', async () => {
+    const user = await insertOwner();
+    const requestedMetadata = buildKiloPassCheckoutMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      affiliateTrackingId: '',
+      paidCreditPolicy: 'one_year',
+      hosting: {
+        plan: 'standard',
+        instanceId: 'instance_requested',
+        priceVersion: '2026-05-10',
+      },
+    });
+    mockListSessions.mockResolvedValue({
+      data: [
+        stripeSession('cs_other_instance', {
+          metadata: { ...requestedMetadata, kiloclawInstanceId: 'instance_other' },
+        }),
+      ],
+      has_more: false,
+    });
+    const createSession = jest.fn<CreateSessionMock>(async () =>
+      stripeSession('cs_requested_instance', { metadata: { ...requestedMetadata } })
+    );
+
+    const result = await createOrReuseKiloPassCheckoutSession({
+      userId: user.id,
+      stripeCustomerId: 'cus_test',
+      metadata: requestedMetadata,
+      createSession,
+    });
+
+    expect(mockExpireSession).toHaveBeenCalledWith('cs_other_instance', expect.anything());
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(result.url).toBe('https://checkout.stripe.test/cs_requested_instance');
   });
 
   it('runs Stripe checkout session operations outside the checkout transaction', async () => {

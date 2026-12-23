@@ -115,23 +115,55 @@ export function buildNetworkSecretChanges(
 
 export type NetworkSecretSaveFailure = { key: string; message: string };
 
-/** Applies every change in order and returns the changes that failed, so earlier changes are not hidden. */
+const NETWORK_SECRET_SAVE_CONCURRENCY = 4;
+
+/**
+ * Applies every change, finishing deletes before upserts so replacing a key cannot hit the
+ * profile variable limit. Independent saves within each phase run with bounded concurrency, and
+ * failures are returned in input order so earlier changes are not hidden.
+ */
 export async function saveNetworkSecretChanges(
   changes: readonly NetworkSecretChange[],
-  apply: (change: NetworkSecretChange) => Promise<unknown>
+  apply: (change: NetworkSecretChange) => Promise<unknown>,
+  concurrency: number = NETWORK_SECRET_SAVE_CONCURRENCY
 ): Promise<NetworkSecretSaveFailure[]> {
-  const failures: NetworkSecretSaveFailure[] = [];
-  for (const change of changes) {
-    try {
-      await apply(change);
-    } catch (error) {
-      failures.push({
-        key: change.key,
-        message: error instanceof Error ? error.message : 'Could not save this network secret.',
-      });
+  const limit = Math.max(1, Math.floor(concurrency) || 1);
+  const failures = new Array<NetworkSecretSaveFailure | undefined>(changes.length);
+  const deletes: number[] = [];
+  const upserts: number[] = [];
+  changes.forEach((change, index) => {
+    if ('delete' in change) {
+      deletes.push(index);
+    } else {
+      upserts.push(index);
     }
-  }
-  return failures;
+  });
+
+  const runPhase = async (indexes: readonly number[]) => {
+    let next = 0;
+    const worker = async () => {
+      while (next < indexes.length) {
+        const index = indexes[next];
+        next += 1;
+        if (index === undefined) continue;
+        const change = changes[index];
+        if (!change) continue;
+        try {
+          await apply(change);
+        } catch (error) {
+          failures[index] = {
+            key: change.key,
+            message: error instanceof Error ? error.message : 'Could not save this network secret.',
+          };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, indexes.length) }, () => worker()));
+  };
+
+  await runPhase(deletes);
+  await runPhase(upserts);
+  return failures.filter((failure): failure is NetworkSecretSaveFailure => failure !== undefined);
 }
 
 /** Keeps only the values of failed changes, so a retry sends only what did not land. */

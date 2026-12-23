@@ -37,6 +37,8 @@ type CacheEntry = {
   expiresAt: number;
   /** Monotonic generation of the canonical keys; derived views key off it. */
   generation: number;
+  /** Commit sequence of the most recent successful key commit for this URL. */
+  keyCommitSeq: number;
   /** Attempt generation: a concurrent failure from an older generation charges no backoff. */
   epoch: number;
   /**
@@ -56,6 +58,7 @@ type CacheEntry = {
 
 const entries = new Map<string, CacheEntry>();
 let generationSeq = 0;
+let keyCommitSeq = 0;
 
 export function normalizeJwksUrl(raw: string): string {
   try {
@@ -68,7 +71,12 @@ export function normalizeJwksUrl(raw: string): string {
 function getEntry(url: string): CacheEntry {
   const key = normalizeJwksUrl(url);
   let entry = entries.get(key);
-  if (entry !== undefined) return entry;
+  if (entry !== undefined) {
+    // Promote to most-recently-used without extending expiresAt or fetchedAt.
+    entries.delete(key);
+    entries.set(key, entry);
+    return entry;
+  }
   if (entries.size >= JWKS_CACHE_MAX_ENTRIES) {
     const oldest = entries.keys().next().value;
     if (oldest !== undefined) entries.delete(oldest);
@@ -78,6 +86,7 @@ function getEntry(url: string): CacheEntry {
     fetchedAt: 0,
     expiresAt: 0,
     generation: 0,
+    keyCommitSeq: 0,
     epoch: 0,
     attemptSeq: 0,
     latestAppliedSeq: 0,
@@ -164,6 +173,7 @@ function storeKeys(
   entry.fetchedAt = now;
   entry.expiresAt = now + JWKS_CACHE_TTL_MS;
   entry.generation = ++generationSeq;
+  entry.keyCommitSeq = ++keyCommitSeq;
   entry.backoffUntil = 0;
   entry.consecutiveFailures = 0;
   entry.lastFailureReason = null;
@@ -289,6 +299,16 @@ export function peekJwks(url: string): JwksSnapshot {
     fetchedAt: entry.fetchedAt,
     expiresAt: entry.expiresAt,
   };
+}
+
+/** Monotonic sequence of successful key commits across the canonical cache. */
+export function currentJwksCommitSeq(): number {
+  return keyCommitSeq;
+}
+
+/** Commit sequence of the most recent successful key commit for `url`, or 0 if never committed. */
+export function peekJwksCommitSeq(url: string): number {
+  return peekEntry(url)?.keyCommitSeq ?? 0;
 }
 
 export function activeJwksFailure(url: string, now: number): ActiveFailure | null {

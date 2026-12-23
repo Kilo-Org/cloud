@@ -8,6 +8,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
 } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +19,7 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/p
 
 // Shift the canonical contract values so issuance must read them instead of inline literals.
 vi.mock('@kilocode/uts-contracts', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  const actual = await importOriginal<typeof UtsContracts>();
   return {
     ...actual,
     KILO_API_AUDIENCE: 'drift-api',

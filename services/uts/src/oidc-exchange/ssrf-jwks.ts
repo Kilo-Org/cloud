@@ -14,8 +14,10 @@ import {
   activeJwksFailure,
   canForceRefreshJwks,
   clearCanonicalJwksCache,
+  currentJwksCommitSeq,
   loadIssuerJwks,
   peekJwks,
+  peekJwksCommitSeq,
   type IssuerCacheEvent,
   type IssuerJwksLoadResult,
   type JwkKey,
@@ -26,12 +28,20 @@ export type { JwkKey } from '../jwks-cache';
 
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const JWKS_MAX_BODY_BYTES = 256 * 1024;
-const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000;
+const DISCOVERY_CACHE_TTL_MS = 60 * 60 * 1000;
 const DISCOVERY_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const DISCOVERY_CACHE_MAX_ENTRIES = 256;
 /** Workload OIDC/SSF keeps the original five-minute key-set lifetime on the shared cache. */
 const ISSUER_JWKS_TTL_MS = 5 * 60 * 1000;
 const ISSUER_CACHED_FAILURE = 'OIDC issuer temporarily unavailable (cached failure)';
+/** How long a cache miss waits for another request's refresh before fetching itself. */
+const DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS = 2_000;
+/** How often a waiting miss checks whether the in-flight refresh settled. */
+const DISCOVERY_INFLIGHT_POLL_MS = 10;
+const DISCOVERY_INFLIGHT_MAX_POLLS = Math.ceil(
+  DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS / DISCOVERY_INFLIGHT_POLL_MS
+);
+const DISCOVERY_INFLIGHT_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
 
@@ -83,8 +93,42 @@ type DiscoveryMetadata = {
 // Discovery metadata only: key sets and JWKS failure/cooldown state live in the canonical cache.
 const discoveryCache = new Map<string, DiscoveryMetadata>();
 
+/**
+ * Discovery/JWKS refresh in flight per discovery URL, as plain data: concurrent misses poll the
+ * cache instead of awaiting another request's Promise, which workerd may cancel with that request.
+ */
+const discoveryInFlight = new Map<string, { startedAt: number }>();
+
+/** Prune stale leaders (e.g. requests cancelled before `finally`) and bound the registry. */
+function registerDiscoveryInFlight(discoveryUrl: string, slot: { startedAt: number }): void {
+  const nowMs = slot.startedAt;
+  for (const [key, entry] of discoveryInFlight) {
+    if (nowMs - entry.startedAt >= DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS) {
+      discoveryInFlight.delete(key);
+    }
+  }
+  if (discoveryInFlight.has(discoveryUrl)) {
+    discoveryInFlight.delete(discoveryUrl);
+  } else if (discoveryInFlight.size >= DISCOVERY_INFLIGHT_MAX_ENTRIES) {
+    const oldestKey = discoveryInFlight.keys().next().value;
+    if (oldestKey !== undefined) discoveryInFlight.delete(oldestKey);
+  }
+  discoveryInFlight.set(discoveryUrl, slot);
+}
+
+function getDiscoveryMetadata(discoveryUrl: string): DiscoveryMetadata | undefined {
+  const metadata = discoveryCache.get(discoveryUrl);
+  if (metadata === undefined) return undefined;
+  // Promote hits to most-recently-used without extending expiresAt.
+  discoveryCache.delete(discoveryUrl);
+  discoveryCache.set(discoveryUrl, metadata);
+  return metadata;
+}
+
 function setDiscoveryMetadata(discoveryUrl: string, metadata: DiscoveryMetadata): void {
-  if (!discoveryCache.has(discoveryUrl) && discoveryCache.size >= DISCOVERY_CACHE_MAX_ENTRIES) {
+  if (discoveryCache.has(discoveryUrl)) {
+    discoveryCache.delete(discoveryUrl);
+  } else if (discoveryCache.size >= DISCOVERY_CACHE_MAX_ENTRIES) {
     const oldestKey = discoveryCache.keys().next().value;
     if (oldestKey !== undefined) discoveryCache.delete(oldestKey);
   }
@@ -115,6 +159,7 @@ function recordDiscoveryFailure(
 
 export function clearOidcJwksCache(): void {
   discoveryCache.clear();
+  discoveryInFlight.clear();
   clearCanonicalJwksCache();
 }
 
@@ -251,7 +296,6 @@ export async function fetchIssuerJwksWithStatus(
   const now = options.now ?? Date.now;
   const fetcher = options.fetcher ?? fetch;
   const requestedForce = options.forceRefresh === true;
-  const startedAt = now();
 
   const logCache = (outcome: IssuerCacheEvent) => {
     console.info(JSON.stringify({ event: 'oidc_jwks_cache', outcome, issuer: normalizedIssuer }));
@@ -279,90 +323,154 @@ export async function fetchIssuerJwksWithStatus(
     };
   };
 
-  const cached = discoveryCache.get(discoveryUrl);
-  if (cached !== undefined && cached.jwksUri !== '') {
-    const jwksUri = cached.jwksUri;
-    const snapshot = peekJwks(jwksUri);
-    const keysFresh = snapshot.keys !== null && startedAt < snapshot.fetchedAt + ISSUER_JWKS_TTL_MS;
-    const failureActive = activeJwksFailure(jwksUri, startedAt) !== null;
-    const forceAllowed = canForceRefreshJwks(jwksUri, startedAt);
-    const discoveryFailed = cached.failedUntil > startedAt;
+  let joinedLeader = false;
+  let joinedCommitSeq: number | null = null;
+  let joinPolls = DISCOVERY_INFLIGHT_MAX_POLLS;
+  const joinDeadline = Date.now() + DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS;
 
-    if (keysFresh && (!requestedForce || !forceAllowed || failureActive || discoveryFailed)) {
-      // Fresh keys satisfy a non-forced call. A forced call that cannot run (shared cooldown,
-      // discovery failure, or an active canonical refusal/backoff) is served or refused by the
-      // canonical loader without refetching discovery or engaging a separate cooldown.
-      return await loadCachedDiscovery(cached, jwksUri, requestedForce && failureActive);
+  const maybeJoinedResult = (
+    cached: DiscoveryMetadata | undefined,
+    result: IssuerJwksResult
+  ): IssuerJwksResult => {
+    if (
+      !joinedLeader ||
+      joinedCommitSeq === null ||
+      result.refreshed ||
+      cached === undefined ||
+      cached.jwksUri === ''
+    ) {
+      return result;
     }
+    // Only report fresh keys when the canonical key set this result serves was committed after
+    // this call joined the leader (the leader may have only fetched discovery metadata and hit a
+    // key set that was already fresh).
+    const committedAfterJoin = peekJwksCommitSeq(cached.jwksUri) > joinedCommitSeq;
+    return committedAfterJoin ? { ...result, refreshed: true } : result;
+  };
 
-    if (!keysFresh) {
-      if (failureActive) {
-        // A canonical refusal/backoff (including an invalidation by another consumer) blocks the
-        // issuer before discovery is refetched, even after this metadata aged out.
-        return await loadCachedDiscovery(cached, jwksUri, requestedForce);
+  for (;;) {
+    const checkAt = now();
+    const cached = getDiscoveryMetadata(discoveryUrl);
+    let cachedAction: { cached: DiscoveryMetadata; jwksUri: string; forceRefresh: boolean } | null =
+      null;
+
+    if (cached !== undefined && cached.jwksUri !== '') {
+      const jwksUri = cached.jwksUri;
+      const snapshot = peekJwks(jwksUri);
+      const keysFresh = snapshot.keys !== null && checkAt < snapshot.fetchedAt + ISSUER_JWKS_TTL_MS;
+      const failureActive = activeJwksFailure(jwksUri, checkAt) !== null;
+      const forceAllowed = canForceRefreshJwks(jwksUri, checkAt);
+      const discoveryFailed = cached.failedUntil > checkAt;
+
+      if (keysFresh && (!requestedForce || !forceAllowed || failureActive || discoveryFailed)) {
+        // Fresh keys satisfy a non-forced call. A forced call that cannot run (shared cooldown,
+        // discovery failure, or an active canonical refusal/backoff) is served or refused by the
+        // canonical loader without refetching discovery or engaging a separate cooldown.
+        return maybeJoinedResult(
+          cached,
+          await loadCachedDiscovery(cached, jwksUri, requestedForce && failureActive)
+        );
       }
-      if (discoveryFailed) {
-        logCache('negative_hit');
-        throw new Error(ISSUER_CACHED_FAILURE);
+
+      if (!keysFresh) {
+        if (failureActive) {
+          // A canonical refusal/backoff (including an invalidation by another consumer) blocks the
+          // issuer before discovery is refetched, even after this metadata aged out.
+          return maybeJoinedResult(
+            cached,
+            await loadCachedDiscovery(cached, jwksUri, requestedForce)
+          );
+        }
+        if (discoveryFailed) {
+          logCache('negative_hit');
+          throw new Error(ISSUER_CACHED_FAILURE);
+        }
+        if (cached.expiresAt > checkAt) {
+          // Discovery metadata is still valid; refresh or read only the canonical key set.
+          cachedAction = { cached, jwksUri, forceRefresh: requestedForce };
+        }
       }
-      if (cached.expiresAt > startedAt) {
-        // Discovery metadata is still valid; refresh or read only the canonical key set.
-        return await loadCachedDiscovery(cached, jwksUri, requestedForce);
+    } else if (cached !== undefined && cached.failedUntil > checkAt) {
+      logCache('negative_hit');
+      throw new Error(ISSUER_CACHED_FAILURE);
+    }
+
+    // Wait for an active refresh of this issuer to settle, then re-evaluate the cache.
+    let waited = false;
+    for (;;) {
+      const leader = discoveryInFlight.get(discoveryUrl);
+      if (leader === undefined) break;
+      const nowMs = Date.now();
+      if (nowMs - leader.startedAt >= DISCOVERY_INFLIGHT_JOIN_DEADLINE_MS) break;
+      if (nowMs >= joinDeadline || joinPolls <= 0) break;
+      if (!joinedLeader) {
+        joinedLeader = true;
+        joinedCommitSeq = currentJwksCommitSeq();
       }
+      joinPolls -= 1;
+      waited = true;
+      await new Promise<void>(resolve => {
+        setTimeout(() => resolve(), DISCOVERY_INFLIGHT_POLL_MS);
+      });
     }
-  } else if (cached !== undefined && cached.failedUntil > startedAt) {
-    logCache('negative_hit');
-    throw new Error(ISSUER_CACHED_FAILURE);
-  }
+    if (waited) continue;
 
-  // Discovery metadata is missing, stale, or a permitted forced refresh needs fresh metadata.
-  let declared: string;
-  let jwksUri: string;
-  try {
-    const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<string, unknown>;
-    declared = declaredIssuer(discovery ?? {}, normalizedIssuer);
-    if (typeof discovery.jwks_uri !== 'string') {
-      throw new Error('OIDC discovery document missing jwks_uri');
+    const slot = { startedAt: Date.now() };
+    registerDiscoveryInFlight(discoveryUrl, slot);
+    try {
+      if (cachedAction !== null) {
+        const { cached: actionCached, jwksUri, forceRefresh } = cachedAction;
+        return maybeJoinedResult(
+          actionCached,
+          await loadCachedDiscovery(actionCached, jwksUri, forceRefresh)
+        );
+      }
+
+      // Discovery metadata is missing, stale, or a permitted forced refresh needs fresh metadata.
+      let declared: string;
+      let jwksUri: string;
+      try {
+        const discovery = (await fetchBoundedJson(discoveryUrl, fetcher)) as Record<
+          string,
+          unknown
+        >;
+        declared = declaredIssuer(discovery ?? {}, normalizedIssuer);
+        if (typeof discovery.jwks_uri !== 'string') {
+          throw new Error('OIDC discovery document missing jwks_uri');
+        }
+        const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
+        if (!parsedJwksUri) {
+          throw new Error('OIDC jwks_uri must be a public HTTPS URL');
+        }
+        jwksUri = parsedJwksUri.toString();
+      } catch (err) {
+        logCache(requestedForce ? 'force_refresh' : 'miss');
+        recordDiscoveryFailure(discoveryUrl, cached, now());
+        throw err;
+      }
+
+      const loaded = await loadIssuerJwks(jwksUri, {
+        forceRefresh: requestedForce,
+        now,
+        fetch: fetchKeys,
+        onEvent: logCache,
+        ttlMs: ISSUER_JWKS_TTL_MS,
+      });
+
+      const finishedAt = now();
+      setDiscoveryMetadata(discoveryUrl, {
+        issuer: declared,
+        jwksUri,
+        expiresAt: finishedAt + DISCOVERY_CACHE_TTL_MS,
+        failedUntil: 0,
+      });
+
+      if (!loaded.ok) {
+        throw new Error(loaded.cachedFailure ? ISSUER_CACHED_FAILURE : loaded.reason);
+      }
+      return { jwks: { keys: [...loaded.keys] }, issuer: declared, refreshed: loaded.refreshed };
+    } finally {
+      if (discoveryInFlight.get(discoveryUrl) === slot) discoveryInFlight.delete(discoveryUrl);
     }
-    const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
-    if (!parsedJwksUri) {
-      throw new Error('OIDC jwks_uri must be a public HTTPS URL');
-    }
-    jwksUri = parsedJwksUri.toString();
-  } catch (err) {
-    logCache(requestedForce ? 'force_refresh' : 'miss');
-    recordDiscoveryFailure(discoveryUrl, cached, now());
-    throw err;
   }
-
-  const loaded = await loadIssuerJwks(jwksUri, {
-    forceRefresh: requestedForce,
-    now,
-    fetch: fetchKeys,
-    onEvent: logCache,
-    ttlMs: ISSUER_JWKS_TTL_MS,
-  });
-
-  // Align the discovery metadata expiry with the canonical key set it names so a later call
-  // cannot log a discovery miss while still serving unexpired keys, and can detect canonical
-  // failures for this JWKS URL without refetching discovery.
-  const keysSnapshot = peekJwks(jwksUri);
-  const finishedAt = now();
-  const keysFresh =
-    keysSnapshot.keys !== null && finishedAt < keysSnapshot.fetchedAt + ISSUER_JWKS_TTL_MS;
-  setDiscoveryMetadata(discoveryUrl, {
-    issuer: declared,
-    jwksUri,
-    // Only align with keys that are still fresh; a failed JWKS refresh leaves expired keys in
-    // the canonical entry, and those must not make the just-fetched metadata immediately stale.
-    expiresAt: keysFresh
-      ? keysSnapshot.fetchedAt + ISSUER_JWKS_TTL_MS
-      : finishedAt + DISCOVERY_CACHE_TTL_MS,
-    failedUntil: 0,
-  });
-
-  if (!loaded.ok) {
-    throw new Error(loaded.cachedFailure ? ISSUER_CACHED_FAILURE : loaded.reason);
-  }
-  return { jwks: { keys: [...loaded.keys] }, issuer: declared, refreshed: loaded.refreshed };
 }

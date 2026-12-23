@@ -13,6 +13,7 @@ import {
   isCustomRouterModelId,
   isVirtualAutoModelId,
   parseCustomRouterModelId,
+  type AutoRouter,
   type AutoRoutingDecision,
   type CustomRouterErrorCode,
   type CustomRouterReference,
@@ -23,6 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
   AUTO_ROUTING_FALLBACK_MODELS,
+  AUTO_SMALL_PAID_FALLBACK_ALIASES,
   AUTO_SMALL_TARGET_MODELS,
   autoModelTier,
   KILO_AUTO_FREE_MODEL,
@@ -72,6 +74,9 @@ type ResolveAutoModelParams = {
   apiKind: GatewayRequest['kind'] | null;
   clientIp: string | null;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
+  isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
+  /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
+  resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
   efficientDecision?: () => Promise<AutoRoutingDecision | null>;
   frontierDecision?: () => Promise<AutoRoutingDecision | null>;
@@ -401,15 +406,22 @@ export async function resolveAutoModel(
       : { kind: 'no_free_models_available' };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
-    return {
-      kind: 'ok',
-      resolved: {
-        model:
-          (await balancePromise) > 0
-            ? AUTO_SMALL_TARGET_MODELS.paid
-            : AUTO_SMALL_TARGET_MODELS.free,
-      },
-    };
+    if ((await balancePromise) <= 0) {
+      return { kind: 'ok', resolved: { model: AUTO_SMALL_TARGET_MODELS.free } };
+    }
+    const paid = AUTO_SMALL_TARGET_MODELS.paid;
+    const isAllowed = params.isSmallCandidateAllowed;
+    if (!isAllowed || (await isAllowed(paid))) {
+      return { kind: 'ok', resolved: { model: paid } };
+    }
+    for (const alias of AUTO_SMALL_PAID_FALLBACK_ALIASES) {
+      const candidate = await resolveOpenRouterModelAlias(alias);
+      if (isLatestAliasId(candidate) || isVirtualAutoModelId(candidate)) continue;
+      if (await isAllowed(candidate)) {
+        return { kind: 'ok', resolved: { model: candidate } };
+      }
+    }
+    return { kind: 'ok', resolved: { model: paid } };
   }
   const tier = autoModelTier(model);
   if (!tier) return { kind: 'auto_routing_unavailable' };
@@ -429,8 +441,10 @@ export async function resolveAutoModel(
     }
   }
   // Bind the fallback once so policy, provider selection and spending checks use the same model.
-  const fallback = await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
-  if (isLatestAliasId(fallback) || isVirtualAutoModelId(fallback)) {
+  const fallback = params.resolveFallback
+    ? await params.resolveFallback(tier)
+    : await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
+  if (!fallback || isLatestAliasId(fallback) || isVirtualAutoModelId(fallback)) {
     return { kind: 'auto_routing_unavailable' };
   }
   return {

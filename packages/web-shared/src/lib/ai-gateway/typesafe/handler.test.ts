@@ -55,6 +55,7 @@ import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/p
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   getCachedVercelInferenceProviderIdsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterModelsMetadataFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
@@ -121,6 +122,10 @@ jest.mock(
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
+  getCachedVercelModelEndpointsForModelWithSource: jest.fn(async () => ({
+    endpoints: null,
+    coldDefault: true,
+  })),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(),
@@ -478,6 +483,10 @@ describe('handleSystemOneRequest', () => {
       );
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(pricedSystemOneModels);
     jest.mocked(getCachedVercelInferenceProviderIdsForModel).mockResolvedValue(null);
+    jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+      endpoints: null,
+      coldDefault: true,
+    });
     jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async modelId => {
       if (modelId === SYSTEM_ONE_ALIAS) return TYPESAFE_MODEL;
       if (modelId === SYSTEM_ONE_ALIAS_TO_FREE_MODEL || modelId === FREE_SYSTEM_ONE_ALIAS)

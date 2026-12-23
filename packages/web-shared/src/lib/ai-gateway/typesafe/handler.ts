@@ -9,7 +9,10 @@ import {
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  inferenceProvidersNotAllowedResponse,
+  inferenceRegionRefusedResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -331,8 +334,12 @@ export async function handleSystemOneRequest(request: NextRequest) {
         userByok,
         provider: providerPolicy,
         dataRegion,
+        modelType: 'evaluation',
       })
     : null;
+  if (vercelGatewayOptions?.kind === 'inference-region-refused') {
+    return inferenceRegionRefusedResponse(vercelGatewayOptions.region);
+  }
   if (vercelGatewayOptions?.kind === 'no-eligible-provider') {
     return inferenceProvidersNotAllowedResponse(vercelGatewayOptions.providers);
   }

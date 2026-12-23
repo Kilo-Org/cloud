@@ -25,7 +25,10 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import { getCachedVercelInferenceProviderIdsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getCachedVercelInferenceProviderIdsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
@@ -101,6 +104,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
+  getCachedVercelModelEndpointsForModelWithSource: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
@@ -145,6 +149,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-pol
 const mockedGetEmbeddingProvider = jest.mocked(getEmbeddingProvider);
 const mockedMapModelIdToVercel = jest.mocked(mapModelIdToVercel);
 const mockedGetVercelInferenceProviders = jest.mocked(getCachedVercelInferenceProviderIdsForModel);
+const mockedGetVercelModelEndpoints = jest.mocked(getCachedVercelModelEndpointsForModelWithSource);
 const mockedGetKiloEmbeddingModelCatalogFromDatabase = jest.mocked(
   getKiloEmbeddingModelCatalogFromDatabase
 );
@@ -236,6 +241,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
     mockedMapModelIdToVercel.mockResolvedValue(model);
     mockedGetVercelInferenceProviders.mockResolvedValue(null);
+    mockedGetVercelModelEndpoints.mockResolvedValue({ endpoints: null, coldDefault: true });
     mockedGetKiloEmbeddingModelCatalogFromDatabase.mockResolvedValue(null);
     jest
       .mocked(countAndStoreEmbeddingUsage)
@@ -1089,6 +1095,61 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         error_type: ProxyErrorType.provider_not_allowed,
       });
       expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects an embedding model with no endpoint in the inference region', async () => {
+      setUserAuth({ data_region: 'eu' });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+        isFree: false,
+      });
+      mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
+      mockedGetVercelModelEndpoints.mockResolvedValue({
+        endpoints: [
+          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['us'] as const) },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({
+        error:
+          'Your organization requires inference in the European Union region, which this request cannot use.',
+        error_type: ProxyErrorType.provider_not_allowed,
+      });
+      expect(mockedGetVercelModelEndpoints).toHaveBeenCalledWith(
+        'openai/vercel-embedding-model',
+        'embedding'
+      );
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('serves an embedding model with an endpoint in the inference region', async () => {
+      setUserAuth({ data_region: 'eu' });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: null,
+        isFree: false,
+      });
+      mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
+      mockedGetVercelModelEndpoints.mockResolvedValue({
+        endpoints: [
+          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu'] as const) },
+        ],
+        coldDefault: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(200);
+      expect(getUpstreamBody().providerOptions).toEqual({
+        gateway: { inferenceRegion: { scope: 'zone', geoRegion: 'eu' } },
+      });
     });
 
     it('serves Kilo’s Vercel route with the mapped model, pinned to the inference region', async () => {

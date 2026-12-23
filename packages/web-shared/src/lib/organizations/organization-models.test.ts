@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import type { Organization } from '@kilocode/db/schema';
 import type { EnkryptBenchmark } from '@kilocode/db/schema-types';
 import type {
@@ -325,8 +325,16 @@ let cache: typeof Cache;
 let enkrypt: typeof Enkrypt;
 let mockFetch: jest.SpiedFunction<typeof fetch>;
 
-beforeEach(async () => {
-  jest.resetModules();
+beforeAll(async () => {
+  [producer, cache, enkrypt] = await Promise.all([
+    import('./organization-models'),
+    import('@kilocode/web-shared/lib/model-stats/model-stats-cache'),
+    import('@kilocode/web-shared/lib/model-stats/enkrypt'),
+  ]);
+});
+
+beforeEach(() => {
+  cache.resetModelStatsCacheForTests();
   jest.clearAllMocks();
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(checkedAt));
@@ -375,11 +383,6 @@ beforeEach(async () => {
     .mockResolvedValue([catalogModel('kilo-internal/private', { mayTrainOnYourPrompts: true })]);
   mockTagChatGpt.mockReset().mockImplementation(async (_owner, models) => models);
   mockTagClaude.mockReset().mockImplementation(async (_owner, models) => models);
-  [producer, cache, enkrypt] = await Promise.all([
-    import('./organization-models'),
-    import('@kilocode/web-shared/lib/model-stats/model-stats-cache'),
-    import('@kilocode/web-shared/lib/model-stats/enkrypt'),
-  ]);
 });
 
 afterEach(() => {

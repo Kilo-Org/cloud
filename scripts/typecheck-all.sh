@@ -149,7 +149,7 @@ if [ -n "$group" ]; then
       if affects web; then
         # A full check: from main's build info, an edit to a shared module
         # rechecks more than a full check costs.
-        tsgo --noEmit -p apps/web/tsconfig.json --incremental false &
+        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-6}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-6}" -p apps/web/tsconfig.json --incremental false &
         pid1=$!
         tsgo --noEmit -p dev/tsconfig.json &
         pid2=$!

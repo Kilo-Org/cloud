@@ -17,7 +17,11 @@ import { TerminalExportError } from './errors';
 
 type Call = { text: string; values: unknown[] };
 
-function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<string, unknown>[]) {
+function harness(
+  rows: Record<string, unknown>[] = [],
+  profileRows?: Record<string, unknown>[],
+  readApiRequestLogBlob: (key: string) => Promise<string | null> = async () => null
+) {
   const warehouseCalls: Call[] = [];
   const warehouseQuery: ReplicaQuery = async (text, values) => {
     warehouseCalls.push({ text, values });
@@ -27,7 +31,10 @@ function harness(rows: Record<string, unknown>[] = [], profileRows?: Record<stri
   };
   // One query function, because the warehouse is the only database a source reads. That
   // the primary cannot be reached is now a property of this type rather than an assertion.
-  return { warehouseCalls, adapters: createSourceAdapters({ warehouseQuery }) };
+  return {
+    warehouseCalls,
+    adapters: createSourceAdapters({ warehouseQuery, readApiRequestLogBlob }),
+  };
 }
 
 function requireAdapter(adapters: SourceAdapter[], name: string): SourceAdapter {
@@ -411,6 +418,7 @@ describe('warehouse availability probe', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'api_request_log_2',
     ]);
   });
 
@@ -481,6 +489,7 @@ describe('source adapters', () => {
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'api_request_log_2',
     ]);
   });
 
@@ -2742,6 +2751,103 @@ describe('usage daily', () => {
     expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+  });
+});
+
+describe('api_request_log_2 source', () => {
+  const row = {
+    id: 'log-1',
+    created_at: '2026-08-01T12:00:00.000Z',
+    generation_id: 'generation-1',
+    session_id: 'session-1',
+    requested_model: 'model-1',
+  };
+  const blob = {
+    version: 2,
+    request: { messages: ['CANARY_REQUEST_BODY_7f3a'] },
+    response: 'CANARY_RESPONSE_BODY_9c1d',
+    response_truncated: true,
+    error: { message: 'CANARY_ERROR_5e2b' },
+    enkrypt: [{ marker: 'CANARY_ENKRYPT_4d8a' }],
+  };
+
+  it('emits metadata and retained R2 payload for a personal export', async () => {
+    const requestedKeys: string[] = [];
+    const { adapters, warehouseCalls } = harness([row], undefined, async key => {
+      requestedKeys.push(key);
+      return JSON.stringify(blob);
+    });
+
+    const page = await requireAdapter(adapters, 'api_request_log_2').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toHaveLength(1);
+    expect(warehouseCalls[0].text).toContain('FROM api_request_log_2');
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', null, 100]);
+    expect(requestedKeys).toEqual(['2026/08/01/log-1.json']);
+    expect(page?.records.every(record => record.source === 'api_request_log_2')).toBe(true);
+    expect(page?.records.every(record => record.id === 'log-1')).toBe(true);
+    const fields = Object.fromEntries(
+      page?.records.map(record => [record.field, record.value]) ?? []
+    );
+    expect(fields).toEqual({
+      generation_id: 'generation-1',
+      session_id: 'session-1',
+      requested_model: 'model-1',
+      request: JSON.stringify(blob.request),
+      response: blob.response,
+      response_truncated: true,
+      error: JSON.stringify(blob.error),
+      enkrypt: JSON.stringify(blob.enkrypt),
+    });
+  });
+
+  it('scopes organization exports and tolerates a missing object', async () => {
+    const requestedKeys: string[] = [];
+    const { adapters, warehouseCalls } = harness(
+      [{ ...row, id: 'log-2', created_at: '2026-08-01T23:30:00-02:00' }],
+      undefined,
+      async key => {
+        requestedKeys.push(key);
+        return null;
+      }
+    );
+
+    const page = await requireAdapter(adapters, 'api_request_log_2').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(warehouseCalls[0].text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0].values).toEqual(['org-1', null, 100]);
+    expect(requestedKeys).toEqual(['2026/08/02/log-2.json']);
+    expect(page?.records.map(record => record.field)).toEqual([
+      'generation_id',
+      'session_id',
+      'requested_model',
+    ]);
+  });
+
+  it('surfaces R2 and envelope failures as static body-free errors', async () => {
+    const canary = 'CANARY_SENSITIVE_BODY_a1f9';
+    const { adapters: rejected } = harness([row], undefined, async () => {
+      throw new Error(canary);
+    });
+    await expect(
+      requireAdapter(rejected, 'api_request_log_2').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('Failed reading API request log object');
+
+    const { adapters: malformed } = harness([row], undefined, async () =>
+      JSON.stringify({ ...blob, request: canary })
+    );
+    let failure: unknown;
+    try {
+      await requireAdapter(malformed, 'api_request_log_2').readPage?.(READ_PAGE_INPUT);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('API request log object has an invalid envelope');
+    expect((failure as Error).message).not.toContain(canary);
   });
 });
 

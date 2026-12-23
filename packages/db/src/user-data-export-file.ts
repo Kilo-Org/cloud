@@ -139,12 +139,21 @@
  *
  *      One entry, following the same rule as 5, 8 and 10: 10 has shipped, so the shape
  *      change gets its own version rather than extending a released one.
+ *  12  a new source for both personal and organization exports:
+ *        `api_request_log_2`      retained API request log metadata (the generation id,
+ *                                 session id and requested model) and, while the R2
+ *                                 object is still retained, the stored request, response,
+ *                                 response truncation marker, error and enkrypt fields.
+ *                                 Owner columns and `created_at` are not emitted.
+ *
+ *      One entry: 11 has shipped, so the shape change gets its own version rather than
+ *      extending a released one.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 11;
+export const EXPORT_FILE_SCHEMA_VERSION = 12;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

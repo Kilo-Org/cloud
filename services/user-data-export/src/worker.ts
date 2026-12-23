@@ -766,7 +766,13 @@ export async function processGenerateMessage(
     const subject = exportSubject(job);
     warehouse = createReplicaDatabase(env.EXPORT_WAREHOUSE_DB, 'warehouse');
     const activeWarehouse = warehouse;
-    const allAdapters = createSourceAdapters({ warehouseQuery: activeWarehouse.query });
+    const allAdapters = createSourceAdapters({
+      warehouseQuery: activeWarehouse.query,
+      readApiRequestLogBlob: async key => {
+        const object = await env.API_REQUEST_LOG_BUCKET.get(key);
+        return object === null ? null : object.text();
+      },
+    });
 
     // Before anything is written, because the header names what is missing and cannot
     // be amended once the first part has been uploaded. One query, not one per source.

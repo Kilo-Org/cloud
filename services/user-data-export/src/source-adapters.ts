@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
 
@@ -776,6 +777,20 @@ LIMIT $4`,
 } as const satisfies SourceQueryDefinition;
 
 /**
+ * Retained API request log metadata. The request and response bodies live in R2 under a
+ * key derived from the row's id and UTC `created_at`; `created_at` is read only for that
+ * key and is not emitted, and the owner columns are used only for scoping.
+ */
+const API_REQUEST_LOG_FIELDS = ['generation_id', 'session_id', 'requested_model'] as const;
+
+const API_REQUEST_LOG_COLUMNS = ['id', 'created_at', ...API_REQUEST_LOG_FIELDS];
+
+const apiRequestLogQueries = subjectPageQueries({
+  table: 'api_request_log_2',
+  columns: API_REQUEST_LOG_COLUMNS,
+});
+
+/**
  * Every exported field of an impact advocate program participant, paired with the reader
  * for its column. The owner column `kilo_user_id`, timestamps and registration error
  * bookkeeping are deliberately omitted: the subject already implies the owner, and the
@@ -1465,6 +1480,47 @@ type CodeIndexingRow = {
   git_branch: string | null;
   file_path: string | null;
 };
+type ApiRequestLogRow = {
+  id: string;
+  created_at: unknown;
+  generation_id: string | null;
+  session_id: string | null;
+  requested_model: string | null;
+};
+
+const apiRequestLogBlobSchema = z.object({
+  version: z.literal(2),
+  request: z.record(z.string(), z.unknown()),
+  response: z.string().nullable(),
+  response_truncated: z.boolean().optional(),
+  error: z.record(z.string(), z.unknown()).nullable(),
+  enkrypt: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+function apiRequestLogObjectKey(id: string, createdAt: unknown): string {
+  let date: Date | null = null;
+  if (createdAt instanceof Date) date = createdAt;
+  else if (typeof createdAt === 'string') date = new Date(createdAt);
+  if (!date || Number.isNaN(date.getTime())) {
+    throw new Error('API request log row has invalid created_at');
+  }
+  return `${date.toISOString().slice(0, 10).replaceAll('-', '/')}/${id}.json`;
+}
+
+function parseApiRequestLogBlob(body: string): z.infer<typeof apiRequestLogBlobSchema> {
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    throw new Error('API request log object is not valid JSON');
+  }
+  const parsed = apiRequestLogBlobSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error('API request log object has an invalid envelope');
+  }
+  return parsed.data;
+}
 
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== 'string') throw new Error(`Replica row has invalid ${field}`);
@@ -1592,10 +1648,12 @@ function jsonValue(value: unknown): string | null {
 export type SourceAdapterQueries = {
   /** Export warehouse. Read only, frozen at its load cutoff. */
   warehouseQuery: ReplicaQuery;
+  /** Reads a retained API request log body from R2; null when the object is absent or expired. */
+  readApiRequestLogBlob: (key: string) => Promise<string | null>;
 };
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
-  const { warehouseQuery } = queries;
+  const { warehouseQuery, readApiRequestLogBlob } = queries;
 
   return [
     {
@@ -2567,6 +2625,83 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
+    {
+      name: 'api_request_log_2',
+      warehouseTable: 'api_request_log_2',
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ApiRequestLogRow[] = await warehouseQuery(
+          apiRequestLogQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            created_at: row.created_at,
+            generation_id: warehouseText(row.generation_id),
+            session_id: warehouseText(row.session_id),
+            requested_model: warehouseText(row.requested_model),
+          }))
+        );
+        const records: ExportRecord[] = [];
+        for (const row of rows) {
+          for (const field of API_REQUEST_LOG_FIELDS) {
+            records.push({
+              source: 'api_request_log_2',
+              id: row.id,
+              field,
+              value: row[field],
+            });
+          }
+          const key = apiRequestLogObjectKey(row.id, row.created_at);
+          let body: string | null;
+          try {
+            body = await readApiRequestLogBlob(key);
+          } catch {
+            // Keep the failure static and body-free: request and response content must
+            // never reach a log, span, or error payload.
+            throw new Error('Failed reading API request log object');
+          }
+          if (body === null) continue;
+          const blob = parseApiRequestLogBlob(body);
+          records.push(
+            {
+              source: 'api_request_log_2',
+              id: row.id,
+              field: 'request',
+              value: jsonValue(blob.request),
+            },
+            {
+              source: 'api_request_log_2',
+              id: row.id,
+              field: 'response',
+              value: blob.response,
+            },
+            {
+              source: 'api_request_log_2',
+              id: row.id,
+              field: 'response_truncated',
+              value: blob.response_truncated ?? false,
+            },
+            {
+              source: 'api_request_log_2',
+              id: row.id,
+              field: 'error',
+              value: jsonValue(blob.error),
+            },
+            {
+              source: 'api_request_log_2',
+              id: row.id,
+              field: 'enkrypt',
+              value: jsonValue(blob.enkrypt),
+            }
+          );
+        }
+        return {
+          records,
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
   ];
 }
 
@@ -2663,6 +2798,8 @@ const warehouseSourceDefinitions = {
   usageDailyOrgQuery: usageDailyQueries.organization,
   // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
   userAuthProviderUserQuery: userAuthProviderQuery,
+  apiRequestLogUserQuery: apiRequestLogQueries.user,
+  apiRequestLogOrgQuery: apiRequestLogQueries.organization,
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**

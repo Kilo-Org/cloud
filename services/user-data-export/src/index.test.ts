@@ -58,6 +58,15 @@ function exportEnv(overrides: Partial<ExportEnv> = {}): ExportEnv {
       delete: unexpectedBindingCall,
       list: unexpectedBindingCall,
     },
+    API_REQUEST_LOG_BUCKET: {
+      head: unexpectedBindingCall,
+      get: unexpectedBindingCall,
+      put: unexpectedBindingCall,
+      createMultipartUpload: unexpectedBindingCall,
+      resumeMultipartUpload: unexpectedBindingCall,
+      delete: unexpectedBindingCall,
+      list: unexpectedBindingCall,
+    },
     EXPORT_QUEUE: {
       metrics: unexpectedBindingCall,
       send: unexpectedBindingCall,

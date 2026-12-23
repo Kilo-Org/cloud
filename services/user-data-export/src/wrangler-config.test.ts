@@ -40,6 +40,13 @@ describe('wrangler config', () => {
     expect(config).toContain('"logs"');
   });
 
+  it('binds the retained API request log bucket for export reads', () => {
+    const buckets = config.slice(config.indexOf('"r2_buckets"'), config.indexOf('"hyperdrive"'));
+
+    expect(buckets).toContain('"binding": "API_REQUEST_LOG_BUCKET"');
+    expect(buckets).toContain('"bucket_name": "ai-gateway-api-request-log"');
+  });
+
   it('points local development at the warehouse database, not the primary', () => {
     const warehouseSection = config.slice(config.indexOf('"EXPORT_WAREHOUSE_DB"'));
     const localConnection = /"localConnectionString":\s*"([^"]+)"/.exec(warehouseSection)?.[1];

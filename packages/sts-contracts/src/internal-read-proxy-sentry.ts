@@ -143,7 +143,15 @@ function parseSentryQueryTerms(query: string): string[] | null {
       i += 1;
       continue;
     }
-    if (ch === '(' || ch === ')') {
+    if (ch === '(') {
+      tokens.push(ch);
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      const next = query[i + 1];
+      // Closing parentheses must end the group before whitespace, another `)`, or EOF.
+      if (next !== undefined && !/\s/.test(next) && next !== ')') return null;
       tokens.push(ch);
       i += 1;
       continue;
@@ -154,7 +162,9 @@ function parseSentryQueryTerms(query: string): string[] | null {
     let seenColon = false;
     while (i < query.length) {
       const next = query[i];
-      if (next === undefined || /\s/.test(next) || next === '(' || next === ')') break;
+      if (next === undefined || /\s/.test(next) || next === ')') break;
+      // Opening parentheses must be separated by whitespace or another `(`.
+      if (next === '(') return null;
       if (next === '"') {
         // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
         if (!seenColon || !token.endsWith(':')) return null;
@@ -189,7 +199,7 @@ function isAllowedSentryQueryTerm(raw: string): boolean {
   if (value.length === 0 || value === '""') return false;
   if (
     (value.includes('[') || value.includes(']')) &&
-    !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)
+    !/^\[[^[\]":,]+(?:,[^[\]":,]+)*\]$/.test(value)
   ) {
     return false;
   }

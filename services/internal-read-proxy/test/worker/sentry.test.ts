@@ -841,7 +841,7 @@ describe('Sentry internal read proxy', () => {
     expect(events[0]?.data.attributes?.requestPreview).toContain('query=?');
   });
 
-  it('scopes an issues.list request without a project to every allowlisted project slug', async () => {
+  it('scopes an issues.list request without a project to every permitted project slug', async () => {
     const fetchUpstream = stubFetch(Response.json([]));
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryIssuesList, {});
@@ -852,15 +852,24 @@ describe('Sentry internal read proxy', () => {
     ]);
   });
 
-  it('rejects free-text queries before reading the secret or calling upstream', async () => {
+  it('rejects free-text queries before any upstream request', async () => {
     const fetchUpstream = stubFetch();
     const proxy = await setup(fetchUpstream);
     for (const query of [
       '"hello world"',
       'render failed',
-      'alice@example.com',
+      'alice@example.test',
+      'constructor:error',
+      'level:[]',
+      'level:error(level:fatal)',
+      '(level:error)level:fatal',
+      '(level:error)(level:fatal)',
+      'level:error OR(level:fatal)',
+      '(level:error)OR level:fatal',
       'level:error OR',
+      'level:error(OR)',
       '(level:error',
+      'level:error) (level:fatal',
     ]) {
       const result = await proxy.post(PATHS.sentryIssuesList, { query });
       expect(result.status, query).toBe(400);

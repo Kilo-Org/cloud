@@ -32,12 +32,11 @@ export function useEnvironmentSetupEnabled({ organizationId, enabled = true }: O
 
 export function useEnvironmentSetupRun(runId: string | null, options: Options = {}) {
   const trpc = useTRPC();
-  const toggle = useEnvironmentSetupEnabled(options);
   return useQuery(
     trpc.cloudEnvironments.setupRuns.get.queryOptions(
       { organizationId: options.organizationId, runId: runId ?? '' },
       {
-        enabled: options.enabled !== false && toggle.data?.enabled === true && !!runId,
+        enabled: options.enabled !== false && !!runId,
         refetchInterval: query =>
           isAgentActive(query.state.data?.status) ? POLL_INTERVAL_MS : false,
       }
@@ -50,13 +49,11 @@ export function useEnvironmentSetupRunBySession(
   options: Options = {}
 ) {
   const trpc = useTRPC();
-  const toggle = useEnvironmentSetupEnabled(options);
   return useQuery(
     trpc.cloudEnvironments.setupRuns.getBySession.queryOptions(
       { organizationId: options.organizationId, cloudAgentSessionId: cloudAgentSessionId ?? '' },
       {
-        enabled:
-          options.enabled !== false && toggle.data?.enabled === true && !!cloudAgentSessionId,
+        enabled: options.enabled !== false && !!cloudAgentSessionId,
         refetchInterval: query =>
           isAgentActive(query.state.data?.status) ? POLL_INTERVAL_MS : false,
       }
@@ -69,12 +66,11 @@ export function useEnvironmentSetupRunsForEnvironment(
   options: Options = {}
 ) {
   const trpc = useTRPC();
-  const toggle = useEnvironmentSetupEnabled(options);
   return useQuery(
     trpc.cloudEnvironments.setupRuns.listForEnvironment.queryOptions(
       { organizationId: options.organizationId, environmentId: environmentId ?? '' },
       {
-        enabled: options.enabled !== false && toggle.data?.enabled === true && !!environmentId,
+        enabled: options.enabled !== false && !!environmentId,
         refetchInterval: query =>
           query.state.data?.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
       }

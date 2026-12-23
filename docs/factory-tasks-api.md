@@ -20,6 +20,9 @@ stores owners, pins, stable IDs, positions, states, condition bindings and revis
 fixed PRD column, document or repository is required. Saving or editing a task never creates,
 connects or publishes a Cloud Agent profile and never executes a transition or launches work.
 
+Optional versioned task and unit text documents are documented in
+[factory-documents-api.md](factory-documents-api.md).
+
 ## Data shapes
 
 Task summary (returned by writes and list; metadata only, no text):
@@ -434,10 +437,13 @@ invalid limit returns `400 invalid_request`.
 }
 ```
 
-Actions are `create_task` and `revise_task`. Entries contain who changed which task/revision at
-which version, action, target, outcome and timestamps only. They never contain prompt, milestone,
-unit, checklist or other user text, content IDs, object keys or provider URLs. Previews, stale
-edits, rejected requests and idempotent replays add no journal entries.
+Actions are `create_task` and `revise_task`; document writes append `create_document`,
+`revise_document` and `retire_document` entries with `documentId` and `documentRevisionId` as
+documented in [factory-documents-api.md](factory-documents-api.md). Entries contain who changed
+which task/revision at which version, action, target, outcome and timestamps only. They never
+contain prompt, milestone, unit, checklist, document or other user text, content IDs, object keys
+or provider URLs. Previews, stale edits, rejected requests and idempotent replays add no journal
+entries.
 
 ## Graph validation and references
 

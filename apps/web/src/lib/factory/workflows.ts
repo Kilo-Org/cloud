@@ -561,3 +561,5 @@ export function resolveFactoryWorkflowDefinition(
 ): FactoryWorkflowDefinition {
   return workflow ?? DEFAULT_FACTORY_WORKFLOW_DEFINITION;
 }
+
+export { workflowNameSchema as factoryWorkflowNameSchema };

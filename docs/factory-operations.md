@@ -43,7 +43,10 @@ Owner-scoped content and journal reads need `SELECT`, while the runtime role mus
 delete audit rows, change idempotency hashes or delete idempotency records. Configuration
 revisions and their named skills, and task revisions, their milestones, units, condition bindings
 and checklists, are append-only: the runtime role may read and insert them and update only a
-configuration's or task's version, current revision and `updated_at`. Configuration workflow
+configuration's or task's version, current revision and `updated_at`. Task documents follow the
+same split: `documents` may update only its version, current revision, retirement timestamp and
+`updated_at`, while `document_revisions` is append-only; the runtime role may not delete document
+rows or revisions. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
 additive migration. Profile bindings and publications are separate mutable projection state: the
@@ -77,6 +80,9 @@ GRANT SELECT, INSERT ON factory.task_revision_milestones TO factory_app;
 GRANT SELECT, INSERT ON factory.task_revision_units TO factory_app;
 GRANT SELECT, INSERT ON factory.task_revision_unit_conditions TO factory_app;
 GRANT SELECT, INSERT ON factory.task_revision_unit_checklist TO factory_app;
+GRANT SELECT, INSERT ON factory.documents TO factory_app;
+GRANT UPDATE (version, current_revision_id, retired_at, updated_at) ON factory.documents TO factory_app;
+GRANT SELECT, INSERT ON factory.document_revisions TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
 GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
 GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;
@@ -89,7 +95,10 @@ Check that `factory_app` can run the owner-scoped read/insert/state-update opera
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
 request hashes or delete idempotency records, delete configurations or tasks, update or delete
 configuration revisions/skills, task revisions, milestones, units, condition bindings or checklists,
-update configuration or task columns other than `version`, `current_revision_id` and `updated_at`
+delete documents or document revisions, or update document columns other than `version`,
+`current_revision_id`, `retired_at` and `updated_at` (including `owner_id`, `task_id`, `unit_id`
+or `name`), update configuration or task columns other than `version`, `current_revision_id` and
+`updated_at`
 (including `owner_id`), change a configuration or task owner, or change binding ownership, profile ID
 or publication owner/revision links outside their allowed state columns, including via inherited
 privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
@@ -137,7 +146,9 @@ rejected because organization KiloClaw provisioning and other workload issuers p
 shape. Responses are private, no-store downloads or JSON; provider URLs, object keys, payloads,
 idempotency keys and credentials are never logged or returned. Configuration routes and payload
 limits for task and profile consumers are documented in
-[factory-configurations-api.md](factory-configurations-api.md).
+[factory-configurations-api.md](factory-configurations-api.md); task routes are documented in
+[factory-tasks-api.md](factory-tasks-api.md) and task/unit document routes in
+[factory-documents-api.md](factory-documents-api.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
 placeholder and keep tokens out of prompts, logs, repository files and shell history):
@@ -157,7 +168,10 @@ nullable `configuration_revisions.workflow` column with its JSON-object check co
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
 The profile-publication migration only adds separate profile binding, managed-identity and
 publication tables without changing existing configuration revisions or Cloud profile content; old
-releases ignore those tables. Rolling back to an older release keeps the column and its metadata;
+releases ignore those tables. The task-documents migration only adds separate `documents` and
+`document_revisions` tables plus nullable `journal.document_id` / `journal.document_revision_id`
+attribution columns without changing existing task rows or revisions; old releases ignore those
+tables and columns. Rolling back to an older release keeps the column and its metadata;
 revisions created with workflow defaults then behave as the legacy minimal default until the newer
 release is deployed again. Never drop the column, profile tables or rewrite revision history as part
 of rollback. Clear test permissions via **Manage** on the new release before reverting; an older
@@ -167,11 +181,11 @@ approved accounts are reviewed again.
 An unavailable primary, missing runtime secret, failed storage probe or missing managed identity
 must not admit a request. Expect a hidden menu, a retry state or a failed download (503 for a
 storage failure). Check Web STS, the dedicated role and the private store binding; never fall back
-to shared storage. Remove test access after verification. For failed instruction or content uploads,
-the `cleanAbandonedFactoryInstructions` and `cleanAbandonedFactoryContent` helpers process up to 25
-pending or abandoned versions older than one hour per call. Retry failed cleanup; never delete ready
-or pinned objects, the journal, the migration ledger or historical enrollment data as part of
-rollback.
+to shared storage. Remove test access after verification. For failed instruction, content or
+document uploads, the `cleanAbandonedFactoryInstructions` and `cleanAbandonedFactoryContent` helpers
+process up to 25 pending or abandoned versions older than one hour per call. Retry failed cleanup;
+never delete ready or pinned objects (including any `document_revisions.content_id` target), the
+journal, the migration ledger or historical enrollment data as part of rollback.
 
 ## Retention, legacy data and account cleanup
 
@@ -189,25 +203,31 @@ rollback.
   unreferenced pending uploads, then in one transaction removes the owner's profile publication
   state (`configuration_profile_publications`), managed profile identities
   (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
-  then the owner's task rows in dependency order—`task_revision_unit_checklist` and
+  then the owner's document history in dependency order—`document_revisions` first, then
+  `documents`—in the same transaction as the task rows below so the deferred current-revision
+  constraints are checked at commit, then the owner's task rows in dependency order—
+  `task_revision_unit_checklist` and
   `task_revision_unit_conditions` first, then `task_revision_units`, then
   `task_revision_milestones`, then `task_revisions`, then `tasks`—then the owner's configuration
   rows in dependency order—`configuration_revision_skills` first, then `configuration_revisions`,
   then `configurations`—so the deferred current-revision constraints are checked at commit and
-  neither task revisions nor profile publications reference deleted configuration revisions—before
+  neither task revisions, profile publications nor document revisions reference deleted
+  configuration revisions—before
   deleting owner-scoped content, instruction rows and their Blob objects only after verifying they
   are unreferenced, and finally owner-scoped idempotency records. Deleting Factory bindings/identities
   does not delete Cloud Agent profiles or their content; use the Cloud profile deletion path
   separately for the bound personal profile IDs. Workflow definitions are JSONB metadata on their
   `configuration_revisions` rows and have no separate Blob object; removing the owner's revision
   rows removes them with the rest of the revision history. For `content_versions`, deleting an
-  owner's configuration revision/skill rows and task revision rows removes their FK references; also
+  owner's configuration revision/skill rows, task revision rows and document revision rows removes
+  their FK references; also
   verify no retained `configuration_revisions.prompt_content_id`,
   `configuration_revision_skills.content_id`, `task_revisions.prompt_content_id`,
   `task_revision_milestones.plan_content_id`,
   `task_revision_milestones.exit_criteria_content_id`,
   `task_revision_units.description_content_id`,
-  `task_revision_unit_checklist.label_content_id`, or `attempt_instructions` row references the
+  `task_revision_unit_checklist.label_content_id`,
+  `document_revisions.content_id`, or `attempt_instructions` row references the
   content or instruction version before deleting a ready row or Blob object. For
   `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
   Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)

@@ -1283,8 +1283,8 @@ async function loadTaskCurrentState(
   return { task, snapshot };
 }
 
-async function resolveConfigurationPinWorkflow(
-  db: FactoryDatabase,
+export async function resolveConfigurationPinWorkflow(
+  db: Pick<FactoryDatabase, 'select'>,
   ownerId: string,
   configurationId: string,
   configurationRevisionId: string

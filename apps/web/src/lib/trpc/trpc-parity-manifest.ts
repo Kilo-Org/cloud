@@ -347,6 +347,36 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale:
       'Owner-scoped immutable Factory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
+  '/api/factory/tasks/[taskId]/documents': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/retire': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document retirement API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable Factory document revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Owner-scoped personal Factory document revision download authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',

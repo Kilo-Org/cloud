@@ -266,16 +266,23 @@ type PepperStampedUser = {
 // A null capture means no account row was locked at consume time (first
 // sign-up, or an alias spelling of an existing account): there is no epoch
 // to compare, so nothing is stamped and the jwt callback applies no pepper
-// comparison for that sign-in.
-function stampPepperAtConsume(user: object, pepper: string | null): void {
-  if (pepper === null) return;
+// comparison for that sign-in. Existing-account credentials (passkeys) pass
+// `allowNull: true` so even an initial `null -> rotated` recovery rotation is
+// detected and rejected.
+function stampPepperAtConsume(
+  user: object,
+  pepper: string | null,
+  options?: { allowNull?: boolean }
+): void {
+  if (pepper === null && !options?.allowNull) return;
   Object.assign(user as PepperStampedUser, { webSessionPepperAtConsume: pepper });
 }
 
-function pepperStampedAtConsume(user: unknown): string | undefined {
+function pepperStampedAtConsume(user: unknown): string | null | undefined {
   if (!user || typeof user !== 'object') return undefined;
+  if (!Object.prototype.hasOwnProperty.call(user, 'webSessionPepperAtConsume')) return undefined;
   const stamped = (user as PepperStampedUser).webSessionPepperAtConsume;
-  return typeof stamped === 'string' ? stamped : undefined;
+  return typeof stamped === 'string' || stamped === null ? stamped : undefined;
 }
 
 export function parseWorkOsProfile(profile: {
@@ -1336,10 +1343,11 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 name: user.google_user_name || user.google_user_email.split('@')[0],
                 image: user.google_user_image_url,
               };
-              // The ticket was consumed just above; stamp its epoch so a
-              // recovery landing before the jwt callback cannot be laundered
-              // into a live session by that callback's fresh pepper read.
-              stampPepperAtConsume(stamped, user.web_session_pepper);
+              // Carry the epoch the consume transaction locked: if a recovery
+              // rotates the pepper after consumption (even before `findUserById`
+              // above), the jwt callback sees the pre-recovery stamp and
+              // refuses instead of laundering the ticket into a live session.
+              stampPepperAtConsume(stamped, ticket.webSessionPepperAtConsume, { allowNull: true });
               return stamped;
             }),
         }),

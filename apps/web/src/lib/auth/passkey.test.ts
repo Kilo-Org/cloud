@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createHash, randomBytes, randomUUID } from 'crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
   buildAuthenticationResponse,
@@ -1090,6 +1090,100 @@ describe('passkey', () => {
 
     it('refuses an unknown ticket', async () => {
       expect(await consumeSignInTicket('a'.repeat(64))).toBeNull();
+    });
+
+    it('captures the web_session_pepper in force at consume and preserves it across later rotation', async () => {
+      const [previousUser] = await db
+        .select({ web_session_pepper: kilocode_users.web_session_pepper })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      try {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'passkey-pepper-at-consume' })
+          .where(eq(kilocode_users.id, userId));
+        const ticket = await createSignInTicket(userId);
+
+        const consumed = await consumeSignInTicket(ticket);
+        expect(consumed?.kilo_user_id).toBe(userId);
+        expect(consumed?.webSessionPepperAtConsume).toBe('passkey-pepper-at-consume');
+
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'passkey-pepper-after-recovery' })
+          .where(eq(kilocode_users.id, userId));
+        expect(consumed?.webSessionPepperAtConsume).toBe('passkey-pepper-at-consume');
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: previousUser?.web_session_pepper ?? null })
+          .where(eq(kilocode_users.id, userId));
+      }
+    });
+
+    it('serializes cleanly with account recovery locking kilocode_users before deleting tickets', async () => {
+      const [previousUser] = await db
+        .select({ web_session_pepper: kilocode_users.web_session_pepper })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      try {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'pre-concurrent-recovery-pepper' })
+          .where(eq(kilocode_users.id, userId));
+        const ticket = await createSignInTicket(userId);
+
+        const recoveryGate = Promise.withResolvers<void>();
+        const userLockAcquired = Promise.withResolvers<number>();
+
+        // Mirror resetAccountToMagicLink's exact lock order: lock kilocode_users
+        // (rotate pepper), then delete unconsumed passkey_sign_in_tickets.
+        const recoveryTx = db.transaction(async tx => {
+          const pidResult = await tx.execute<{ pid: number | string }>(
+            sql`SELECT pg_backend_pid() AS pid`
+          );
+          const pid = Number(pidResult.rows[0]?.pid);
+          await tx
+            .update(kilocode_users)
+            .set({ web_session_pepper: 'post-concurrent-recovery-pepper' })
+            .where(eq(kilocode_users.id, userId));
+          userLockAcquired.resolve(pid);
+          await recoveryGate.promise;
+          await tx
+            .delete(passkey_sign_in_tickets)
+            .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+        });
+
+        const recoveryPid = await userLockAcquired.promise;
+        let consumeSettled = false;
+        const consumePromise = consumeSignInTicket(ticket).finally(() => {
+          consumeSettled = true;
+        });
+
+        // Wait deterministically on Postgres lock telemetry until consumeSignInTicket
+        // is blocked by recoveryTx's row lock on kilocode_users (or settles early).
+        const deadline = Date.now() + 5_000;
+        let blockedByRecovery = false;
+        while (!consumeSettled && !blockedByRecovery && Date.now() < deadline) {
+          const waiters = await db.execute(
+            sql`SELECT 1 FROM pg_stat_activity WHERE ${recoveryPid} = ANY(pg_blocking_pids(pid))`
+          );
+          blockedByRecovery = waiters.rows.length > 0;
+        }
+        expect(blockedByRecovery).toBe(true);
+        expect(consumeSettled).toBe(false);
+
+        recoveryGate.resolve();
+        await recoveryTx;
+
+        // Recovery committed first and deleted the ticket, so redemption returns null without deadlocking.
+        await expect(consumePromise).resolves.toBeNull();
+      } finally {
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: previousUser?.web_session_pepper ?? null })
+          .where(eq(kilocode_users.id, userId));
+      }
     });
 
     it('deletes expired tickets and keeps still-valid ones', async () => {

@@ -287,7 +287,10 @@ describe('POST /api/auth/native/token', () => {
       user: fakeUser,
       ssoAuthority: undefined,
     });
-    mockConsumeSignInTicket.mockResolvedValue(liveSignInTicket());
+    mockConsumeSignInTicket.mockResolvedValue({
+      ...liveSignInTicket(),
+      webSessionPepperAtConsume: fakeUser.web_session_pepper,
+    });
     mockIsNativeTokenAddressRateLimited.mockResolvedValue(false);
     mockIsNativeTokenUserRateLimited.mockResolvedValue('allowed');
     mockRevokeDeviceSession.mockResolvedValue(true);

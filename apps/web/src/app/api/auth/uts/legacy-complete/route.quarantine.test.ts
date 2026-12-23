@@ -474,4 +474,40 @@ describe('POST /api/auth/uts/legacy-complete quarantine boundary', () => {
       expect(rows[0]).toMatchObject({ provider: 'apple', email_code_allowed: false });
     }
   );
+
+  it('fails closed with 409 when an unnamed email auto-link target rotates its pepper before settlement', async () => {
+    const { user, email } = await makeAccountWithGoogle();
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'pre-recovery-auto-link-pepper' })
+      .where(eq(kilocode_users.id, user.id));
+    const proof = proofFor(email);
+    jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+    // Simulate sign-out-everywhere or account recovery rotating the target
+    // account's pepper after preflight read the auto-link target and before
+    // settlement links the new provider.
+    jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'rotated-after-preflight-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+      return proof;
+    });
+
+    const response = await POST(
+      new NextRequest(`${origin}/api/auth/uts/legacy-complete?attempt=${attempt}`, {
+        method: 'POST',
+        headers: { origin, cookie },
+      })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    // The rotation refused before createOrUpdateUser, so Apple was not attached.
+    expect(await providersOf(user.id)).toEqual(['google']);
+  });
 });

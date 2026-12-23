@@ -720,6 +720,85 @@ test('a no-account parked proof whose pepper rotates during settlement is refuse
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
+test('an unnamed parked proof auto-linking by verified email refuses 409 when pepper rotates before settlement', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
+  jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+  jest.mocked(findUserByEmail).mockResolvedValue(account);
+  jest
+    .mocked(findUserById)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-before-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(findUserByEmail).toHaveBeenCalledWith(account.google_user_email);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test.each([
+  {
+    label: 'verified email (apple)',
+    provider: 'apple' as const,
+    verifiedEmail: true,
+    githubMailboxProof: null,
+  },
+  {
+    label: 'github mailbox proof',
+    provider: 'github' as const,
+    verifiedEmail: false,
+    githubMailboxProof: true,
+  },
+])(
+  'an unnamed parked proof auto-linking by $label refuses 409 when pepper rotates during settlement',
+  async ({ provider, verifiedEmail, githubMailboxProof }) => {
+    const autoLinkProof: BrowserContinuation = {
+      ...proof,
+      user_id: null,
+      facts: {
+        ...proof.facts,
+        account: {
+          ...proof.facts.account,
+          provider,
+          provider_account_id: `${provider}-unlinked-fixture`,
+        },
+        verifiedEmail,
+        githubMailboxProof,
+      },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(autoLinkProof);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(autoLinkProof);
+    jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+    jest.mocked(findUserByEmail).mockResolvedValue(account);
+    // Pre-settlement read still sees the pre-rotation pepper; settlement then
+    // races with account recovery / sign-out-everywhere rotating the pepper.
+    jest
+      .mocked(findUserById)
+      .mockResolvedValueOnce(account)
+      .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+    jest.mocked(createOrUpdateUser).mockResolvedValue({
+      success: true,
+      user: account,
+      isNew: false,
+    });
+
+    const response = await complete();
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(findUserByEmail).toHaveBeenCalledWith(account.google_user_email);
+    expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
+
 test('a named-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
   // The park named `account`, so the sibling receipt binding passes the
   // pre-settlement fresh read (first two reads carry the parked pepper).

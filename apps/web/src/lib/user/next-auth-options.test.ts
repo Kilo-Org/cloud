@@ -5,6 +5,7 @@ import type * as domainGatesModule from '@kilocode/web-shared/lib/user/domain-ga
 import type * as signInContextModule from '@/lib/auth/sign-in-context';
 import type * as securityNoticesModule from '@/lib/security-notices';
 import type * as utilsModule from '@kilocode/web-shared/lib/utils.server';
+import type * as findUserByIdModule from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as utsAccountImportModule from '@/lib/auth/uts-account-import';
 
 const mockSecurityLog = jest.fn();
@@ -56,6 +57,13 @@ jest.mock('@/lib/user', () => ({
     jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
   ),
 }));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  ...jest.requireActual<typeof findUserByIdModule>('@kilocode/web-shared/lib/user/find-user-by-id'),
+  findUserById: jest.fn(
+    jest.requireActual<typeof findUserByIdModule>('@kilocode/web-shared/lib/user/find-user-by-id')
+      .findUserById
+  ),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<typeof userServerModule>('@kilocode/web-shared/lib/user/server'),
   getUserFromSessionForCredentialIssuance: jest.fn(),
@@ -90,6 +98,7 @@ import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import * as userServer from '@kilocode/web-shared/lib/user/server';
 import * as domainGates from '@kilocode/web-shared/lib/user/domain-gates';
 import * as userLib from '@/lib/user';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { sessionAuthOptions } from '@kilocode/web-shared/lib/user/server';
 import {
   parseLinkedInProfileName,
@@ -1562,6 +1571,79 @@ describe('passkey provider', () => {
       .update(kilocode_users)
       .set({ web_session_pepper: 'post-recovery-pepper' })
       .where(eq(kilocode_users.id, user.id));
+
+    await expect(
+      authOptions.callbacks!.jwt!({
+        token: {},
+        account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+        user: authorized,
+        trigger: 'signIn',
+        profile: undefined,
+        isNewUser: false,
+        session: undefined,
+      } as never)
+    ).rejects.toThrow('Sign-in superseded by account recovery');
+  });
+
+  test('the jwt callback refuses a passkey ticket when recovery rotates the pepper between consumption and user lookup', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Interleaved Recovery Race User',
+      web_session_pepper: 'pre-recovery-pepper',
+    });
+    const ticket = await createSignInTicket(user.id);
+    const actualFindUserById = jest.requireActual<typeof findUserByIdModule>(
+      '@kilocode/web-shared/lib/user/find-user-by-id'
+    ).findUserById;
+
+    // Rotate web_session_pepper in the exact window after consumeSignInTicket
+    // commits and before authorize calls findUserById.
+    jest.mocked(findUserById).mockImplementationOnce(async (id, fromDb) => {
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'post-recovery-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+      return actualFindUserById(id, fromDb);
+    });
+
+    const authorized = await getPasskeyAuthorize()({ ticket });
+    if (!authorized) throw new Error('ticket did not authorize');
+    expect(authorized).toMatchObject({
+      webSessionPepperAtConsume: 'pre-recovery-pepper',
+    });
+
+    await expect(
+      authOptions.callbacks!.jwt!({
+        token: {},
+        account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+        user: authorized,
+        trigger: 'signIn',
+        profile: undefined,
+        isNewUser: false,
+        session: undefined,
+      } as never)
+    ).rejects.toThrow('Sign-in superseded by account recovery');
+  });
+
+  test('the jwt callback refuses a passkey ticket when recovery rotates a null pepper between consumption and user lookup', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Null Pepper Recovery Race User',
+      web_session_pepper: null,
+    });
+    const ticket = await createSignInTicket(user.id);
+    const actualFindUserById = jest.requireActual<typeof findUserByIdModule>(
+      '@kilocode/web-shared/lib/user/find-user-by-id'
+    ).findUserById;
+
+    jest.mocked(findUserById).mockImplementationOnce(async (id, fromDb) => {
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'post-recovery-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+      return actualFindUserById(id, fromDb);
+    });
+
+    const authorized = await getPasskeyAuthorize()({ ticket });
+    if (!authorized) throw new Error('ticket did not authorize');
 
     await expect(
       authOptions.callbacks!.jwt!({

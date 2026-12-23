@@ -205,13 +205,22 @@ export async function POST(request: NextRequest): Promise<Response> {
     const existing = lookup?.user ?? null;
     // The binding settlement must still match after it settles. A park that
     // named no account stores no sibling receipt, so capture this read's
-    // pepper binding here. A park that named the account instead retains the
+    // pepper binding here — including an existing account `createOrUpdateUser`
+    // can auto-link by email when the provider identity is not yet attached.
+    // WorkOS first-time linking rotates `web_session_pepper` itself in
+    // `settleWorkosMethod`, so only non-WorkOS email auto-links bind to the
+    // pre-settlement pepper. A park that named the account instead retains the
     // consumed sibling receipt's `pepperBinding` in this same variable below,
     // so both settlement branches recheck it after settlement — a rotation
     // during settlement (sign-out everywhere, recovery) refuses publication.
+    const autoLinkCandidate =
+      proof.user_id === null && !existing && provider !== 'workos'
+        ? ((await findUserByEmail(account.google_user_email)) ?? null)
+        : null;
+    const recoveryCandidate = existing ?? autoLinkCandidate;
     let expectedRecoveryBinding =
-      proof.user_id === null && existing
-        ? browserSessionPepperBinding(existing.web_session_pepper ?? null)
+      proof.user_id === null && recoveryCandidate
+        ? browserSessionPepperBinding(recoveryCandidate.web_session_pepper ?? null)
         : null;
     const domain = getLowerDomainFromEmail(
       existing?.google_user_email ?? account.google_user_email
@@ -242,7 +251,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       const holder =
         existing ??
         (verifiedEmail || githubMailboxProof === true
-          ? await findUserByEmail(account.google_user_email)
+          ? (autoLinkCandidate ??
+            (provider === 'workos' ? await findUserByEmail(account.google_user_email) : null))
           : null);
       if (
         !current.user ||
@@ -388,6 +398,18 @@ export async function POST(request: NextRequest): Promise<Response> {
       if (
         !fresh ||
         !isBrowserSessionBindingCurrent(binding.pepperBinding, fresh.web_session_pepper ?? null)
+      ) {
+        return refused(409, 'fresh_sign_in_required');
+      }
+    } else if (expectedRecoveryBinding !== null && recoveryCandidate !== null) {
+      // An unnamed park resolved an existing account before claiming (either
+      // by provider or as an email auto-link target). Recheck its live pepper
+      // before settlement so a rotation during pre-claim retirement refuses
+      // before linking a new provider onto the account.
+      const fresh = await findUserById(recoveryCandidate.id, db);
+      if (
+        !fresh ||
+        !isBrowserSessionBindingCurrent(expectedRecoveryBinding, fresh.web_session_pepper ?? null)
       ) {
         return refused(409, 'fresh_sign_in_required');
       }

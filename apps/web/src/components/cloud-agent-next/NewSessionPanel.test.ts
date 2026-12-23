@@ -11,13 +11,25 @@ import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type { StackedWorkspaceSource } from './stacked-workspace-preparation';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
-
+import type * as RepositoryPartitionsModule from './repository-partitions';
 import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPanel';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
+const mockPartitionRepositories = jest.fn();
+
+jest.mock('./repository-partitions', () => {
+  const actual = jest.requireActual<typeof RepositoryPartitionsModule>('./repository-partitions');
+  return {
+    ...actual,
+    partitionRepositories: (...args: Parameters<typeof actual.partitionRepositories>) => {
+      mockPartitionRepositories(...args);
+      return actual.partitionRepositories(...args);
+    },
+  };
+});
 type MockModelPreferences = {
   lastSelected: { model: string; variant?: string } | null | undefined;
   isLoading: boolean;
@@ -92,6 +104,7 @@ let mockGithubIntegrationInstalled = true;
 let mockGitlabIntegrationInstalled = true;
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockBillingMode: 'shadow' | 'paid' | undefined;
+const emptyMockRepositories: never[] = [];
 
 function mockQueryResult(options: { __testKind?: string }) {
   const kind = options.__testKind ?? '';
@@ -121,17 +134,20 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind.endsWith('listGitLabRepositories')) {
     return {
       ...base,
-      data: { repositories: [], integrationInstalled: mockGitlabIntegrationInstalled },
+      data: {
+        repositories: emptyMockRepositories,
+        integrationInstalled: mockGitlabIntegrationInstalled,
+      },
     };
   }
   if (kind.endsWith('listBitbucketRepositories')) {
-    return { ...base, data: { status: 'unavailable', repositories: [] } };
+    return { ...base, data: { status: 'unavailable', repositories: emptyMockRepositories } };
   }
   if (kind.endsWith('bitbucket.getStatus')) {
     return { ...base, data: { status: 'unavailable' } };
   }
   if (kind.endsWith('recentRepositories')) {
-    return { ...base, data: { repositories: [] } };
+    return { ...base, data: { repositories: emptyMockRepositories } };
   }
   if (kind.endsWith('cloudAgentNext.getSandboxSelectionOptions')) {
     return {
@@ -489,6 +505,29 @@ function changeFileInput(container: HTMLElement, files: File[]) {
   });
   if (!onChange) throw new Error('file input onChange not found on fiber tree');
   onChange({ target: { files, value: '' } });
+}
+
+function collectRepositoryFullNames(node: unknown, names: string[]) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) collectRepositoryFullNames(child, names);
+    return;
+  }
+  const element = node as { props?: Record<string, unknown> };
+  const repo = element.props?.repo as { fullName?: string } | undefined;
+  if (repo?.fullName) names.push(repo.fullName);
+  collectRepositoryFullNames(element.props?.children, names);
+}
+
+function changeTextareaValue(container: HTMLElement, value: string) {
+  let onChange: ((event: { target: { value: string } }) => void) | undefined;
+  walkFiber(rootFiber(container), fiber => {
+    if (fiber.type === 'textarea' && typeof fiber.memoizedProps?.onChange === 'function') {
+      onChange = fiber.memoizedProps.onChange as typeof onChange;
+    }
+  });
+  if (!onChange) throw new Error('textarea onChange not found on fiber tree');
+  onChange({ target: { value } });
 }
 
 async function waitForStartButton(container: HTMLElement): Promise<HTMLButtonElement> {
@@ -1280,6 +1319,93 @@ describe('NewSessionPanel model preferences', () => {
       act(() => root.render(createElement(NewSessionPanel)));
       await settle();
       expect(mockModelComboboxValue).toBe('model-3');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe.each(scenarios)('$label NewSessionPanel repository work', scenario => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockRepositories = [mockRepository];
+  });
+
+  it('skips repository reads and partitioning on prompt keystrokes but recomputes on data change', async () => {
+    let repositoryReads = 0;
+    const trackedRepository = (id: string, fullName: string, accountLogin?: string) => ({
+      get id() {
+        repositoryReads += 1;
+        return id;
+      },
+      get name() {
+        repositoryReads += 1;
+        return fullName;
+      },
+      get fullName() {
+        repositoryReads += 1;
+        return fullName;
+      },
+      get private() {
+        repositoryReads += 1;
+        return false;
+      },
+      get platformIntegrationId() {
+        repositoryReads += 1;
+        return 'integration-1';
+      },
+      get platformAccountLogin() {
+        repositoryReads += 1;
+        return accountLogin;
+      },
+    });
+
+    mockRepositories = [
+      trackedRepository('repo-1', 'acme/first', 'alice'),
+      trackedRepository('repo-2', 'acme/second', 'bob'),
+    ];
+    mockPartitionRepositories.mockClear();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() =>
+        root.render(createElement(NewSessionPanel, { organizationId: scenario.organizationId }))
+      );
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      const initialPartitionCalls = mockPartitionRepositories.mock.calls.length;
+      expect(initialPartitionCalls).toBeGreaterThan(0);
+      expect(repositoryReads).toBeGreaterThan(0);
+      repositoryReads = 0;
+
+      for (const prompt of ['H', 'Hi', 'Hi!']) {
+        act(() => changeTextareaValue(dom.container, prompt));
+      }
+
+      expect(repositoryReads).toBe(0);
+      expect(mockPartitionRepositories).toHaveBeenCalledTimes(initialPartitionCalls);
+
+      mockRepositories = [
+        trackedRepository('repo-1', 'acme/first', 'alice'),
+        trackedRepository('repo-3', 'acme/refreshed', 'bob'),
+      ];
+      act(() => changeTextareaValue(dom.container, 'Hi!?'));
+
+      expect(mockPartitionRepositories).toHaveBeenCalledTimes(initialPartitionCalls + 1);
+      expect(repositoryReads).toBeGreaterThan(0);
+
+      const pickerRepoNames: string[] = [];
+      walkFiber(rootFiber(dom.container), fiber => {
+        if (fiber.memoizedProps?.className === 'w-[min(20rem,calc(100vw-2rem))] p-0') {
+          collectRepositoryFullNames(fiber.memoizedProps.children, pickerRepoNames);
+        }
+      });
+      expect(pickerRepoNames).toContain('acme/refreshed');
+      expect(pickerRepoNames).not.toContain('acme/second');
     } finally {
       act(() => root.unmount());
       dom.cleanup();

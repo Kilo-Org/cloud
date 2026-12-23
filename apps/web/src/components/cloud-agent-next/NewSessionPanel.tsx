@@ -136,6 +136,7 @@ import {
 import { RepositoryProviderOnboardingPanel } from './RepositoryProviderOnboardingPanel';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
+import { partitionRepositories, repositoryOptionKey } from './repository-partitions';
 
 type Repository = {
   id: string | number;
@@ -147,6 +148,8 @@ type Repository = {
   platformAccountLogin?: string;
   githubAppType?: 'standard' | 'lite';
 };
+
+const EMPTY_REPOSITORIES: Repository[] = [];
 
 type NewSessionPanelProps = {
   organizationId?: string;
@@ -516,12 +519,12 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const isLoadingRepos =
     isLoadingGitHubRepos && isLoadingGitLabRepos && (!organizationId || isLoadingBitbucketRepos);
 
-  const githubRepositories = (githubRepoData?.repositories || []) as Repository[];
-  const gitlabRepositories = (gitlabRepoData?.repositories || []) as Repository[];
+  const githubRepositories = (githubRepoData?.repositories || EMPTY_REPOSITORIES) as Repository[];
+  const gitlabRepositories = (gitlabRepoData?.repositories || EMPTY_REPOSITORIES) as Repository[];
   const bitbucketRepositories =
     organizationId && bitbucketRepoData?.status === 'available'
       ? bitbucketRepoData.repositories
-      : [];
+      : EMPTY_REPOSITORIES;
 
   const unifiedRepositories = useMemo<RepositoryOption[]>(() => {
     const github = githubRepositories.map(repo => ({
@@ -657,6 +660,15 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     const recentList = recentRepoData?.repositories;
     if (!recentList?.length || unifiedRepositories.length === 0) return [];
 
+    const byFullName = new Map<string, RepositoryOption | null>();
+    for (const repository of unifiedRepositories) {
+      if (byFullName.has(repository.fullName)) {
+        byFullName.set(repository.fullName, null);
+      } else {
+        byFullName.set(repository.fullName, repository);
+      }
+    }
+
     const seen = new Set<string>();
     const result: RepositoryOption[] = [];
 
@@ -665,8 +677,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       if (!fullName || seen.has(fullName)) continue;
       seen.add(fullName);
 
-      const matches = unifiedRepositories.filter(r => r.fullName === fullName);
-      if (matches.length === 1) result.push(matches[0]);
+      const match = byFullName.get(fullName);
+      if (match) result.push(match);
     }
 
     return result;
@@ -1062,31 +1074,21 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // Repo popover state (must be declared before early returns to satisfy Rules of Hooks)
   const [repoPopoverOpen, setRepoPopoverOpen] = useState(false);
 
-  const repositoryKey = (repo: RepositoryOption) =>
-    `${repo.platform ?? 'other'}:${repo.platformIntegrationId ?? ''}:${repo.id}`;
   const isSelectedRepository = (repo: RepositoryOption) =>
     repo.fullName === selectedRepo &&
     repo.platform === selectedPlatform &&
     (repo.platform !== 'github' || repo.platformIntegrationId === selectedGitHubIntegrationId);
-  const recentKeys = useMemo(() => new Set(recentRepos.map(repositoryKey)), [recentRepos]);
-  const githubRepos = unifiedRepositories.filter(
-    r => r.platform === 'github' && !recentKeys.has(repositoryKey(r))
+  const {
+    githubRepoGroups,
+    hasMultipleGitHubAccounts,
+    gitlabRepos,
+    bitbucketRepos,
+    otherRepos,
+    filteredUnifiedRepos,
+  } = useMemo(
+    () => partitionRepositories(unifiedRepositories, recentRepos),
+    [unifiedRepositories, recentRepos]
   );
-  const githubRepoGroups = Object.groupBy(
-    githubRepos,
-    repo => repo.platformAccountLogin ?? 'GitHub'
-  );
-  const hasMultipleGitHubAccounts = Object.keys(githubRepoGroups).length > 1;
-  const gitlabRepos = unifiedRepositories.filter(
-    r => r.platform === 'gitlab' && !recentKeys.has(repositoryKey(r))
-  );
-  const bitbucketRepos = unifiedRepositories.filter(
-    r => r.platform === 'bitbucket' && !recentKeys.has(repositoryKey(r))
-  );
-  const otherRepos = unifiedRepositories.filter(
-    r => !r.platform && !recentKeys.has(repositoryKey(r))
-  );
-  const filteredUnifiedRepos = unifiedRepositories.filter(r => !recentKeys.has(repositoryKey(r)));
 
   const handleRepoPillSelect = useCallback(
     (repo: RepositoryOption) => {
@@ -1921,7 +1923,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                             <CommandGroup heading="Recently used">
                               {recentRepos.map(repo => (
                                 <RepoCommandItem
-                                  key={`recent-${repositoryKey(repo)}`}
+                                  key={`recent-${repositoryOptionKey(repo)}`}
                                   repo={repo}
                                   isSelected={isSelectedRepository(repo)}
                                   onSelect={handleRepoPillSelect}
@@ -1937,7 +1939,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                                     <CommandGroup key={accountLogin} heading={accountLogin}>
                                       {repositories.map(repo => (
                                         <RepoCommandItem
-                                          key={repositoryKey(repo)}
+                                          key={repositoryOptionKey(repo)}
                                           repo={repo}
                                           isSelected={isSelectedRepository(repo)}
                                           onSelect={handleRepoPillSelect}
@@ -1950,7 +1952,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                                 <CommandGroup heading="GitLab">
                                   {gitlabRepos.map(repo => (
                                     <RepoCommandItem
-                                      key={repositoryKey(repo)}
+                                      key={repositoryOptionKey(repo)}
                                       repo={repo}
                                       isSelected={isSelectedRepository(repo)}
                                       onSelect={handleRepoPillSelect}
@@ -1962,7 +1964,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                                 <CommandGroup heading="Bitbucket">
                                   {bitbucketRepos.map(repo => (
                                     <RepoCommandItem
-                                      key={repositoryKey(repo)}
+                                      key={repositoryOptionKey(repo)}
                                       repo={repo}
                                       isSelected={isSelectedRepository(repo)}
                                       onSelect={handleRepoPillSelect}
@@ -1974,7 +1976,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                                 <CommandGroup heading="Other">
                                   {otherRepos.map(repo => (
                                     <RepoCommandItem
-                                      key={repositoryKey(repo)}
+                                      key={repositoryOptionKey(repo)}
                                       repo={repo}
                                       isSelected={isSelectedRepository(repo)}
                                       onSelect={handleRepoPillSelect}
@@ -1987,7 +1989,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                             <CommandGroup>
                               {filteredUnifiedRepos.map(repo => (
                                 <RepoCommandItem
-                                  key={repositoryKey(repo)}
+                                  key={repositoryOptionKey(repo)}
                                   repo={repo}
                                   isSelected={isSelectedRepository(repo)}
                                   onSelect={handleRepoPillSelect}

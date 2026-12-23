@@ -39,6 +39,10 @@ import {
 import type { RefusalSourceId } from './state-types';
 
 export const MIN_DISTINCT_ACTORS = 3;
+export const ZERO_SUCCESS_MIN_ACTORS = 5;
+export const ZERO_SUCCESS_MIN_FAILS = 10;
+export const RELEASE_DELTA_MIN_ACTORS = 10;
+export const RELEASE_DELTA_MIN_FAILS = 20;
 /** Structured `(event, reason)` refusals are specific enough to fire on two events. */
 export const MIN_STRUCTURED_REFUSAL_EVENTS = 2;
 export const MAX_FINDINGS_PER_DETECTOR = 50;
@@ -294,7 +298,12 @@ export function evaluateZeroSuccess(
 
   for (const [key, aggregate] of merged) {
     if (aggregate.okCount !== 0 || aggregate.failCount === 0) continue;
-    if (aggregate.failingActors < MIN_DISTINCT_ACTORS) continue;
+    if (
+      aggregate.failingActors < ZERO_SUCCESS_MIN_ACTORS ||
+      aggregate.failCount < ZERO_SUCCESS_MIN_FAILS
+    ) {
+      continue;
+    }
     const worked = context.workedPrior7d.has(key);
     const firstSeen = context.firstSeenInDeployment?.has(key) === true;
     if (!worked && !firstSeen) continue;
@@ -732,8 +741,8 @@ export function evaluateReleaseDelta(input: ReleaseDeltaInput): SignalFinding | 
   const currentTotal = input.current.okCount + input.current.failCount;
   if (priorTotal <= 0 || currentTotal <= 0) return null;
   const failingActors = input.current.failingActors ?? input.current.distinctActors;
-  if (failingActors < MIN_DISTINCT_ACTORS) return null;
-  if (input.current.failCount < MIN_DISTINCT_ACTORS) return null;
+  if (failingActors < RELEASE_DELTA_MIN_ACTORS) return null;
+  if (input.current.failCount < RELEASE_DELTA_MIN_FAILS) return null;
 
   // Compare ratios and percentage-point deltas with exact cross-multiplied
   // integer arithmetic so exact +5pp boundaries are not lost to floating point.

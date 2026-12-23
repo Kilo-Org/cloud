@@ -530,6 +530,7 @@ export function keySightingApl(window: TelemetryWindow): string {
   return [
     requestPrelude(window.startMs, window.endMs),
     OUTCOME_FILTER,
+    '| where status != 404 and status != 405 and status != 415',
     '| summarize okCount = countif(status < 300) by surface, method, route, status',
     ROW_CAP,
   ].join('\n');

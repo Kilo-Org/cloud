@@ -143,6 +143,7 @@ describe('noise filters (negative controls)', () => {
     ['WAF denial', row({ wafAction: 'block' }), 'waf_denial'],
     ['404', row({ status: 404 }), 'not_found_or_method_not_allowed'],
     ['405', row({ status: 405 }), 'not_found_or_method_not_allowed'],
+    ['415', row({ status: 415 }), 'not_found_or_method_not_allowed'],
     [
       'well-known vercel probe',
       row({ route: '/.well-known/vercel/flags', status: 500 }),
@@ -206,8 +207,10 @@ describe('noise filters (negative controls)', () => {
 describe('detectZeroSuccess', () => {
   const worked = new Set([servedKey('POST', '/github/link')]);
 
+  const actors = ['a', 'b', 'c', 'd', 'e'];
+
   it('fires for /github/link failing for every actor after working in the prior 7d', () => {
-    const rows = rowsForActors(['a', 'b', 'c'], { route: '/github/link?next=/home' }, 2);
+    const rows = rowsForActors(actors, { route: '/github/link?next=/home' }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: worked,
       windowMinutes: 15,
@@ -216,11 +219,11 @@ describe('detectZeroSuccess', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]?.detectorId).toBe('zero_success');
     expect(findings[0]?.signalClass).toBe('A');
-    expect(findings[0]?.evidence).toMatchObject({ distinctActors: 3, okCount: 0, failCount: 6 });
+    expect(findings[0]?.evidence).toMatchObject({ distinctActors: 5, okCount: 0, failCount: 10 });
   });
 
   it('fires for a surface first seen in the current deployment', () => {
-    const rows = rowsForActors(['a', 'b', 'c']);
+    const rows = rowsForActors(actors, {}, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set(),
       firstSeenInDeployment: worked,
@@ -231,8 +234,22 @@ describe('detectZeroSuccess', () => {
     expect(findings[0]?.evidence.deploymentId).toBe('deploy-2');
   });
 
+  it('requires at least 5 distinct failing actors', () => {
+    const rows = rowsForActors(['a', 'b', 'c', 'd'], {}, 3);
+    expect(detectZeroSuccess(rows, { workedPrior7d: worked, windowMinutes: 15 })).toEqual([]);
+  });
+
+  it('requires at least 10 failed requests', () => {
+    const nineFails = rowsForActors(actors, {}, 2).slice(0, 9);
+    expect(detectZeroSuccess(nineFails, { workedPrior7d: worked, windowMinutes: 15 })).toEqual([]);
+    const tenFails = rowsForActors(actors, {}, 2);
+    expect(detectZeroSuccess(tenFails, { workedPrior7d: worked, windowMinutes: 15 })).toHaveLength(
+      1
+    );
+  });
+
   it('does not fire when any actor succeeds', () => {
-    const rows = [...rowsForActors(['a', 'b', 'c']), row({ status: 200, actorId: 'd' })];
+    const rows = [...rowsForActors(actors, {}, 2), row({ status: 200, actorId: 'f' })];
     expect(detectZeroSuccess(rows, { workedPrior7d: worked, windowMinutes: 15 })).toEqual([]);
   });
 
@@ -242,18 +259,19 @@ describe('detectZeroSuccess', () => {
   });
 
   it('does not fire for a never-worked, not-new surface', () => {
-    const rows = rowsForActors(['a', 'b', 'c']);
+    const rows = rowsForActors(actors, {}, 2);
     expect(detectZeroSuccess(rows, { workedPrior7d: new Set(), windowMinutes: 15 })).toEqual([]);
   });
 
-  it('does not fire on WAF, 404, or synthetic evidence', () => {
+  it('does not fire on WAF, 404, 405, 415, or synthetic evidence', () => {
     for (const overrides of [
       { wafAction: 'block' },
       { status: 404 },
       { status: 405 },
+      { status: 415 },
       { synthetic: true },
     ]) {
-      const rows = rowsForActors(['a', 'b', 'c'], overrides);
+      const rows = rowsForActors(actors, overrides, 2);
       expect(detectZeroSuccess(rows, { workedPrior7d: worked, windowMinutes: 15 })).toEqual([]);
     }
   });
@@ -470,9 +488,9 @@ describe('evaluateReleaseDelta', () => {
     ).toBeNull();
   });
 
-  it('does not fire below 3 distinct actors', () => {
+  it('does not fire below 10 distinct actors', () => {
     expect(
-      evaluateReleaseDelta({ ...base, current: { okCount: 0, failCount: 10, distinctActors: 2 } })
+      evaluateReleaseDelta({ ...base, current: { okCount: 0, failCount: 30, distinctActors: 9 } })
     ).toBeNull();
   });
 
@@ -480,17 +498,17 @@ describe('evaluateReleaseDelta', () => {
     expect(
       evaluateReleaseDelta({
         ...base,
-        current: { ...base.current, distinctActors: 50, failingActors: 2 },
+        current: { ...base.current, distinctActors: 50, failingActors: 9 },
       })
     ).toBeNull();
   });
 
-  it('does not fire when fewer than 3 requests failed', () => {
+  it('does not fire when fewer than 20 requests failed', () => {
     expect(
       evaluateReleaseDelta({
         ...base,
         prior: { okCount: 100, failCount: 0, distinctActors: 100 },
-        current: { okCount: 0, failCount: 2, distinctActors: 50, failingActors: 3 },
+        current: { okCount: 0, failCount: 19, distinctActors: 50, failingActors: 10 },
       })
     ).toBeNull();
   });
@@ -499,18 +517,45 @@ describe('evaluateReleaseDelta', () => {
     expect(
       evaluateReleaseDelta({
         ...base,
-        current: { ...base.current, distinctActors: 2, failingActors: 3 },
+        current: { ...base.current, distinctActors: 2, failingActors: 10 },
       })
     ).not.toBeNull();
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { ...base.current, distinctActors: 10, failingActors: 9 },
+      })
+    ).toBeNull();
     expect(evaluateReleaseDelta(base)).not.toBeNull();
+  });
+
+  it('fires at the 10-actor and 20-fail floors', () => {
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { okCount: 0, failCount: 20, distinctActors: 9 },
+      })
+    ).toBeNull();
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { okCount: 0, failCount: 19, distinctActors: 10 },
+      })
+    ).toBeNull();
+    expect(
+      evaluateReleaseDelta({
+        ...base,
+        current: { okCount: 0, failCount: 20, distinctActors: 10 },
+      })
+    ).not.toBeNull();
   });
 
   it('fires on exact +5pp and 2x boundaries', () => {
     for (const [priorFail, priorTotal, currentFail, currentTotal] of [
-      [1, 100, 6, 100],
-      [5, 100, 10, 100],
-      [1, 30, 5, 60],
-      [0, 100, 5, 100],
+      [4, 400, 24, 400],
+      [20, 400, 40, 400],
+      [4, 120, 20, 240],
+      [0, 400, 20, 400],
     ] as const) {
       const finding = evaluateReleaseDelta({
         ...base,
@@ -546,8 +591,8 @@ describe('evaluateReleaseDelta', () => {
     expect(
       evaluateReleaseDelta({
         ...base,
-        prior: { okCount: 90, failCount: 10, distinctActors: 100 },
-        current: { okCount: 81, failCount: 19, distinctActors: 50 },
+        prior: { okCount: 180, failCount: 20, distinctActors: 100 },
+        current: { okCount: 162, failCount: 38, distinctActors: 50 },
       })
     ).toBeNull();
   });
@@ -565,15 +610,15 @@ describe('evaluateReleaseDeltaRoutes', () => {
           method: 'POST',
           route: '/api/orgs/12345/members',
           okCount: 0,
-          failCount: 5,
-          distinctActors: 3,
+          failCount: 10,
+          distinctActors: 10,
         },
         {
           method: 'POST',
           route: '/api/orgs/67890/members',
           okCount: 0,
-          failCount: 5,
-          distinctActors: 3,
+          failCount: 10,
+          distinctActors: 10,
         },
       ],
       [
@@ -598,8 +643,8 @@ describe('evaluateReleaseDeltaRoutes', () => {
     expect(findings[0]?.evidence).toMatchObject({
       route: '/api/orgs/[id]/members',
       okCount: 0,
-      failCount: 10,
-      distinctActors: 3,
+      failCount: 20,
+      distinctActors: 10,
       windowMinutes: 60,
       deploymentId: 'deploy-2',
     });
@@ -612,7 +657,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
           method: 'POST',
           route: '/api/orgs/12345/members',
           okCount: 0,
-          failCount: 5,
+          failCount: 10,
           distinctActors: 10,
           failingActors: 2,
         },
@@ -620,7 +665,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
           method: 'POST',
           route: '/api/orgs/67890/members',
           okCount: 0,
-          failCount: 5,
+          failCount: 10,
           distinctActors: 10,
           failingActors: 2,
         },
@@ -637,16 +682,16 @@ describe('evaluateReleaseDeltaRoutes', () => {
         {
           method: 'POST',
           route: '/api/orgs/12345/members',
-          okCount: 99,
-          failCount: 1,
-          distinctActors: 3,
+          okCount: 198,
+          failCount: 2,
+          distinctActors: 10,
         },
         {
           method: 'POST',
           route: '/api/orgs/67890/members',
-          okCount: 1,
-          failCount: 9,
-          distinctActors: 3,
+          okCount: 2,
+          failCount: 18,
+          distinctActors: 10,
         },
       ],
       [
@@ -661,7 +706,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
       context
     );
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.evidence).toMatchObject({ okCount: 100, failCount: 10 });
+    expect(findings[0]?.evidence).toMatchObject({ okCount: 200, failCount: 20 });
   });
 
   it('merges prior raw routes before comparing ratios', () => {
@@ -670,24 +715,24 @@ describe('evaluateReleaseDeltaRoutes', () => {
         {
           method: 'POST',
           route: '/api/orgs/12345/members',
-          okCount: 85,
-          failCount: 15,
-          distinctActors: 5,
+          okCount: 170,
+          failCount: 30,
+          distinctActors: 10,
         },
       ],
       [
         {
           method: 'POST',
           route: '/api/orgs/11111/members',
-          okCount: 100,
+          okCount: 200,
           failCount: 0,
           distinctActors: 100,
         },
         {
           method: 'POST',
           route: '/api/orgs/22222/members',
-          okCount: 90,
-          failCount: 10,
+          okCount: 180,
+          failCount: 20,
           distinctActors: 100,
         },
       ],
@@ -702,23 +747,23 @@ describe('evaluateReleaseDeltaRoutes', () => {
         {
           method: 'POST',
           route: '/api/orgs/12345/members',
-          okCount: 85,
-          failCount: 15,
-          distinctActors: 5,
+          okCount: 170,
+          failCount: 30,
+          distinctActors: 10,
         },
       ],
       [
         {
           method: 'POST',
           route: '/api/orgs/22222/members',
-          okCount: 90,
-          failCount: 10,
+          okCount: 180,
+          failCount: 20,
           distinctActors: 100,
         },
         {
           method: 'POST',
           route: '/api/orgs/11111/members',
-          okCount: 100,
+          okCount: 200,
           failCount: 0,
           distinctActors: 100,
         },
@@ -726,7 +771,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
       context
     );
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.evidence).toMatchObject({ okCount: 85, failCount: 15 });
+    expect(findings[0]?.evidence).toMatchObject({ okCount: 170, failCount: 30 });
   });
 
   it('joins prior routes by normalized key, isolates methods, and ignores prior-only routes', () => {
@@ -805,7 +850,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
         route: routeAt(index),
         okCount: 0,
         failCount: 100 + index,
-        distinctActors: 5,
+        distinctActors: 10,
       })),
       Array.from({ length: total }, (_, index) => ({
         method: 'POST',
@@ -906,7 +951,7 @@ describe('aggregate evaluators', () => {
   it('never sums actor counts of raw routes that normalize to one key', () => {
     // Two raw paths, two failing actors each: the same actor can sit in both,
     // so the merged key holds at least two actors, not four.
-    const aggregate = { method: 'POST', okCount: 0, failCount: 10, failingActors: 2 };
+    const aggregate = { method: 'POST', okCount: 0, failCount: 10, failingActors: 4 };
     const worked = new Set([servedKey('POST', '/api/orgs/[id]/members')]);
     expect(
       evaluateZeroSuccess(
@@ -919,12 +964,12 @@ describe('aggregate evaluators', () => {
     ).toEqual([]);
     const [finding] = evaluateZeroSuccess(
       [
-        { ...aggregate, route: '/api/orgs/12345/members', failingActors: 3 },
+        { ...aggregate, route: '/api/orgs/12345/members', failingActors: 5 },
         { ...aggregate, route: '/api/orgs/67890/members' },
       ],
       { workedPrior7d: worked, windowMinutes: 15 }
     );
-    expect(finding?.evidence).toMatchObject({ distinctActors: 3, failCount: 20 });
+    expect(finding?.evidence).toMatchObject({ distinctActors: 5, failCount: 20 });
     expect(finding?.evidence.route).toBe('/api/orgs/[id]/members');
   });
 
@@ -991,7 +1036,7 @@ describe('tRPC and refusal-event flow resolution', () => {
 
   it('pages a zero-success /api/trpc/auth.signIn as Tier-1 sign_in', () => {
     const route = '/api/trpc/auth.signIn';
-    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const rows = rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', route)]),
       windowMinutes: 15,
@@ -1036,7 +1081,7 @@ describe('tRPC and refusal-event flow resolution', () => {
 
   it('tickets a Tier-2 manifest route while preserving flowId and route', () => {
     const route = '/github/link';
-    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const rows = rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', route)]),
       windowMinutes: 15,
@@ -1050,7 +1095,7 @@ describe('tRPC and refusal-event flow resolution', () => {
 
   it('tickets a Tier-2 tRPC procedure while preserving flowId and route', () => {
     const route = '/api/trpc/integrations.linkGithub';
-    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const rows = rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', route)]),
       windowMinutes: 15,
@@ -1081,7 +1126,7 @@ describe('tRPC and refusal-event flow resolution', () => {
 
   it('tickets an off-manifest route without matching procedure or refusal event and omits flowId', () => {
     const route = '/off/manifest/route';
-    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const rows = rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', route)]),
       windowMinutes: 15,
@@ -1140,7 +1185,7 @@ describe('mechanism bound', () => {
     expect(normalizeRoute(secondRoute)).toBe(secondRoute);
 
     const detectFor = (route: string) =>
-      detectZeroSuccess(rowsForActors(['a', 'b', 'c'], { route, status: 500 }), {
+      detectZeroSuccess(rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2), {
         workedPrior7d: new Set([servedKey('POST', normalizeRoute(route))]),
         windowMinutes: 15,
         surface: 'api',
@@ -1197,7 +1242,7 @@ describe('mechanism bound', () => {
 
   it('keeps an oversized route mechanism <= 200 chars and builds a valid webhook payload', () => {
     const route = `/${'a'.repeat(600)}`;
-    const rows = rowsForActors(['a', 'b', 'c'], { route, status: 500 });
+    const rows = rowsForActors(['a', 'b', 'c', 'd', 'e'], { route, status: 500 }, 2);
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', normalizeRoute(route))]),
       windowMinutes: 15,
@@ -1286,7 +1331,7 @@ describe('wire redaction contract', () => {
   it('no detector finding carries a raw UUID, email, or opaque token', () => {
     const zeroRoute = `/api/users/${UUID}/sessions`;
     const zero = detectZeroSuccess(
-      rowsForActors(['a', 'b', 'c'], { route: zeroRoute, status: 500 }),
+      rowsForActors(['a', 'b', 'c', 'd', 'e'], { route: zeroRoute, status: 500 }, 2),
       {
         workedPrior7d: new Set([servedKey('POST', normalizeRoute(zeroRoute))]),
         windowMinutes: 15,

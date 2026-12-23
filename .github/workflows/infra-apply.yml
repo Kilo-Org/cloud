@@ -1,12 +1,8 @@
 name: Infra Apply
 
+# Scoped to manual workflow_dispatch (defaulting to plan-only) until STS Cloudflare
+# and Vercel OIDC token minting is wired and a live zero-diff plan is proven.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'infra/**'
-      - '!infra/README.md'
   workflow_dispatch:
     inputs:
       mode:
@@ -70,6 +66,6 @@ jobs:
         run: node infra/scripts/check-plan-no-destroy.mjs infra/tfplan.json
 
       - name: Apply plan
-        if: github.event_name == 'push' || inputs.mode == 'apply'
+        if: inputs.mode == 'apply'
         working-directory: infra
         run: tofu apply -input=false -auto-approve tfplan

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Tính năng"
       }
+    },
+    "breakdown": {
+      "title": "Phân tích chi tiết",
+      "entrySubtitle": "Bảng mức sử dụng có thể sắp xếp kèm xuất CSV",
+      "groupBy": "Nhóm theo",
+      "groupByNone": "Không nhóm",
+      "tableTitle": "Các dòng mức sử dụng",
+      "exportSuccess": "Đã xuất CSV",
+      "exportFailed": "Không thể xuất CSV. Hãy thử lại.",
+      "exportUnavailable": "Thiết bị này không hỗ trợ chia sẻ.",
+      "exportA11y": "Xuất bảng mức sử dụng dưới dạng CSV",
+      "sortBy": "Sắp xếp theo {{column}}",
+      "sortAscending": "Sắp xếp theo {{column}}, tăng dần",
+      "sortDescending": "Sắp xếp theo {{column}}, giảm dần",
+      "columnDate": "Ngày",
+      "columnHour": "Giờ",
+      "columnWeek": "Tuần",
+      "columnMonth": "Tháng",
+      "csvCost": "Chi phí (USD)",
+      "rowSummary": "{{requests}} yêu cầu · {{tokens}}",
+      "emptyTitle": "Không có dữ liệu mức sử dụng"
     }
   },
   "integrations": {

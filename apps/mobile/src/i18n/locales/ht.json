@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Fonksyon"
       }
+    },
+    "breakdown": {
+      "title": "Detay konplè",
+      "entrySubtitle": "Tablo itilizasyon ki ka klase ak ekspòtasyon CSV",
+      "groupBy": "Gwoupe pa",
+      "groupByNone": "Pa gen gwoupman",
+      "tableTitle": "Liy itilizasyon",
+      "exportSuccess": "CSV ekspòte",
+      "exportFailed": "Pa t kapab ekspòte CSV. Eseye ankò.",
+      "exportUnavailable": "Pataje pa disponib sou aparèy sa a.",
+      "exportA11y": "Ekspòte tablo itilizasyon an kòm CSV",
+      "sortBy": "Klase pa {{column}}",
+      "sortAscending": "Klase pa {{column}}, an ogmante",
+      "sortDescending": "Klase pa {{column}}, desandan",
+      "columnDate": "Dat",
+      "columnHour": "Èdtan",
+      "columnWeek": "Semèn",
+      "columnMonth": "Mwa",
+      "csvCost": "Depans (USD)",
+      "rowSummary": "{{requests}} demann · {{tokens}}",
+      "emptyTitle": "Pa gen done itilizasyon"
     }
   },
   "integrations": {

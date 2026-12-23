@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "תכונה"
       }
+    },
+    "breakdown": {
+      "title": "פירוט מפורט",
+      "entrySubtitle": "טבלת שימוש הניתנת למיון עם ייצוא CSV",
+      "groupBy": "קיבוץ לפי",
+      "groupByNone": "ללא קיבוץ",
+      "tableTitle": "שורות שימוש",
+      "exportSuccess": "ייצוא CSV הושלם",
+      "exportFailed": "לא ניתן לייצא CSV. נסו שוב.",
+      "exportUnavailable": "שיתוף אינו זמין במכשיר זה.",
+      "exportA11y": "ייצוא טבלת השימוש כ-CSV",
+      "sortBy": "מיון לפי {{column}}",
+      "sortAscending": "מיון לפי {{column}}, בסדר עולה",
+      "sortDescending": "מיון לפי {{column}}, בסדר יורד",
+      "columnDate": "תאריך",
+      "columnHour": "שעה",
+      "columnWeek": "שבוע",
+      "columnMonth": "חודש",
+      "csvCost": "עלות (USD)",
+      "rowSummary": "{{requests}} בקשות · {{tokens}}",
+      "emptyTitle": "אין נתוני שימוש"
     }
   },
   "integrations": {

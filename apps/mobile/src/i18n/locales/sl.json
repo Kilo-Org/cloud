@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Funkcija"
       }
+    },
+    "breakdown": {
+      "title": "Podrobna razčlenitev",
+      "entrySubtitle": "Razvrstljiva tabela porabe z izvozom CSV",
+      "groupBy": "Združi po",
+      "groupByNone": "Brez združevanja",
+      "tableTitle": "Vrstice porabe",
+      "exportSuccess": "CSV izvožen",
+      "exportFailed": "CSV ni bilo mogoče izvoziti. Poskusite znova.",
+      "exportUnavailable": "Deljenje na tej napravi ni na voljo.",
+      "exportA11y": "Izvozi tabelo porabe kot CSV",
+      "sortBy": "Razvrsti po {{column}}",
+      "sortAscending": "Razvrsti po {{column}}, naraščajoče",
+      "sortDescending": "Razvrsti po {{column}}, padajoče",
+      "columnDate": "Datum",
+      "columnHour": "Ura",
+      "columnWeek": "Teden",
+      "columnMonth": "Mesec",
+      "csvCost": "Strošek (USD)",
+      "rowSummary": "{{requests}} zahtev · {{tokens}}",
+      "emptyTitle": "Ni podatkov o porabi"
     }
   },
   "integrations": {

@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Značajka"
       }
+    },
+    "breakdown": {
+      "title": "Detaljna raščlamba",
+      "entrySubtitle": "Tablica potrošnje s mogućnošću sortiranja i izvozom u CSV",
+      "groupBy": "Grupiraj po",
+      "groupByNone": "Bez grupiranja",
+      "tableTitle": "Redovi potrošnje",
+      "exportSuccess": "CSV je izvezen",
+      "exportFailed": "Izvoz CSV-a nije uspio. Pokušajte ponovno.",
+      "exportUnavailable": "Dijeljenje nije dostupno na ovom uređaju.",
+      "exportA11y": "Izvezi tablicu potrošnje kao CSV",
+      "sortBy": "Sortiraj po {{column}}",
+      "sortAscending": "Sortiraj po {{column}}, uzlazno",
+      "sortDescending": "Sortiraj po {{column}}, silazno",
+      "columnDate": "Datum",
+      "columnHour": "Sat",
+      "columnWeek": "Tjedan",
+      "columnMonth": "Mjesec",
+      "csvCost": "Trošak (USD)",
+      "rowSummary": "{{requests}} zahtjeva · {{tokens}}",
+      "emptyTitle": "Nema podataka o potrošnji"
     }
   },
   "integrations": {

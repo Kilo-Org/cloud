@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Λειτουργία"
       }
+    },
+    "breakdown": {
+      "title": "Λεπτομερής ανάλυση",
+      "entrySubtitle": "Πίνακας χρήσης με ταξινόμηση και εξαγωγή CSV",
+      "groupBy": "Ομαδοποίηση κατά",
+      "groupByNone": "Χωρίς ομαδοποίηση",
+      "tableTitle": "Γραμμές χρήσης",
+      "exportSuccess": "Το CSV εξήχθη",
+      "exportFailed": "Δεν ήταν δυνατή η εξαγωγή CSV. Δοκιμάστε ξανά.",
+      "exportUnavailable": "Η κοινή χρήση δεν είναι διαθέσιμη σε αυτή τη συσκευή.",
+      "exportA11y": "Εξαγωγή πίνακα χρήσης ως CSV",
+      "sortBy": "Ταξινόμηση κατά {{column}}",
+      "sortAscending": "Ταξινόμηση κατά {{column}}, αύξουσα σειρά",
+      "sortDescending": "Ταξινόμηση κατά {{column}}, φθίνουσα σειρά",
+      "columnDate": "Ημερομηνία",
+      "columnHour": "Ώρα",
+      "columnWeek": "Εβδομάδα",
+      "columnMonth": "Μήνας",
+      "csvCost": "Κόστος (USD)",
+      "rowSummary": "{{requests}} αιτήματα · {{tokens}}",
+      "emptyTitle": "Δεν υπάρχουν δεδομένα χρήσης"
     }
   },
   "integrations": {

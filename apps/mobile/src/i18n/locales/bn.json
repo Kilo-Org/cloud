@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ফিচার"
       }
+    },
+    "breakdown": {
+      "title": "বিস্তারিত বিভাজন",
+      "entrySubtitle": "CSV এক্সপোর্টসহ সাজানোযোগ্য ব্যবহারের টেবিল",
+      "groupBy": "গ্রুপ করুন",
+      "groupByNone": "কোনো গ্রুপিং নেই",
+      "tableTitle": "ব্যবহারের সারি",
+      "exportSuccess": "CSV এক্সপোর্ট হয়েছে",
+      "exportFailed": "CSV এক্সপোর্ট করা যায়নি। আবার চেষ্টা করুন।",
+      "exportUnavailable": "এই ডিভাইসে শেয়ার করা যায় না।",
+      "exportA11y": "ব্যবহারের টেবিল CSV হিসেবে এক্সপোর্ট করুন",
+      "sortBy": "{{column}} অনুযায়ী সাজান",
+      "sortAscending": "{{column}} অনুযায়ী আরোহী ক্রমে সাজান",
+      "sortDescending": "{{column}} অনুযায়ী অবরোহী ক্রমে সাজান",
+      "columnDate": "তারিখ",
+      "columnHour": "ঘণ্টা",
+      "columnWeek": "সপ্তাহ",
+      "columnMonth": "মাস",
+      "csvCost": "খরচ (USD)",
+      "rowSummary": "{{requests}}টি অনুরোধ · {{tokens}}",
+      "emptyTitle": "কোনো ব্যবহারের ডেটা নেই"
     }
   },
   "integrations": {

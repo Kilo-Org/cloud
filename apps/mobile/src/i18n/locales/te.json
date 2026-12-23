@@ -4994,6 +4994,27 @@
       "dimensions": {
         "feature": "ఫీచర్"
       }
+    },
+    "breakdown": {
+      "title": "వివరణాత్మక విభజన",
+      "entrySubtitle": "CSV ఎగుమతితో క్రమబద్ధీకరించదగిన వినియోగ పట్టిక",
+      "groupBy": "సమూహపరించు",
+      "groupByNone": "సమూహీకరణ లేదు",
+      "tableTitle": "వినియోగ వరుసలు",
+      "exportSuccess": "CSV ఎగుమతి చేయబడింది",
+      "exportFailed": "CSV ఎగుమతి చేయలేకపోయాము. మళ్ళీ ప్రయత్నించండి.",
+      "exportUnavailable": "ఈ పరికరంలో షేరింగ్ అందుబాటులో లేదు.",
+      "exportA11y": "వినియోగ పట్టికను CSVగా ఎగుమతి చేయండి",
+      "sortBy": "{{column}} ద్వారా క్రమబద్ధీకరించండి",
+      "sortAscending": "{{column}} ద్వారా ఆరోహణ క్రమంలో క్రమబద్ధీకరించండి",
+      "sortDescending": "{{column}} ద్వారా అవరోహణ క్రమంలో క్రమబద్ధీకరించండి",
+      "columnDate": "తేదీ",
+      "columnHour": "గంట",
+      "columnWeek": "వారం",
+      "columnMonth": "నెల",
+      "csvCost": "ఖర్చు (USD)",
+      "rowSummary": "{{requests}} అభ్యర్థనలు · {{tokens}}",
+      "emptyTitle": "వినియోగ డేటా లేదు"
     }
   },
   "integrations": {

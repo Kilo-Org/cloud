@@ -1,9 +1,11 @@
+import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { UsageContent } from '@/components/usage/usage-content';
+import { buildUsageBreakdownHref } from '@/components/usage/usage-table';
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
@@ -21,6 +23,7 @@ const PERSONAL_SCOPE: UsageScope = { kind: 'personal' };
  */
 export function PersonalUsageScreen() {
   const { t } = useTranslation();
+  const router = useRouter();
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('usage.personalTitle')} />
@@ -29,7 +32,14 @@ export function PersonalUsageScreen() {
         contentContainerClassName={SCREEN_BODY_CLASS}
         showsVerticalScrollIndicator={false}
       >
-        <UsageContent scope={PERSONAL_SCOPE} />
+        <UsageContent
+          scope={PERSONAL_SCOPE}
+          onOpenBreakdown={({ range, filters }) => {
+            router.push(
+              buildUsageBreakdownHref(PERSONAL_SCOPE, { range, dimension: 'none', filters })
+            );
+          }}
+        />
       </DetailScreenScrollView>
     </View>
   );

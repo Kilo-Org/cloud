@@ -4905,6 +4905,27 @@
       "dimensions": {
         "feature": "機能"
       }
+    },
+    "breakdown": {
+      "title": "詳細な内訳",
+      "entrySubtitle": "CSVエクスポート付きの並べ替え可能な使用状況テーブル",
+      "groupBy": "グループ化",
+      "groupByNone": "グループ化なし",
+      "tableTitle": "使用状況の行",
+      "exportSuccess": "CSVをエクスポートしました",
+      "exportFailed": "CSVをエクスポートできませんでした。もう一度お試しください。",
+      "exportUnavailable": "このデバイスでは共有を利用できません。",
+      "exportA11y": "使用状況テーブルをCSVとしてエクスポート",
+      "sortBy": "{{column}}で並べ替え",
+      "sortAscending": "{{column}}で昇順に並べ替え",
+      "sortDescending": "{{column}}で降順に並べ替え",
+      "columnDate": "日付",
+      "columnHour": "時間",
+      "columnWeek": "週",
+      "columnMonth": "月",
+      "csvCost": "コスト (USD)",
+      "rowSummary": "{{requests}}件のリクエスト · {{tokens}}",
+      "emptyTitle": "使用状況データがありません"
     }
   },
   "integrations": {

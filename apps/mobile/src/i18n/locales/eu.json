@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funtzioa"
       }
+    },
+    "breakdown": {
+      "title": "Banakapen zehatza",
+      "entrySubtitle": "Erabilera-taula sailkagarria CSV esportazioarekin",
+      "groupBy": "Taldekatu",
+      "groupByNone": "Taldekapenik ez",
+      "tableTitle": "Erabilera-errenkadak",
+      "exportSuccess": "CSVa esportatu da",
+      "exportFailed": "Ezin izan da CSVa esportatu. Saiatu berriro.",
+      "exportUnavailable": "Partekatzea ez dago erabilgarri gailu honetan.",
+      "exportA11y": "Esportatu erabilera-taula CSV gisa",
+      "sortBy": "Sailkatu {{column}} arabera",
+      "sortAscending": "Sailkatu {{column}} arabera, goranzko ordenan",
+      "sortDescending": "Sailkatu {{column}} arabera, beheranzko ordenan",
+      "columnDate": "Data",
+      "columnHour": "Ordua",
+      "columnWeek": "Astea",
+      "columnMonth": "Hilabetea",
+      "csvCost": "Kostua (USD)",
+      "rowSummary": "{{requests}} eskaera · {{tokens}}",
+      "emptyTitle": "Ez dago erabilera-daturik"
     }
   },
   "integrations": {

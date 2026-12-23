@@ -4910,6 +4910,27 @@
       "dimensions": {
         "feature": "Njirimara"
       }
+    },
+    "breakdown": {
+      "title": "Nkọwa zuru ezu",
+      "entrySubtitle": "Tebụl ojiji a na-ahazi nwere mbupụ CSV",
+      "groupBy": "Kewaa site na",
+      "groupByNone": "Enweghị nkewa",
+      "tableTitle": "Ahịrị ojiji",
+      "exportSuccess": "Ebuputara CSV",
+      "exportFailed": "Enweghị ike ibupụ CSV. Nwaa ọzọ.",
+      "exportUnavailable": "Ịkekọrịta adịghị na ngwaọrụ a.",
+      "exportA11y": "Bupụ tebụl ojiji dị ka CSV",
+      "sortBy": "Hazie site na {{column}}",
+      "sortAscending": "Hazie site na {{column}}, na-arịgo",
+      "sortDescending": "Hazie site na {{column}}, na-agbada",
+      "columnDate": "Ụbọchị",
+      "columnHour": "Awa",
+      "columnWeek": "Izu",
+      "columnMonth": "Ọnwa",
+      "csvCost": "Ọnụ ahịa (USD)",
+      "rowSummary": "{{requests}} arịrịọ · {{tokens}}",
+      "emptyTitle": "Enweghị data ojiji"
     }
   },
   "integrations": {

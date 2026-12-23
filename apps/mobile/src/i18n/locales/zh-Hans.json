@@ -4904,6 +4904,27 @@
       "dimensions": {
         "feature": "功能"
       }
+    },
+    "breakdown": {
+      "title": "详细明细",
+      "entrySubtitle": "可排序的用量表，支持导出 CSV",
+      "groupBy": "分组依据",
+      "groupByNone": "不分组",
+      "tableTitle": "用量行",
+      "exportSuccess": "CSV 已导出",
+      "exportFailed": "无法导出 CSV。请重试。",
+      "exportUnavailable": "此设备不支持共享。",
+      "exportA11y": "将用量表导出为 CSV",
+      "sortBy": "按{{column}}排序",
+      "sortAscending": "按{{column}}升序排序",
+      "sortDescending": "按{{column}}降序排序",
+      "columnDate": "日期",
+      "columnHour": "小时",
+      "columnWeek": "周",
+      "columnMonth": "月",
+      "csvCost": "费用（USD）",
+      "rowSummary": "{{requests}} 次请求 · {{tokens}}",
+      "emptyTitle": "无用量数据"
     }
   },
   "integrations": {

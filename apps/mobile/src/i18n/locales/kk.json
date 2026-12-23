@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Функция"
       }
+    },
+    "breakdown": {
+      "title": "Егжей-тегжейлі бөлшектеу",
+      "entrySubtitle": "CSV экспорты бар сұрыпталатын пайдалану кестесі",
+      "groupBy": "Топтастыру",
+      "groupByNone": "Топтастырусыз",
+      "tableTitle": "Пайдалану жолдары",
+      "exportSuccess": "CSV экспортталды",
+      "exportFailed": "CSV экспортталмады. Қайталап көріңіз.",
+      "exportUnavailable": "Бұл құрылғыда бөлісу қолжетімсіз.",
+      "exportA11y": "Пайдалану кестесін CSV ретінде экспорттау",
+      "sortBy": "{{column}} бойынша сұрыптау",
+      "sortAscending": "{{column}} бойынша өсу ретімен сұрыптау",
+      "sortDescending": "{{column}} бойынша кему ретімен сұрыптау",
+      "columnDate": "Күні",
+      "columnHour": "Сағат",
+      "columnWeek": "Апта",
+      "columnMonth": "Ай",
+      "csvCost": "Құны (USD)",
+      "rowSummary": "{{requests}} сұрау · {{tokens}}",
+      "emptyTitle": "Пайдалану деректері жоқ"
     }
   },
   "integrations": {

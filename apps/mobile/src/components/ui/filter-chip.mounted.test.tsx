@@ -57,29 +57,26 @@ function render(selected: boolean): TestRenderer.ReactTestInstance {
 }
 
 /**
- * Selecting a chip only switched `secondary` over `ghost`, which drew a 1.1:1
- * fill and kept the label colour, so the current filter reached assistive tech
- * but not the screen. The selected option now keeps the neutral surface and
- * default label ink, and adds a muted neutral ring over its edge, so it reads
- * as selected without spending the brand `primary` ink that the page's primary
- * action owns.
+ * The selected option paints the same `selection` fill and foreground ink as
+ * an in-page tab pill. A neutral `secondary` fill sat only 1.1:1 off the light
+ * page and read as unselected; the selection pair keeps the active option
+ * unmistakable in both schemes.
  */
-it('rings the selected chip with a muted neutral edge, keeping its surface and label ink', () => {
+it('paints the selected chip with the selection fill and foreground ink', () => {
   const root = render(true);
   const chip = chipProps(root.findByType(Pressable));
-  expect(chip.className).toContain('bg-secondary');
+  expect(chip.className).toContain('bg-selection');
   expect(chip.className).not.toContain('bg-primary');
   expect(chip.accessibilityState?.selected).toBe(true);
-  // The label keeps the surface's neutral ink; only the ring carries the selection.
   const labelClass = chipProps(root.findByType('Text')).className ?? '';
-  expect(labelClass).toContain('text-secondary-foreground');
-  expect(labelClass).not.toContain('text-primary');
+  expect(labelClass).toContain('text-selection-foreground');
+  expect(labelClass).not.toContain('text-foreground');
 
   const rings = root.findAllByType('View');
   expect(rings).toHaveLength(1);
   const ring = chipProps(rings[0] as TestRenderer.ReactTestInstance).className ?? '';
-  expect(ring).toContain('border-muted-foreground');
-  expect(ring).not.toContain('border-primary');
+  expect(ring).toContain('border-selection');
+  expect(ring).not.toContain('border-input');
   // An overlay, so the ring never changes the chip's size or the row's frames.
   expect(ring).toContain('absolute');
   expect(ring).toContain('inset-0');
@@ -88,7 +85,7 @@ it('rings the selected chip with a muted neutral edge, keeping its surface and l
 it('draws the unselected chip edge in the control border token', () => {
   const root = render(false);
   const chip = chipProps(root.findByType(Pressable));
-  expect(chip.className).not.toContain('bg-secondary');
+  expect(chip.className).not.toContain('bg-selection');
   expect(chip.className).not.toContain('bg-primary');
   const edges = root.findAllByType('View');
   expect(edges).toHaveLength(1);
@@ -97,10 +94,12 @@ it('draws the unselected chip edge in the control border token', () => {
   // control border is the one an input and an outlined button paint.
   expect(edge).toContain('border-input');
   expect(edge).not.toContain('border-border');
-  expect(edge).not.toContain('border-muted-foreground');
+  expect(edge).not.toContain('border-selection');
   expect(edge).toContain('absolute');
   expect(edge).toContain('inset-0');
-  expect(chipProps(root.findByType('Text')).className ?? '').not.toContain('text-primary');
+  expect(chipProps(root.findByType('Text')).className ?? '').not.toContain(
+    'text-selection-foreground'
+  );
   expect(chip.accessibilityState?.selected).toBe(false);
 });
 

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Función"
       }
+    },
+    "breakdown": {
+      "title": "Desglose detallado",
+      "entrySubtitle": "Táboa de uso ordenable con exportación a CSV",
+      "groupBy": "Agrupar por",
+      "groupByNone": "Sen agrupación",
+      "tableTitle": "Filas de uso",
+      "exportSuccess": "CSV exportado",
+      "exportFailed": "Non se puido exportar o CSV. Téntao de novo.",
+      "exportUnavailable": "A compartición non está dispoñible neste dispositivo.",
+      "exportA11y": "Exportar a táboa de uso como CSV",
+      "sortBy": "Ordenar por {{column}}",
+      "sortAscending": "Ordenar por {{column}}, en orde ascendente",
+      "sortDescending": "Ordenar por {{column}}, en orde descendente",
+      "columnDate": "Data",
+      "columnHour": "Hora",
+      "columnWeek": "Semana",
+      "columnMonth": "Mes",
+      "csvCost": "Custo (USD)",
+      "rowSummary": "{{requests}} solicitudes · {{tokens}}",
+      "emptyTitle": "Sen datos de uso"
     }
   },
   "integrations": {

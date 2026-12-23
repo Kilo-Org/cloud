@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Funkce"
       }
+    },
+    "breakdown": {
+      "title": "Podrobné členění",
+      "entrySubtitle": "Tříditelná tabulka využití s exportem do CSV",
+      "groupBy": "Seskupit podle",
+      "groupByNone": "Bez seskupení",
+      "tableTitle": "Řádky využití",
+      "exportSuccess": "CSV bylo exportováno",
+      "exportFailed": "CSV se nepodařilo exportovat. Zkuste to znovu.",
+      "exportUnavailable": "Sdílení není na tomto zařízení dostupné.",
+      "exportA11y": "Exportovat tabulku využití jako CSV",
+      "sortBy": "Seřadit podle {{column}}",
+      "sortAscending": "Seřadit podle {{column}}, vzestupně",
+      "sortDescending": "Seřadit podle {{column}}, sestupně",
+      "columnDate": "Datum",
+      "columnHour": "Hodina",
+      "columnWeek": "Týden",
+      "columnMonth": "Měsíc",
+      "csvCost": "Náklady (USD)",
+      "rowSummary": "{{requests}} požadavků · {{tokens}}",
+      "emptyTitle": "Žádná data o využití"
     }
   },
   "integrations": {

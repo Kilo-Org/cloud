@@ -1525,7 +1525,11 @@ test('a failed reservation release on a refused end-all answers retry instead of
 });
 
 test('returns 413 when the POST body exceeds the byte bound without reading authority', async () => {
-  const response = await call({ action: 'prepare', revokeAllBrowsers: false, pad: 'x'.repeat(17 * 1024) });
+  const response = await call({
+    action: 'prepare',
+    revokeAllBrowsers: false,
+    pad: 'x'.repeat(17 * 1024),
+  });
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ status: 'payload_too_large' });
   expect(readBrowserAuthority).not.toHaveBeenCalled();

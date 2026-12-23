@@ -58,6 +58,7 @@ const savedDeployment = {
 
 beforeEach(() => {
   events = [];
+  mockAuth.mockClear();
   process.env.VERCEL = '1';
   process.env.VERCEL_ENV = 'preview';
   process.env.VERCEL_TARGET_ENV = 'preview';

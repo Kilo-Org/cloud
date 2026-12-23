@@ -129,10 +129,7 @@ describe('readBoundedRequestBytes', () => {
         // Never closes or yields bytes within the deadline.
       },
     });
-    const request = streamingRequest(
-      'http://localhost:3000/api/auth/revoke-web-session',
-      stream
-    );
+    const request = streamingRequest('http://localhost:3000/api/auth/revoke-web-session', stream);
 
     await expect(readBoundedRequestBytes(request, 1024, { deadlineMs: 25 })).resolves.toEqual({
       ok: false,

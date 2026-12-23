@@ -40,10 +40,21 @@ const baseArgs = {
 };
 
 // Every commit in this fake graph is addressed by sha; a merge lists two parents.
-function commitGraph(parentsBySha: Record<string, readonly string[]>) {
+// Commits share one tree SHA unless treeBySha overrides or omits (undefined) a commit's tree.
+function commitGraph(
+  parentsBySha: Record<string, readonly string[]>,
+  treeBySha: Record<string, string | undefined> = {}
+) {
   mockGetCommit.mockImplementation(async ({ commit_sha }: { commit_sha: string }) => {
     const parents = parentsBySha[commit_sha] ?? [];
-    return { data: { parents: parents.map(sha => ({ sha })) } };
+    const hasOverride = Object.hasOwn(treeBySha, commit_sha);
+    const treeSha = hasOverride ? treeBySha[commit_sha] : 'shared-tree-sha';
+    return {
+      data: {
+        parents: parents.map(sha => ({ sha })),
+        ...(treeSha !== undefined ? { tree: { sha: treeSha } } : {}),
+      },
+    };
   });
 }
 
@@ -113,6 +124,83 @@ describe('resolveMergeHeadContent', () => {
     const content = await resolveMergeHeadContent(baseArgs);
 
     expect(content).toEqual({ kind: 'review_content', shas: ['head-sha', 'content-sha'] });
+  });
+
+  it('reports unreviewed content on an evil merge whose tree differs from its first parent', async () => {
+    commitGraph(
+      { 'head-sha': ['content-sha', 'base-parent'], 'content-sha': ['older-sha'] },
+      { 'head-sha': 'evil-tree-sha', 'content-sha': 'clean-tree-sha' }
+    );
+    mockCompareCommits.mockResolvedValue({ data: { status: 'identical' } });
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+  });
+
+  it('reports unreviewed content when a stacked merge chain changes the tree at any link', async () => {
+    commitGraph(
+      {
+        'head-sha': ['first-merge', 'base-parent-2'],
+        'first-merge': ['content-sha', 'base-parent-1'],
+        'content-sha': ['older-sha'],
+      },
+      {
+        'head-sha': 'evil-tree-sha',
+        'first-merge': 'evil-tree-sha',
+        'content-sha': 'clean-tree-sha',
+      }
+    );
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+  });
+
+  it('reports unreviewed content when the merge commit omits a tree SHA', async () => {
+    commitGraph(
+      { 'head-sha': ['content-sha', 'base-parent'], 'content-sha': ['older-sha'] },
+      { 'head-sha': undefined, 'content-sha': 'clean-tree-sha' }
+    );
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+    expect(mockCompareCommits).not.toHaveBeenCalled();
+  });
+
+  it('reports unreviewed content when the first parent omits a tree SHA', async () => {
+    commitGraph(
+      { 'head-sha': ['content-sha', 'base-parent'], 'content-sha': ['older-sha'] },
+      { 'head-sha': 'clean-tree-sha', 'content-sha': undefined }
+    );
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+  });
+
+  it('reports unreviewed content when a merge commit has an empty tree SHA', async () => {
+    commitGraph(
+      { 'head-sha': ['content-sha', 'base-parent'], 'content-sha': ['older-sha'] },
+      { 'head-sha': '', 'content-sha': 'clean-tree-sha' }
+    );
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+  });
+
+  it('reports unreviewed content for octopus merges with more than two parents', async () => {
+    commitGraph({
+      'head-sha': ['content-sha', 'base-parent', 'extra-parent'],
+      'content-sha': ['older-sha'],
+    });
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+    expect(mockCompareCommits).not.toHaveBeenCalled();
   });
 
   it('reports unreviewed content when a commit cannot be read', async () => {

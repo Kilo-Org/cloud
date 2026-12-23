@@ -2613,21 +2613,29 @@ export async function checkExistingFork(
 // How many merges a head may stack before its branch content is treated as unknown.
 const mergeHeadWalkLimit = 10;
 
+const mergeCommitTreeSchema = z.object({
+  tree: z.object({
+    sha: z.string().min(1),
+  }),
+});
+
 export type MergeHeadContent =
   | Readonly<{ kind: 'not_merge' }>
   // The heads a review of the merge head can cover: every merge head on its first-parent chain, then
-  // the branch commit the chain ends on, which all of them carry.
+  // the branch commit the chain ends on, all sharing an identical git tree.
   | Readonly<{ kind: 'review_content'; shas: readonly string[] }>
-  // A merge that takes code from outside the base branch, or a chain that cannot be read.
+  // A merge that changes the tree relative to its first parent, takes code from outside the base
+  // branch, has an unexpected parent count, or has a chain that cannot be read.
   | Readonly<{ kind: 'unreviewed_content' }>;
 
 /**
- * Resolves what a synchronize head carries. A head that stacks merges of the
- * base branch carries the branch commit its first-parent chain ends on, and each
- * merge head on that chain carries the same content, so the chain names the
- * heads a review of any of them covers. A merge whose second parent is not base
- * content brings in code no branch review covers, and an unreadable chain is
- * treated the same way, so both fall through to a review instead of a skip.
+ * Resolves what a synchronize head carries. A head that stacks two-parent merges of
+ * the base branch without changing its tree carries the exact tree of the branch
+ * commit its first-parent chain ends on, so the chain names the heads a review of
+ * any of them covers. Any merge whose tree differs from its first parent (including
+ * an evil merge or a merge bringing new changes from base), whose tree SHA is
+ * missing, whose parent count is not 2, or whose second parent is not base content
+ * returns `unreviewed_content` so it falls through to a review instead of a skip.
  */
 export async function resolveMergeHeadContent(args: {
   appType: GitHubAppType;
@@ -2642,6 +2650,7 @@ export async function resolveMergeHeadContent(args: {
     const octokit = await installationOctokit(args.installationId, tokenData.token);
     const shas: string[] = [];
     let current = args.headSha;
+    let expectedTreeSha: string | null = null;
 
     for (let depth = 0; depth <= mergeHeadWalkLimit; depth += 1) {
       // oxlint-disable-next-line no-await-in-loop -- Each parent names the next commit to read.
@@ -2651,13 +2660,44 @@ export async function resolveMergeHeadContent(args: {
         commit_sha: current,
       });
       const [firstParent, secondParent] = data.parents;
+      if (data.parents.length < 2 && depth === 0) {
+        return { kind: 'not_merge' };
+      }
+
+      const parsedTree = mergeCommitTreeSchema.safeParse(data);
+      if (!parsedTree.success) {
+        logExceptInTest('[resolveMergeHeadContent] Commit response is missing tree SHA', {
+          owner: args.owner,
+          repo: args.repo,
+          sha: current.substring(0, 8),
+        });
+        return { kind: 'unreviewed_content' };
+      }
+      const commitTreeSha = parsedTree.data.tree.sha;
+      if (expectedTreeSha === null) {
+        expectedTreeSha = commitTreeSha;
+      } else if (commitTreeSha !== expectedTreeSha) {
+        logExceptInTest('[resolveMergeHeadContent] Merge commit tree differs from first parent', {
+          owner: args.owner,
+          repo: args.repo,
+          headSha: args.headSha.substring(0, 8),
+          sha: current.substring(0, 8),
+          expectedTreeSha: expectedTreeSha.substring(0, 8),
+          actualTreeSha: commitTreeSha.substring(0, 8),
+        });
+        return { kind: 'unreviewed_content' };
+      }
+
       if (data.parents.length < 2) {
-        if (depth === 0) {
-          return { kind: 'not_merge' };
-        }
         return { kind: 'review_content', shas: shas.concat(current) };
       }
-      if (firstParent === undefined || secondParent === undefined) {
+      if (data.parents.length !== 2 || !firstParent?.sha || !secondParent?.sha) {
+        logExceptInTest('[resolveMergeHeadContent] Merge commit has unexpected parent count', {
+          owner: args.owner,
+          repo: args.repo,
+          sha: current.substring(0, 8),
+          parentCount: data.parents.length,
+        });
         return { kind: 'unreviewed_content' };
       }
       // oxlint-disable-next-line no-await-in-loop -- The comparison decides whether this merge is base content.

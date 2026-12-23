@@ -1345,6 +1345,218 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(calls).toBe(1);
   });
 
+  it.each([
+    ['default', undefined, 400, 'invalid_grant'],
+    ['custom', { status: 401, error: 'invalid_client' }, 401, 'invalid_client'],
+  ] as const)(
+    'returns the configured %s authFailure for scope-disallowed policies on an unavailable issuer',
+    async (_name, authFailure, status, error) => {
+      clearOidcJwksCache();
+      const issuer = 'https://oidc-down-scope-disallowed.example.com';
+      let calls = 0;
+      let clockOffset = 0;
+      const realNow = Date.now;
+      vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffset);
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      let storeCalls = 0;
+      let signs = 0;
+      const store = {
+        drizzle: async () => {
+          storeCalls++;
+          throw new Error('unexpected store access');
+        },
+        transaction: async () => {
+          storeCalls++;
+          throw new Error('unexpected store access');
+        },
+      } as never;
+      const fetcher = (async () => {
+        calls++;
+        // Advance past the negative-cache TTL so a repeated fetchIssuerJwks call would hit the
+        // network again; request-scoped memoization must prevent that.
+        clockOffset = 60_000;
+        return new Response('unavailable', { status: 500 });
+      }) as typeof fetch;
+
+      const result = await mintForTrustPolicies({
+        store,
+        utsIssuer,
+        token: 'unverified-token-for-unavailable-issuer',
+        serviceAccountId: botUserId,
+        policies: [
+          makePolicy({
+            id: 'pol-scope-down-1',
+            issuer,
+            extraClaims: { scope: 'kilo-mcp:catalog.read' },
+          }),
+          makePolicy({
+            id: 'pol-scope-down-2',
+            issuer,
+            extraClaims: { scope: 'kilo-mcp:catalog.read' },
+          }),
+        ],
+        environment: 'production',
+        grantType: 'token_exchange',
+        verify: { requireIat: true },
+        ...(authFailure ? { authFailure } : {}),
+        signInferenceToken: async () => {
+          signs++;
+          return { status: 'signed', token: 'minted-jwt' };
+        },
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcher,
+      });
+
+      expect(result).toMatchObject({ ok: false, status, error });
+      expect(calls).toBe(1);
+      expect(warnings).toHaveBeenCalledTimes(1);
+      expect(storeCalls).toBe(0);
+      expect(signs).toBe(0);
+    }
+  );
+
+  it('still audits a verified refusal when a scope-disallowed policy issuer is unavailable', async () => {
+    clearOidcJwksCache();
+    const availableIssuer = 'https://oidc-available-audit.example.com';
+    const unavailableIssuer = 'https://oidc-down-audit.example.com';
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer: availableIssuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    const audits: { type: string; data: { attributes: Record<string, unknown> } }[] = [];
+    const db = {
+      execute: async (query: { queryChunks: unknown[] }) => {
+        const envelope = query.queryChunks.find(
+          (chunk): chunk is string =>
+            typeof chunk === 'string' && chunk.startsWith('{"specversion"')
+        );
+        if (envelope !== undefined) {
+          audits.push(JSON.parse(envelope) as (typeof audits)[number]);
+          return { rows: [] };
+        }
+        return { rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }] };
+      },
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: async () => [{ id: 'unused' }] }),
+        }),
+      }),
+    };
+    const run = async (work: (store: unknown) => Promise<unknown>) => work(db);
+    const { fetcher: availableFetcher } = fetcherForJwks(availableIssuer, () => [publicJwk]);
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.startsWith(unavailableIssuer)) {
+        return new Response('unavailable', { status: 500 });
+      }
+      return availableFetcher(url, init);
+    }) as typeof fetch;
+    let signs = 0;
+
+    const result = await mintForTrustPolicies({
+      store: { drizzle: run, transaction: run } as never,
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({
+          id: 'pol-scope-down',
+          issuer: unavailableIssuer,
+          extraClaims: { scope: 'kilo-mcp:catalog.read' },
+        }),
+        makePolicy({
+          id: 'pol-refuse',
+          issuer: availableIssuer,
+          subjectPattern: 'repo:other/*',
+        }),
+      ],
+      environment: 'production',
+      grantType: 'token_exchange',
+      verify: { requireIat: true },
+      signInferenceToken: async () => {
+        signs++;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(signs).toBe(0);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      type: 'ai.kilo.uts.token.denied',
+      data: { attributes: { reason: 'subject_mismatch', policyId: 'pol-refuse' } },
+    });
+  });
+
+  it('marks the issuer unavailable when a later scope-allowed policy reuses a memoized lookup failure', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-down-memo-scope.example.com';
+    let calls = 0;
+    let clockOffset = 0;
+    const realNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffset);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let storeCalls = 0;
+    let signs = 0;
+    const store = {
+      drizzle: async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      },
+      transaction: async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      },
+    } as never;
+    const fetcher = (async () => {
+      calls++;
+      clockOffset = 60_000;
+      return new Response('unavailable', { status: 500 });
+    }) as typeof fetch;
+
+    const result = await mintForTrustPolicies({
+      store,
+      utsIssuer,
+      token: 'unverified-token-for-unavailable-issuer',
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({
+          id: 'pol-scope-down-first',
+          issuer,
+          extraClaims: { scope: 'kilo-mcp:catalog.read' },
+        }),
+        makePolicy({ id: 'pol-scope-allowed-second', issuer }),
+      ],
+      environment: 'production',
+      grantType: 'token_exchange',
+      verify: { requireIat: true },
+      signInferenceToken: async () => {
+        signs++;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+    });
+    expect(calls).toBe(1);
+    expect(storeCalls).toBe(0);
+    expect(signs).toBe(0);
+  });
+
   it('runs policy liveness, touch, and replay consumption in one subject-locked transaction', async () => {
     clearOidcJwksCache();
     clearOidcPolicyTouchCache();

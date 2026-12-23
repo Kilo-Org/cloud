@@ -519,7 +519,11 @@ export function isClosingDelimiterQuote(
   // or base64 `password: " aGVsbG8="` after an unmatched quote).
   const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
   if (nextQuote.kind === 'eol') {
-    return structuralAfterQuote;
+    let lineEnd = afterQuote;
+    while (lineEnd < text.length && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') {
+      lineEnd += 1;
+    }
+    return INTER_FIELD_DELIMITERS_RE.test(text.slice(afterQuote, lineEnd));
   }
   if (nextQuote.kind === 'capped') {
     return (
@@ -532,10 +536,27 @@ export function isClosingDelimiterQuote(
   const between = text.slice(afterQuote, nextQuote.index);
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
-  // Distinguish `note="bad token:" password="hunter2"` (nextQuote opens a new quoted value closed by
-  // a later quote on the line) from `password: " aGVsbG8="` (nextQuote closes a base64 value).
+  // Distinguish `note="bad token:" password="foo\nbar"` (nextQuote opens a new quoted value, so it
+  // is followed by value characters rather than EOL/structural closing punctuation) from
+  // `password: " aGVsbG8="` (nextQuote closes a base64 value).
   const afterNextQuote = nextQuote.index + (escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1);
-  return findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth).kind === 'found';
+  const nextCh = text[afterNextQuote];
+  if (
+    nextCh === undefined ||
+    nextCh === '\r' ||
+    nextCh === '\n' ||
+    nextCh === ',' ||
+    nextCh === ';' ||
+    nextCh === '}' ||
+    nextCh === ']' ||
+    nextCh === ')'
+  ) {
+    return false;
+  }
+  return (
+    findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth).kind === 'found' ||
+    !/^[ \t]/.test(nextCh)
+  );
 }
 
 export function skipConsumedSpanParity(

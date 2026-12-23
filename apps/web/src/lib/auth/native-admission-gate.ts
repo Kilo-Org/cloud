@@ -46,9 +46,9 @@ export type NativeAdmissionGateOptions = {
   /** Mobile admission telemetry; only the native token route records it. */
   telemetry?: Pick<
     NativeTokenTelemetry,
-    | 'addressRateLimited'
     | 'admissionMissing'
     | 'admissionRefused'
+    | 'admissionCallerRateLimited'
     | 'admissionPassed'
     | 'admissionProviderFault'
   >;
@@ -119,8 +119,9 @@ export async function evaluateNativeAdmission(
     if (error instanceof PlayIntegrityCallerRateLimitError) {
       // This caller spent its per-caller Play Integrity decode cap before the
       // global daily budget was touched: a retryable 429, never a refusal of
-      // the device or a server-wide outage.
-      telemetry?.addressRateLimited();
+      // the device or a server-wide outage. It is a gate-stage decision, not
+      // the pre-admission firewall client-address rule.
+      telemetry?.admissionCallerRateLimited();
       return { kind: 'rate_limited', retryAfterSeconds: error.retryAfterSeconds };
     }
     if (error instanceof PlayIntegrityDecodeBudgetExhaustedError) {

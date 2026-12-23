@@ -1872,6 +1872,7 @@ describe('play integrity decode budget', () => {
 
     const telemetry = {
       addressRateLimited: jest.fn(),
+      admissionCallerRateLimited: jest.fn(),
       admissionMissing: jest.fn(),
       admissionRefused: jest.fn(),
       admissionPassed: jest.fn(),
@@ -1889,7 +1890,8 @@ describe('play integrity decode budget', () => {
     expect(retryAfter).toBeGreaterThanOrEqual(1);
     expect(retryAfter).toBeLessThanOrEqual(PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS);
     await expect(outcome.response.json()).resolves.toEqual({ error: 'RATE_LIMITED' });
-    expect(telemetry.addressRateLimited).toHaveBeenCalledTimes(1);
+    expect(telemetry.admissionCallerRateLimited).toHaveBeenCalledTimes(1);
+    expect(telemetry.addressRateLimited).not.toHaveBeenCalled();
     expect(telemetry.admissionProviderFault).not.toHaveBeenCalled();
     expect(mockCaptureMessage).not.toHaveBeenCalled();
     expect(values).not.toHaveBeenCalled();

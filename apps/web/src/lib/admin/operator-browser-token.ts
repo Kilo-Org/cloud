@@ -106,12 +106,13 @@ export async function mintOperatorBrowserToken(
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
     }
     if (
-      (params.scope === UTS_RECOVERY_CLEAR_SCOPE || params.recoveryClear !== undefined) &&
-      binding !== undefined &&
-      (params.recoveryClear === undefined ||
-        binding.action !== 'recovery_clear' ||
-        binding.subject !== params.recoveryClear.subject ||
-        binding.operation_id !== params.recoveryClear.operation_id)
+      (params.recoveryClear !== undefined && params.scope !== UTS_RECOVERY_CLEAR_SCOPE) ||
+      (params.scope === UTS_RECOVERY_CLEAR_SCOPE &&
+        binding !== undefined &&
+        (params.recoveryClear === undefined ||
+          binding.action !== 'recovery_clear' ||
+          binding.subject !== params.recoveryClear.subject ||
+          binding.operation_id !== params.recoveryClear.operation_id))
     ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
     }

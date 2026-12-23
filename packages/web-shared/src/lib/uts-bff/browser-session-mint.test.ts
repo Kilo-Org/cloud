@@ -468,6 +468,19 @@ describe('mintFromRequestSession', () => {
       reason: 'unavailable',
       rejectedClaim: 'decision_binding',
     });
+
+    const wrongScopeUnbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: 'uts:pats.manage', recoveryClear },
+      setup: issuedSetup({ scope: 'uts:pats.manage' }),
+    });
+    expect(wrongScopeUnbound).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
   });
 
   test('never coalesces concurrent mints across distinct recoveryClear targets', async () => {

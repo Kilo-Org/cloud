@@ -66,7 +66,8 @@ function unavailable(): TRPCError {
 async function givenMintedStaffToken(
   decisionBinding:
     | { action: 'recovery_clear'; subject: string; operation_id: string }
-    | undefined
+    | undefined,
+  scope: string = UTS_RECOVERY_CLEAR_SCOPE
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const sessionDeadline = now + 300;
@@ -76,7 +77,7 @@ async function givenMintedStaffToken(
     sub: USER_ID,
     client_id: 'kilo-web',
     sid: SESSION_ID,
-    scope: UTS_RECOVERY_CLEAR_SCOPE,
+    scope,
     iat: now,
     exp: sessionDeadline,
     env: 'production',
@@ -197,6 +198,21 @@ describe('mintOperatorBrowserToken recovery_clear binding', () => {
       mintOperatorBrowserToken(staffContext(), {
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         ...(recoveryClear === undefined ? {} : { recoveryClear }),
+        unavailable,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid UTS staff token',
+    });
+  });
+
+  it('rejects recoveryClear on a non-recovery scope even when the minted token is unbound', async () => {
+    await givenMintedStaffToken(undefined, 'uts:pats.manage');
+
+    await expect(
+      mintOperatorBrowserToken(staffContext(), {
+        scope: 'uts:pats.manage',
+        recoveryClear: TARGET,
         unavailable,
       })
     ).rejects.toMatchObject({

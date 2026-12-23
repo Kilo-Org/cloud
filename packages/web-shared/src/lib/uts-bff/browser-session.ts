@@ -488,8 +488,12 @@ async function mintSessionToken(
   ) {
     rejectedClaim = 'decision_binding';
   } else if (
-    (input.target.scope === UTS_RECOVERY_CLEAR_SCOPE ||
-      input.target.recoveryClear !== undefined) &&
+    input.target.recoveryClear !== undefined &&
+    input.target.scope !== UTS_RECOVERY_CLEAR_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === UTS_RECOVERY_CLEAR_SCOPE &&
     claims.decision_binding !== undefined &&
     (input.target.recoveryClear === undefined ||
       claims.decision_binding.action !== 'recovery_clear' ||

@@ -2813,7 +2813,7 @@ describe('recovery-clear staff mint', () => {
     const { response, calls } = await mintRecoveryClear({});
     expect(response.status).toBe(200);
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.input.recoveryClear).toBeUndefined();
+    expect(calls[0]?.input).not.toHaveProperty('recoveryClear');
     const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
     expect(decodeJwt(access_token).decision_binding).toBeUndefined();
   });

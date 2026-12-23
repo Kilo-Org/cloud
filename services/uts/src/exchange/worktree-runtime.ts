@@ -173,6 +173,7 @@ export async function handleWorktreeRuntimeGrant(
       if (verified.status === 'unavailable') return temporarilyUnavailable();
       if (verified.status !== 'valid') return invalidGrant();
       source = verified.source;
+      if (source.id.toLowerCase() === destination.grantId.toLowerCase()) return invalidGrant();
     }
     const row = await withWorkspaceGrantPrefetch(
       deps,
@@ -195,6 +196,9 @@ export async function handleWorktreeRuntimeGrant(
     const now = Math.floor(Date.now() / 1000);
     if (!row || row.deadline <= now) return invalidGrant();
     const checkedDestination = row.destination;
+    if (checkedDestination.grantId.toLowerCase() === row.browser_session_id.toLowerCase()) {
+      return invalidGrant();
+    }
     const signed = await deps.sign(checkedDestination.grantId, [
       {
         iss: deps.config.endpoints.issuer,

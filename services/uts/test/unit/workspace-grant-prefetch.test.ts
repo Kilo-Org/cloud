@@ -6,6 +6,7 @@ import type * as DbClientModule from '../../src/db/client';
 import type * as EndpointModule from '../../src/exchange/endpoint';
 import type { IdentityStore } from '../../src/db/client';
 import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
+import { SignableClaimsSchema } from '../../src/keys/claims';
 import {
   handleWorktreeRuntimeGrant,
   withWorkspaceGrantPrefetch,
@@ -120,6 +121,22 @@ function sidebarParent() {
     ownerId: 'dev:subject',
     organizationId: ORG,
     deadline: Math.floor(Date.now() / 1000) + 600,
+  };
+}
+
+function worktreeBinding(grantId = uuid()) {
+  return {
+    grantId,
+    destinationSessionId: `workspace_${uuid()}`,
+    destinationKiloSessionId: 'ses_destination',
+    ownerId: 'dev:subject',
+    organizationId: ORG,
+    sourceSessionId: `workspace_${uuid()}`,
+    sourceKiloSessionId: 'ses_source',
+    worktreeId: `worktree_${uuid()}`,
+    operationKey: uuid(),
+    allocationId: 'allocation',
+    payer: { type: 'organization' as const, organizationId: ORG },
   };
 }
 
@@ -558,5 +575,129 @@ describe('workspace grant prefetch', () => {
     } finally {
       process.off('unhandledRejection', listener);
     }
+  });
+
+  it.each([
+    { name: 'exact', sid: (grantId: string) => grantId },
+    { name: 'uppercase', sid: (grantId: string) => grantId.toUpperCase() },
+  ])(
+    'rejects a worktree grant issue whose admission sid matches grantId ($name) before side effects',
+    async ({ sid }) => {
+      const grantId = uuid();
+      const binding = worktreeBinding(grantId);
+      const now = Math.floor(Date.now() / 1000);
+      mocks.verifySubject.mockResolvedValue({
+        status: 'ok',
+        subject: {
+          kid: 'kid_1',
+          claims: {
+            client_id: KILO_WEB_CLIENT_ID,
+            scope: WORKTREE_CHAT_SCOPE,
+            sub: binding.ownerId,
+            org: binding.organizationId,
+            sid: sid(grantId),
+            iat: now - 10,
+            exp: now + 60,
+          },
+        },
+      });
+      mocks.worktreeGrant.mockResolvedValue({
+        destination: binding,
+        browser_session_id: sid(grantId),
+        issued_at: now,
+        deadline: now + 600,
+      });
+      const sign = vi.fn(async (_grantId: string, _claims: readonly unknown[]) => ({
+        status: 'signed' as const,
+        tokens: ['signed_jwt'],
+      }));
+
+      const response = await handleWorktreeRuntimeGrant(
+        post({ action: 'issue', binding, admission: 'token' }),
+        { ...deps(), sign }
+      );
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_grant' });
+      expect(mocks.worktreeGrant).not.toHaveBeenCalled();
+      expect(mocks.withIdentityStore).not.toHaveBeenCalled();
+      expect(mocks.resolveOrgAuthorityOrNull).not.toHaveBeenCalled();
+      expect(mocks.browserSessionConnectionById).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { name: 'exact', sid: (grantId: string) => grantId },
+    { name: 'uppercase', sid: (grantId: string) => grantId.toUpperCase() },
+  ])(
+    'rejects a worktree grant renew whose stored browser session matches grantId ($name) before signing',
+    async ({ sid }) => {
+      const grantId = uuid();
+      const binding = worktreeBinding(grantId);
+      const now = Math.floor(Date.now() / 1000);
+      mocks.worktreeGrant.mockResolvedValue({
+        destination: binding,
+        browser_session_id: sid(grantId),
+        issued_at: now,
+        deadline: now + 600,
+      });
+      const sign = vi.fn(async (_grantId: string, _claims: readonly unknown[]) => ({
+        status: 'signed' as const,
+        tokens: ['signed_jwt'],
+      }));
+
+      const response = await handleWorktreeRuntimeGrant(post({ action: 'renew', binding }), {
+        ...deps(),
+        sign,
+      });
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'invalid_grant' });
+      expect(mocks.worktreeGrant).toHaveBeenCalledTimes(1);
+      expect(sign).not.toHaveBeenCalled();
+    }
+  );
+
+  it('signs distinct worktree child sid and root claims accepted by SignableClaimsSchema', async () => {
+    const grantId = uuid();
+    const binding = worktreeBinding(grantId);
+    const browserSessionId = uuid();
+    const now = Math.floor(Date.now() / 1000);
+    mocks.verifySubject.mockResolvedValue({
+      status: 'ok',
+      subject: {
+        kid: 'kid_1',
+        claims: {
+          client_id: KILO_WEB_CLIENT_ID,
+          scope: WORKTREE_CHAT_SCOPE,
+          sub: binding.ownerId,
+          org: binding.organizationId,
+          sid: browserSessionId,
+          iat: now - 10,
+          exp: now + 60,
+        },
+      },
+    });
+    mocks.worktreeGrant.mockResolvedValue({
+      destination: binding,
+      browser_session_id: browserSessionId,
+      issued_at: now,
+      deadline: now + 600,
+    });
+    const sign = vi.fn(async (_grantId: string, _claims: readonly unknown[]) => ({
+      status: 'signed' as const,
+      tokens: ['signed_jwt'],
+    }));
+
+    const response = await handleWorktreeRuntimeGrant(
+      post({ action: 'issue', binding, admission: 'token' }),
+      { ...deps(), sign }
+    );
+
+    expect(response.status).toBe(200);
+    const claims = sign.mock.calls[0]?.[1];
+    expect(claims).toHaveLength(1);
+    expect(SignableClaimsSchema.safeParse(claims?.[0]).success).toBe(true);
   });
 });

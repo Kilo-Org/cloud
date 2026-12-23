@@ -6,7 +6,13 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  identityStoreForSession,
+  type IdentityStoreSession,
+  type WaitUntil,
+} from '../db/client';
 import {
   listOidcPoliciesForOrg,
   OidcTrustPolicyInputError,
@@ -327,22 +333,40 @@ function unwrapSettled<T>(result: Settled<T>): T {
 async function sessionSsoOf(
   store: IdentityStore,
   ports: AccountPorts,
-  session: AccountSession
+  session: AccountSession,
+  release: () => void,
+  releaseAfterTarget = false
 ): Promise<OrgAuthority | null | undefined> {
-  const target = await store.drizzle(db => accountSessionTarget(db, session));
-  return target === null ? undefined : await sessionSsoAuthority(ports.sso, target.connection);
+  let target: Awaited<ReturnType<typeof accountSessionTarget>>;
+  try {
+    target = await store.drizzle(db => accountSessionTarget(db, session));
+  } finally {
+    // Org-scoped operations run outbound admission and membership HTTP calls concurrently: end
+    // the session-target connection as soon as its query settles, whether the session carries
+    // no SSO connection, is invalid, or the read failed. Sequential operations with no outbound
+    // HTTP call keep the connection for their transaction.
+    if (releaseAfterTarget) release();
+  }
+  if (target === null) return undefined;
+  if (target.connection === null) return null;
+  if (!releaseAfterTarget) release();
+  return sessionSsoAuthority(ports.sso, target.connection);
 }
 
-export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {
+export function identityStoreAccount(
+  store: IdentityStore,
+  ports: AccountPorts,
+  release: () => void = () => undefined
+): AccountStore {
   return {
     async createPat(input) {
       if (input.orgId === null) {
-        const sessionSso = await sessionSsoOf(store, ports, input);
+        const sessionSso = await sessionSsoOf(store, ports, input, release);
         return store.transaction(tx => createPat(tx, input, null, sessionSso));
       }
       const [admission, ssoResult] = await Promise.all([
         patAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
@@ -355,6 +379,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       const row = await store.drizzle(db => readPatsWithProof(db, session));
       if (row === undefined) return { outcome: 'invalid_session' };
       if (row.selectedSsoConnection !== null) {
+        release();
         const sessionSso = await ssoAuthorityForConnection(ports.sso, row.selectedSsoConnection);
         if (
           !originalConnectionLive(sessionSso, {
@@ -368,14 +393,14 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async revokePat(input) {
-      const sessionSso = await sessionSsoOf(store, ports, input);
+      const sessionSso = await sessionSsoOf(store, ports, input, release);
       return store.transaction(tx => revokePat(tx, input, sessionSso));
     },
 
     async createBotKey(input) {
       const [admission, ssoResult, botMembershipResult] = await Promise.all([
         botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
         input.botUserId
           ? settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId))
           : Promise.resolve(null),
@@ -406,7 +431,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async listBotKeys(session) {
       const [admission, ssoResult] = await Promise.all([
         botKeyAdmission(ports, session.accountId, session.orgId),
-        settle(sessionSsoOf(store, ports, session)),
+        settle(sessionSsoOf(store, ports, session, release, true)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
@@ -421,7 +446,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async revokeBotKey(input) {
       const [admission, ssoResult] = await Promise.all([
         botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
       const sessionSso = unwrapSettled(ssoResult);
@@ -433,7 +458,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async keepBotKey(input) {
       const [admission, ssoResult] = await Promise.all([
         botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
       ]);
       if (admission.kind !== 'allowed') return admission.kind;
       const sessionSso = unwrapSettled(ssoResult);
@@ -445,7 +470,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async listOidcPolicies(session, botUserId) {
       const [admission, ssoResult] = await Promise.all([
         botKeyAdmission(ports, session.accountId, session.orgId),
-        settle(sessionSsoOf(store, ports, session)),
+        settle(sessionSsoOf(store, ports, session, release, true)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
@@ -460,7 +485,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async createOidcPolicy(input) {
       const [admission, ssoResult, botMembershipResult] = await Promise.all([
         botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
         settle(orgMembershipOf(ports.orgs, input.botUserId, input.orgId)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
@@ -491,7 +516,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async revokeOidcPolicy(input) {
       const [admission, ssoResult] = await Promise.all([
         botKeyAdmission(ports, input.accountId, input.orgId),
-        settle(sessionSsoOf(store, ports, input)),
+        settle(sessionSsoOf(store, ports, input, release, true)),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
       const sessionSso = unwrapSettled(ssoResult);
@@ -499,5 +524,25 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
         revokeOidcPolicy(tx, input, admission.sso, sessionSso, admission.authorityVersion)
       );
     },
+  };
+}
+
+/**
+ * Each call runs the account store in one identity-store reuse scope: sequential database
+ * statements without an intervening outbound HTTP call share a lazily-opened client, which is
+ * released before the live authority reads and ends when the scope finishes.
+ */
+export function accountAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AccountPorts,
+  session?: IdentityStoreSession
+): AccountAccess {
+  return work => {
+    const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
+    const store = identityStoreForSession(scopedSession);
+    return scopedSession.scope(() =>
+      work(identityStoreAccount(store, ports, () => scopedSession.release()))
+    );
   };
 }

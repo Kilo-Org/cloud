@@ -7,7 +7,10 @@ import {
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  createIdentityStoreSession,
   type IdentityStore,
+  identityStoreForSession,
+  releaseIdentityStore,
   SHARED_OPERATION_DEADLINE_MS,
   type UtsDb,
   type WaitUntil,
@@ -132,10 +135,12 @@ export function runtimeDelegations(
     return { personal, authority, sessionSso };
   };
 
-  const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
-    withIdentityStore(connectionString, context, work, {
+  const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) => {
+    const session = createIdentityStoreSession(connectionString, context, {
       operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
     });
+    return session.scope(() => work(identityStoreForSession(session)));
+  };
   const usingStore = <Result>(
     store: IdentityStore | undefined,
     work: (store: IdentityStore) => Promise<Result>
@@ -143,11 +148,13 @@ export function runtimeDelegations(
 
   return {
     withStore,
-    create: input =>
-      withIdentityStore(connectionString, context, async store => {
-        const binding = await store.drizzle(db => grantBinding(db, input.grantId));
-        const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
-        return store.transaction(async tx => {
+    create: async input => {
+      const binding = await withIdentityStore(connectionString, context, store =>
+        store.drizzle(db => grantBinding(db, input.grantId))
+      );
+      const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
+      return withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
             !isRuntimeDelegationScopePair({
@@ -211,114 +218,128 @@ export function runtimeDelegations(
             pepperTag: Buffer.from(input.pepper.tag),
           });
           return issuance;
-        });
-      }),
-    renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }, sharedStore) =>
-      usingStore(sharedStore, async store => {
-        const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
-        if (binding === null) return null;
-        const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
-        return store.transaction(async tx => {
-          // Subject lock before the lease row: renewal used to lock the lease, then the
-          // parent grant inside `exchangeDelegated`, while a membership removal holds the
-          // exclusive subject lock across that grant update and the lease delete — a
-          // lock-order cycle. Holding the shared subject lock while waiting for nothing
-          // else makes the two serialize.
-          await lockSubjectShared(tx, binding.accountId);
-          const generation = await lockRuntimePepperFenced(
-            tx,
+        })
+      );
+    },
+    renew: async (
+      { environment, actor, id, pepper, issuedAt, maxLifetimeSeconds },
+      sharedStore
+    ) => {
+      const readBinding = (store: IdentityStore) =>
+        store.drizzle(db => runtimeDelegationBinding(db, id));
+      const binding =
+        sharedStore === undefined
+          ? await withIdentityStore(connectionString, context, readBinding)
+          : await readBinding(sharedStore);
+      if (binding === null) return null;
+      // A personal lease owns this id: release the shared request connection before the
+      // outbound authority reads. A missing personal binding keeps the connection for the bot
+      // store's fallback lookup, and revoke keeps it for both stores' deletes.
+      if (sharedStore !== undefined) releaseIdentityStore(sharedStore);
+      const { personal, authority, sessionSso } = await prefetchedAuthority(binding);
+      const runTransaction = <Result>(work: (tx: UtsDb) => Promise<Result>) =>
+        sharedStore === undefined
+          ? withIdentityStore(connectionString, context, store => store.transaction(work))
+          : sharedStore.transaction(work);
+      return runTransaction(async tx => {
+        // Subject lock before the lease row: renewal used to lock the lease, then the
+        // parent grant inside `exchangeDelegated`, while a membership removal holds the
+        // exclusive subject lock across that grant update and the lease delete — a
+        // lock-order cycle. Holding the shared subject lock while waiting for nothing
+        // else makes the two serialize.
+        await lockSubjectShared(tx, binding.accountId);
+        const generation = await lockRuntimePepperFenced(
+          tx,
+          environment,
+          binding.accountId,
+          authority
+        );
+        if (generation === null) return null;
+        const issued = issuedAt.toISOString();
+        const [lease] = await tx
+          .select({
+            accountId: leases.accountId,
+            clientId: leases.clientId,
+            grantId: leases.grantId,
+            orgId: leases.orgId,
+            subjectScope: leases.subjectScope,
+            subjectIssuedAt: leases.subjectIssuedAt,
+            subjectTokenId: leases.subjectTokenId,
+            subjectKid: leases.subjectKid,
+            scope: leases.scope,
+            deadline: leases.deadline,
+            lifetimeSeconds:
+              sql`least(${maxLifetimeSeconds}::integer, floor(extract(epoch from ${leases.deadline} - ${issued}::timestamptz)))::integer`.mapWith(
+                Number
+              ),
+            tagMatches: sql<boolean>`${leases.pepperTag} = ${Buffer.from(pepper.tag)}::bytea`,
+          })
+          .from(leases)
+          .where(
+            and(
+              eq(leases.id, id),
+              eq(leases.actor, actor),
+              eq(leases.environment, environment),
+              eq(leases.pepperGeneration, generation),
+              gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
+            )
+          )
+          .for('share');
+        if (lease === undefined || lease.lifetimeSeconds < 1) return null;
+        if (generation !== pepper.generation) {
+          if (
+            !(await leaseAuthority(
+              tx,
+              lease.accountId,
+              lease.subjectIssuedAt,
+              lease.subjectKid,
+              lease.deadline
+            ))
+          )
+            return null;
+          const current = await grantAuthority(tx, lease);
+          return current?.live && current.scopeHeld && selectedOrgCurrent(authority, lease, current)
+            ? { outcome: 'pepper_unavailable' }
+            : null;
+        }
+        if (!lease.tagMatches) return null;
+        const issuance = await exchangeDelegated(
+          tx,
+          {
+            ...lease,
             environment,
-            binding.accountId,
-            authority
-          );
-          if (generation === null) return null;
-          const issued = issuedAt.toISOString();
-          const [lease] = await tx
-            .select({
-              accountId: leases.accountId,
-              clientId: leases.clientId,
-              grantId: leases.grantId,
-              orgId: leases.orgId,
-              subjectScope: leases.subjectScope,
-              subjectIssuedAt: leases.subjectIssuedAt,
-              subjectTokenId: leases.subjectTokenId,
-              subjectKid: leases.subjectKid,
-              scope: leases.scope,
-              deadline: leases.deadline,
-              lifetimeSeconds:
-                sql`least(${maxLifetimeSeconds}::integer, floor(extract(epoch from ${leases.deadline} - ${issued}::timestamptz)))::integer`.mapWith(
-                  Number
-                ),
-              tagMatches: sql<boolean>`${leases.pepperTag} = ${Buffer.from(pepper.tag)}::bytea`,
-            })
-            .from(leases)
-            .where(
-              and(
-                eq(leases.id, id),
-                eq(leases.actor, actor),
-                eq(leases.environment, environment),
-                eq(leases.pepperGeneration, generation),
-                gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
-              )
-            )
-            .for('share');
-          if (lease === undefined || lease.lifetimeSeconds < 1) return null;
-          if (generation !== pepper.generation) {
-            if (
+            actor,
+            clientKind: 'first_party',
+            subjectIssuedAt: new Date(lease.subjectIssuedAt),
+          },
+          authority,
+          sessionSso,
+          personal,
+          {
+            subjectLocked: lease.accountId === binding.accountId,
+            authorityFenceChecked: lease.accountId === binding.accountId,
+            isRevoked: async (revocationTx, revoked) =>
               !(await leaseAuthority(
-                tx,
-                lease.accountId,
-                lease.subjectIssuedAt,
-                lease.subjectKid,
+                revocationTx,
+                revoked.accountId,
+                revoked.subjectIssuedAt.toISOString(),
+                revoked.subjectKid,
                 lease.deadline
-              ))
-            )
-              return null;
-            const current = await grantAuthority(tx, lease);
-            return current?.live &&
-              current.scopeHeld &&
-              selectedOrgCurrent(authority, lease, current)
-              ? { outcome: 'pepper_unavailable' }
-              : null;
+              )),
           }
-          if (!lease.tagMatches) return null;
-          const issuance = await exchangeDelegated(
-            tx,
-            {
-              ...lease,
-              environment,
-              actor,
-              clientKind: 'first_party',
-              subjectIssuedAt: new Date(lease.subjectIssuedAt),
-            },
-            authority,
-            sessionSso,
-            personal,
-            {
-              subjectLocked: lease.accountId === binding.accountId,
-              authorityFenceChecked: lease.accountId === binding.accountId,
-              isRevoked: async (revocationTx, revoked) =>
-                !(await leaseAuthority(
-                  revocationTx,
-                  revoked.accountId,
-                  revoked.subjectIssuedAt.toISOString(),
-                  revoked.subjectKid,
-                  lease.deadline
-                )),
-            }
-          );
-          if (issuance.outcome !== 'issued') return null;
-          return RenewedSchema.parse({
-            outcome: 'issued',
-            token_id: issuance.tokenId,
-            account_id: lease.accountId,
-            client_id: lease.clientId,
-            grant_id: lease.grantId,
-            org_id: lease.orgId,
-            lifetime_seconds: lease.lifetimeSeconds,
-          });
+        );
+        if (issuance.outcome !== 'issued') return null;
+        return RenewedSchema.parse({
+          outcome: 'issued',
+          token_id: issuance.tokenId,
+          account_id: lease.accountId,
+          client_id: lease.clientId,
+          grant_id: lease.grantId,
+          org_id: lease.orgId,
+          lifetime_seconds: lease.lifetimeSeconds,
         });
-      }),
+      });
+    },
     revoke: ({ environment, actor, id }, sharedStore) =>
       usingStore(sharedStore, store =>
         store.transaction(async tx => {

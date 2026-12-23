@@ -461,6 +461,35 @@ export type IdentityStoreSession = {
   release(): void;
 };
 
+const sessionReleases = new WeakMap<IdentityStore, () => void>();
+
+/**
+ * The `IdentityStore` façade for a session: each operation runs through `session.access`, and the
+ * session's `release` is registered so a store handler holding the façade can end the held
+ * connection before outbound HTTP calls.
+ */
+export function identityStoreForSession(session: IdentityStoreSession): IdentityStore {
+  const store = {
+    drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
+      session.access(inner => inner.drizzle(work)),
+    transaction: <Result>(
+      work: (tx: UtsDb) => PromiseLike<Result>,
+      options?: IdentityStoreTransactionOptions
+    ) => session.access(inner => inner.transaction(work, options)),
+    rows: <Row extends z.ZodType>(statement: Statement, row: Row) =>
+      session.access(inner => inner.rows(statement, row)),
+    maybeOne: <Row extends z.ZodType>(statement: Statement, row: Row) =>
+      session.access(inner => inner.maybeOne(statement, row)),
+  } as unknown as IdentityStore;
+  sessionReleases.set(store, () => session.release());
+  return store;
+}
+
+/** Ends the session-held connection behind a store façade, when the store has one. */
+export function releaseIdentityStore(store: IdentityStore): void {
+  sessionReleases.get(store)?.();
+}
+
 /**
  * A request-scoped identity-store session. Inside a `scope`, sequential operations reuse one
  * lazily-opened pg.Client; outside a scope (and for overlapping concurrent calls on a busy

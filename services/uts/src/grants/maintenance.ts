@@ -12,10 +12,11 @@ import {
   thirdPartyRefreshTokens,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
 import { recordThirdPartyFamilyRevocations } from './end';
 import { grantFeedCutoff } from './limits';
 
-const batch = 5000;
+const batch = ROW_MAINTENANCE_BATCH;
 
 export async function maintainThirdPartyClients(tx: UtsDb) {
   const result = await tx.execute(sql`

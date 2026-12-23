@@ -10,6 +10,7 @@ import {
 import { bytes, col, dbInputError, requireInputs } from '../signin/identity-settlement';
 import { clientNetwork } from '../signin/rate-store';
 import { writeSignInAudit } from '../signin/store-effects';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
 import type { AppAttestKey, ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
 
 const now = sql<string>`now()`;
@@ -541,7 +542,7 @@ export async function maintainAttestationRows(tx: UtsDb) {
     .from(key)
     .where(unused)
     .orderBy(key.lastUsedAt)
-    .limit(5000);
+    .limit(ROW_MAINTENANCE_BATCH);
   // Rechecked on the row itself: a key used between the subquery and the lock must survive, and
   // deleting it would make the retention trigger roll back the whole batch.
   const { rowCount } = await tx.delete(key).where(and(unused, sql`${key.keyId} in (${stale})`));

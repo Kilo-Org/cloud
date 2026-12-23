@@ -1,4 +1,6 @@
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
   INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
@@ -682,7 +684,7 @@ export async function handleRequest(
         dispatch.kind === 'ready'
           ? buildQueryAuditEvent(
               config,
-              'ai.kilo.internal_read_proxy.query.admitted',
+              INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED,
               'success',
               workloadActor,
               {
@@ -713,7 +715,7 @@ export async function handleRequest(
       if (admission.status === 'expired') {
         const deniedEvent = buildQueryAuditEvent(
           config,
-          'ai.kilo.internal_read_proxy.query.denied',
+          INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED,
           'denied',
           workloadActor,
           {
@@ -753,7 +755,7 @@ export async function handleRequest(
       if (dispatchNowMs >= workloadAuth.expiresAtMs) {
         const deniedEvent = buildQueryAuditEvent(
           config,
-          'ai.kilo.internal_read_proxy.query.denied',
+          INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED,
           'denied',
           workloadActor,
           {
@@ -884,7 +886,7 @@ export async function handleRequest(
       tokenMetaCache.delete(tokenHash);
       const deniedEvent = buildQueryAuditEvent(
         config,
-        'ai.kilo.internal_read_proxy.query.denied',
+        INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED,
         'denied',
         { kind: 'user', id: token.subject },
         {
@@ -1049,7 +1051,7 @@ export async function handleRequest(
     ) =>
       buildQueryAuditEvent(
         config,
-        'ai.kilo.internal_read_proxy.query.admitted',
+        INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED,
         'success',
         { kind: 'user', id: token.subject },
         { service, tokenId: token.tokenId, operation, ...dispatch.requestAttributes }

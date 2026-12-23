@@ -406,15 +406,24 @@ export function internalReadProxyAuditSource(environment: 'production' | 'develo
   return `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`;
 }
 
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_ISSUED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.issued`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_REVOKED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.revoked`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_DENIED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.denied`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_SUBJECT_REVOKED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}subject.revoked`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.admitted`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_EXECUTED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.denied`;
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_FAILED = `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.failed`;
+
 export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES = [
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.issued`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.revoked`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.denied`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}subject.revoked`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.admitted`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.denied`,
-  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.failed`,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_ISSUED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_REVOKED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_DENIED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_SUBJECT_REVOKED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_EXECUTED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_FAILED,
 ] as const;
 export type InternalReadProxyAuditEventType =
   (typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES)[number];
@@ -692,14 +701,14 @@ const QueryFailedAttrsSchema = z.discriminatedUnion('service', [
 ]);
 
 const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.ZodType>> = {
-  'ai.kilo.internal_read_proxy.token.issued': TokenIssuedAttrsSchema,
-  'ai.kilo.internal_read_proxy.token.revoked': TokenRevokedAttrsSchema,
-  'ai.kilo.internal_read_proxy.token.denied': TokenDeniedAttrsSchema,
-  'ai.kilo.internal_read_proxy.subject.revoked': SubjectRevokedAttrsSchema,
-  'ai.kilo.internal_read_proxy.query.admitted': QueryAdmittedAttrsSchema,
-  'ai.kilo.internal_read_proxy.query.executed': QueryExecutedAttrsSchema,
-  'ai.kilo.internal_read_proxy.query.denied': QueryDeniedAttrsSchema,
-  'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_ISSUED]: TokenIssuedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_REVOKED]: TokenRevokedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_TOKEN_DENIED]: TokenDeniedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_SUBJECT_REVOKED]: SubjectRevokedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_ADMITTED]: QueryAdmittedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_EXECUTED]: QueryExecutedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_DENIED]: QueryDeniedAttrsSchema,
+  [INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_QUERY_FAILED]: QueryFailedAttrsSchema,
 };
 
 /**

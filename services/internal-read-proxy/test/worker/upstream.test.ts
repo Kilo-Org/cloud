@@ -383,6 +383,8 @@ describe('redactSensitive', () => {
       ["users' password: ';s3cr3t!'", 's3cr3t'],
       ["users' password=';s3cr3t!'", 's3cr3t'],
       ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: " hunter2', 'hunter2'],
+      ['He said "unterminated password: " aGVsbG8="', 'aGVsbG8='],
       ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
       ['He said "unterminated password=";s3cr3t!"', 's3cr3t'],
       ["msg='pass', note='bad token:' password='hunter2'", 'hunter2'],

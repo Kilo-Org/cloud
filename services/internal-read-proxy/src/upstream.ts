@@ -510,18 +510,36 @@ export function isClosingDelimiterQuote(
 
   if (afterWs === undefined || afterWs === '\r' || afterWs === '\n') return true;
 
+  const structuralAfterQuote =
+    afterWs === ',' ||
+    afterWs === ';' ||
+    afterWs === '}' ||
+    afterWs === ']' ||
+    afterWs === ')';
+
   // If another matching quote closes on the same line, treat `valueStart` as a closing delimiter
   // only when the gap between the two quotes is structural punctuation or a trailing `key=`/`key:`
-  // assignment (not an ordinary quoted secret like `password: " hunter2"` after an unmatched quote).
+  // assignment that opens a subsequent quoted value (not a quoted secret like `password: " hunter2"`
+  // or base64 `password: " aGVsbG8="` after an unmatched quote).
   const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
-  if (nextQuote.kind === 'eol') return true;
+  if (nextQuote.kind === 'eol') {
+    return structuralAfterQuote;
+  }
   if (nextQuote.kind === 'capped') {
-    return /^[ \t]*[,;}\])]*[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[[{])/.test(
-      text.slice(afterQuote, afterQuote + 64)
+    return (
+      structuralAfterQuote &&
+      /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[[{])/.test(
+        text.slice(afterQuote, afterQuote + 64)
+      )
     );
   }
   const between = text.slice(afterQuote, nextQuote.index);
-  return INTER_FIELD_DELIMITERS_RE.test(between) || TRAILING_KEY_ASSIGN_RE.test(between);
+  if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
+  if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
+  // Distinguish `note="bad token:" password="hunter2"` (nextQuote opens a new quoted value closed by
+  // a later quote on the line) from `password: " aGVsbG8="` (nextQuote closes a base64 value).
+  const afterNextQuote = nextQuote.index + (escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1);
+  return findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth).kind === 'found';
 }
 
 export function skipConsumedSpanParity(

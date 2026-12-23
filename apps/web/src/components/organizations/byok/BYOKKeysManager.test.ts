@@ -5,8 +5,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { BYOKApiKeyResponse } from '@/lib/byok/types';
-import { getByokProviderDisplayName, VERCEL_BYOK_PROVIDER_NAMES } from '@/lib/byok/provider-names';
+import { VERCEL_BYOK_PROVIDER_NAMES } from '@/lib/byok/provider-names';
 import { BYOKKeysManager, getStructuredCredentialKind } from './BYOKKeysManager';
+import { showKeyTestResult } from './ByokKeyTest';
 
 type ListInput = { organizationId?: string };
 type ReorderInput = ListInput & { keyIds: string[] };
@@ -16,10 +17,6 @@ let mockKeys: BYOKApiKeyResponse[] = [];
 let mockByokPrivateProvidersEnabled = false;
 let mockListError: unknown = undefined;
 let mockListPending = false;
-/** The options the screen registered for the stored-key test, so a test can run its handlers. */
-let mockTestApiKeyOptions:
-  | { onSuccess?: (result: unknown, variables: { id: string }) => void }
-  | undefined;
 const mockReorder = jest.fn(async ({ keyIds }: ReorderInput) => {
   mockKeys = keyIds.map(id => {
     const key = mockKeys.find(key => key.id === id);
@@ -74,12 +71,7 @@ jest.mock('@/lib/trpc/utils', () => ({
         reorder: {
           mutationOptions: (options: object) => ({ ...options, mutationFn: mockReorder }),
         },
-        testApiKey: {
-          mutationOptions: (options: object) => {
-            mockTestApiKeyOptions = options as typeof mockTestApiKeyOptions;
-            return { ...options, mutationFn: jest.fn() };
-          },
-        },
+        testApiKey: mutation,
         testUnsavedApiKey: mutation,
         createPrivateProvider: mutation,
         updatePrivateProvider: mutation,
@@ -323,143 +315,55 @@ describe('BYOK key priorities', () => {
   );
 });
 
-describe('BYOK stored-key test toasts', () => {
-  let root: Root | undefined;
-  let queryClient: QueryClient | undefined;
+describe('BYOK key test toasts', () => {
+  const failed = { success: false, message: 'legacy sentence' };
 
-  afterEach(async () => {
-    await act(async () => root?.unmount());
-    root = undefined;
-    queryClient?.clear();
-    queryClient = undefined;
-    mockTestApiKeyOptions = undefined;
+  afterEach(() => {
     jest.mocked(toast.error).mockClear();
     jest.mocked(toast.success).mockClear();
   });
 
-  async function mount(providerId = 'anthropic') {
-    mockKeys = [
+  it.each([
+    [
+      'names the provider that rejected the key',
+      { ...failed, outcome: 'rejected' },
+      'API key test failed: Anthropic rejected this API key. Check that the key is correct and has not been revoked.',
+    ],
+    [
+      'keeps the provider sentence for a failure that has no other reason',
+      { ...failed, outcome: 'failed', detail: 'upstream said 401' },
+      'API key test failed: upstream said 401',
+    ],
+    [
+      'drops the terminal colour codes a provider SDK puts in its sentence',
       {
-        id: 'anthropic-key',
-        provider_id: providerId,
-        provider_name: getByokProviderDisplayName(providerId),
-        management_source: 'user',
-        is_enabled: true,
-        serve_catalog_models: false,
-        supports_catalog_mode: false,
-        can_change_catalog_mode: false,
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-        created_by: 'test-user',
-        private_provider: null,
+        ...failed,
+        outcome: 'failed',
+        detail: '\u001b[1m\u001b[31mUnauthenticated request.\u001b[0m Check the key.',
       },
-    ];
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient = client;
-    client.setQueryData(listKey({}), mockKeys);
-    const dom = installDom();
-    root = createRoot(dom.container);
-    await act(async () => {
-      root?.render(
-        createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager, {}))
-      );
-    });
-    if (!mockTestApiKeyOptions?.onSuccess) throw new Error('Test mutation was never created');
-    return mockTestApiKeyOptions.onSuccess;
-  }
+      'API key test failed: Unauthenticated request. Check the key.',
+    ],
+    [
+      'names the provider whose id is gone from the catalog',
+      { ...failed, outcome: 'unsupported-provider' },
+      'Provider anthropic is no longer supported.',
+    ],
+  ] as const)('%s', (_behavior, result, message) => {
+    showKeyTestResult(result, 'anthropic');
+    expect(toast.error).toHaveBeenCalledWith(message);
+  });
 
-  it('names the stored provider that rejected the key', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        { outcome: 'rejected', success: false, message: 'legacy sentence' },
-        { id: 'anthropic-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith(
-      'API key test failed: Anthropic rejected this API key. Check that the key is correct and has not been revoked.'
+  it('reports a successful test with the provider and model that answered', () => {
+    showKeyTestResult(
+      {
+        outcome: 'ok',
+        provider: 'Anthropic',
+        model: 'claude-sonnet-4',
+        success: true,
+        message: 'legacy',
+      },
+      'anthropic'
     );
-  });
-
-  it('reports a rejected key without naming a provider when the key is not in the list', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        { outcome: 'rejected', success: false, message: 'legacy sentence' },
-        { id: 'gone-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith(
-      'API key test failed: the provider rejected this API key. Check that the key is correct and has not been revoked.'
-    );
-  });
-
-  it('keeps the provider sentence for a failure that has no other reason', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        { outcome: 'failed', detail: 'upstream said 401', success: false, message: 'legacy' },
-        { id: 'anthropic-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith('API key test failed: upstream said 401');
-  });
-
-  it('drops the terminal colour codes a provider SDK puts in its sentence', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        {
-          outcome: 'failed',
-          detail: '\u001b[1m\u001b[31mUnauthenticated request.\u001b[0m Check the key.',
-          success: false,
-          message: 'legacy',
-        },
-        { id: 'anthropic-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith(
-      'API key test failed: Unauthenticated request. Check the key.'
-    );
-  });
-
-  it('names the provider that is still listed when its id is gone from the catalog', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        { outcome: 'unsupported-provider', success: false, message: 'legacy' },
-        { id: 'anthropic-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith('Provider anthropic is no longer supported.');
-  });
-
-  it('reports a successful test with the provider and model the server chose', async () => {
-    const onSuccess = await mount();
-
-    await act(async () => {
-      onSuccess(
-        {
-          outcome: 'ok',
-          provider: 'Anthropic',
-          model: 'claude-sonnet-4',
-          success: true,
-          message: 'legacy',
-        },
-        { id: 'anthropic-key' }
-      );
-    });
-
     expect(toast.success).toHaveBeenCalledWith(
       'API key test success. Provider: Anthropic. Model: claude-sonnet-4.'
     );

@@ -30,7 +30,7 @@ OpenRouter and Vercel AI Gateway add and drop providers:
 2. Apply the report with the rules below. Keep each list's existing order and
    comment style.
 3. Search the repository for every removed id (`rg -w '<id>'`), including tests,
-   `UserByokTestModels`, `packages/app-shared`, and `apps/mobile`. Update or drop the
+   `packages/app-shared`, and `apps/mobile`. Update or drop the
    references; a removal that still has callers is a product decision, not a sync.
 4. Rerun the diff and confirm that what remains is only the entries you chose to keep.
 5. Verify:

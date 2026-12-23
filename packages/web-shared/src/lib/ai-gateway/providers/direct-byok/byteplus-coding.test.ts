@@ -1,5 +1,4 @@
 import { REASONING_TOGGLE } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
-import { UserByokTestModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import byteplusCoding, { BYTEPLUS_CODING_MODEL_IDS } from './byteplus-coding';
 import { formatDirectByokModelId } from './index';
 
@@ -38,12 +37,6 @@ describe('BytePlus Coding direct BYOK provider', () => {
     expect(BYTEPLUS_CODING_MODEL_IDS).toEqual(
       models.map(model => formatDirectByokModelId(byteplusCoding, model))
     );
-  });
-
-  it('tests keys against a model in the list', async () => {
-    const ids = (await byteplusCoding.models()).map(model => model.id);
-
-    expect(ids).toContain(UserByokTestModels['byteplus-coding']);
   });
 
   it('declares the reasoning toggle on the models that expose a thinking switch', async () => {

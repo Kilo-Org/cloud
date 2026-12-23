@@ -7776,7 +7776,7 @@
   "byok.listModelDetails": {
     "path": "byok.listModelDetails",
     "kind": "query",
-    "summary": "List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs.",
+    "summary": "List BYOK models by provider with model IDs, names, cost tracking support and whether a key test can use them. Set catalogMode to true for direct providers using Kilo catalog model IDs.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -7794,7 +7794,7 @@
       "listmodeldetails",
       "catalogmode"
     ],
-    "searchBlob": "byok.listModelDetails List BYOK models by provider with model IDs, names and cost tracking support. Set catalogMode to true for direct providers using Kilo catalog model IDs. byok listmodeldetails catalogmode catalogMode"
+    "searchBlob": "byok.listModelDetails List BYOK models by provider with model IDs, names, cost tracking support and whether a key test can use them. Set catalogMode to true for direct providers using Kilo catalog model IDs. byok listmodeldetails catalogmode catalogMode"
   },
   "byok.listModelsDevProvidersForPrivateProvider": {
     "path": "byok.listModelsDevProvidersForPrivateProvider",
@@ -8371,7 +8371,7 @@
   "byok.testApiKey": {
     "path": "byok.testApiKey",
     "kind": "mutation",
-    "summary": "Test whether a stored BYOK provider API key works by sending a sample inference request. Returns success status and a message describing the test result.",
+    "summary": "Test whether a stored BYOK provider API key works by sending a sample inference request, optionally to a chosen model from byok.listModelDetails. Returns success status and a message describing the test result.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -8403,12 +8403,12 @@
       "id",
       "modelid"
     ],
-    "searchBlob": "byok.testApiKey Test whether a stored BYOK provider API key works by sending a sample inference request. Returns success status and a message describing the test result. byok testapikey organizationid id modelid organizationId id modelId"
+    "searchBlob": "byok.testApiKey Test whether a stored BYOK provider API key works by sending a sample inference request, optionally to a chosen model from byok.listModelDetails. Returns success status and a message describing the test result. byok testapikey organizationid id modelid organizationId id modelId"
   },
   "byok.testUnsavedApiKey": {
     "path": "byok.testUnsavedApiKey",
     "kind": "mutation",
-    "summary": "Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider. Nothing is stored. Works for the current user or for an organization.",
+    "summary": "Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider, optionally to a chosen model from byok.listModelDetails. Nothing is stored. Works for the current user or for an organization.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -8487,6 +8487,11 @@
         "api_key": {
           "type": "string",
           "minLength": 1
+        },
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [
@@ -8499,9 +8504,10 @@
       "testunsavedapikey",
       "organizationid",
       "provider_id",
-      "api_key"
+      "api_key",
+      "modelid"
     ],
-    "searchBlob": "byok.testUnsavedApiKey Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider. Nothing is stored. Works for the current user or for an organization. byok testunsavedapikey organizationid provider_id api_key organizationId provider_id api_key"
+    "searchBlob": "byok.testUnsavedApiKey Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider, optionally to a chosen model from byok.listModelDetails. Nothing is stored. Works for the current user or for an organization. byok testunsavedapikey organizationid provider_id api_key modelid organizationId provider_id api_key modelId"
   },
   "byok.update": {
     "path": "byok.update",

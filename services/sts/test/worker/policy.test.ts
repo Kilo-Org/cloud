@@ -16,6 +16,7 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
@@ -290,6 +291,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:grants.live.read',
   'uts:selected-organization-grants.current',
   'uts:workflow-token.mint',
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope,
   'uts:keys.revoke-kid',
   'uts:recovery.clear',
   'uts:browser-sessions.end',
@@ -3114,6 +3116,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:selected-organization-grants.current',
       'uts:workflow-token.mint',
+      STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope,
       'uts:keys.revoke-kid',
       STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
@@ -3568,16 +3571,16 @@ it('pairs the web workflow-token mint grant with the UTS audience', () => {
   expect(policyIndex.get('production', 'web')?.audiences).toContain('uts');
 });
 
-describe('the retired git-forge migration grant of the shipped policies', () => {
-  const SCOPE = 'uts:workflow-grant.migrate-git-forge';
+describe('the git-forge migration grant of the shipped policies', () => {
+  const SCOPE = STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope;
 
-  it.each(STS_ENVIRONMENTS)('grants it to no shipped workload (%s)', environment => {
+  it.each(STS_ENVIRONMENTS)('grants it to web alone in production (%s)', environment => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
     const holders = policyIndex
       .forEnvironment(environment)
       .filter(policy => policy.scopes.includes(SCOPE))
       .map(policy => policy.workload)
       .sort();
-    expect(holders).toEqual([]);
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
   });
 });

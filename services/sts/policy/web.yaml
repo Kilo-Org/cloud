@@ -165,6 +165,10 @@ environmentGrants:
       - uts:grants.live.read
       - uts:selected-organization-grants.current
       - uts:workflow-token.mint
+      # The flag-gated server-side git-forge backfill (`POST /internal/workflow-grants/migrate-git-forge`
+      # and `/revoke`): mints and retires migration grants for pre-cutover forge connections in
+      # production only.
+      - uts:workflow-grant.migrate-git-forge
       # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in
       # production alone.

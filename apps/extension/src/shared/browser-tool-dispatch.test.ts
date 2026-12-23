@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
+/* eslint-disable import/max-dependencies, max-classes-per-file, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test -- Fake browser-tool session returns verbatim responses for assertions, the coverage test inspects every handler family's tool names, and isolated-probe fakes branch on request kind while modeling browser globals. */
 import { describe, expect, it, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
@@ -452,16 +452,19 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 
-  it('starts a fresh frame probe before a pending screenshot capture settles and ignores stale readFrames', async () => {
+  it('starts a fresh frame probe before dispatching a pending screenshot capture and ignores stale readFrames', async () => {
     const call = Promise.withResolvers<BrowserToolCallResult>();
     const frameGate = Promise.withResolvers<void>();
     const frameStarted = Promise.withResolvers<void>();
+    const events: string[] = [];
     const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => ({
       childSessions: new Map(),
       complete: true,
       frames: [],
     }));
     const isolatedProbe: IsolatedAgentProbe = async request => {
+      events.push(`probe:${request.kind}`);
+
       if (request.kind !== 'frame') {
         return [];
       }
@@ -473,7 +476,11 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     };
     const session = {
       ...createScriptingFakeSession(),
-      callTool: () => call.promise,
+      callTool: () => {
+        events.push('capture');
+
+        return call.promise;
+      },
       isolatedProbe,
     };
     const pending = runKiloBrowserTool({
@@ -488,6 +495,7 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     frameGate.resolve();
     const result = await pending;
 
+    expect(events.slice(0, 2)).toStrictEqual(['probe:frame', 'capture']);
     expect(readFrames).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false });
   });

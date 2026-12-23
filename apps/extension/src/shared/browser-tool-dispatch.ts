@@ -1,3 +1,4 @@
+/* eslint-disable import/max-dependencies, max-lines -- One dispatch module owns contract validation, backend routing and agent screenshot masking. */
 import { BROWSER_TOOL_CONTRACT, KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolContractEntry } from './browser-tool-contract';
 import {
@@ -353,10 +354,11 @@ export const runKiloBrowserTool = async ({
         };
       };
 
-      // Agent captures hide every frame and field the scope withholds; probe fresh frames both alongside
-      // the capture and again once it settles, then mask the union so a frame that appears or navigates in between stays hidden.
-      const capturePromise = session.callTool(toolName, parsedArgs.data, callScope);
+      // Agent captures hide every frame and field the scope withholds.
+      // Fresh frames are probed before the capture starts and again once it settles.
+      // The union masks a frame that appears or navigates in between.
       const preProbePromise = probeMask();
+      const capturePromise = session.callTool(toolName, parsedArgs.data, callScope);
       const postProbePromise = (async () => {
         await capturePromise;
 

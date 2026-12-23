@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
 
@@ -382,6 +383,15 @@ function compositePositionQueries(input: {
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
   columns: ['id', 'title'],
+});
+
+/**
+ * Retained API request log metadata. The bodies live in R2 under a key derived from
+ * `created_at` and `id`; see `apiRequestLogBlobKey` and the adapter below.
+ */
+const apiRequestLogQueries = subjectPageQueries({
+  table: 'api_request_log_2',
+  columns: ['id', 'created_at', 'generation_id', 'session_id', 'requested_model'],
 });
 
 /** No sync metadata in the projection, by request. */
@@ -1438,6 +1448,12 @@ const securityFindingQueries = subjectPageQueries({
 const MESSAGE_PAGE_SIZE = 500;
 
 /**
+ * Request log rows reference R2 payloads that can be large, so keep each page small
+ * enough that the fetched payloads stay within the Worker memory budget.
+ */
+const API_REQUEST_LOG_PAGE_SIZE = 10;
+
+/**
  * `metadata` carries the whole result set of a search, not a single value. The widest
  * source measured here, and with little spread between its typical and worst rows. Raised
  * the least of the four, being the one whose rows are genuinely large rather than
@@ -1495,6 +1511,63 @@ const USER_FEEDBACK_PAGE_SIZE = 250;
  * halve the time. See the note on the CPU ceiling in `worker.ts`.
  */
 const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
+
+const apiRequestLogBlobSchema = z.object({
+  version: z.literal(2),
+  request: z.record(z.string(), z.unknown()),
+  response: z.string().nullable(),
+  response_truncated: z.boolean().optional(),
+  error: z.record(z.string(), z.unknown()).nullable(),
+  enkrypt: z.array(z.unknown()).optional(),
+});
+
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey(createdAt: string, id: string): string {
+  const date = new Date(createdAt).toISOString().slice(0, 10).replaceAll('-', '/');
+  return `${date}/${id}.json`;
+}
+
+type ApiRequestLogRow = {
+  id: string;
+  created_at: string;
+  generation_id: string | null;
+  session_id: string | null;
+  requested_model: string;
+};
+
+type ApiRequestLogPayload = {
+  request: string | null;
+  response: string | null;
+  response_truncated: boolean | null;
+  error: string | null;
+  enkrypt: string | null;
+};
+
+const EMPTY_API_REQUEST_LOG_PAYLOAD: ApiRequestLogPayload = {
+  request: null,
+  response: null,
+  response_truncated: null,
+  error: null,
+  enkrypt: null,
+};
+
+function parseApiRequestLogPayload(text: string | null): ApiRequestLogPayload {
+  if (text === null) return EMPTY_API_REQUEST_LOG_PAYLOAD;
+  try {
+    const parsed = apiRequestLogBlobSchema.safeParse(JSON.parse(text));
+    if (!parsed.success) return EMPTY_API_REQUEST_LOG_PAYLOAD;
+    const blob = parsed.data;
+    return {
+      request: jsonValue(blob.request),
+      response: blob.response,
+      response_truncated: blob.response_truncated ?? false,
+      error: jsonValue(blob.error),
+      enkrypt: blob.enkrypt === undefined ? null : jsonValue(blob.enkrypt),
+    };
+  } catch {
+    return EMPTY_API_REQUEST_LOG_PAYLOAD;
+  }
+}
 
 type ProjectRow = { id: string; title: string | null };
 type MessageRow = { id: string; data: unknown };
@@ -1735,10 +1808,12 @@ function jsonValue(value: unknown): string | null {
 export type SourceAdapterQueries = {
   /** Export warehouse. Read only, frozen at its load cutoff. */
   warehouseQuery: ReplicaQuery;
+  /** Reads an API request log payload from R2, or null when the object is absent. */
+  readApiRequestLogBlob?: (key: string) => Promise<string | null>;
 };
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
-  const { warehouseQuery } = queries;
+  const { warehouseQuery, readApiRequestLogBlob } = queries;
 
   return [
     {
@@ -2810,6 +2885,94 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         };
       },
     },
+    {
+      name: 'api_request_log_2',
+      warehouseTable: 'api_request_log_2',
+      pageSize: API_REQUEST_LOG_PAGE_SIZE,
+      async readPage(input): Promise<SourcePage> {
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ApiRequestLogRow[] = await warehouseQuery(
+          apiRequestLogQueries[input.subject.type].query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            created_at: isoTimestamp(row.created_at, 'created_at'),
+            generation_id: nullableString(row.generation_id, 'generation_id'),
+            session_id: nullableString(row.session_id, 'session_id'),
+            requested_model: requiredString(row.requested_model, 'requested_model'),
+          }))
+        );
+        const payloads: ApiRequestLogPayload[] = [];
+        for (const row of rows) {
+          const key = apiRequestLogBlobKey(row.created_at, row.id);
+          const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
+          payloads.push(parseApiRequestLogPayload(text));
+        }
+        return {
+          records: rows.flatMap((row, index) => {
+            const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;
+            return [
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'created_at',
+                value: row.created_at,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'generation_id',
+                value: row.generation_id,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'session_id',
+                value: row.session_id,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'requested_model',
+                value: row.requested_model,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'request',
+                value: payload.request,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'response',
+                value: payload.response,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'response_truncated',
+                value: payload.response_truncated,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'error',
+                value: payload.error,
+              },
+              {
+                source: 'api_request_log_2',
+                id: row.id,
+                field: 'enkrypt',
+                value: payload.enkrypt,
+              },
+            ];
+          }),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
   ];
 }
 
@@ -2923,6 +3086,8 @@ const warehouseSourceDefinitions = {
   contributorChampionContributorUserQuery: contributorChampionContributorQuery,
   contributorChampionEventUserQuery: contributorChampionEventQuery,
   contributorChampionMembershipUserQuery: contributorChampionMembershipQuery,
+  apiRequestLogUserQuery: apiRequestLogQueries.user,
+  apiRequestLogOrgQuery: apiRequestLogQueries.organization,
 } as const satisfies Record<string, SourceQueryDefinition>;
 
 /**

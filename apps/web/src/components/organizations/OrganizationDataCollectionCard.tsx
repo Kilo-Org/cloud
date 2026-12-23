@@ -1,6 +1,6 @@
 'use client';
 
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import {
@@ -62,6 +62,7 @@ export function DataCollectionSelect({
   organizationId,
   value,
   disabled,
+  onUpdated,
 }: {
   id: string;
   labelledBy?: string;
@@ -69,6 +70,7 @@ export function DataCollectionSelect({
   organizationId: string;
   value: DataCollection;
   disabled: boolean;
+  onUpdated?: (value: DataCollection) => void;
 }) {
   const mutation = useUpdateOrganizationDataCollection();
   const current = DATA_COLLECTION_OPTIONS.find(option => option.value === value);
@@ -78,6 +80,7 @@ export function DataCollectionSelect({
     if (!next || next.value === value) return;
     try {
       await mutation.mutateAsync({ organizationId, dataCollection: next.value });
+      onUpdated?.(next.value);
       toast.success('Data collection policy updated successfully');
     } catch (error: unknown) {
       toast.error(
@@ -116,17 +119,36 @@ export function DataCollectionSelect({
 
 type OrganizationDataCollectionCardProps = {
   organizationId: string;
+  /**
+   * Server-loaded data-collection policy. `null` is a loaded "Kilo default"
+   * value; only `undefined` means the server did not load it.
+   */
+  initialDataCollection?: DataCollection;
+  /** Server-loaded read-only state; `undefined` falls back to the client query. */
+  initialReadOnly?: boolean;
 };
 
 export function OrganizationDataCollectionCard({
   organizationId,
+  initialDataCollection,
+  initialReadOnly,
 }: OrganizationDataCollectionCardProps) {
   const currentUserRole = useUserOrganizationRole();
-  const { data: organizationData, isLoading } = useOrganizationWithMembers(organizationId);
+  const hasInitialDataCollection = initialDataCollection !== undefined;
+  const hasInitialReadOnly = initialReadOnly !== undefined;
+  const { data: organizationData, isLoading } = useOrganizationWithMembers(organizationId, {
+    enabled: !hasInitialDataCollection,
+  });
   const selectId = useId();
-  const isReadOnly = useOrganizationReadOnly(organizationId);
+  const clientReadOnly = useOrganizationReadOnly(organizationId, {
+    enabled: !hasInitialReadOnly,
+  });
+  const isReadOnly = hasInitialReadOnly ? initialReadOnly : clientReadOnly;
+  const [loadedDataCollection, setLoadedDataCollection] = useState<DataCollection>(
+    initialDataCollection ?? null
+  );
 
-  if (isLoading) {
+  if (!hasInitialDataCollection && isLoading) {
     return (
       <LoadingCard
         title="Data Collection Policy"
@@ -136,7 +158,7 @@ export function OrganizationDataCollectionCard({
     );
   }
 
-  if (!organizationData) {
+  if (!hasInitialDataCollection && !organizationData) {
     return (
       <ErrorCard
         title="Data Collection Policy"
@@ -147,6 +169,9 @@ export function OrganizationDataCollectionCard({
     );
   }
 
+  const dataCollection = hasInitialDataCollection
+    ? loadedDataCollection
+    : (organizationData?.settings?.data_collection ?? null);
   const canEdit = canManageOrganization(currentUserRole) && !isReadOnly;
 
   return (
@@ -166,8 +191,9 @@ export function OrganizationDataCollectionCard({
           <DataCollectionSelect
             id={selectId}
             organizationId={organizationId}
-            value={organizationData.settings?.data_collection ?? null}
+            value={dataCollection}
             disabled={!canEdit}
+            onUpdated={setLoadedDataCollection}
           />
         </div>
 

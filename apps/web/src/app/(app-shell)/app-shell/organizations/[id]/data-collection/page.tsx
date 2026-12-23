@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { loadAppShellOrganization } from '@/lib/app-shell/guards';
+import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { isStatusReadOnly } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { AppShellDataCollectionCard } from '../../../components/organization-cards';
 import { ShellOutcome } from '../../../components/shell-outcome';
 
@@ -38,13 +40,31 @@ export default async function AppShellOrganizationDataCollectionPage({
     );
   }
 
+  const initialDataCollection = access.organization.settings.data_collection ?? null;
+  let initialReadOnly = false;
+  try {
+    const entitlement = await readOrganizationEntitlementClassification(access.organization.id);
+    initialReadOnly =
+      entitlement && 'displayStatus' in entitlement
+        ? isStatusReadOnly(entitlement.displayStatus)
+        : false;
+  } catch {
+    // A failed status read leaves the card editable, matching the client hook's fallback.
+    initialReadOnly = false;
+  }
+
   return (
     <>
       <header className="space-y-1">
         <p className="text-muted-foreground text-sm">{access.organization.name}</p>
         <h1 className="text-2xl font-semibold tracking-tight">Data collection</h1>
       </header>
-      <AppShellDataCollectionCard organizationId={access.organization.id} role={access.role} />
+      <AppShellDataCollectionCard
+        organizationId={access.organization.id}
+        role={access.role}
+        initialDataCollection={initialDataCollection}
+        initialReadOnly={initialReadOnly}
+      />
     </>
   );
 }

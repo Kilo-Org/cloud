@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronDown, Download, Library, Pencil, Plus, Trash2 } from 'lucide-react';
 import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
 import { Badge } from '@/components/ui/badge';
@@ -81,37 +81,35 @@ function matches(row: PrivateModelRow, search: string) {
   return [row.id, row.internal_id, row.name].some(value => value.toLowerCase().includes(query));
 }
 
-function isIncomplete(row: PrivateModelRow) {
-  return (
-    row.id.trim() === '' ||
-    formatTokenCount(row.context_length) === null ||
-    formatTokenCount(row.max_completion_tokens) === null
-  );
-}
+type ProviderContext = Pick<PrivateProviderForm, 'type' | 'api_kinds'>;
 
-function ModelRow({
+type VisibleModelRow = { row: PrivateModelRow; index: number };
+
+const ModelRow = memo(function ModelRow({
   row,
-  form,
+  providerContext,
   index,
   catalogWarning,
   onEdit,
   onRemove,
 }: {
   row: PrivateModelRow;
-  form: PrivateProviderForm;
+  providerContext: ProviderContext;
   index: number;
   catalogWarning: boolean;
-  onEdit: () => void;
-  onRemove: () => void;
+  onEdit: (rowKey: string) => void;
+  onRemove: (rowKey: string) => void;
 }) {
   const id = row.id.trim();
   const upstream = row.internal_id.trim();
   const label = id || `model ${index + 1}`;
   const context = formatTokenCount(row.context_length);
   const output = formatTokenCount(row.max_completion_tokens);
+  const incomplete = id === '' || context === null || output === null;
   const rates = row.pricing?.internalId === upstream ? row.pricing.tiers[0] : null;
-  const overrides = countModelOverrides(row, form);
-  const endpoint = getModelEndpoint(row, form.type);
+  const visibility = getModelFieldVisibility(row, providerContext);
+  const overrides = countModelOverrides(row, providerContext, visibility);
+  const endpoint = getModelEndpoint(row, providerContext.type);
   return (
     <li className="flex items-center gap-3 px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -130,14 +128,14 @@ function ModelRow({
             Not a Kilo catalog model ID, so it is not served in catalog mode
           </p>
         ) : null}
-        {getModelFieldVisibility(row, form).apiKinds?.length === 0 ? (
+        {visibility.apiKinds?.length === 0 ? (
           <p className="text-status-warning text-xs">
             No selected API is available. Edit this model or enable its API on the provider.
           </p>
         ) : null}
       </div>
       <div className="hidden shrink-0 flex-wrap items-center justify-end gap-1.5 sm:flex">
-        {isIncomplete(row) ? <Badge variant="warning">Incomplete</Badge> : null}
+        {incomplete ? <Badge variant="warning">Incomplete</Badge> : null}
         {endpoint ? (
           <Badge variant="outline">{PRIVATE_PROVIDER_ENDPOINT_LABELS[endpoint]}</Badge>
         ) : null}
@@ -157,7 +155,7 @@ function ModelRow({
           type="button"
           variant="ghost"
           size="icon-sm"
-          onClick={onEdit}
+          onClick={() => onEdit(row.rowKey)}
           aria-label={`Edit ${label}`}
         >
           <Pencil />
@@ -166,7 +164,7 @@ function ModelRow({
           type="button"
           variant="ghost"
           size="icon-sm"
-          onClick={onRemove}
+          onClick={() => onRemove(row.rowKey)}
           aria-label={`Remove ${label}`}
         >
           <Trash2 />
@@ -174,7 +172,50 @@ function ModelRow({
       </div>
     </li>
   );
-}
+});
+
+const ModelRowsList = memo(function ModelRowsList({
+  visible,
+  providerContext,
+  keyCatalogMode,
+  catalogModelIds,
+  onEdit,
+  onRemove,
+}: {
+  visible: VisibleModelRow[];
+  providerContext: ProviderContext;
+  keyCatalogMode: boolean;
+  catalogModelIds: PrivateProviderCatalogModelIds | null;
+  onEdit: (rowKey: string) => void;
+  onRemove: (rowKey: string) => void;
+}) {
+  return (
+    <ul className="max-h-[28rem] divide-y overflow-y-auto rounded-md border">
+      {visible.length === 0 ? (
+        <li className="text-muted-foreground py-6 text-center text-sm">No models match.</li>
+      ) : (
+        visible.map(({ row, index }) => {
+          const id = row.id.trim();
+          return (
+            <ModelRow
+              key={row.rowKey}
+              row={row}
+              providerContext={providerContext}
+              index={index}
+              catalogWarning={
+                isPrivateModelInCatalogMode(row, keyCatalogMode) &&
+                !!catalogModelIds?.checked.has(id) &&
+                !catalogModelIds.served.has(id)
+              }
+              onEdit={onEdit}
+              onRemove={onRemove}
+            />
+          );
+        })
+      )}
+    </ul>
+  );
+});
 
 export function ModelList({
   form,
@@ -194,7 +235,17 @@ export function ModelList({
 }) {
   const [search, setSearch] = useState('');
   const rows = form.models;
-  const visible = rows.filter(row => matches(row, search));
+  const providerContext = useMemo<ProviderContext>(
+    () => ({ type: form.type, api_kinds: form.api_kinds }),
+    [form.type, form.api_kinds]
+  );
+  const visible = useMemo(() => {
+    const matched: VisibleModelRow[] = [];
+    rows.forEach((row, index) => {
+      if (matches(row, search)) matched.push({ row, index });
+    });
+    return matched;
+  }, [rows, search]);
   const full = rows.length >= BYOK_PRIVATE_PROVIDER_MAX_MODELS;
 
   return (
@@ -257,30 +308,14 @@ export function ModelList({
               className="h-8"
             />
           ) : null}
-          <ul className="max-h-[28rem] divide-y overflow-y-auto rounded-md border">
-            {visible.length === 0 ? (
-              <li className="text-muted-foreground py-6 text-center text-sm">No models match.</li>
-            ) : (
-              visible.map(row => {
-                const id = row.id.trim();
-                return (
-                  <ModelRow
-                    key={row.rowKey}
-                    row={row}
-                    form={form}
-                    index={rows.indexOf(row)}
-                    catalogWarning={
-                      isPrivateModelInCatalogMode(row, keyCatalogMode) &&
-                      !!catalogModelIds?.checked.has(id) &&
-                      !catalogModelIds.served.has(id)
-                    }
-                    onEdit={() => onEdit(row.rowKey)}
-                    onRemove={() => onRemove(row.rowKey)}
-                  />
-                );
-              })
-            )}
-          </ul>
+          <ModelRowsList
+            visible={visible}
+            providerContext={providerContext}
+            keyCatalogMode={keyCatalogMode}
+            catalogModelIds={catalogModelIds}
+            onEdit={onEdit}
+            onRemove={onRemove}
+          />
         </>
       )}
     </section>

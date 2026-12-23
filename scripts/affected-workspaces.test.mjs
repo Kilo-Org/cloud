@@ -339,6 +339,23 @@ test('a formatter config change selects no check', () => {
   assert.deepEqual(selectGroups(result), { typecheck_groups: [], lint_groups: [] });
 });
 
+test('kilo-app-ci.yml change selects only services/sts checks, not every workspace', () => {
+  // The mobile workflow runs its own change detection and ci-wiring reads every
+  // workflow, while STS repo/worker suites inspect kilo-app-ci.yml directly.
+  const result = selectAffected({
+    items: [...items, workspace('cloudflare-sts', 'services/sts')],
+    changedFiles: ['.github/workflows/kilo-app-ci.yml'],
+    dependencyDirs: [],
+    references,
+  });
+  assert.equal(result.full, false);
+  assert.deepEqual(result.dirs, ['services/sts']);
+  assert.deepEqual(result.deploy_dirs, []);
+  assert.deepEqual(result.packages, ['cloudflare-sts']);
+  // ci.yml still defines the whole pipeline and stays global.
+  assert.equal(select(['.github/workflows/ci.yml']).full, true);
+});
+
 const groups = selection => selectGroups({ dirs: [], packages: [], ...selection });
 
 test('a selection that affects the extension leaves both trpc rows out', () => {

@@ -1,5 +1,5 @@
-# The */5 KWF incident tick processes intake signals, proves deploys by GitHub compare, and pages
-# via Slack.
+# The */5 KWF incident tick processes intake signals, proves deploys by GitHub compare and GitHub
+# Deployments, and pages via Slack.
 workload: kwf-incident-tick
 environments: [production]
 sharedFolder: /workloads/kwf
@@ -17,4 +17,5 @@ dynamic:
       - Kilo-Org/cloud
     permissions:
       contents: read
+      deployments: read
     maxPerHour: 60

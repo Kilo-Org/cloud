@@ -307,8 +307,8 @@ export function StepUpCeremonyContent({
   const actionDisabled = isRunning || (!statusKnown && !statusFailed) || retrying;
 
   return (
-    <div>
-      <div className="mb-2 flex items-center gap-2">
+    <div className="min-w-0 wrap-anywhere">
+      <div className="mb-2 flex items-center gap-2 pe-8">
         <span className="flex size-8 items-center justify-center rounded-full bg-muted">
           {needsSignIn ? (
             <KeyRound className="size-4" aria-hidden="true" />
@@ -425,7 +425,7 @@ export function StepUpDialog({
         if (!next && dismissible && !running) onCancel();
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto">
         <StepUpCeremonyContent
           requirement={requirement}
           onVerified={onVerified}

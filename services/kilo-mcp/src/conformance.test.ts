@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createMcpHandler } from './index';
@@ -228,7 +231,7 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
 
   const runOfficial = process.env['KILO_MCP_RUN_OFFICIAL_CONFORMANCE'] === '1';
   it.skipIf(!runOfficial)(
-    'passes official @modelcontextprotocol/conformance@0.2.0 (2026-07-28 & 2025-11-25)',
+    'passes official @modelcontextprotocol/conformance (2026-07-28 & 2025-11-25)',
     async () => {
       await withLoopbackServer(async mcpUrl => {
         // Every server-agnostic official conformance scenario for 2026-07-28 and 2025-11-25
@@ -249,14 +252,28 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
           ['2025-11-25', 'prompts-list'],
           ['2025-11-25', 'dns-rebinding-protection'],
         ];
+        const req = createRequire(import.meta.url);
+        const conformancePkgPath = req.resolve('@modelcontextprotocol/conformance/package.json');
+        const conformancePkg = JSON.parse(readFileSync(conformancePkgPath, 'utf8')) as {
+          bin?: string | Record<string, string>;
+        };
+        const binRel =
+          typeof conformancePkg.bin === 'string'
+            ? conformancePkg.bin
+            : Object.values(conformancePkg.bin ?? {})[0];
+        if (!binRel) {
+          throw new Error(
+            `@modelcontextprotocol/conformance declares no bin entry in ${conformancePkgPath}`
+          );
+        }
+        const conformanceBin = resolve(dirname(conformancePkgPath), binRel);
         const runScenario = ([specVersion, scenario]: [string, string]) =>
           new Promise<{ specVersion: string; scenario: string; code: number }>(
-            (resolve, reject) => {
+            (resolvePromise, reject) => {
               const child = spawn(
-                'npx',
+                process.execPath,
                 [
-                  '--yes',
-                  '@modelcontextprotocol/conformance@0.2.0',
+                  conformanceBin,
                   'server',
                   '--url',
                   mcpUrl,
@@ -268,15 +285,12 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
                 { stdio: 'inherit' }
               );
               child.on('error', reject);
-              child.on('exit', exitCode => resolve({ specVersion, scenario, code: exitCode ?? 1 }));
+              child.on('exit', exitCode =>
+                resolvePromise({ specVersion, scenario, code: exitCode ?? 1 })
+              );
             }
           );
-        // Warm npx cache with the first scenario before fanning out in batches of 4.
-        const firstScenario = scenarios[0];
-        if (!firstScenario) throw new Error('Expected at least one conformance scenario');
-        const first = await runScenario(firstScenario);
-        expect(first.code, `conformance ${first.specVersion}/${first.scenario}`).toBe(0);
-        for (let i = 1; i < scenarios.length; i += 4) {
+        for (let i = 0; i < scenarios.length; i += 4) {
           const results = await Promise.all(scenarios.slice(i, i + 4).map(runScenario));
           for (const outcome of results) {
             expect(outcome.code, `conformance ${outcome.specVersion}/${outcome.scenario}`).toBe(0);

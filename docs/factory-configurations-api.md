@@ -66,6 +66,48 @@ orchestrator prompt, an empty skill list and either the supplied workflow defini
 definition (resolved to the legacy default). Edits create version `N + 1` and a new immutable
 revision ID; earlier revisions, their text and their workflow behavior remain readable unchanged.
 
+Profile binding response (no prompt or skill text):
+
+```json
+{
+  "configurationId": "3fc551e5-4674-4258-abc8-3a21a75807ef",
+  "profile": {
+    "id": "a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21",
+    "name": "Dedicated Factory profile",
+    "created": true
+  },
+  "status": "connected",
+  "createdAt": "2026-12-22T00:02:00.000Z",
+  "updatedAt": "2026-12-22T00:02:00.000Z"
+}
+```
+
+Publication result (no prompt or skill text; `items` are the currently known managed Cloud
+instruction/skill identities, ordered instruction then skills by name):
+
+```json
+{
+  "configurationId": "3fc551e5-4674-4258-abc8-3a21a75807ef",
+  "revisionId": "f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a",
+  "profileId": "a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21",
+  "status": "confirmed",
+  "items": [
+    { "kind": "instruction", "name": "factory-prompt", "id": "6f1a4f5e-2e75-4c70-9f3e-7f9a23b1c4d2" },
+    { "kind": "skill", "name": "milestone-planning", "id": "0a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d" }
+  ],
+  "confirmedRevisionId": "f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a",
+  "confirmedAt": "2026-12-22T00:03:00.000Z",
+  "issues": []
+}
+```
+
+A `partial` result has `status: "partial"`, retains the previous `confirmedRevisionId` and
+`confirmedAt` (both `null` before the first confirmation), and lists `issues` such as
+`{ "kind": "skill", "name": "milestone-planning", "reason": "readback_mismatch" }`. Issue kinds are
+`profile`, `instruction`, or `skill`; reasons are `profile_unavailable`, `missing_after_sync`,
+`readback_mismatch`, `not_removed`, or `readback_failed`. A partial result is not a confirmed
+publication; the owner must retry the same revision after resolving the reported issue.
+
 ## Routes
 
 ### `POST /api/factory/configurations`
@@ -141,6 +183,143 @@ to another configuration. This is the version-specific read for task pins and pr
 The returned revision never changes, even after later edits; a failed upload or rejected edit leaves
 the prior current revision and this revision readable.
 
+### `POST /api/factory/configurations/{configurationId}/profile`
+
+Explicitly creates or connects one dedicated personal Cloud Agent profile for this configuration.
+Required header: `Idempotency-Key`. Body is exactly one of:
+
+```json
+{ "create": { "name": "Dedicated Factory profile" } }
+```
+
+```json
+{ "connect": { "profileId": "a9d3f58e-2a4c-4f3d-9e71-6a6afc1c1b21" } }
+```
+
+- `create` creates a personal user-owned profile with a preallocated ID. It never sets or changes
+  the default profile and never adds variables, commands or other content. Profile creation uses
+  the existing Cloud profile owner cap and per-owner unique-name rule.
+- `connect` links an existing personal profile owned by the caller. Organization-owned profiles,
+  missing/foreign profiles and profiles already bound to another configuration are refused. A
+  configuration has at most one bound profile and a profile has at most one configuration binding.
+- `201`: binding response for a created profile or newly connected profile.
+- `200`: stored binding response on an identical idempotent replay.
+- `400 invalid_request` / `invalid_idempotency_key`, `403 cross_origin_request`,
+  `415 unsupported_media_type`, `413 payload_too_large`, admission/auth failures.
+- `404 not_found`: missing or foreign configuration/profile ID (a malformed path configuration ID also
+  returns `not_found`; a malformed body `profileId` returns `400 invalid_request`).
+- `409 configuration_already_bound`: this configuration already has a binding (or an unfinished
+  create with a different name). A binding whose own profile no longer exists may be replaced by
+  this route.
+- `409 profile_already_bound`: the target profile is already bound to another configuration.
+- `409 profile_not_personal`: the target profile is organization-owned.
+- `409 profile_name_conflict`: the requested name already exists for the owner's profiles.
+- `409 profile_limit_reached`: the owner's Cloud profile count is at the existing cap.
+- `409 idempotency_conflict`: the same `Idempotency-Key` was reused for a different request.
+- `503 unavailable`: a dependency failed; a create whose profile may have been written can be
+  reconciled by replaying the same request and key.
+
+### `POST /api/factory/configurations/{configurationId}/publish`
+
+Explicitly publishes one immutable revision to the bound personal profile. Required header:
+`Idempotency-Key`. Body:
+
+```json
+{ "revisionId": "f4f3d7a7-0c0a-4b78-b709-1d1afca32f7a" }
+```
+
+Only the selected revision's prompt and named skills are projected, forward-compatibly ignoring any
+extra revision or skill fields. The prompt is written as the managed Cloud instruction
+`factory-prompt` (materialized as `.kilocode/rules/factory-prompt.md`); each skill is written as a
+managed custom Cloud skill with its name and markdown text and enabled state. `rules`, `messages`,
+`files`, `handoffs`, workflow policy, task knowledge, variables, commands, MCP servers, agents,
+profile metadata and defaults are never copied or changed. Publishing never changes configuration
+versions, revisions, task pins or the bound profile's default flag, and never launches a session.
+
+- `200`: publication result with `status: "confirmed"` or `status: "partial"`, plus current known
+  managed `items`, `confirmedRevisionId`, `confirmedAt` and `issues`. The exact selected immutable
+  revision is confirmed only when the managed instruction and every selected skill exist with the
+  expected name, content, source type and enabled state and managed skills removed from the selection
+  are gone; the result is verified by read-back before confirmation.
+- `200` replay of the same idempotent request returns the stored confirmed result once without new
+  Cloud writes, journal entries or duplicate profile entries. A `partial` result is not stored as a
+  completed response so retrying the same revision reconciles the already-applied managed items by
+  identity/read-back before applying the rest.
+- `400 invalid_request` / `invalid_idempotency_key`, `403 cross_origin_request`,
+  `415 unsupported_media_type`, `413 payload_too_large`, admission/auth failures.
+- `404 not_found`: missing or foreign configuration/revision ID (a malformed path configuration ID
+  also returns `not_found`; a malformed body `revisionId` returns `400 invalid_request`).
+- `409 profile_not_bound`: no connected profile binding exists for this configuration.
+- `409 profile_deleted`: the bound profile no longer exists or is no longer owned by the caller.
+- `409 reconciliation_required`: an earlier `pending`/`partial` publication targets a different
+  revision; retry that reported `revisionId` to reconcile before publishing another revision. The
+  body is `{ "error": "reconciliation_required", "revisionId": "<pending-or-partial-revision>" }`.
+- `409 name_collision`: an unmanaged Cloud instruction/skill already uses a name selected by the
+  revision (for example an existing `factory-prompt` instruction or a skill with the same name). The
+  body is `{ "error": "name_collision", "conflicts": [{ "kind": "skill", "name": "...", "reason":
+  "existing_unmanaged" }] }`.
+- `409 outside_edit`: a managed instruction/skill was changed or deleted outside Factory and no
+  longer matches the last confirmed publication. The body is `{ "error": "outside_edit", "conflicts":
+  [{ "kind": "instruction", "name": "factory-prompt", "reason": "modified" | "missing" }] }`.
+- `409 profile_limit_reached`: applying the projection would exceed the existing personal profile
+  instruction or skill caps (including existing unrelated profile content).
+- `409 idempotency_conflict`: the same `Idempotency-Key` was reused for a different request.
+- `503 unavailable`: Factory storage or read dependency unavailable; details are not disclosed.
+
+Name-collision and outside-edit refusals happen before any Cloud mutation and leave managed
+identities, publication state and unrelated profile content untouched.
+
+### Command and conflict-recovery examples
+
+Use a personal bearer token or app-origin browser session; never paste tokens into shared logs.
+Substitute your API base URL, configuration ID and profile/revision IDs:
+
+```bash
+curl -sS -X POST "$KILO_API_BASE/api/factory/configurations/$CONFIGURATION_ID/profile" \
+  -H "Authorization: Bearer $KILO_PERSONAL_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: bind-1" \
+  -d '{"create":{"name":"Dedicated Factory profile"}}'
+
+curl -sS -X POST "$KILO_API_BASE/api/factory/configurations/$CONFIGURATION_ID/publish" \
+  -H "Authorization: Bearer $KILO_PERSONAL_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: publish-rev-1" \
+  -d '{"revisionId":"'$REVISION_ID'"}'
+```
+
+- `profile_name_conflict`: choose another dedicated profile name or delete/rename the existing
+  profile with that name in the Cloud profile editor, then retry with a new idempotency key.
+- `name_collision`: rename or delete the unmanaged conflicting instruction/skill in the Cloud
+  profile editor, or select a revision whose skill names do not collide, then retry publish.
+- `outside_edit` with `modified`: restore the managed instruction/skill to the last confirmed
+  content (or delete the modified item, then re-add it with the expected name and content), then
+  retry publish. Do not overwrite unrelated profile content.
+- `outside_edit` with `missing`: re-add the managed instruction `factory-prompt` or skill with the
+  selected name and last confirmed (or selected) content, then retry publish. A deleted bound
+  profile cannot be published; create or connect a replacement with `POST .../profile` (allowed when
+  the bound profile is missing).
+- `configuration_already_bound`: this configuration already has a live binding, and the API does not
+  expose a binding read or unbind route. If the original bind response was lost, replay the original
+  bind request with its idempotency key to recover the profile ID/name; if the bound profile was
+  deleted, `POST .../profile` with a new create/connect request replaces the stale binding. To use a
+  different existing profile while the current bound profile still exists, use that profile from its
+  existing configuration or create/connect a separate dedicated profile for a new configuration.
+- `profile_already_bound`: the target profile is bound to another configuration; create or connect a
+  different dedicated personal profile for this configuration, or publish through the configuration
+  that owns the target profile. The API does not expose a binding lookup or unbind route.
+- `reconciliation_required`: publish the reported incomplete `revisionId` first; on success the
+  previous attempt is fully reconciled and another revision can be published.
+- `partial`: fix the reported item/profile issue (for example a deleted profile or item that failed
+  read-back) and repeat the same publish request (a new key is allowed when the stored response was
+  not confirmed); already matching managed items are adopted by identity/read-back rather than
+  duplicated. If the same confirmation response is lost, repeat the same request and key to receive
+  the stored confirmed result without duplicate writes.
+- `503 unavailable` during `create`: repeat the same request and idempotency key; the server checks
+  the preallocated profile ID in Cloud before creating again.
+- Revoked `can_access_factory` permission or Factory disabled: admission returns empty `404`/`503`;
+  existing bindings and Cloud profile content are not modified.
+
 ### `GET /api/factory/configurations/{configurationId}/journal`
 
 Owner-scoped cursor read of configuration audit entries. Query parameters: `limit` (integer
@@ -170,9 +349,13 @@ Response:
 }
 ```
 
-Entries record who changed which configuration/revision at which version, action
-(`create_configuration` or `revise_configuration`), target and outcome. They never contain prompt,
-skill, workflow or other user text.
+Entries record who changed which configuration/revision at which version, action, target and
+outcome. Configuration actions are `create_configuration` and `revise_configuration` (outcome
+`accepted`). Profile actions are `create_configuration_profile` and
+`connect_configuration_profile` (outcome `accepted`) and `publish_configuration_profile` (outcome
+`confirmed` or `partial`). Profile bind journal entries carry the configuration's current revision
+and version at bind time; publish entries carry the selected revision and its version. Entries
+never contain prompt, skill, workflow or other user text.
 
 ## Workflow defaults
 
@@ -512,12 +695,24 @@ with no required documents, no extra context selectors and notify-only consumer 
   new revision, skill rows and journal entry. A concurrent or stale edit returns
   `409 stale_version`; clients must re-read the latest configuration and retry with a new idempotency
   key or the new `expectedVersion` and payload.
+- Profile binding fingerprints are `{ configurationId, mode: "create", name }` or
+  `{ configurationId, mode: "connect", profileId }` under scope `configurations.bind_profile`.
+  Profile publication fingerprints are `{ configurationId, revisionId }` under scope
+  `configurations.publish_profile`. Replays return the stored binding or confirmed publication
+  response without repeating effects or journal entries. Binding creation persists a pending intent
+  with a preallocated Cloud profile ID before calling Cloud, and finalizes the binding and journal
+  entry in one Factory transaction; a retrying request re-reads that ID before creating again.
+  Partial publication responses are not stored as completed idempotent results; retrying the same
+  revision first reconciles pending managed identities and remote content by read-back. Managed
+  identities and publication state are stored separately from configuration revisions and never
+  increment configuration versions.
 
 ## Payload and content limits
 
 | Limit | Value |
 |---|---|
 | Request body | 2 MiB (`2,097,152` bytes), enforced before JSON parsing; larger returns `413` |
+| Profile name | 1 to `100` characters (existing Cloud personal profile name rule) |
 | `prompt` | 1 to `100,000` characters |
 | `skills` per configuration | 0 to `50` |
 | Skill `name` | 1 to `100` characters matching `^[a-z0-9][a-z0-9-]*$`; unique within a revision |
@@ -550,7 +745,15 @@ reads. There is no delete or rename configuration route in this contract.
   personal profile only on an explicit publish request. Saving a configuration never mutates
   Cloud profile tables, and isolated Cloud permission or profile conflicts do not alter
   configuration versions. Publish consumers that need workflow behavior read it from the
-  immutable revision rather than re-deriving it from profile settings.
+  immutable revision rather than re-deriving it from profile settings. The bound profile link and
+  last verified publication are separate from the configuration and revision rows. Profile-only
+  publication never changes task-pin data, configuration reads/edit history, profile defaults,
+  unrelated profile content or settings, and never executes work.
+- Published Cloud content is a copy, not the Factory source of truth: the prompt is the managed
+  `factory-prompt` instruction, each named skill is a managed custom skill, and later publishes
+  update or remove only those managed identities after verifying remote read-back and rejecting
+  name collisions or edits made outside Factory. Cloud profile caps apply to the whole profile,
+  including unrelated profile content.
 - Revisions reference only privately staged `content_versions` rows owned by the configuration
   owner. Consumers must not accept caller-supplied content IDs, object keys or provider URLs.
 - Journal reads are audit metadata only; consumers must not expect prompt, skill or workflow
@@ -559,18 +762,19 @@ reads. There is no delete or rename configuration route in this contract.
 
 ## Errors
 
-Factory route errors use `{ "error": "<code>" }` with `private, no-store` and nosniff headers.
-Authentication failures are passed through from the shared auth layer and preserve their own status
-and JSON body shape (for example `{ "success": false, "error": "..." }`), still under
-`private, no-store`.
+Factory route errors use `{ "error": "<code>" }` with `private, no-store` and nosniff headers,
+except structured conflict bodies listed above (`reconciliation_required` includes `revisionId`;
+`name_collision` and `outside_edit` include `conflicts`). Authentication failures are passed through
+from the shared auth layer and preserve their own status and JSON body shape (for example
+`{ "success": false, "error": "..." }`), still under `private, no-store`.
 
 | Status | Codes |
 |---|---|
 | 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` (or preserved shared auth failure body) |
 | 400, 401, 403, 503 | Shared auth failure response body (preserved JSON such as `{ "success": false, "error": "..." }`; private no-store; may include retry metadata) |
 | 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
-| 404 | `not_found` (missing, foreign, or invalid IDs) or empty disabled/denied admission refusal |
-| 409 | `stale_version`, `idempotency_conflict` |
+| 404 | `not_found` (missing or foreign IDs, or invalid path configuration ID; malformed body IDs return `400 invalid_request`) or empty disabled/denied admission refusal |
+| 409 | `stale_version`, `idempotency_conflict`, `configuration_already_bound`, `profile_already_bound`, `profile_not_personal`, `profile_name_conflict`, `profile_limit_reached`, `profile_not_bound`, `profile_deleted`, `reconciliation_required`, `name_collision`, `outside_edit` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |
 | 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable |

@@ -389,8 +389,8 @@ function validate(workflow) {
   );
   assert.deepEqual(
     workflow.jobs.validate.permissions,
-    { contents: 'read' },
-    'validate must receive only contents: read'
+    { contents: 'read', actions: 'read' },
+    'validate must grant only contents: read and actions: read (needed by mobile-changes main reuse)'
   );
   assert.deepEqual(
     [...(workflow.jobs.validate.needs ?? [])].sort(),

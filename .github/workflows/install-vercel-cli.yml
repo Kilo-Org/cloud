@@ -54,8 +54,16 @@ jobs:
         env:
           VERCEL_CLI_PREFIX: ${{ runner.temp }}/vercel-cli
         run: |
+          case "$(uname -m)" in
+            x86_64) arch=x64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *)
+              echo "::error::Unsupported Linux architecture for vercel@$VERCEL_VERSION: $(uname -m)"
+              exit 1
+              ;;
+          esac
           manifest="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/package.json"
-          native="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/node_modules/@vercel/vc-native-linux-x64/bin/vercel"
+          native="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/node_modules/@vercel/vc-native-linux-${arch}/bin/vercel"
           npm install --global --prefix "$VERCEL_CLI_PREFIX" "vercel@$VERCEL_VERSION" --no-audit --no-fund
           installed=$(node -p "require('$manifest').version")
           if [ "$installed" != "$VERCEL_VERSION" ]; then
@@ -63,7 +71,7 @@ jobs:
             exit 1
           fi
           if [ ! -x "$native" ] || [ "$(head -c 4 "$native" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
-            echo "::error::vercel@$VERCEL_VERSION installed no native Linux x64 executable"
+            echo "::error::vercel@$VERCEL_VERSION installed no native Linux $arch executable"
             exit 1
           fi
           reported=$("$native" --version 2>&1 | head -n 1)

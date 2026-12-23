@@ -23,7 +23,7 @@ const PRODUCTION_ISSUER = 'https://uts.kiloapps.io';
 
 async function signingKey() {
   const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
-  return { status: 'ready' as const, key: { kid: 'test-kid', privateKey } };
+  return { status: 'ready' as const, key: { kid: 'test-kid', alg: 'EdDSA' as const, privateKey } };
 }
 
 function clientWith(environment: UtsEnvironment, fetchImpl: jest.Mock) {

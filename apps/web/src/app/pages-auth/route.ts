@@ -37,7 +37,7 @@ function invalidLink(): NextResponse {
 /**
  * Signs a person in to a Pages deployment with their Kilo session.
  *
- * Pages sends the browser here with its `audience` (`pages-dev`), a `state`
+ * Pages sends the browser here with its `audience` (`pages` or `pages-dev`), a `state`
  * and the `challenge` it minted. A person without a session signs in first and
  * comes back. The browser is then sent to the deployment's fixed callback,
  * which Kilo looks up from the audience, with a short-lived code bound to that

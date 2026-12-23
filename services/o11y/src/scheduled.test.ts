@@ -26,4 +26,28 @@ describe('runScheduledJobs', () => {
     await runScheduledJobs(async () => {}, summary);
     expect(summary).toHaveBeenCalledTimes(1);
   });
+
+  it('isolates pages health probe failures so other scheduled jobs still complete', async () => {
+    const order: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runScheduledJobs(
+        async () => {
+          order.push('alerts');
+        },
+        async () => {
+          order.push('summary');
+        },
+        async () => {
+          order.push('pages-health');
+          throw new Error('probe boom');
+        }
+      );
+
+      expect(order).toEqual(['alerts', 'pages-health', 'summary']);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

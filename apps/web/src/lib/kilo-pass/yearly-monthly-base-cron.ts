@@ -53,7 +53,39 @@ type DueSubscription = {
   stripeSubscriptionId: string | null;
   tier: KiloPassTier;
   nextYearlyIssueAt: string | null;
+  startedAt: string | null;
 };
+
+function computeNextYearlyIssueAt(params: {
+  nextYearlyIssueAt: string;
+  startedAt: string | null;
+}): string {
+  const current = dayjs(params.nextYearlyIssueAt).utc();
+  const startedAt = params.startedAt ? dayjs(params.startedAt).utc() : null;
+  if (!startedAt || !startedAt.isValid()) {
+    return current.add(1, 'month').toISOString();
+  }
+
+  const currentDate = current.toDate();
+  const targetMonthIndex = current.month() + 1;
+  const targetYear = current.year() + Math.floor(targetMonthIndex / 12);
+  const targetMonth = targetMonthIndex % 12;
+  const targetDay = Math.min(
+    startedAt.date(),
+    new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate()
+  );
+  return new Date(
+    Date.UTC(
+      targetYear,
+      targetMonth,
+      targetDay,
+      currentDate.getUTCHours(),
+      currentDate.getUTCMinutes(),
+      currentDate.getUTCSeconds(),
+      currentDate.getUTCMilliseconds()
+    )
+  ).toISOString();
+}
 
 type YearlyMonthlyBaseStepResult = {
   issueMonth: string;
@@ -62,6 +94,7 @@ type YearlyMonthlyBaseStepResult = {
   issuanceHeaderWasCreated: boolean;
   baseWasIssued: boolean;
   baseCreditTransactionId: string | null;
+  capReached: boolean;
 };
 
 type DeferredScheduledChangeInfo = {
@@ -72,7 +105,6 @@ type DeferredScheduledChangeInfo = {
   issueMonth: string;
   nextYearlyIssueAt: string;
 };
-
 async function issueYearlyCadenceMonthlyBaseOnce(
   tx: DrizzleTransaction,
   params: {
@@ -80,21 +112,16 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     kiloUserId: string;
     tier: KiloPassTier;
     nextYearlyIssueAt: string;
+    startedAt: string | null;
   }
 ): Promise<YearlyMonthlyBaseStepResult> {
-  const { subscriptionId, kiloUserId, tier, nextYearlyIssueAt } = params;
+  const { subscriptionId, kiloUserId, tier, nextYearlyIssueAt, startedAt } = params;
 
   const issueMonth = computeIssueMonth(dayjs(nextYearlyIssueAt).utc());
-  const nextYearlyIssueAtNewIso = dayjs(nextYearlyIssueAt).utc().add(1, 'month').toISOString();
-
-  // Use GREATEST() to ensure monotonic advancement - prevents regression under overlapping runs.
-  // Persist before the cap check so every step, including a skipped one, leaves the due set.
-  await tx
-    .update(kilo_pass_subscriptions)
-    .set({
-      next_yearly_issue_at: sql`GREATEST(${kilo_pass_subscriptions.next_yearly_issue_at}, ${nextYearlyIssueAtNewIso})`,
-    })
-    .where(eq(kilo_pass_subscriptions.id, subscriptionId));
+  const nextYearlyIssueAtNewIso = computeNextYearlyIssueAt({
+    nextYearlyIssueAt,
+    startedAt,
+  });
 
   // Count total issuances since the last invoice-sourced issuance (start of yearly period)
   const lastInvoiceIssuance = await tx
@@ -123,17 +150,28 @@ async function issueYearlyCadenceMonthlyBaseOnce(
 
     const count = totalIssuances[0]?.count ?? 0;
     if (count >= 12) {
-      // All 12 months issued for this yearly period — cursor already advanced above
+      // All 12 months issued for this yearly period. Leave the cursor at the current
+      // due boundary so the previous (month 12) period remains the active bonus window
+      // until the Year 2 invoice.paid handler advances it.
       return {
         issueMonth,
-        nextYearlyIssueAtNewIso: dayjs(nextYearlyIssueAt).utc().add(1, 'month').toISOString(),
+        nextYearlyIssueAtNewIso,
         issuanceId: null,
         issuanceHeaderWasCreated: false,
         baseWasIssued: false,
         baseCreditTransactionId: null,
+        capReached: true,
       };
     }
   }
+
+  // Use GREATEST() to ensure monotonic advancement - prevents regression under overlapping runs.
+  await tx
+    .update(kilo_pass_subscriptions)
+    .set({
+      next_yearly_issue_at: sql`GREATEST(${kilo_pass_subscriptions.next_yearly_issue_at}, ${nextYearlyIssueAtNewIso})`,
+    })
+    .where(eq(kilo_pass_subscriptions.id, subscriptionId));
 
   const issuanceHeader = await createOrGetIssuanceHeader(tx, {
     subscriptionId,
@@ -173,6 +211,7 @@ async function issueYearlyCadenceMonthlyBaseOnce(
     issuanceHeaderWasCreated: issuanceHeader.wasCreated,
     baseWasIssued: baseResult.wasIssued,
     baseCreditTransactionId: baseResult.creditTransactionId,
+    capReached: false,
   };
 }
 
@@ -201,6 +240,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
       stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
       tier: kilo_pass_subscriptions.tier,
       nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at,
+      startedAt: kilo_pass_subscriptions.started_at,
     })
     .from(kilo_pass_subscriptions)
     .where(
@@ -390,7 +430,12 @@ export async function runKiloPassYearlyMonthlyBaseCron(
             kiloUserId: currentSubscription.kilo_user_id,
             tier: stepTier,
             nextYearlyIssueAt: dueAt,
+            startedAt: subscription.startedAt,
           });
+
+          if (step.capReached) {
+            break;
+          }
 
           steps.push(step);
           stepsForSubscription += 1;

@@ -752,7 +752,7 @@ describe('offering the card from a finished sign-in', () => {
     return `${signupJa4CookieName(await hash)}=${SECRET}`;
   }
 
-  function identity(email: string) {
+  function identity(email: string, authenticatedAt?: Date) {
     return async () => ({
       status: 'ok' as const,
       identity: {
@@ -762,6 +762,7 @@ describe('offering the card from a finished sign-in', () => {
         workosConnectionId: null,
         workosOrganizationId: null,
         profile: { clientId: 'google-client', name: 'New Person', hostedDomain: 'example.test' },
+        ...(authenticatedAt === undefined ? {} : { authenticatedAt }),
       },
     });
   }
@@ -781,12 +782,13 @@ describe('offering the card from a finished sign-in', () => {
         turnstile: async () => 'passed',
       }
     );
+    const authenticatedAt = new Date(Date.now() - 300_000);
     const response = await finishFlow(
       new Request(`${ISSUER}/signin/oauth/google/callback`, { headers: { Cookie: cookie } }),
       methods,
       'google',
       state,
-      identity('person@example.test')
+      identity('person@example.test', authenticatedAt)
     );
     expect(response.status).toBe(303);
     expect(response.headers.get('Location')).toBe('/signin/create?id=pending-1');
@@ -804,6 +806,7 @@ describe('offering the card from a finished sign-in', () => {
       hostedDomain: 'example.test',
       name: 'New Person',
       imageUrl: null,
+      provenAuthTime: authenticatedAt,
     });
   });
 

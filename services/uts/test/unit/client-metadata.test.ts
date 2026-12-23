@@ -1,3 +1,4 @@
+import { UTS_RESOURCE_ORIGINS } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLIENT_METADATA_MAX_BYTES,
@@ -9,6 +10,7 @@ import {
   fetchClientMetadata,
   isAllowedThirdPartyRedirect,
   matchesRegisteredThirdPartyRedirect,
+  publicHostProblem,
 } from '../../src/third-party/metadata';
 
 /** Client ID Metadata Documents: the URL guards, the redirect rule and the fetch checks. */
@@ -80,6 +82,17 @@ describe('client id URL guard', () => {
     [`https://client.example.com/${'a'.repeat(2048)}`, 'too long'],
   ])('refuses %s: %s', (clientId, problem) => {
     expect(clientIdUrlProblem(clientId)).toBe(problem);
+  });
+
+  it('refuses every production host UTS issues tokens for, and the STS zone', () => {
+    const hosts = Object.keys(UTS_RESOURCE_ORIGINS.production).map(
+      origin => new URL(origin).hostname
+    );
+    expect(hosts.length).toBeGreaterThan(0);
+    for (const host of [...hosts, 'kilo-sts.dev', 'api.kilo-sts.dev', 'x.kilosessions.ai']) {
+      expect(publicHostProblem(host), host).toBe('names a Kilo host');
+    }
+    expect(publicHostProblem('notkilosessions.ai')).toBeNull();
   });
 });
 

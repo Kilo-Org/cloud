@@ -891,6 +891,18 @@ describe('EnvironmentsSection inline detail pane', () => {
         })
       );
       expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: true,
+        })
+      );
+      expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
     } finally {
       mounted.cleanup();
     }

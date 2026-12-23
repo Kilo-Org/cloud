@@ -66,6 +66,10 @@ export function EnvironmentsSection({
   const [editorVersion, setEditorVersion] = useState(0);
 
   useEffect(() => {
+    if (!active) setPickerOpen(false);
+  }, [active]);
+
+  useEffect(() => {
     if (!active || draft || saving || query.isError) return;
     if (selectedId !== null && environments.some(environment => environment.id === selectedId)) {
       return;

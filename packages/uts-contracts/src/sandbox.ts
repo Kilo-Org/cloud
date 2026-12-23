@@ -4,7 +4,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
-import { SANDBOX_DESTINATION_SCOPES, utsScopeEntry, type UtsOrgRole } from './scopes';
+import { SANDBOX_DESTINATION_SCOPES, utsScopeEntry } from './scopes';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -54,10 +54,11 @@ export const UTS_SANDBOX_TOKEN_MINT_SCOPE = STS_UTS_SANDBOX_TOKEN_MINT.scope;
  */
 export function sandboxDestinationScopeAllowed(scope: string, role: string | null): boolean {
   if (!SANDBOX_DESTINATION_SCOPES.has(scope)) return false;
-  const subjects = utsScopeEntry(scope)?.subjects;
-  if (subjects?.kind === 'any_user') return true;
-  if (subjects?.kind !== 'org_member' || role === null) return false;
-  return subjects.roles === 'any' || subjects.roles.includes(role as UtsOrgRole);
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return false;
+  if (entry.subjects.kind === 'any_user') return true;
+  if (entry.subjects.kind !== 'org_member' || role === null) return false;
+  return entry.subjects.roles === 'any' || entry.subjects.roles.some(allowed => allowed === role);
 }
 
 /** The one workload the routes admit, as the STS token names it. */

@@ -58,6 +58,31 @@ const WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS = [1_000, 3_000];
 const WORKTREE_REVIEW_SESSION_STALE_TIME_MS = 30_000;
 const WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES = 6;
 
+function createConcurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const grantNextSlot = () => {
+    while (active < normalizedLimit && waiting.length > 0) {
+      active += 1;
+      waiting.shift()?.();
+    }
+  };
+  return async function runLimited<T>(task: () => Promise<T>): Promise<T> {
+    if (active >= normalizedLimit) {
+      await new Promise<void>(resolve => waiting.push(resolve));
+    } else {
+      active += 1;
+    }
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      grantNextSlot();
+    }
+  };
+}
+
 type WorktreeReviewVerificationRecord = {
   signature: string;
   phase: 'inflight' | 'settled';
@@ -538,6 +563,9 @@ export function useWorktreeReview({
       group.entries.push({ comment, commentId: comment.id, signature, capture });
     }
 
+    const runLimitedVerification = createConcurrencyLimiter(
+      WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES
+    );
     for (const group of groups.values()) {
       void (async () => {
         let active: Entry[] = group.entries;
@@ -553,14 +581,15 @@ export function useWorktreeReview({
           active = currentEntries;
           if (active.length === 0) return;
           const snapshot = group.snapshot;
-          const results = await verifyWorktreeReviewComments({
-            comments: active.map(entry => entry.comment),
-            scope,
-            snapshotForSource: () => snapshot,
-            snapshotIndex: snapshotIndex?.snapshot === snapshot ? snapshotIndex : null,
-            fetchFile: input => fetchFileRef.current(input.sourceCloudAgentSessionId, input),
-            maxConcurrency: WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES,
-          }).catch(() => active.map((): WorktreeReviewVerification => ({ status: 'unverified' })));
+          const results = await runLimitedVerification(() =>
+            verifyWorktreeReviewComments({
+              comments: active.map(entry => entry.comment),
+              scope,
+              snapshotForSource: () => snapshot,
+              snapshotIndex: snapshotIndex?.snapshot === snapshot ? snapshotIndex : null,
+              fetchFile: input => fetchFileRef.current(input.sourceCloudAgentSessionId, input),
+            })
+          ).catch(() => active.map((): WorktreeReviewVerification => ({ status: 'unverified' })));
           const retryEntries: Entry[] = [];
           const appliedUpdates: Array<{
             dispatched: WorktreeReviewComment;

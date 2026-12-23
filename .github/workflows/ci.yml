@@ -36,7 +36,7 @@ jobs:
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
-      ttsc_plugin_missing: ${{ steps.ttsc_probe.outputs.missing == 'true' && 'true' || 'false' }}
+      ttsc_plugin_missing: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '' && 'true' || 'false' }}
       ai_gateway: ${{ steps.filters.outputs.ai_gateway }}
       ai_gateway_secure_proxy: ${{ steps.filters.outputs.ai_gateway_secure_proxy }}
       mobile_diagram_host: ${{ steps.filters.outputs.mobile_diagram_host }}
@@ -78,26 +78,20 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # On canonical main pushes, probe via GitHub Actions cache API (no
-      # node_modules needed) whether any compiled ttsc/typia plugin cache exists
-      # on refs/heads/main for this runner architecture (e.g. after switching to
-      # ARM64). When zero entries exist, harness-sdk runs once to seed
-      # refs/heads/main so merge_group and PR runs avoid 285s cold Go builds.
+      # On canonical main pushes, probe the active Actions/Blacksmith cache
+      # backend directly (no node_modules needed) via lookup-only restore-keys
+      # for any compiled ttsc/typia plugin for this runner architecture. When no
+      # entry exists, harness-sdk runs once to seed refs/heads/main so
+      # merge_group and PR runs avoid 285s cold Go builds.
       - name: Probe compiler plugin cache on main
         id: ttsc_probe
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNNER_OS: ${{ runner.os }}
-          RUNNER_ARCH: ${{ runner.arch }}
-        run: |
-          set -euo pipefail
-          count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/caches?ref=refs/heads/main&key=${RUNNER_OS}-${RUNNER_ARCH}-ttsc-plugins-&per_page=1" --jq '.total_count // 0' 2>/dev/null || echo "1")
-          if [ "${count:-1}" -eq 0 ]; then
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-          fi
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: node_modules/.cache/ttsc/plugins
+          key: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-probe
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-
+          lookup-only: true
 
       # On canonical main pushes, verify via GitHub API whether a merge_group CI
       # run already succeeded for the exact Git tree SHA at HEAD^{tree}. Fails
@@ -307,7 +301,7 @@ jobs:
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || steps.ttsc_probe.outputs.missing == 'true' }}
+          HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ttsc_probe.outputs.cache-matched-key == '') }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
         run: |

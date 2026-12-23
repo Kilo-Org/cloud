@@ -633,13 +633,21 @@ export class GitHubAppCredentialLifecycle {
       .limit(1);
     if (!authorization) {
       this.invalidateRepoPushPermissionCache(candidate.id);
+      await this.invalidateCachedCredentialDeks(candidate);
       return 'transient_failure';
     }
-    if (authorization.revoked_at) return 'terminal_rejection';
-    if (authorization.credential_source !== 'github_app') return 'refreshed';
+    if (authorization.revoked_at) {
+      await this.invalidateCachedCredentialDeks(candidate);
+      return 'terminal_rejection';
+    }
+    if (authorization.credential_source !== 'github_app') {
+      await this.invalidateCachedCredentialDeks(candidate);
+      return 'refreshed';
+    }
     if (authorization.credential_version !== candidate.credential_version) {
       // A concurrent refresh committed the new secrets while this request
       // waited on the token endpoint: its credential is current and healthy.
+      await this.invalidateCachedCredentialDeks(candidate);
       return 'refreshed';
     }
     if (refreshed.status !== 'available') return refreshed.status;
@@ -674,10 +682,10 @@ export class GitHubAppCredentialLifecycle {
         )
       )
       .returning();
-    if (updated) {
-      await this.invalidateCachedCredentialDeks(candidate);
-      return 'refreshed';
-    }
+    // The conditional write covers the old generation whether it matched or a
+    // concurrent writer already moved it, so the candidate's DEKs are obsolete.
+    await this.invalidateCachedCredentialDeks(candidate);
+    if (updated) return 'refreshed';
 
     const [winner] = await tx
       .select()
@@ -806,6 +814,8 @@ export class GitHubAppCredentialLifecycle {
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
+      await this.invalidateCachedCredentialDeks(authorization);
+      if (current) await this.invalidateCachedCredentialDeks(current);
       return current ? { authorization: current, accessToken: null } : null;
     }
     await this.invalidateCachedCredentialDeks(authorization);
@@ -837,7 +847,10 @@ export class GitHubAppCredentialLifecycle {
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
-      if (remaining) throw new Error('GitHub authorization changed during disconnect');
+      if (remaining) {
+        await this.invalidateCachedCredentialDeks(authorization);
+        throw new Error('GitHub authorization changed during disconnect');
+      }
       await this.invalidateCachedCredentialDeks(authorization);
       return;
     }

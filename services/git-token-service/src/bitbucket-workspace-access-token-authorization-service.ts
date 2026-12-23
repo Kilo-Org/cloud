@@ -25,7 +25,10 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
-import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  invalidateGitTokenKmsEnvelopesForAad,
+} from './kms-envelope.js';
 import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
@@ -538,20 +541,18 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     authorization: BitbucketWorkspaceAccessTokenAuthorization,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason
   ): Promise<void> {
+    const fence = {
+      organizationId: authorization.organizationId,
+      integrationId: authorization.integrationId,
+      credentialId: authorization.credentialId,
+      credentialVersion: authorization.credentialVersion,
+    };
+    await this.invalidateCachedDeks(fence);
     const store = this.getStore();
     if (!store) return;
     const at = (this.dependencies.now ?? (() => new Date()))().toISOString();
     try {
-      await store.invalidate(
-        {
-          organizationId: authorization.organizationId,
-          integrationId: authorization.integrationId,
-          credentialId: authorization.credentialId,
-          credentialVersion: authorization.credentialVersion,
-        },
-        reason,
-        at
-      );
+      await store.invalidate(fence, reason, at);
     } catch {
       return;
     }
@@ -660,14 +661,26 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     return acceptedWorkspaceToken(token);
   }
 
+  private async invalidateCachedDeks(
+    fence: BitbucketWorkspaceAccessTokenAuthorizationFence
+  ): Promise<void> {
+    try {
+      await invalidateGitTokenKmsEnvelopesForAad(buildBitbucketWorkspaceAccessTokenAad(fence));
+    } catch {
+      // An unusable credential identity cannot have cached a DEK.
+    }
+  }
+
   private async invalidateWithStore(
     store: BitbucketWorkspaceAccessTokenAuthorizationStore,
     candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason,
     at: string
   ): Promise<void> {
+    const fence = authorizationFence(candidate);
+    await this.invalidateCachedDeks(fence);
     try {
-      await store.invalidate(authorizationFence(candidate), reason, at);
+      await store.invalidate(fence, reason, at);
     } catch {
       return;
     }

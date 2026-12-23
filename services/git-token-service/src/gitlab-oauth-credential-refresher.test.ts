@@ -6,7 +6,10 @@ import {
   oauth_refresh_exchange_leases,
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
-import { buildGitLabOAuthCredentialAad } from '@kilocode/worker-utils/gitlab-credential';
+import {
+  GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  buildGitLabOAuthCredentialAad,
+} from '@kilocode/worker-utils/gitlab-credential';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
 import { fakeKmsBinding } from './kms-test-fixture';
 
@@ -865,5 +868,16 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(kmsCallsAtExchange - callsBeforeRefresh).toBe(3);
     expect(kms.calls.length).toBe(kmsCallsAtExchange);
     expect(kmsCallsInTransaction).toBe(0);
+
+    const decryptCalls = () => kms.calls.filter(call => call.url.endsWith(':decrypt'));
+    const beforeInvalidatedReopen = decryptCalls().length;
+    await expect(
+      crypto.decrypt({
+        ciphertext: input.credential.refresh_token_encrypted,
+        scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+        aad: refreshAad,
+      })
+    ).resolves.toEqual({ status: 'available', token: 'kms-refresh-token' });
+    expect(decryptCalls().length).toBe(beforeInvalidatedReopen + 1);
   });
 });

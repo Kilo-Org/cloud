@@ -56,6 +56,7 @@ export {
   decryptDualEnvelope,
   createGcpKmsDekCache,
   getGcpKmsDekCacheKey,
+  invalidateGcpKmsDekCacheForAad,
   encryptedEnvelopeSchema,
   anyEncryptedEnvelopeSchema,
   aadBoundGcpKmsEnvelopeSchema,

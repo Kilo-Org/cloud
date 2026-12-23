@@ -102,6 +102,7 @@ import {
   BitbucketAuthorizationService,
   buildBitbucketAuthorizationQuery,
 } from './bitbucket-authorization-service.js';
+import { clearGitTokenKmsDekCache, decryptGitTokenKmsEnvelope } from './kms-envelope';
 
 const scheme = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -646,6 +647,7 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     database.releaseDenied = false;
     database.leaseReleases = 0;
     database.leaseClaims = 0;
+    clearGitTokenKmsDekCache();
     vi.restoreAllMocks();
   });
 
@@ -806,6 +808,27 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
       })
     ).resolves.toMatchObject({ status: 'available', token: 'next-access-token' });
     expect(reads).toEqual([]);
+  });
+
+  it('drops the cached DEK for the replaced refresh token after a KMS refresh', async () => {
+    const kms = fakeKmsBinding();
+    const initial = await kmsRow(kms, { expiresInMs: -1 });
+    const replacedRefresh = initial.credential.refresh_token_encrypted;
+    database.row = initial;
+    stubBitbucketRefresh();
+
+    await kmsService({
+      ...noRsaWriterKey,
+      KMS_GCP: kms.binding,
+      STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+    }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS);
+
+    const decryptCalls = () => kms.calls.filter(call => call.url.endsWith(':decrypt'));
+    const beforeInvalidatedReopen = decryptCalls().length;
+    await expect(
+      decryptGitTokenKmsEnvelope({ KMS_GCP: kms.binding }, replacedRefresh, aad('refresh'))
+    ).resolves.toEqual({ status: 'available', plaintext: 'kms-refresh-token' });
+    expect(decryptCalls().length).toBe(beforeInvalidatedReopen + 1);
   });
 
   it.each([403, 503])(

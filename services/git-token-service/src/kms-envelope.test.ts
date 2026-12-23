@@ -7,6 +7,7 @@ import {
   decryptGitTokenKmsEnvelope,
   GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
   invalidateGitTokenKmsEnvelopeDek,
+  invalidateGitTokenKmsEnvelopesForAad,
 } from './kms-envelope';
 import {
   fakeKmsBinding,
@@ -93,6 +94,24 @@ describe('decryptGitTokenKmsEnvelope', () => {
       status: 'available',
       plaintext: 'gho_secret',
     });
+    expect(decryptCalls(kms)).toHaveLength(3);
+  });
+
+  it('invalidates every cached DEK bound to one AAD without touching another AAD', async () => {
+    const kms = fakeKmsBinding();
+    const otherAad = 'scm-oauth:v1:user-2';
+    const first = await kms.seal('first-secret', aad);
+    const second = await kms.seal('second-secret', otherAad);
+    const env = { KMS_GCP: kms.binding };
+    kms.calls.length = 0;
+
+    await decryptGitTokenKmsEnvelope(env, first, aad);
+    await decryptGitTokenKmsEnvelope(env, second, otherAad);
+    expect(decryptCalls(kms)).toHaveLength(2);
+
+    await invalidateGitTokenKmsEnvelopesForAad(aad);
+    await decryptGitTokenKmsEnvelope(env, first, aad);
+    await decryptGitTokenKmsEnvelope(env, second, otherAad);
     expect(decryptCalls(kms)).toHaveLength(3);
   });
 

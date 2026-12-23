@@ -226,13 +226,16 @@ export type GcpKmsDekCacheOptions = {
 
 /**
  * Plaintext-DEK cache shared across decrypters in one isolate. Keys are the
- * `(kmsKeyVersionName, wrappedDek, sha256(aad))` tuple; `get` hands the caller
- * its own copy so it can zero that copy after opening the payload.
+ * `(kmsKeyVersionName, wrappedDek, sha256(aad))` tuple. `set` must copy the
+ * caller's DEK, `get` hands the caller its own 32-byte copy so it can zero that
+ * copy after opening the payload, and `delete`/`clear` zero stored copies.
  */
 export type GcpKmsDekCache = {
   get(key: string): Uint8Array<ArrayBuffer> | undefined;
   set(key: string, dek: Uint8Array<ArrayBuffer>): void;
   delete(key: string): void;
+  /** Optional batch removal used by AAD-scoped invalidation. */
+  deleteWhere?(predicate: (key: string) => boolean): void;
   clear(): void;
 };
 
@@ -245,7 +248,8 @@ export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
   dekCache?: GcpKmsDekCacheOptions;
   /**
    * Opt-in shared plaintext-DEK cache for runtimes without timer `unref`. The
-   * caller owns its bounds, expiry, and invalidation.
+   * caller owns its bounds, expiry, and invalidation. Mutually exclusive with
+   * `dekCache`.
    */
   dekCacheStore?: GcpKmsDekCache;
 };
@@ -614,6 +618,7 @@ type DekCache = {
   /** Returns a caller-owned copy, or undefined on a miss. */
   get(key: string): Uint8Array<ArrayBuffer> | undefined;
   set(key: string, dek: Uint8Array<ArrayBuffer>): void;
+  delete(key: string): void;
 };
 
 function cacheKeyOf(versionName: string, wrappedDek: string, aadSha256: string): string {
@@ -633,9 +638,9 @@ function assertTimerUnrefSupport(): void {
 }
 
 /**
- * Bounded LRU/TTL DEK cache that needs no timers, so it works on Cloudflare
- * Workers. Expired entries are swept lazily on access; every removed DEK copy
- * is zeroed.
+ * Bounded LRU/TTL DEK cache that works on Cloudflare Workers. An unref'ed
+ * timeout is used where the runtime supports it; on Workers the runtime timer
+ * needs no unref. Expiry and eviction zero every removed DEK copy.
  */
 export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekCache {
   const parsed = dekCacheOptionsSchema.safeParse(options);
@@ -647,6 +652,42 @@ export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekC
   const { ttlMs, maxEntries } = parsed.data;
   const now = parsed.data.now ?? (() => performance.now());
   const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let expiryDeadline: number | undefined;
+
+  function cancelTimer(): void {
+    if (expiryTimer === undefined) return;
+    clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    expiryDeadline = undefined;
+  }
+
+  function armTimer(deadline: number): void {
+    if (typeof setTimeout !== 'function') return;
+    const delay = Math.min(Math.max(0, deadline - now()), 2_147_483_647);
+    const timer = setTimeout(sweep, delay);
+    const unref: unknown =
+      typeof timer === 'object' && timer !== null ? Reflect.get(timer, 'unref') : undefined;
+    if (typeof unref === 'function') Reflect.apply(unref, timer, []);
+    expiryTimer = timer;
+    expiryDeadline = deadline;
+  }
+
+  function ensureTimer(): void {
+    if (entries.size === 0) {
+      cancelTimer();
+      return;
+    }
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const entry of entries.values()) {
+      if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+    }
+    if (expiryTimer !== undefined && expiryDeadline !== undefined && expiryDeadline <= earliest) {
+      return;
+    }
+    cancelTimer();
+    armTimer(earliest);
+  }
 
   function drop(key: string): void {
     const entry = entries.get(key);
@@ -655,11 +696,22 @@ export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekC
     entries.delete(key);
   }
 
+  function sweep(): void {
+    expiryTimer = undefined;
+    expiryDeadline = undefined;
+    const current = now();
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= current) drop(key);
+    }
+    ensureTimer();
+  }
+
   function sweepExpired(): void {
     const current = now();
     for (const [key, entry] of entries) {
       if (entry.expiresAt <= current) drop(key);
     }
+    ensureTimer();
   }
 
   return {
@@ -670,7 +722,7 @@ export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekC
       // Refresh insertion order so the bound evicts the least recently used.
       entries.delete(key);
       entries.set(key, entry);
-      return entry.dek.slice();
+      return new Uint8Array(entry.dek);
     },
     set(key, dek) {
       sweepExpired();
@@ -679,12 +731,21 @@ export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekC
         const oldest = entries.keys().next();
         if (!oldest.done) drop(oldest.value);
       }
-      entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
+      entries.set(key, { dek: new Uint8Array(dek), expiresAt: now() + ttlMs });
+      ensureTimer();
     },
     delete(key) {
       drop(key);
+      ensureTimer();
+    },
+    deleteWhere(predicate) {
+      for (const key of [...entries.keys()]) {
+        if (predicate(key)) drop(key);
+      }
+      ensureTimer();
     },
     clear() {
+      cancelTimer();
       for (const entry of entries.values()) entry.dek.fill(0);
       entries.clear();
     },
@@ -704,6 +765,22 @@ export async function getGcpKmsDekCacheKey(
     envelope.wrappedDek,
     await aadFingerprint(aadBytes(aad))
   );
+}
+
+/**
+ * Drops every cached DEK bound to `aad` in a shared cache. A store that cannot
+ * enumerate keys is cleared, which is safe because the cache is only a copy.
+ */
+export async function invalidateGcpKmsDekCacheForAad(
+  cache: GcpKmsDekCache,
+  aad: string
+): Promise<void> {
+  const suffix = `\n${await aadFingerprint(aadBytes(aad))}`;
+  if (typeof cache.deleteWhere === 'function') {
+    cache.deleteWhere(key => key.endsWith(suffix));
+  } else {
+    cache.clear();
+  }
 }
 
 function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
@@ -790,7 +867,7 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
       // Refresh insertion order so the bound evicts the least recently used.
       entries.delete(key);
       entries.set(key, entry);
-      return entry.dek.slice();
+      return new Uint8Array(entry.dek);
     },
     set(key, dek) {
       drop(key);
@@ -798,7 +875,11 @@ function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
         const oldest = entries.keys().next();
         if (!oldest.done) drop(oldest.value);
       }
-      entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
+      entries.set(key, { dek: new Uint8Array(dek), expiresAt: now() + ttlMs });
+      ensureTimer();
+    },
+    delete(key) {
+      drop(key);
       ensureTimer();
     },
   };
@@ -897,6 +978,33 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
   });
 }
 
+function parseDekCacheStore(options: GcpKmsDecrypterOptions): DekCache | undefined {
+  if (options.dekCacheStore !== undefined && options.dekCache !== undefined) {
+    throw new GcpKmsConfigurationError('Pass at most one of dekCache or dekCacheStore');
+  }
+  if (options.dekCacheStore === undefined) {
+    return options.dekCache ? createDekCache(options.dekCache) : undefined;
+  }
+  const store: unknown = options.dekCacheStore;
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof Reflect.get(store, 'get') !== 'function' ||
+    typeof Reflect.get(store, 'set') !== 'function' ||
+    typeof Reflect.get(store, 'delete') !== 'function' ||
+    typeof Reflect.get(store, 'clear') !== 'function'
+  ) {
+    throw new GcpKmsConfigurationError(
+      'dekCacheStore must expose get, set, delete, and clear functions'
+    );
+  }
+  const deleteWhere: unknown = Reflect.get(store, 'deleteWhere');
+  if (deleteWhere !== undefined && typeof deleteWhere !== 'function') {
+    throw new GcpKmsConfigurationError('dekCacheStore deleteWhere must be a function when present');
+  }
+  return options.dekCacheStore;
+}
+
 /**
  * Decrypt-only client. It holds no wrap path, so a Worker compromise can read
  * only the keys its service account may decrypt.
@@ -904,8 +1012,7 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
 export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDecrypter {
   const transport = createKmsTransport(options);
   const { keyName } = transport;
-  const cache =
-    options.dekCacheStore ?? (options.dekCache ? createDekCache(options.dekCache) : undefined);
+  const cache = parseDekCacheStore(options);
 
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,
@@ -925,7 +1032,16 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           envelope.wrappedDek,
           await aadFingerprint(boundAad)
         );
-        dek = cache.get(cacheKey);
+        const cached = cache.get(cacheKey);
+        if (cached !== undefined) {
+          if (!(cached instanceof Uint8Array) || cached.length !== DEK_BYTES) {
+            cache.delete(cacheKey);
+            throw new GcpKmsFormatError('DEK cache returned an invalid DEK');
+          }
+          // The store hands out a copy; copy again so zeroing this working buffer
+          // never mutates storage that a caller-supplied store may still hold.
+          dek = new Uint8Array(cached);
+        }
       }
 
       if (!dek) {
@@ -958,7 +1074,7 @@ export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDe
           throw error;
         }
         dek = unwrapped;
-        if (cacheKey) cache?.set(cacheKey, dek);
+        if (cacheKey) cache?.set(cacheKey, new Uint8Array(dek));
       }
 
       try {

@@ -620,6 +620,25 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService KMS credentials', ()
     expect(reads).toEqual([]);
   });
 
+  it('drops the cached DEK when a workspace token is invalidated', async () => {
+    const kms = fakeKmsBinding();
+    const kmsCandidate = candidate({
+      tokenEncrypted: await kms.seal('ATCT-kms-token', workspaceAad(3)),
+    });
+    const store = new StatefulAuthorizationStore(kmsCandidate);
+    const subject = service(store, { KMS_GCP: kms.binding });
+    const decryptCalls = () => kms.calls.filter(call => call.url.endsWith(':decrypt'));
+
+    const authorization = await subject.getAuthorization(request);
+    if (authorization.status !== 'available') throw new Error('Expected authorization');
+    await subject.getAuthorization(request);
+    expect(decryptCalls()).toHaveLength(1);
+
+    await subject.invalidateAuthorization(authorization, 'provider_rejected');
+    await expect(subject.getAuthorization(request)).resolves.toMatchObject({ status: 'available' });
+    expect(decryptCalls()).toHaveLength(2);
+  });
+
   it.each<[string, (seal: (token: string) => Promise<string>) => Promise<string>]>([
     [
       'a malformed stored envelope',

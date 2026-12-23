@@ -5,6 +5,7 @@ import {
   GcpKmsError,
   GcpKmsIntegrityError,
   getGcpKmsDekCacheKey,
+  invalidateGcpKmsDekCacheForAad,
   KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
@@ -62,6 +63,15 @@ export async function invalidateGitTokenKmsEnvelopeDek(
   }
   try {
     gitTokenKmsDekCache.delete(await getGcpKmsDekCacheKey(envelope, aad));
+  } catch {
+    // A malformed AAD cannot have produced a cache entry.
+  }
+}
+
+/** Drops every cached DEK bound to one AAD, regardless of ciphertext version. */
+export async function invalidateGitTokenKmsEnvelopesForAad(aad: string): Promise<void> {
+  try {
+    await invalidateGcpKmsDekCacheForAad(gitTokenKmsDekCache, aad);
   } catch {
     // A malformed AAD cannot have produced a cache entry.
   }

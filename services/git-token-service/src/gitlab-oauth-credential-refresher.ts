@@ -15,6 +15,7 @@ import {
   type GitLabCredentialSeals,
 } from './gitlab-credential-crypto.js';
 import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherContract } from './gitlab-credential-service.js';
+import { invalidateGitTokenKmsEnvelopeDek } from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -283,7 +284,10 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       credentialId: input.credential.id,
     };
     const loaded = await this.loadRefreshRow(tx, input);
-    if (!loaded) return { status: 'reconnect_required' };
+    if (!loaded) {
+      await this.invalidateSecretDeks(input.credential, input);
+      return { status: 'reconnect_required' };
+    }
     if (!this.shouldRefresh(loaded.credential, input, now)) {
       return { status: 'current', credential: loaded.credential };
     }
@@ -304,6 +308,12 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const current = await this.loadRefreshRow(tx, input);
     if (!current || !this.shouldRefresh(current.credential, input, now)) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
+      if (
+        !current ||
+        current.credential.credential_version !== input.credential.credential_version
+      ) {
+        await this.invalidateSecretDeks(input.credential, input);
+      }
       return current
         ? { status: 'current', credential: current.credential }
         : { status: 'reconnect_required' };
@@ -321,6 +331,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       credential.oauth_client_secret_encrypted !== candidate.oauth_client_secret_encrypted
     ) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
+      await this.invalidateSecretDeks(candidate, input);
       return { status: 'temporarily_unavailable' };
     }
     const refreshToken = preopened.refresh;
@@ -391,16 +402,26 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       // The credential row may have been deleted while this exchange ran, which
       // also removed its lease: report reconnecting instead of a retry loop.
       const current = await this.loadRefreshRow(tx, input);
+      if (
+        !current ||
+        current.credential.credential_version !== inputs.credential.credential_version
+      ) {
+        await this.invalidateSecretDeks(inputs.credential, input);
+      }
       return current ? { status: 'temporarily_unavailable' } : { status: 'reconnect_required' };
     }
     const loaded = await this.loadRefreshRow(tx, input);
-    if (!loaded) return { status: 'reconnect_required' };
+    if (!loaded) {
+      await this.invalidateSecretDeks(inputs.credential, input);
+      return { status: 'reconnect_required' };
+    }
     const credential = loaded.credential;
     if (credential.credential_version !== inputs.credential.credential_version) {
       // A concurrent refresh committed new secrets while this request waited on
       // the token endpoint. Its credential is current and healthy, so return it
       // instead of racing the version fence below (its access token is unwrapped after
       // this transaction).
+      await this.invalidateSecretDeks(inputs.credential, input);
       return { status: 'current', credential };
     }
 
@@ -418,6 +439,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
             isNull(platform_oauth_credentials.revoked_at)
           )
         );
+      await this.invalidateSecretDeks(inputs.credential, input);
       return { status: 'reconnect_required' };
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
@@ -470,6 +492,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
         )
       )
       .returning({ id: platform_oauth_credentials.id });
+    await this.invalidateSecretDeks(inputs.credential, input);
     if (!updated) return { status: 'temporarily_unavailable' };
 
     await tx
@@ -546,6 +569,34 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     return refreshed.success
       ? { status: 'available', data: refreshed.data }
       : { status: 'temporarily_unavailable' };
+  }
+
+  /** Drops cached DEKs for the stored secrets this generation is replacing or revoking. */
+  private async invalidateSecretDeks(
+    credential: z.infer<typeof GitLabOAuthCredentialRowSchema>,
+    input: Pick<RefreshInput, 'owner'>
+  ): Promise<void> {
+    for (const kind of OAUTH_SECRET_KINDS) {
+      const ciphertext =
+        kind === 'access'
+          ? credential.access_token_encrypted
+          : kind === 'refresh'
+            ? credential.refresh_token_encrypted
+            : credential.oauth_client_secret_encrypted;
+      if (!ciphertext) continue;
+      await invalidateGitTokenKmsEnvelopeDek(
+        ciphertext,
+        buildGitLabOAuthCredentialAad({
+          credentialId: credential.id,
+          integrationId: credential.platform_integration_id,
+          providerBaseUrl: credential.provider_base_url,
+          owner: input.owner,
+          authorizedByUserId: credential.authorized_by_user_id,
+          credentialVersion: credential.credential_version,
+          kind,
+        })
+      );
+    }
   }
 
   private decryptOAuthSecret(

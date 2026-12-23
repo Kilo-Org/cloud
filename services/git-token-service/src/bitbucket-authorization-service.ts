@@ -16,7 +16,11 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
-import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  invalidateGitTokenKmsEnvelopeDek,
+  prepareGitTokenKmsSeals,
+} from './kms-envelope.js';
 import {
   readDevRsaPrivateKey,
   readGitTokenServiceSecret,
@@ -484,14 +488,25 @@ export class BitbucketAuthorizationService {
       // The credential row may have been deleted while this exchange ran, which
       // also removed its lease: report that rather than a retry loop.
       const reloaded = await this.loadAuthorization(tx, candidate.owner);
+      if (
+        reloaded.status !== 'available' ||
+        reloaded.authorization.credential.credential_version !==
+          candidate.credential.credential_version
+      ) {
+        await this.invalidateCredentialDeks(candidate.credential, candidate.owner);
+      }
       return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
     }
     const current = await this.loadAuthorization(tx, candidate.owner);
-    if (current.status !== 'available') return current;
+    if (current.status !== 'available') {
+      await this.invalidateCredentialDeks(candidate.credential, candidate.owner);
+      return current;
+    }
     const authorization = current.authorization;
     if (authorization.credential.credential_version !== candidate.credential.credential_version) {
       // A concurrent refresh committed new secrets while this request waited on
       // the token endpoint. Its credential is current and healthy, so return it.
+      await this.invalidateCredentialDeks(candidate.credential, candidate.owner);
       return current;
     }
 
@@ -512,6 +527,7 @@ export class BitbucketAuthorizationService {
             isNull(platform_oauth_credentials.revoked_at)
           )
         );
+      await this.invalidateCredentialDeks(authorization.credential, authorization.owner);
       return { status: 'reconnect_required' };
     }
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
@@ -554,6 +570,7 @@ export class BitbucketAuthorizationService {
         )
       )
       .returning();
+    await this.invalidateCredentialDeks(authorization.credential, authorization.owner);
     if (!updated) return this.loadAuthorization(tx, authorization.owner);
     const credential = BitbucketOAuthCredentialRowSchema.safeParse(updated);
     if (!credential.success) return { status: 'reconnect_required' };
@@ -568,8 +585,25 @@ export class BitbucketAuthorizationService {
     };
   }
 
+  /** Drops cached DEKs for the stored tokens a rotation or revocation replaces. */
+  private async invalidateCredentialDeks(
+    credential: BitbucketOAuthCredentialRow,
+    owner: BitbucketAuthorizationOwner
+  ): Promise<void> {
+    await Promise.all(
+      (['access', 'refresh'] as const).map(kind => {
+        const ciphertext =
+          kind === 'access'
+            ? credential.access_token_encrypted
+            : credential.refresh_token_encrypted;
+        return invalidateGitTokenKmsEnvelopeDek(ciphertext, credentialAad(credential, owner, kind));
+      })
+    );
+  }
+
   /**
    * `unreadable` asks for a reconnect. A KMS row never loads the RSA key, and a
+@@
    * Cloud KMS outage or refused identity is `temporarily_unavailable`, never a
    * reconnect verdict.
    */

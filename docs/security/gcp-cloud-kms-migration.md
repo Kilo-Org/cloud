@@ -438,18 +438,34 @@ smaller batch and the same conditional update.
 | Redirect (3xx) | Refused as non-retryable. The OAuth exchange and KMS transport both request `redirect: "manual"`. |
 | Expired token | Rejected at the token source, the WIF adapter, and the transport before any KMS request. |
 
-The optional DEK cache (`dekCache: { ttlMs, maxEntries }`) is off by default. Its
-key is the full `(kmsKeyVersionName, wrappedDek, sha256(AAD))` identity, so a
-different AAD or version always forces a fresh unwrap. Entries are wiped on
-expiry and eviction; one `unref()`ed `setTimeout` is armed for the earliest
-expiry and rescheduled when an earlier entry is stored. The cache clock is the
-monotonic `performance.now()` (with an optional injected `now` for tests), so a
-backward wall-clock jump cannot extend a DEK's life. The cache **requires** a
-runtime whose `setTimeout` supports `unref()`; on Cloudflare Workers the
-decrypter refuses `dekCache` rather than retaining a raw DEK without a timer.
-Keep the cache off there, or create a request-scoped decrypter without it.
-Enable it only for a read-heavy path that repeats the same row on a runtime with
-unref support.
+The optional DEK cache is off by default. Its key is the full
+`(kmsKeyVersionName, wrappedDek, sha256(AAD))` identity, so a different AAD or
+version always forces a fresh unwrap. Entries are wiped on expiry, eviction,
+and invalidation; the cache copies DEKs on both `set` and `get`, so a caller
+zeroing its copy never mutates the stored DEK. The cache clock is the monotonic
+`performance.now()` (with an optional injected `now` for tests), so a backward
+wall-clock jump cannot extend a DEK's life.
+
+`dekCache: { ttlMs, maxEntries }` creates a per-decrypter cache that arms one
+`unref()`ed `setTimeout` for the earliest expiry and reschedules it when an
+earlier entry is stored. It **requires** a runtime whose `setTimeout` supports
+`unref()`; on Cloudflare Workers the decrypter refuses `dekCache` rather than
+keeping a Node timer alive. Enable it only for a read-heavy path that repeats
+the same row on a runtime with unref support.
+
+For runtimes without timer `unref`, callers can share a bounded store created by
+`createGcpKmsDekCache` and pass it as `dekCacheStore` (mutually exclusive with
+`dekCache`). It arms one runtime timeout for the earliest expiry and calls
+`unref()` only where the runtime provides it. If the runtime exposes no timer,
+or a Workers runtime timer does not outlive the invocation that armed it,
+expiry is enforced lazily on the next read or write. An idle isolate can then
+retain at most `maxEntries` DEKs until that next access or isolate eviction;
+that residency is accepted only for the shared git-token-service cache
+(5-minute TTL, at most 1,024 entries, process-local memory, never persisted).
+The git-token-service invalidates the old entry whenever a credential is
+replaced, rotated, revoked, or removed, including conditional-write races. The
+decrypter shape-validates a supplied store and rejects a non-32-byte DEK with a
+`GcpKmsFormatError`.
 
 ## 6. Validation of every storage shape (retirement gate)
 

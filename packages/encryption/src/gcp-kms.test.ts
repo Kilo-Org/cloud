@@ -1117,6 +1117,130 @@ describe('bounded DEK cache', () => {
     expect(store.get('entry')).toBeUndefined();
   });
 
+  test('copies Buffer inputs and outputs so caller zeroing never touches cached DEKs', () => {
+    const store = createGcpKmsDekCache({ ttlMs: 1_000, maxEntries: 2, now: () => 500 });
+    const original = Buffer.alloc(32, 7) as unknown as Uint8Array<ArrayBuffer>;
+
+    store.set('entry', original);
+    const first = store.get('entry');
+    first?.fill(0);
+    expect(store.get('entry')).toEqual(new Uint8Array(32).fill(7));
+
+    store.clear();
+    expect([...original]).toEqual(Array.from({ length: 32 }, () => 7));
+  });
+
+  test('arms an expiry timer for the earliest entry without requiring unref support', () => {
+    const calls: { id: number; delay: number; callback: () => void }[] = [];
+    const cleared: number[] = [];
+    let nextTimer = 0;
+    let clock = 0;
+    vi.stubGlobal('setTimeout', (callback: () => void, delay?: number) => {
+      const id = ++nextTimer;
+      calls.push({ id, delay: delay ?? 0, callback });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    });
+    vi.stubGlobal('clearTimeout', (timer: number) => {
+      cleared.push(timer);
+    });
+    try {
+      const store = createGcpKmsDekCache({ ttlMs: 1_000, maxEntries: 2, now: () => clock });
+      store.set('first', new Uint8Array(32).fill(1));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.delay).toBe(1_000);
+
+      clock = 500;
+      store.set('second', new Uint8Array(32).fill(2));
+      expect(calls).toHaveLength(1);
+
+      clock = 1_000;
+      calls[0]?.callback();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.delay).toBe(500);
+
+      store.set('third', new Uint8Array(32).fill(3));
+      expect(calls).toHaveLength(2);
+
+      store.clear();
+      expect(cleared).toContain(calls[1]?.id);
+      expect(store.get('second')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('rejects conflicting dekCache and dekCacheStore options', () => {
+    const mock = createKmsMock();
+    expect(() =>
+      createGcpKmsDecrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        fetch: mock.fetch,
+        baseRetryDelayMs: 0,
+        dekCache: { ttlMs: 1_000, maxEntries: 1 },
+        dekCacheStore: createGcpKmsDekCache({ ttlMs: 1_000, maxEntries: 1 }),
+      })
+    ).toThrow(GcpKmsConfigurationError);
+  });
+
+  test('rejects a malformed dekCacheStore shape', () => {
+    const mock = createKmsMock();
+    expect(() =>
+      createGcpKmsDecrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        fetch: mock.fetch,
+        baseRetryDelayMs: 0,
+        dekCacheStore: {} as never,
+      })
+    ).toThrow(GcpKmsConfigurationError);
+  });
+
+  test('copies the working DEK before storing it in a caller-supplied cache', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    let stored: Uint8Array | undefined;
+    const store = {
+      get: () => undefined,
+      set: (_key: string, dek: Uint8Array<ArrayBuffer>) => {
+        stored = dek;
+      },
+      delete: () => undefined,
+      clear: () => undefined,
+    };
+
+    await createGcpKmsDecrypter({
+      keyName: KEY_NAME,
+      getAccessToken: tokenSource(),
+      fetch: mock.fetch,
+      baseRetryDelayMs: 0,
+      dekCacheStore: store,
+    }).decrypt(raw, AAD);
+
+    expect(stored).toHaveLength(32);
+    expect(stored?.some(byte => byte !== 0)).toBe(true);
+  });
+
+  test('rejects a store returning a DEK of the wrong length as a format error', async () => {
+    const mock = createKmsMock();
+    const { raw } = await sampleEnvelope(mock);
+    const store = {
+      get: () => new Uint8Array(16),
+      set: () => undefined,
+      delete: () => undefined,
+      clear: () => undefined,
+    };
+
+    const decrypt = createGcpKmsDecrypter({
+      keyName: KEY_NAME,
+      getAccessToken: tokenSource(),
+      fetch: mock.fetch,
+      baseRetryDelayMs: 0,
+      dekCacheStore: store,
+    });
+    await expect(decrypt.decrypt(raw, AAD)).rejects.toBeInstanceOf(GcpKmsFormatError);
+  });
+
   test('refuses a DEK cache when the runtime timer cannot unref', () => {
     const mock = createKmsMock();
     vi.stubGlobal('setTimeout', () => 42 as unknown as ReturnType<typeof setTimeout>);

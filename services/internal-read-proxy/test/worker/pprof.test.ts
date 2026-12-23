@@ -330,7 +330,7 @@ describe('pprof decoder frame caching', () => {
     const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
     expect(outcome.kind).toBe('ok');
     if (outcome.kind !== 'ok') return;
-    expect(outcome.profile.hotFrames[0]?.symbol).toBe('[secret]');
-    expect(outcome.profile.hotFrames[0]?.file).toBe('https://[secret]');
+    expect(outcome.profile.frames[0]?.symbol).toBe('[secret]');
+    expect(outcome.profile.frames[0]?.file).toBe('https://[secret]');
   });
 });

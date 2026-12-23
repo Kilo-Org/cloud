@@ -1156,6 +1156,13 @@
       "when": 1800004000000,
       "tag": "0164_uts_import_backchannel_logout",
       "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1800004400000,
+      "tag": "0165_workspace_grant_delete_access",
+      "breakpoints": true
     }
   ]
 }

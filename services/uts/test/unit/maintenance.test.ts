@@ -15,6 +15,7 @@ describe('row-maintenance contract', () => {
       'third_party_client_rows',
       'runtime_delegations',
       'bot_runtime_delegations',
+      'workspace_grants',
     ]);
   });
 

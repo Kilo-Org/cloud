@@ -482,6 +482,22 @@ const expireRuntimeRows = {
     select environment, id from uts.bot_runtime_stops where expires_at <= now()
     order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
+  worktree_runtime_grants: sql`delete from uts.worktree_runtime_grants where id in (
+    select id from uts.worktree_runtime_grants where deadline <= now()
+    order by deadline limit ${ROW_MAINTENANCE_BATCH} for update skip locked
+  )`,
+  workspace_sidebar_grants: sql`delete from uts.workspace_sidebar_grants where id in (
+    select id from uts.workspace_sidebar_grants
+    where expires_at <= now()
+      and (
+        case
+          when jsonb_typeof(parent_binding -> 'deadline') = 'number'
+          then to_timestamp((parent_binding ->> 'deadline')::double precision)
+          else expires_at + interval '24 hours'
+        end
+      ) <= now()
+    order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
+  )`,
 };
 
 async function expireRuntime(
@@ -496,6 +512,17 @@ async function expireRuntime(
       steps.push({ kind: 'bot_runtime_stops', deleted: stops.rowCount ?? 0 });
     }
     return steps;
+  });
+}
+
+async function expireWorkspaceGrants(store: IdentityStore): Promise<OAuthStep[]> {
+  return store.transaction(async tx => {
+    const worktree = await tx.execute(expireRuntimeRows.worktree_runtime_grants);
+    const sidebar = await tx.execute(expireRuntimeRows.workspace_sidebar_grants);
+    return [
+      { kind: 'worktree_runtime_grants', deleted: worktree.rowCount ?? 0 },
+      { kind: 'workspace_sidebar_grants', deleted: sidebar.rowCount ?? 0 },
+    ];
   });
 }
 
@@ -514,6 +541,7 @@ const ROW_MAINTENANCE = {
   runtime_delegations: (store: IdentityStore) => expireRuntime(store, 'runtime_delegations'),
   bot_runtime_delegations: (store: IdentityStore) =>
     expireRuntime(store, 'bot_runtime_delegations'),
+  workspace_grants: (store: IdentityStore) => expireWorkspaceGrants(store),
 } as const satisfies Record<string, (store: IdentityStore) => Promise<OAuthStep[]>>;
 
 export type RowMaintenance = keyof typeof ROW_MAINTENANCE;

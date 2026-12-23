@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { organization_memberships, organizations } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import {
+  directOrganizationMembershipCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
 } from './organization-membership.js';
 
 type MembershipFixture = { kind: 'member' } | { kind: 'non-member' } | { kind: 'soft-deleted' };
@@ -80,5 +85,37 @@ describe('hasOrganizationAccess', () => {
         organizationId: 'org_deleted',
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe('active service account filtering', () => {
+  const dialect = new PgDialect();
+
+  it('excludes suspended and soft-deleted service accounts from direct membership predicates', () => {
+    const query = dialect.sqlToQuery(
+      directOrganizationMembershipCondition({
+        organizationId: 'org_1',
+        kiloUserId: 'usr_1',
+      })
+    );
+
+    expect(query.sql).toContain('"organization_service_accounts"."kilo_user_id"');
+    expect(query.sql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(query.sql).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
+    expect(query.sql).toContain('NOT EXISTS');
+    // The service-account check is a literal SQL predicate: no extra bind parameters.
+    expect(query.params).toEqual(['org_1', 'usr_1']);
+  });
+
+  it('excludes suspended and soft-deleted service accounts from inherited parent membership', () => {
+    const query = dialect.sqlToQuery(
+      inheritedParentMembershipJoinCondition(organization_memberships, organizations, 'usr_1')
+    );
+
+    expect(query.sql).toContain('"organization_service_accounts"."kilo_user_id"');
+    expect(query.sql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+    expect(query.sql).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
+    expect(query.sql).toContain('NOT EXISTS');
+    expect(query.params).toEqual(['usr_1', 'owner', 'admin', 'billing_manager']);
   });
 });

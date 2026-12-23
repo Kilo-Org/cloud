@@ -16,6 +16,7 @@ import {
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { directOrganizationMembershipCondition } from '@kilocode/worker-utils/organization-membership';
 
 export type OrganizationPolicySubject =
   | {
@@ -70,10 +71,10 @@ export async function getOrganizationGroupPolicyContext(params: {
     ? sql`false`
     : and(eq(organizations.id, params.organizationId), isNull(organizations.deleted_at));
   const membershipCondition = memberSubject
-    ? and(
-        eq(organization_memberships.organization_id, params.organizationId),
-        eq(organization_memberships.kilo_user_id, memberSubject.kiloUserId)
-      )
+    ? directOrganizationMembershipCondition({
+        organizationId: params.organizationId,
+        kiloUserId: memberSubject.kiloUserId,
+      })
     : sql`false`;
   const groupMembershipCondition = memberSubject
     ? and(

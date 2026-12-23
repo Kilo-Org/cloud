@@ -36,8 +36,8 @@ export function ListPrivacyDescription({ list }: { list: 'models' | 'providers' 
         <strong className="text-foreground font-medium">No training:</strong> the provider does not
         use prompts or responses to train models.{' '}
         <strong className="text-foreground font-medium">ZDR (zero data retention):</strong> the
-        provider does not routinely store them. Exceptions for abuse monitoring and legal
-        obligations may apply.
+        provider does not routinely store them. “Safety only” means they may be kept for abuse
+        monitoring. Legal exceptions may apply.
       </p>
       <p>
         {list === 'models'
@@ -64,6 +64,16 @@ function PolicyStatus({ reported }: { reported: boolean }) {
   );
 }
 
+function SafetyOnlyPill() {
+  return (
+    <span
+      className={`${PILL_BASE} border-status-warning-border bg-status-warning-surface text-status-warning whitespace-nowrap`}
+    >
+      Safety only
+    </span>
+  );
+}
+
 export function DataPrivacyCells({
   policy,
   className,
@@ -79,11 +89,7 @@ export function DataPrivacyCells({
       </TableCell>
       <TableCell className={cn('text-center', className)}>
         {!policy.retainsPrompts && policy.safetyRetention ? (
-          <span
-            className={`${PILL_BASE} border-status-warning-border bg-status-warning-surface text-status-warning whitespace-nowrap`}
-          >
-            Safety only
-          </span>
+          <SafetyOnlyPill />
         ) : (
           <PolicyStatus reported={!policy.retainsPrompts} />
         )}
@@ -96,7 +102,7 @@ export function ProviderPolicyTags({
   provider,
   showScope = false,
 }: {
-  provider: Pick<ProviderRow, 'trains' | 'retainsPrompts'>;
+  provider: Pick<ProviderRow, 'trains' | 'retainsPrompts' | 'safetyRetention'>;
   showScope?: boolean;
 }) {
   if (provider.trains && provider.retainsPrompts) return null;
@@ -105,11 +111,14 @@ export function ProviderPolicyTags({
     <>
       {showScope && <span className="text-muted-foreground text-xs">All models:</span>}
       {!provider.trains && <span className={tag}>No training</span>}
-      {!provider.retainsPrompts && (
-        <span className={tag} title={ZDR_DESCRIPTION}>
-          ZDR
-        </span>
-      )}
+      {!provider.retainsPrompts &&
+        (provider.safetyRetention ? (
+          <SafetyOnlyPill />
+        ) : (
+          <span className={tag} title={ZDR_DESCRIPTION}>
+            ZDR
+          </span>
+        ))}
     </>
   );
 }

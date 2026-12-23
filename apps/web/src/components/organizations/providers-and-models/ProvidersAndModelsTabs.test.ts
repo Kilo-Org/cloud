@@ -282,7 +282,15 @@ describe('providers and models tabs', () => {
           allowedModelIds: new Set(['vendor/enable', 'vendor/enabled']),
           filteredModelRows: [modelRows[0], { ...modelRows[1], providerSlugs: ['disabled'] }],
           routePolicyByModelId: new Map([
-            ['vendor/enable', { trains: false, retainsPrompts: true, openRouterRequired: true }],
+            [
+              'vendor/enable',
+              {
+                trains: false,
+                retainsPrompts: true,
+                safetyRetention: true,
+                openRouterRequired: true,
+              },
+            ],
           ]),
         })
       )
@@ -312,6 +320,42 @@ describe('providers and models tabs', () => {
     expect(rows[1].querySelector('[aria-label="OpenRouter required"]')).toBeNull();
     expect(rows[0].textContent).not.toContain('no enabled provider offers this model');
     expect(rows[1].textContent).toContain('no enabled provider offers this model');
+  });
+
+  it('does not show safety-only retention as ZDR', () => {
+    const model = defaultProviders[0].models[0];
+    const [row] = buildProviderRows([
+      {
+        ...defaultProviders[0],
+        models: [model, { ...model, endpoint: { data_policy: { safetyRetention: true } } }],
+      },
+    ] as never);
+    const providers = mount(
+      createElement(ProvidersTab, providerProps({ filteredProviderRows: [row] }))
+    );
+    expect(providers.querySelectorAll('tbody td')[4].textContent).toBe('Safety only');
+    act(() =>
+      root?.render(
+        createElement(
+          ModelsTab,
+          modelProps({
+            filteredModelRows: [modelRows[0]],
+            routePolicyByModelId: new Map([
+              [
+                'vendor/enable',
+                {
+                  trains: false,
+                  retainsPrompts: false,
+                  safetyRetention: true,
+                  openRouterRequired: false,
+                },
+              ],
+            ]),
+          })
+        )
+      )
+    );
+    expect(providers.querySelectorAll('tbody td')[3].textContent).toBe('Safety only');
   });
 
   it('marks providers whose models all require OpenRouter or BYOK', () => {

@@ -389,6 +389,8 @@ function EnterpriseModelAccess({
           retainsPrompts:
             current?.retainsPrompts ||
             modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+          safetyRetention:
+            current?.safetyRetention || model.endpoint.data_policy?.safetyRetention === true,
           openRouterRequired:
             (current?.openRouterRequired ?? true) && model.endpoint.openrouter_required === true,
         });

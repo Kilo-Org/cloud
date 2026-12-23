@@ -13,6 +13,7 @@ export type ModelRow = {
 export type ModelRoutePolicy = {
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
   openRouterRequired: boolean;
 };
 
@@ -23,6 +24,8 @@ export type ProviderRow = {
   modelCount: number;
   trains: boolean;
   retainsPrompts: boolean;
+  /** At least one model allows retention for abuse monitoring. */
+  safetyRetention?: boolean;
   headquarters?: string;
   datacenters?: string[];
   unavailableReason?: string;

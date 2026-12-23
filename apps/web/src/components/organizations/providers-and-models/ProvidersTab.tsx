@@ -226,15 +226,15 @@ export function ProvidersTab({
                         </TableHead>
                         <TableHead
                           scope="col"
-                          className="hidden w-14 text-center @2xl:table-cell"
+                          className="hidden w-22 px-1 text-center @2xl:table-cell"
                           title={ZDR_DESCRIPTION}
                         >
                           ZDR
                         </TableHead>
-                        <TableHead scope="col" className="hidden w-20 text-right @2xl:table-cell">
+                        <TableHead scope="col" className="hidden w-18 text-right @2xl:table-cell">
                           Models
                         </TableHead>
-                        <TableHead scope="col" className="hidden w-20 text-right @2xl:table-cell">
+                        <TableHead scope="col" className="hidden w-18 text-right @2xl:table-cell">
                           Enabled
                         </TableHead>
                         {showDetails && (
@@ -312,7 +312,10 @@ export function ProvidersTab({
                                 <span className="text-muted-foreground">—</span>
                               )}
                             </TableCell>
-                            <DataPrivacyCells policy={row} className="hidden @2xl:table-cell" />
+                            <DataPrivacyCells
+                              policy={row}
+                              className="hidden px-1 @2xl:table-cell"
+                            />
                             <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
                               {row.modelCount}
                             </TableCell>

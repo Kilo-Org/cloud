@@ -161,7 +161,7 @@ export function ModelsTab({
                         </TableHead>
                         <TableHead
                           scope="col"
-                          className="hidden w-20 text-center @2xl:table-cell"
+                          className="hidden w-28 text-center @2xl:table-cell"
                           title={ZDR_DESCRIPTION}
                         >
                           ZDR

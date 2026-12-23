@@ -31,6 +31,7 @@ export function buildProviderRows(
       retainsPrompts: models.some(model =>
         modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts)
       ),
+      safetyRetention: models.some(model => model.endpoint?.data_policy?.safetyRetention === true),
       headquarters: provider.headquarters,
       datacenters: provider.datacenters,
       byokOnly: provider.byokOnly,

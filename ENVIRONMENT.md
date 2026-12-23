@@ -698,7 +698,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 
 - `KILO_AI_GATEWAY_BASE_URL` - Origin of the AI gateway that `services/auto-routing` asks which custom router gateway entries the organization model policy denies (`/api/v1/internal/auto-routing/denied-models`). A `wrangler.jsonc` var for production; `pnpm dev:env` writes the local gateway port to `.dev.vars`. [SERVER]
 - `AUTO_ROUTING_DECISION_SECRET` - HMAC secret that signs custom router decision IDs; the AI gateway verifies them with the same value. Production Secrets Store name `AUTO_ROUTING_DECISION_SECRET_PROD`; locally `pnpm dev:env` seeds it from `.env.local`. `[SECRET]`
-- `AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY` - Optional Vercel AI Gateway key for classifying Auto requests of organizations with an inference region. Served by STS from Infisical `/workloads/auto-routing`; without it those organizations get no classification. The local stack uses `VERCEL_AI_GATEWAY_API_KEY`. `[SECRET]`
+- `AI_GATEWAY_PROVIDER_API_KEY` - Kilo's Vercel AI Gateway key, shared with the web app and AI gateway and served by STS. The worker uses it to classify Auto requests of organizations with an inference region; without it those organizations get no classification. The local stack uses `VERCEL_AI_GATEWAY_API_KEY`. `[SECRET]`
 
 ### Other Services
 

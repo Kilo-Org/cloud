@@ -41,14 +41,18 @@ export type RegionalClassifiers = z.infer<typeof RegionalClassifiersSchema>;
 
 /**
  * The classifier a region-bound organization uses: the configured one when it runs in the region,
- * otherwise the regional one, or null when the region or a policy rules out both.
+ * otherwise the regional one, or null when none is set or the region or a policy rules out both.
  */
 export function selectRegionalClassifier(
   { models }: RegionalClassifiers,
   configuredModel: string,
-  regionalModel: string
+  regionalModel: string | null
 ): string | null {
-  return [configuredModel, regionalModel].find(model => Object.hasOwn(models, model)) ?? null;
+  return (
+    [configuredModel, regionalModel].find(
+      model => model !== null && Object.hasOwn(models, model)
+    ) ?? null
+  );
 }
 
 /** The worker's `/preview` error code when `ClassifierPolicy` forbids its configured classifier. */

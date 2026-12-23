@@ -7,7 +7,6 @@ export {
   classifyWithSystemOne,
   ClassifierRunError,
   DEFAULT_CLASSIFIER_MODEL,
-  DEFAULT_REGIONAL_CLASSIFIER_MODEL,
   OPENROUTER_SYSTEM_ONE_URL,
   requestSystemOne,
   VERCEL_SYSTEM_ONE_URL,

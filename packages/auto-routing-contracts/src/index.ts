@@ -376,9 +376,11 @@ export const AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH = '/admin/routing-mode';
 export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-analytics';
 
 // model: null clears the admin override (benchmark winner takes effect).
-export const UpdateClassifierModelRequestSchema = z.object({
-  model: z.string().trim().min(1).nullable(),
-});
+// regionalModel: the classifier for inference regions that do not serve `model`; null unsets it.
+export const UpdateClassifierModelRequestSchema = z.union([
+  z.object({ model: z.string().trim().min(1).nullable() }),
+  z.strictObject({ regionalModel: z.string().trim().min(1).nullable() }),
+]);
 export type UpdateClassifierModelRequest = z.infer<typeof UpdateClassifierModelRequestSchema>;
 
 export const AutoRoutingClassifierModelResponseSchema = z.object({
@@ -391,10 +393,8 @@ export const AutoRoutingClassifierModelResponseSchema = z.object({
   // worker that cannot classify in a region.
   regional: z
     .object({
-      // Effective model: override ?? default.
-      model: z.string(),
-      override: z.string().nullable(),
-      defaultModel: z.string(),
+      // Null until an admin sets one: there is no default.
+      model: z.string().nullable(),
       // Whether the worker has its Vercel AI Gateway key; without it nothing is classified. Null
       // when the worker could not read its secrets.
       keyConfigured: z.boolean().nullable(),

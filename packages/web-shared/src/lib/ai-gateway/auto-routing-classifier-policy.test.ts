@@ -404,7 +404,7 @@ describe('getOrganizationClassifierBlock', () => {
   });
 
   describe('with an inference region', () => {
-    const regional = { model: CLEF, override: null, defaultModel: CLEF, keyConfigured: true };
+    const regional = { model: CLEF, keyConfigured: true };
     const serveRegional = () =>
       vercelEndpoints({ [CLEF]: [{ providerId: 'cloudflare', regions: ['eu'] }] });
 
@@ -415,6 +415,7 @@ describe('getOrganizationClassifierBlock', () => {
 
     it.each([
       ['the worker has no key', { ...regional, keyConfigured: false }, 'eu'],
+      ['no regional classifier is set', { ...regional, model: null }, 'eu'],
       ['the worker is older', undefined, 'eu'],
       ['no classifier runs in the region', regional, 'jp'],
       ['the regional classifier is not one that runs there', { ...regional, model: JEV }, 'eu'],

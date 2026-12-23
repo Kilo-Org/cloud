@@ -7,10 +7,7 @@ import {
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import {
-  DEFAULT_CLASSIFIER_MODEL,
-  DEFAULT_REGIONAL_CLASSIFIER_MODEL,
-} from '@kilocode/auto-routing-contracts/classifier';
+import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
@@ -105,7 +102,7 @@ const classifierModelCache = ttlCached(
   }
 );
 
-const regionalClassifierOverrideCache = ttlCached(
+const regionalClassifierModelCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>) =>
     (await env.AUTO_ROUTING_CONFIG.get(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY))?.trim() || null
@@ -160,7 +157,7 @@ export function getShadowRoutingTable(
 
 export function clearClassifierConfigCache(): void {
   classifierModelCache.clear();
-  regionalClassifierOverrideCache.clear();
+  regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
   manualSampleRateCache.clear();
   shadowRoutingTableCache.clear();
@@ -204,16 +201,25 @@ export async function getClassifierModel(
 }
 
 /**
- * The classifier for organizations whose inference region does not serve the configured one:
- * KV override ?? default.
+ * The classifier for organizations whose inference region does not serve the configured one, or
+ * null while none is set.
  */
-export async function getRegionalClassifierModelInfo(
+export function getRegionalClassifierModel(
   env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
-): Promise<{ model: string; override: string | null }> {
-  const override = await regionalClassifierOverrideCache
+): Promise<string | null> {
+  return regionalClassifierModelCache
     .get(env)
     .catch(failClosed(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, null));
-  return { model: override ?? DEFAULT_REGIONAL_CLASSIFIER_MODEL, override };
+}
+
+export async function setRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>,
+  model: string | null
+): Promise<void> {
+  await (model === null
+    ? env.AUTO_ROUTING_CONFIG.delete(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY)
+    : env.AUTO_ROUTING_CONFIG.put(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, model));
+  regionalClassifierModelCache.clear();
 }
 
 export function getDecisionLogSampleRate(env: ClassifierConfigEnv): Promise<number> {

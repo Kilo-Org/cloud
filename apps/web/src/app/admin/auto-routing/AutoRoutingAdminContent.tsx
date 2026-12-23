@@ -8,6 +8,7 @@ import {
   type AutoRoutingAnalyticsPeriod,
   type AutoRoutingClassifierAnalyticsResponse,
   type AutoRoutingClassifierModelResponse,
+  type UpdateClassifierModelRequest,
 } from '@kilocode/auto-routing-contracts';
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
@@ -32,6 +33,7 @@ import { cn } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { pinnedModelFor, RouterBenchmarksSection } from './BenchmarksSection';
 import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
+import { RegionalClassifierCard } from './RegionalClassifierCard';
 import { useSystemOneModelOptions } from './system-one-models';
 
 const periods: Array<{ value: AutoRoutingAnalyticsPeriod; label: string }> = [
@@ -49,11 +51,11 @@ async function fetchClassifierModel() {
   );
 }
 
-async function saveClassifierModel(model: string | null) {
+async function saveClassifierModel(update: UpdateClassifierModelRequest) {
   const response = await adminFetch('/admin/api/auto-routing/classifier-model', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model }),
+    body: JSON.stringify(update),
   });
   return parseAdminResponse<AutoRoutingClassifierModelResponse>(
     response,
@@ -354,12 +356,6 @@ export function AutoRoutingBreakdownTables({
   );
 }
 
-function regionalModelLabel(regional: AutoRoutingClassifierModelResponse['regional']) {
-  if (!regional) return 'unavailable';
-  if (regional.keyConfigured === null) return `${regional.model} (API key status unknown)`;
-  return regional.keyConfigured ? regional.model : `${regional.model} (off, no API key)`;
-}
-
 function ClassifierTab({
   classifierModelQuery,
   systemOneModelsQuery,
@@ -385,7 +381,7 @@ function ClassifierTab({
   }, [classifierModelQuery.data?.override, classifierModelQuery.data?.model]);
 
   const saveMutation = useMutation({
-    mutationFn: saveClassifierModel,
+    mutationFn: (model: string | null) => saveClassifierModel({ model }),
     onSuccess: (data, model) => {
       queryClient.setQueryData(['auto-routing', 'classifier-model'], data);
       setSelectedModel(data.override ?? data.model);
@@ -426,7 +422,7 @@ function ClassifierTab({
           <CardTitle className="text-base">Classifier model override</CardTitle>
           <MetricHelp
             label="Classifier model override"
-            description="Classifier models are System One models. When unset, the latest classifier benchmark winner is used, or the default model when no winner is published. Setting an override bypasses the benchmark winner. Saving updates KV config without a redeploy. Organizations with an inference region that does not serve the effective model use the regional model."
+            description="Classifier models are System One models. When unset, the latest classifier benchmark winner is used, or the default model when no winner is published. Setting an override bypasses the benchmark winner. Saving updates KV config without a redeploy."
           />
         </CardHeader>
         <CardContent className="flex flex-col gap-4 p-4 pt-0">
@@ -454,14 +450,6 @@ function ClassifierTab({
             <dt className="text-muted-foreground">Default model</dt>
             <dd className="font-mono text-xs truncate">
               {classifierModelQuery.data?.defaultModel ?? <Skeleton className="h-4 w-48" />}
-            </dd>
-            <dt className="text-muted-foreground">Regional model</dt>
-            <dd className="font-mono text-xs truncate">
-              {classifierModelQuery.isLoading ? (
-                <Skeleton className="h-4 w-48" />
-              ) : (
-                regionalModelLabel(classifierModelQuery.data?.regional)
-              )}
             </dd>
           </dl>
           <div className="grid gap-4 lg:grid-cols-[1fr_auto_auto] lg:items-end">
@@ -504,6 +492,21 @@ function ClassifierTab({
           </div>
         </CardContent>
       </Card>
+
+      {classifierModelQuery.data?.regional ? (
+        <RegionalClassifierCard
+          regional={classifierModelQuery.data.regional}
+          models={systemOneModelsQuery.data ?? []}
+          isLoading={systemOneModelsQuery.isLoading}
+          error={systemOneModelsError}
+          save={async regionalModel =>
+            queryClient.setQueryData(
+              ['auto-routing', 'classifier-model'],
+              await saveClassifierModel({ regionalModel })
+            )
+          }
+        />
+      ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>

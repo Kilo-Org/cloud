@@ -79,8 +79,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
-  'auto-routing|AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY':
-    '/workloads/auto-routing/AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
+  'auto-routing|AI_GATEWAY_PROVIDER_API_KEY': '/shared/AI_GATEWAY_PROVIDER_API_KEY',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -228,7 +227,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
-          'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
+          'AI_GATEWAY_PROVIDER_API_KEY',
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.

@@ -3,14 +3,12 @@ import {
   type AutoRoutingClassifierModelResponse,
 } from '@kilocode/auto-routing-contracts';
 import type { Context, Handler } from 'hono';
-import {
-  DEFAULT_CLASSIFIER_MODEL,
-  DEFAULT_REGIONAL_CLASSIFIER_MODEL,
-} from '@kilocode/auto-routing-contracts/classifier';
+import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import {
   getClassifierModelInfo,
-  getRegionalClassifierModelInfo,
+  getRegionalClassifierModel,
   setClassifierModel,
+  setRegionalClassifierModel,
 } from './classifier-config';
 import type { ClassifierModelInfo } from './classifier-config';
 import type { HonoEnv } from './hono-env';
@@ -23,8 +21,8 @@ async function classifierModelResponse(
   c: Context<HonoEnv>,
   info: ClassifierModelInfo
 ): Promise<AutoRoutingClassifierModelResponse> {
-  const [regional, keyConfigured] = await Promise.all([
-    getRegionalClassifierModelInfo(c.env),
+  const [regionalModel, keyConfigured] = await Promise.all([
+    getRegionalClassifierModel(c.env),
     readRegionalClassifierKey(c.env, requestContext(c), REGIONAL_KEY_WAIT_MS).then(
       key => key !== null,
       () => null
@@ -36,8 +34,7 @@ async function classifierModelResponse(
     benchmarkWinner: info.benchmarkWinner,
     defaultModel: DEFAULT_CLASSIFIER_MODEL,
     regional: {
-      ...regional,
-      defaultModel: DEFAULT_REGIONAL_CLASSIFIER_MODEL,
+      model: regionalModel,
       keyConfigured,
     },
   };
@@ -59,6 +56,12 @@ export const putClassifierModelHandler: Handler<HonoEnv> = async c => {
   const parsed = UpdateClassifierModelRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return c.json({ error: 'Invalid classifier model' }, 400);
+  }
+
+  if ('regionalModel' in parsed.data) {
+    await setRegionalClassifierModel(c.env, parsed.data.regionalModel);
+    const info = await getClassifierModelInfo(c.env, requestContext(c));
+    return c.json(await classifierModelResponse(c, info));
   }
 
   const info = await setClassifierModel(c.env, parsed.data.model, requestContext(c));

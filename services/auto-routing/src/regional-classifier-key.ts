@@ -12,7 +12,7 @@ export async function readRegionalClassifierKey(
   ctx?: SecretsExecutionContext,
   waitMs?: number
 ): Promise<string | null> {
-  const read = readAutoRoutingSecret(env, 'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY', ctx);
+  const read = readAutoRoutingSecret(env, 'AI_GATEWAY_PROVIDER_API_KEY', ctx);
   try {
     const key = await (waitMs === undefined
       ? read

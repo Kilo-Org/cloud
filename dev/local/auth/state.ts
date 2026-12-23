@@ -341,7 +341,7 @@ function localAppSecrets(): Record<string, string | undefined> {
     ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
-    AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY:
+    AI_GATEWAY_PROVIDER_API_KEY:
       process.env.VERCEL_AI_GATEWAY_API_KEY ?? vars.VERCEL_AI_GATEWAY_API_KEY,
     ...resolveLocalGitHubAppSecrets(vars, process.env),
   };
@@ -358,10 +358,7 @@ export function localSharedAppSecret(
 }
 
 // A synthetic value would make the Worker call the provider with a key that cannot work.
-const OPTIONAL_PROVIDER_KEYS = new Set([
-  'OPENROUTER_API_KEY',
-  'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
-]);
+const OPTIONAL_PROVIDER_KEYS = new Set(['OPENROUTER_API_KEY', 'AI_GATEWAY_PROVIDER_API_KEY']);
 
 export function localFixtureValues(
   workloads: Record<string, { secrets: string[] }>

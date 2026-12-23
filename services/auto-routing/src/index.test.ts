@@ -148,7 +148,7 @@ const env = {
             ...(regionalClassifierKey === undefined
               ? {}
               : {
-                  AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY: {
+                  AI_GATEWAY_PROVIDER_API_KEY: {
                     value: regionalClassifierKey,
                     version: 1,
                   },
@@ -2627,6 +2627,12 @@ describe('auto routing worker', () => {
         },
       });
 
+    beforeEach(() => {
+      configGet.mockImplementation(async key =>
+        key === 'regional_classifier_model' ? MODEL : null
+      );
+    });
+
     const paths = [
       { path: 'sync', messageCount: 3 },
       { path: 'speculative', messageCount: 1 },
@@ -2727,28 +2733,46 @@ describe('auto routing worker', () => {
       expect(classifyNormalizedInput).not.toHaveBeenCalled();
     });
 
-    it('reports the regional classifier and whether its key is readable', async () => {
-      configGet.mockImplementation(async key =>
-        key === 'regional_classifier_model' ? 'openai/gpt-6-luna-decisions' : null
-      );
-      const read = async () =>
-        (
-          await request('/admin/classifier-model', {
-            headers: { authorization: 'Bearer classifier-token' },
-          })
-        ).json();
-      const regional = {
-        model: 'openai/gpt-6-luna-decisions',
-        override: 'openai/gpt-6-luna-decisions',
-        defaultModel: MODEL,
-      };
-      await expect(read()).resolves.toMatchObject({
-        regional: { ...regional, keyConfigured: false },
-      });
+    it('classifies nothing until an admin sets the regional classifier', async () => {
+      configGet.mockResolvedValue(null);
       regionalClassifierKey = 'vck-test';
-      await expect(read()).resolves.toMatchObject({
-        regional: { ...regional, keyConfigured: true },
+      globalThis.fetch = mockedFetch.mockReset();
+      const response = await decideRequest(mirrorPayload(regionalPolicy));
+      await expect(response.json()).resolves.toMatchObject({ decision: null });
+      await drainBackgroundTasks();
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
+    it('sets, reports and clears the regional classifier without touching the override', async () => {
+      const stored = new Map<string, string>();
+      configGet.mockImplementation(async key => stored.get(key) ?? null);
+      configPut.mockImplementation(async (key, value) => void stored.set(key, value));
+      configDelete.mockImplementation(async key => void stored.delete(key));
+      const put = async (regionalModel: string | null) => {
+        const response = await request('/admin/classifier-model', {
+          method: 'PUT',
+          headers: {
+            authorization: 'Bearer classifier-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ regionalModel }),
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+
+      regionalClassifierKey = 'vck-test';
+      await expect(put(MODEL)).resolves.toMatchObject({
+        override: null,
+        regional: { model: MODEL, keyConfigured: true },
       });
+      expect([...stored]).toEqual([['regional_classifier_model', MODEL]]);
+      regionalClassifierKey = undefined;
+      await expect(put(null)).resolves.toMatchObject({
+        regional: { model: null, keyConfigured: false },
+      });
+      expect(stored.size).toBe(0);
     });
   });
 
@@ -3558,9 +3582,7 @@ describe('auto routing worker', () => {
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
       regional: {
-        model: 'google/gemini-decision-2',
-        override: null,
-        defaultModel: 'google/gemini-decision-2',
+        model: null,
         keyConfigured: false,
       },
     });
@@ -3593,9 +3615,7 @@ describe('auto routing worker', () => {
       benchmarkWinner: 'cloudflare/clef',
       defaultModel: 'typesafe/jev-1.13',
       regional: {
-        model: 'google/gemini-decision-2',
-        override: null,
-        defaultModel: 'google/gemini-decision-2',
+        model: null,
         keyConfigured: false,
       },
     });
@@ -3625,9 +3645,7 @@ describe('auto routing worker', () => {
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
       regional: {
-        model: 'google/gemini-decision-2',
-        override: null,
-        defaultModel: 'google/gemini-decision-2',
+        model: null,
         keyConfigured: false,
       },
     });
@@ -3651,9 +3669,7 @@ describe('auto routing worker', () => {
       benchmarkWinner: null,
       defaultModel: 'typesafe/jev-1.13',
       regional: {
-        model: 'google/gemini-decision-2',
-        override: null,
-        defaultModel: 'google/gemini-decision-2',
+        model: null,
         keyConfigured: false,
       },
     });

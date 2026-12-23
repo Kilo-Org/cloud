@@ -8,7 +8,7 @@ import type {
   RegionalClassifierTarget,
 } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { getClassifierModel, getRegionalClassifierModelInfo } from './classifier-config';
+import { getClassifierModel, getRegionalClassifierModel } from './classifier-config';
 import {
   ClassifierRunError,
   classifyNormalizedInput,
@@ -33,9 +33,9 @@ export async function getClassifierModelUnderPolicy(
   if (!regionalClassifiers) return getClassifierModel(env, ctx);
   const [configured, regional] = await Promise.all([
     getClassifierModel(env, ctx),
-    getRegionalClassifierModelInfo(env),
+    getRegionalClassifierModel(env),
   ]);
-  return selectRegionalClassifier(regionalClassifiers, configured, regional.model) ?? configured;
+  return selectRegionalClassifier(regionalClassifiers, configured, regional) ?? configured;
 }
 
 function permittedClassifier(

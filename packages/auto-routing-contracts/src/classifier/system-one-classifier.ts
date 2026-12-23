@@ -15,12 +15,6 @@ import { classifierTaxonomy } from './taxonomy';
 export const DEFAULT_CLASSIFIER_MODEL = 'typesafe/jev-1.13';
 export const OPENROUTER_SYSTEM_ONE_URL = 'https://openrouter.ai/api/v1/systemone';
 
-/**
- * The classifier for organizations with an inference region that does not serve the configured
- * classifier. Named by its OpenRouter ID like every classifier. It must run in as many regions as
- * possible on the Vercel AI Gateway, without training or retention, so strict policies permit it.
- */
-export const DEFAULT_REGIONAL_CLASSIFIER_MODEL = 'google/gemini-decision-2';
 export const VERCEL_SYSTEM_ONE_URL = 'https://ai-gateway.vercel.sh/typesafe/v1/systemone';
 
 export type SystemOneClient = {

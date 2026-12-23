@@ -9,7 +9,7 @@ const NAMES: AutoRoutingSecretName[] = [
   'O11Y_CF_AE_API_TOKEN',
   'NEXTAUTH_SECRET',
   'AUTO_ROUTING_DECISION_SECRET',
-  'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
+  'AI_GATEWAY_PROVIDER_API_KEY',
 ];
 const ETAG = '"0123456789abcdef"';
 
@@ -59,7 +59,7 @@ describe('readAutoRoutingSecret', () => {
 
   it('still serves the other secrets while the regional classifier key is missing', async () => {
     const sts = stsBinding(
-      okBundle({ OPENROUTER_API_KEY: 'sk-or' }, ['AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY'])
+      okBundle({ OPENROUTER_API_KEY: 'sk-or' }, ['AI_GATEWAY_PROVIDER_API_KEY'])
     );
     await expect(
       readAutoRoutingSecret(

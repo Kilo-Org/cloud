@@ -3,10 +3,10 @@
 # web:usage.classifier.record token over its `STS` SecretsBroker binding,
 # and it reads the Auto Routing Benchmark's routing tables (src/benchmark-origin.ts) with an
 # auto-routing-benchmark:routing-tables.read token over the same binding.
-# It reads its runtime secrets over the same binding. Four resolve from /shared:
-# NEXTAUTH_SECRET, OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and AUTO_ROUTING_DECISION_SECRET.
-# AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY resolves from /workloads/auto-routing. It is optional: while
-# it is missing, organizations with an inference region get no classification, and the bundle still
+# It reads its runtime secrets over the same binding. All resolve from /shared:
+# NEXTAUTH_SECRET, OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN, AUTO_ROUTING_DECISION_SECRET and
+# AI_GATEWAY_PROVIDER_API_KEY, the Vercel AI Gateway key the web app and AI gateway also use. That
+# one is optional here: while it is missing, organizations with an inference region get no classification, and the bundle still
 # serves every other secret.
 # Production uses STS for the benchmark, web and gateway edges, so no route reads
 # INTERNAL_API_SECRET there. Local `pnpm dev` reads it from the loopback broker; a rollback that
@@ -18,8 +18,8 @@ environments:
 identity:
   kind: worker-binding
 secrets:
+  - AI_GATEWAY_PROVIDER_API_KEY
   - AUTO_ROUTING_DECISION_SECRET
-  - AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY
   - NEXTAUTH_SECRET
   - O11Y_CF_AE_API_TOKEN
   - OPENROUTER_API_KEY

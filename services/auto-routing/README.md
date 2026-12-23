@@ -56,16 +56,17 @@ region. `regionalClassifiers` names the region and the classifiers that Vercel's
 says run there under every policy, with Vercel's model and provider IDs. A payload that carries it
 never reaches OpenRouter, on any error or retry.
 
-The worker uses the configured classifier when it is listed, and otherwise the regional classifier:
-the `regional_classifier_model` key in the `AUTO_ROUTING_CONFIG` KV namespace, or
-`DEFAULT_REGIONAL_CLASSIFIER_MODEL`. When neither is listed (no classifier runs in the region, or a
-policy forbids it), the decision is `policy_denied`.
+The worker uses the configured classifier when it is listed, and otherwise the regional classifier.
+That one has no default in code: an admin sets it on the Auto Routing admin page, which stores
+`regional_classifier_model` in the `AUTO_ROUTING_CONFIG` KV namespace. When none is set, or neither
+is listed (no classifier runs in the region, or a policy forbids it), the decision is
+`policy_denied`.
 
-The Vercel key is the optional STS secret `AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY`. While it is
-missing, region-bound requests are `policy_denied` as well and nothing else changes. Adding or
-removing it takes effect without a deploy once the bundle refreshes. `GET /admin/classifier-model`
-reports the regional classifier and whether the key is configured (null when the secret read failed);
-the admin panel shows both.
+The Vercel key is the STS secret `AI_GATEWAY_PROVIDER_API_KEY`, which the web app and the AI gateway
+also use. It is optional for this worker: while it is missing, region-bound requests are
+`policy_denied` as well and nothing else changes. `GET /admin/classifier-model` reports the regional
+classifier and whether the key is configured (null when the secret read failed); the admin page shows
+both.
 
 `allowedClassifiers` stays empty beside `regionalClassifiers`, so the gateway and this worker can
 deploy in either order: an older one classifies nothing for these organizations. Only the draft

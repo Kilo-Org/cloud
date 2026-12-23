@@ -75,7 +75,7 @@ describe('classifyUnderPolicy', () => {
 });
 
 describe('with an inference region', () => {
-  const REGIONAL_KEY = 'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY';
+  const REGIONAL_KEY = 'AI_GATEWAY_PROVIDER_API_KEY';
   const regional = { model: 'lab/regional', only: ['host'] };
   const policy: ClassifierPolicy = {
     // A wider list must not reopen OpenRouter.
@@ -156,8 +156,13 @@ describe('with an inference region', () => {
 
   it.each([
     ['the configured one when it runs there', ['lab/v1', 'lab/regional'], null, 'lab/v1'],
-    ['the regional override', ['lab/regional'], 'lab/regional', 'lab/regional'],
-    ['the regional default', ['google/gemini-decision-2'], null, 'google/gemini-decision-2'],
+    ['the regional one', ['lab/regional'], 'lab/regional', 'lab/regional'],
+    [
+      'the configured one, unlisted, while no regional one is set',
+      ['lab/regional'],
+      null,
+      'lab/v1',
+    ],
     ['the configured one, unlisted, when neither runs there', ['lab/other'], null, 'lab/v1'],
   ])('uses %s', async (_name, listed, override, expected) => {
     clearClassifierConfigCache();

@@ -292,6 +292,9 @@ export function useUpdateOrganizationDataCollection() {
         void queryClient.invalidateQueries({
           queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
         });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
+        });
         void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
         void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
         await queryClient.invalidateQueries({
@@ -686,6 +689,19 @@ export function useOrganizationAvailableModels(
   return useQuery(
     trpc.organizations.settings.listAvailableModels.queryOptions(
       { organizationId, scopeProvidersToMember: true },
+      options
+    )
+  );
+}
+
+export function useOrganizationProvidersAndModelsSummary(
+  organizationId: string,
+  options?: { enabled?: boolean }
+) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.settings.getProvidersAndModelsSummary.queryOptions(
+      { organizationId },
       options
     )
   );

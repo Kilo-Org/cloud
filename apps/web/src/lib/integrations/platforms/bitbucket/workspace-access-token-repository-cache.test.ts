@@ -373,6 +373,8 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
   it.each([
     ['malformed workspace', { platform_account_id: 'not-a-workspace-uuid' }],
     ['inactive parent', { integration_status: 'inactive' }],
+    ['suspended parent', { integration_status: 'suspended' }],
+    ['parent with a suspension timestamp', { suspended_at: '2026-06-24T09:00:00.000Z' }],
   ] as const)('requires disconnect and reconnect for an %s', async (_label, update) => {
     const integration = await insertStaticIntegration(organization.id, user.id);
     await db

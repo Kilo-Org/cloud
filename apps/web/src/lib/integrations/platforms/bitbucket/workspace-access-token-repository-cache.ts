@@ -29,8 +29,8 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import {
+  isPlatformIntegrationActive,
   isPlatformIntegrationHealthy,
   platformIntegrationHealthSql,
 } from '@/lib/integrations/core/health';
@@ -365,7 +365,10 @@ async function parseIntegration(
       : null;
   const rotatable =
     !disconnecting &&
-    row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
+    isPlatformIntegrationActive({
+      integration_status: row.integrationStatus,
+      suspended_at: row.suspendedAt,
+    }) &&
     row.installationId === null &&
     workspaceIdentity !== null &&
     credential !== null &&

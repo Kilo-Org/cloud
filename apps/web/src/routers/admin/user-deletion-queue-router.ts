@@ -127,7 +127,15 @@ const RetryTaskInputSchema = z.object({
 
 const BulkRetryTasksInputSchema = z.object({
   stepKey: StepKeySchema,
-  errorCode: z.string().trim().min(1).max(128),
+  errorCode: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(
+      /^[a-z0-9_-]+$/,
+      'Error code must contain only lowercase letters, digits, underscores, and hyphens'
+    ),
   reason: z.string().trim().min(1).max(500),
   limit: z
     .number()
@@ -722,7 +730,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({
         stepKey: input.stepKey,
-        errorCode: input.errorCode,
+        taskErrorCode: input.errorCode,
       });
       try {
         const result = await bulkRetryAttentionTasks({
@@ -741,7 +749,8 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
         if (
           error instanceof Error &&
           (error.message === 'Retry reason is required' ||
-            error.message === 'Error code is required')
+            error.message === 'Error code is required' ||
+            error.message === 'Error code is invalid')
         ) {
           failClosed('BAD_REQUEST', error.message);
         }

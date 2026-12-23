@@ -40,8 +40,10 @@ import {
   USER_DELETION_RETRY_CAP_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
+  writeDeletionActivities,
   writeDeletionActivity,
   writeDeletionAudit,
+  writeDeletionAudits,
 } from '@/lib/user/deletion-queue/deletion-audit';
 import { advanceDeletionGates } from '@/lib/user/deletion-queue/deletion-completion';
 import type {
@@ -622,6 +624,8 @@ export type BulkRetryAttentionTasksResult = {
   requestIds: string[];
 };
 
+const BULK_RETRY_ERROR_CODE_RE = /^[a-z0-9_-]+$/;
+
 export async function bulkRetryAttentionTasks(params: {
   stepKey: UserDeletionStepKey;
   errorCode: string;
@@ -637,13 +641,17 @@ export async function bulkRetryAttentionTasks(params: {
   if (!errorCode) {
     throw new Error('Error code is required');
   }
+  if (!BULK_RETRY_ERROR_CODE_RE.test(errorCode)) {
+    throw new Error('Error code is invalid');
+  }
   if (params.stepKey === UserDeletionStepKey.CsaSupportDb) {
     return { retriedCount: 0, remainingCount: 0, requestIds: [] };
   }
-  const limit = Math.min(
-    Math.max(Math.trunc(params.limit ?? USER_DELETION_BULK_RETRY_MAX), 1),
-    USER_DELETION_BULK_RETRY_MAX
-  );
+  const rawLimit =
+    params.limit !== undefined && Number.isFinite(params.limit)
+      ? Math.trunc(params.limit)
+      : USER_DELETION_BULK_RETRY_MAX;
+  const limit = Math.min(Math.max(rawLimit, 1), USER_DELETION_BULK_RETRY_MAX);
 
   return db.transaction(async tx => {
     const candidates = await tx
@@ -699,7 +707,7 @@ export async function bulkRetryAttentionTasks(params: {
       .orderBy(asc(user_deletion_steps.id))
       .for('update');
 
-    const retriedRequestIds: string[] = [];
+    const eligible: Array<{ step: UserDeletionStep; request: UserDeletionRequest }> = [];
     for (const step of lockedSteps) {
       const request = requestById.get(step.request_id);
       if (
@@ -711,7 +719,12 @@ export async function bulkRetryAttentionTasks(params: {
       ) {
         continue;
       }
+      eligible.push({ step, request });
+    }
 
+    const retriedRequestIds = eligible.map(({ request }) => request.id);
+    if (eligible.length > 0) {
+      const eligibleStepIds = eligible.map(({ step }) => step.id);
       await tx
         .update(user_deletion_steps)
         .set({
@@ -722,24 +735,30 @@ export async function bulkRetryAttentionTasks(params: {
           claim_token: null,
           claimed_until: null,
           rate_limited_since: null,
-          progress_json: resetStepProgressForRetry(step.progress_json),
+          progress_json: sql`${user_deletion_steps.progress_json} - 'verify_attempt_count'`,
         })
-        .where(eq(user_deletion_steps.id, step.id));
-      await writeDeletionAudit(tx, {
-        requestId: request.id,
-        eventType: UserDeletionAuditEventType.ManualRetry,
-        actorKiloUserId: params.actorKiloUserId,
-        targetEmailHmac: await requestAuditHmac(request),
-        subjectKey: `${params.stepKey}:${crypto.randomUUID()}`,
-        details: { step_key: params.stepKey, code: 'manual_retry' },
-      });
-      await writeDeletionActivity(tx, {
-        requestId: request.id,
-        stepKey: params.stepKey,
-        eventType: 'manual_retry',
-        details: { error_code: 'manual_retry' },
-      });
-      retriedRequestIds.push(request.id);
+        .where(inArray(user_deletion_steps.id, eligibleStepIds));
+
+      const auditEvents = await Promise.all(
+        eligible.map(async ({ request }) => ({
+          requestId: request.id,
+          eventType: UserDeletionAuditEventType.ManualRetry,
+          actorKiloUserId: params.actorKiloUserId,
+          targetEmailHmac: await requestAuditHmac(request),
+          subjectKey: `${params.stepKey}:${crypto.randomUUID()}`,
+          details: { step_key: params.stepKey, code: 'manual_retry' },
+        }))
+      );
+      await writeDeletionAudits(tx, auditEvents);
+      await writeDeletionActivities(
+        tx,
+        eligible.map(({ request }) => ({
+          requestId: request.id,
+          stepKey: params.stepKey,
+          eventType: 'manual_retry',
+          details: { error_code: 'manual_retry' },
+        }))
+      );
     }
 
     const [remainingRow] = await tx

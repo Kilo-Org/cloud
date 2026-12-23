@@ -916,7 +916,7 @@ function BulkRetryDialog({
     trpc.admin.userDeletionQueue.bulkRetryTasks.mutationOptions()
   );
 
-  const groups = groupsQuery.data ?? [];
+  const groups = groupsQuery.isError ? [] : (groupsQuery.data ?? []);
   const activeKey =
     selectedKey && groups.some(group => `${group.stepKey}:${group.errorCode}` === selectedKey)
       ? selectedKey

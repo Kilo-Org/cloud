@@ -900,13 +900,21 @@ describe('adminUserDeletionQueueRouter', () => {
             outcome: 'success',
             metadata: {
               stepKey: UserDeletionStepKey.Posthog,
-              errorCode: 'posthog_verify_timeout',
+              taskErrorCode: 'posthog_verify_timeout',
               retriedCount: 2,
               remainingCount: 0,
             },
           },
         ])
       );
+
+      await expect(
+        caller.admin.userDeletionQueue.bulkRetryTasks({
+          stepKey: UserDeletionStepKey.Posthog,
+          errorCode: 'sensitive@example.com',
+          reason: 'Should reject non-token error codes',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
   });
 });

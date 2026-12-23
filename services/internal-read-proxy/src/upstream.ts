@@ -533,8 +533,7 @@ export function isClosingDelimiterQuote(
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
       /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=/.test(head) ||
-      (structuralAfterQuote &&
-        /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
+      (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
   const between = text.slice(afterQuote, nextQuote.index);
@@ -551,12 +550,7 @@ export function isClosingDelimiterQuote(
     );
   }
   const nextCh = text[afterNextQuote];
-  return (
-    nextCh !== undefined &&
-    nextCh !== '\r' &&
-    nextCh !== '\n' &&
-    !/^[ \t,;}\])]/.test(nextCh)
-  );
+  return nextCh !== undefined && nextCh !== '\r' && nextCh !== '\n' && !/^[ \t,;}\])]/.test(nextCh);
 }
 
 export function skipConsumedSpanParity(

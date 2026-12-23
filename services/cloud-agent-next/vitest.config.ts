@@ -64,7 +64,37 @@ export default defineConfig({
             dependencies: {
               // pnpm patches modify packages at unchanged versions, which runtime
               // package tracking cannot detect. Globs resolve from this config root.
-              '**': ['../../patches/**'],
+              '**': [
+                '../../patches/**',
+                '../../.github/workflows/ci.yml',
+                '../../.github/workflows/cloud-agent-runtime-publish.yml',
+                '../../.github/workflows/deploy-cloud-agent-next.yml',
+                '../../.github/workflows/deploy-workers.yml',
+                '../../apps/web/tsconfig.json',
+                '../../dev/local/wrangler-registry.ts',
+                '../../packages/sandbox-sdk/src/development.ts',
+                '../../packages/session-ingest-contracts/src/cloud-agent-billing.ts',
+                'scripts/dev-sandbox-tls.ts',
+                'Dockerfile.containers.runtime-free',
+                'deploy/aws/ec2-image/kilo-role',
+                'deploy/aws/ec2-image/toolset.sh',
+                'deploy/aws/runtime/launch-document.mjs',
+                'deploy/aws/template.ec2.json',
+                'package.json',
+                'runtime-targets.json',
+                'scripts/dev.sh',
+                'scripts/kilo-git-credential',
+                'src/control-plane/session/drizzle/meta/**',
+                'test/e2e/deploy/upload-access-secrets.sh',
+                'test/e2e/wrangler.fake-llm.jsonc',
+                'wrapper/**',
+                'wrangler.jsonc',
+              ],
+              'src/shared/environment-build-status.test.ts': [
+                '../../apps/web/src/**',
+                'src/shared/**',
+              ],
+              'src/uts-local-credentials.test.ts': ['src/**'],
             },
           }),
         ]

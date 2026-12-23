@@ -816,6 +816,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY` | `worker:git-token-service` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3M…` | Cloudflare Worker Wrangler non-secret variable `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY`. |
 | `BLACKLIST_DOMAINS_AI_GATEWAY` | `vercel:kilocode-ai-gateway` (`BLACKLIST_DOMAINS`) | — | `hotanmi.com\|wangzhoxia.org\|dugi.tokyo\|soraka.edu.kg\|kryst…` | Production non-secret Vercel config for BLACKLIST_DOMAINS (kilocode-ai-gateway). |
 | `BLACKLIST_DOMAINS_APP` | `vercel:kilocode-app` (`BLACKLIST_DOMAINS`) | — | `hotanmi.com\|wangzhoxia.org\|dugi.tokyo\|soraka.edu.kg\|kryst…` | Production non-secret Vercel config for BLACKLIST_DOMAINS (kilocode-app). |
+| `BLACKSMITH_TEST_SELECTION` | `github:repo` | — | `1` | Enable Blacksmith Selective Execution test plugins in CI workflows ('0' disables). |
 | `BOT_TOKEN_POLICIES` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `BOT_TOKEN_POLICIES`. |
 | `BYOC_AWS_IDS` | `worker:cloud-agent-next` | — | `org:*` | Cloudflare Worker Wrangler non-secret variable `BYOC_AWS_IDS`. |
 | `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `false` | Enable signed production proxy releases after deployment. |

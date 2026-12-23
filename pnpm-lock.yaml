@@ -525,6 +525,9 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.1
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       '@vitest/coverage-v8':
         specifier: catalog:vitest5
         version: 5.1.0(vitest@5.1.0)
@@ -1650,6 +1653,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2591,6 +2597,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -3241,6 +3250,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -3392,6 +3404,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -3532,6 +3547,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -3928,6 +3946,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -4252,6 +4273,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -4380,6 +4404,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -4423,6 +4450,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       vitest:
         specifier: catalog:vitest5
         version: 5.1.0(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@24.12.4)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@29.1.1(@noble/hashes@2.0.1))(vite@8.1.7(@types/node@24.12.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.3)(tsx@4.23.15)(yaml@2.9.1))
@@ -4542,6 +4572,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       drizzle-kit:
         specifier: 'catalog:'
         version: 0.31.11
@@ -4686,6 +4719,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      '@useblacksmith/vitest':
+        specifier: 'catalog:'
+        version: 0.8.8(vitest@5.1.0)
       '@vitest/ui':
         specifier: catalog:vitest5
         version: 5.1.0(vitest@5.1.0)
@@ -30381,7 +30417,7 @@ snapshots:
     dependencies:
       '@sentry/core': 11.25.0
       glob: 14.0.6
-      magic-string: 1.4.3
+      magic-string: 1.4.5
       oxc-parser: 0.152.0
       sentry: 0.50.0
     optionalDependencies:
@@ -30392,7 +30428,7 @@ snapshots:
     dependencies:
       '@sentry/core': 11.25.0
       glob: 14.0.6
-      magic-string: 1.4.3
+      magic-string: 1.4.5
       oxc-parser: 0.152.0
       sentry: 0.50.0
     optionalDependencies:
@@ -31320,7 +31356,7 @@ snapshots:
       es-module-lexer: 1.7.0
       fork-ts-checker-webpack-plugin: 9.1.0(typescript@7.0.2)(webpack@5.105.4)
       html-webpack-plugin: 5.6.6(webpack@5.105.4)
-      magic-string: 1.4.3
+      magic-string: 1.4.5
       semver: 7.7.4
       storybook: 10.6.2(@types/react@19.2.14)(bufferutil@4.2.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(utf-8-validate@6.0.6)
       style-loader: 4.0.0(webpack@5.105.4)
@@ -31423,7 +31459,7 @@ snapshots:
       '@storybook/core-webpack': 10.6.2(storybook@10.6.2(@types/react@19.2.14)(bufferutil@4.2.0)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(utf-8-validate@6.0.6))
       '@storybook/react-docgen-typescript-plugin': 1.0.6--canary.9.0c3f3b7.0(typescript@7.0.2)(webpack@5.105.4)
       '@types/semver': 7.7.1
-      magic-string: 1.4.3
+      magic-string: 1.4.5
       react: 19.2.6
       react-docgen: 8.0.3
       react-dom: 19.2.6(react@19.2.6)
@@ -31583,7 +31619,7 @@ snapshots:
       enhanced-resolve: 5.26.2
       jiti: 2.7.0
       lightningcss: 1.30.1
-      magic-string: 1.4.3
+      magic-string: 1.4.5
       source-map-js: 1.2.2
       tailwindcss: 4.3.5
 

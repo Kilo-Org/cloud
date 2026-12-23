@@ -1,4 +1,9 @@
+import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 export default defineConfig({
   plugins: [
@@ -9,6 +14,48 @@ export default defineConfig({
         return { code: `export default ${JSON.stringify(code)};`, map: null };
       },
     },
+    ...(useBlacksmithTestSelection
+      ? [
+          blacksmith({
+            dependencies: {
+              // Globs resolve from this config root; map repo-root pnpm patches
+              // and fs-read policies, SQL, workflows, env config and worker
+              // wrangler configs that runtime import tracking cannot see.
+              '**': [
+                '../../patches/**',
+                'policy/**',
+                'sql/**',
+                'src/local.ts',
+                'README.md',
+                'wrangler*.jsonc',
+                '../../**/src/secrets.ts',
+                '../../**/wrangler*.json',
+                '../../**/wrangler*.jsonc',
+                '../../**/wrangler*.toml',
+                '../../.github/**',
+                '../../config/**',
+                '../../dev/local/auth/workloads.json',
+                '../../packages/db/src/schema.ts',
+                '../../packages/web-shared/src/lib/bouncer/sts-auth-contract.ts',
+                '../../scripts/prod-operator/**',
+                '../../services/github-egress/deploy/aws/template.egress.json',
+                '../../services/github-egress/deploy/aws/verify-bundle.mjs',
+                '../../services/usage-ingest/README.md',
+                '../../services/uts/migrations/**',
+              ],
+              'test/runtime/**/*.test.ts': [
+                'src/**',
+                'test/fixtures/**',
+                'test/worker/**',
+                '../../packages/sts-contracts/src/**',
+                '../../packages/uts-contracts/src/**',
+                '../../packages/verify/src/**',
+                '../../packages/worker-utils/src/**',
+              ],
+            },
+          }),
+        ]
+      : []),
   ],
   test: {
     environment: 'node',

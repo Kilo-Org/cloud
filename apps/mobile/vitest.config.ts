@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
 
@@ -8,6 +11,40 @@ const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
+const FS_READ_TEST_RE =
+  /\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync|readFile|readdir)\b|from\s+['"](?:node:)?fs(?:\/promises)?['"]/;
+
+/**
+ * Map only tests that read non-imported source files via `node:fs` to `src/**`,
+ * keeping the ~96% pure import-graph unit tests eligible for warm Blacksmith
+ * selective skipping on incremental `src/` edits.
+ */
+function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
+  const deps: Record<string, string[]> = {
+    'modules/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
+    'plugins/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
+    'scripts/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
+  };
+  const stack = [join(rootDir, 'src')];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!dir) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (/\.test\.[cm]?[jt]sx?$/.test(entry.name)) {
+        if (FS_READ_TEST_RE.test(readFileSync(fullPath, 'utf8'))) {
+          deps[relative(rootDir, fullPath).replaceAll('\\', '/')] = ['src/**'];
+        }
+      }
+    }
+  }
+  return deps;
+}
+
+const configRootDir = fileURLToPath(new URL('.', import.meta.url));
+
 export default defineConfig({
   plugins: useBlacksmithTestSelection
     ? [
@@ -15,7 +52,21 @@ export default defineConfig({
           dependencies: {
             // pnpm patches modify packages at unchanged versions, which runtime
             // package tracking cannot detect. Globs resolve from this config root.
-            '**': ['../../patches/**'],
+            '**': [
+              '../../patches/**',
+              '../../pnpm-workspace.yaml',
+              '.env',
+              'app.config.ts',
+              'drizzle/**',
+              'index.js',
+              'modules/**',
+              'plugins/**',
+              'scripts/assert-expo-config.mjs',
+              'scripts/fixtures/**',
+              'src/global.css',
+              'targets/**',
+            ],
+            ...buildFsReadingDependencies(configRootDir),
           },
         }),
       ]

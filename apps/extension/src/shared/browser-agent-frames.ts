@@ -905,14 +905,46 @@ const renderLine = (line: AgentSnapshotLine): string => {
 /** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
 export const renderAgentSnapshotLine = renderLine;
 
+const markFrameSubtreeUnreadable = (input: {
+  readonly frames: readonly BrowserAgentFrame[];
+  readonly readableTrees: Map<string, readonly AxNode[]>;
+  readonly sessionRoot: string;
+  readonly unreadableFrameIds: Set<string>;
+  readonly withheldByFrameId: Map<string, string>;
+}): boolean => {
+  const rootFrame = input.frames.find(frame => frame.id === input.sessionRoot);
+
+  if (rootFrame === undefined) {
+    return false;
+  }
+
+  for (const id of [
+    input.sessionRoot,
+    ...descendantFramesOf(input.frames, input.sessionRoot).map(frame => frame.id),
+  ]) {
+    input.readableTrees.delete(id);
+    input.unreadableFrameIds.add(id);
+  }
+
+  if (input.withheldByFrameId.has(input.sessionRoot)) {
+    return false;
+  }
+
+  input.withheldByFrameId.set(input.sessionRoot, rootFrame.origin);
+
+  return true;
+};
+
 /**
- * Fails closed when a withheld frame hosted inside a child CDP session has no
- * readable owner element: without that anchor, walking the enclosing OOPIF tree
- * could expose inlined accessibility nodes. Returns true when `rootId` itself
- * must be withheld.
+ * Fails closed when a queried withheld descendant hosted inside a child CDP
+ * session has no readable owner element: without that anchor, walking the
+ * enclosing OOPIF tree could expose inlined accessibility nodes. Propagates to
+ * a fixpoint across nested OOPIFs and returns true when `rootId` itself (or an
+ * enclosing OOPIF containing `rootId`) must be withheld.
  */
 const withholdUnanchoredChildSessionSubtrees = (input: {
   readonly childSessions: ReadonlyMap<string, string>;
+  readonly descendantIds: ReadonlySet<string>;
   readonly frames: readonly BrowserAgentFrame[];
   readonly ownerAnchors: ReadonlyMap<string, FrameOwnerAnchor>;
   readonly parents: ReadonlyMap<string, string | undefined>;
@@ -921,37 +953,43 @@ const withholdUnanchoredChildSessionSubtrees = (input: {
   readonly unreadableFrameIds: Set<string>;
   readonly withheldByFrameId: Map<string, string>;
 }): boolean => {
-  const unanchoredRoots = new Set<string>();
+  let changed = true;
 
-  for (const frameId of input.withheldByFrameId.keys()) {
-    const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
+  while (changed) {
+    changed = false;
+    const unanchoredRoots = new Set<string>();
 
-    if (sessionRoot !== undefined && !input.ownerAnchors.has(frameId)) {
-      if (sessionRoot === input.rootId) {
+    for (const frameId of input.withheldByFrameId.keys()) {
+      const sessionRoot =
+        input.descendantIds.has(frameId) && !input.ownerAnchors.has(frameId)
+          ? ownerSessionRootOf(input.parents, input.childSessions, frameId)
+          : undefined;
+
+      if (sessionRoot !== undefined) {
+        unanchoredRoots.add(sessionRoot);
+      }
+    }
+
+    for (const sessionRoot of unanchoredRoots) {
+      if (
+        markFrameSubtreeUnreadable({
+          frames: input.frames,
+          readableTrees: input.readableTrees,
+          sessionRoot,
+          unreadableFrameIds: input.unreadableFrameIds,
+          withheldByFrameId: input.withheldByFrameId,
+        })
+      ) {
+        changed = true;
+      }
+
+      if (input.unreadableFrameIds.has(input.rootId)) {
         return true;
       }
-
-      unanchoredRoots.add(sessionRoot);
     }
   }
 
-  for (const sessionRoot of unanchoredRoots) {
-    const rootFrame = input.frames.find(frame => frame.id === sessionRoot);
-
-    if (rootFrame !== undefined) {
-      for (const id of [
-        sessionRoot,
-        ...descendantFramesOf(input.frames, sessionRoot).map(frame => frame.id),
-      ]) {
-        input.readableTrees.delete(id);
-        input.unreadableFrameIds.add(id);
-      }
-
-      input.withheldByFrameId.set(sessionRoot, rootFrame.origin);
-    }
-  }
-
-  return false;
+  return input.unreadableFrameIds.has(input.rootId);
 };
 
 /**
@@ -1068,6 +1106,7 @@ export const captureAgentAriaSnapshot = async (
 
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
+  const descendantIds = new Set(descendants.map(frame => frame.id));
   const [treeReads, ownerAnchors] = await Promise.all([
     Promise.all(
       readableTreeFrames.map(async frame => ({
@@ -1085,7 +1124,7 @@ export const captureAgentAriaSnapshot = async (
     ),
     readFrameOwnerAnchors({
       childSessions: inventory.childSessions,
-      frameIds: new Set(descendants.map(frame => frame.id)),
+      frameIds: descendantIds,
       parents,
       session,
     }),
@@ -1103,6 +1142,7 @@ export const captureAgentAriaSnapshot = async (
 
   const rootWithheld = withholdUnanchoredChildSessionSubtrees({
     childSessions: inventory.childSessions,
+    descendantIds,
     frames,
     ownerAnchors,
     parents,

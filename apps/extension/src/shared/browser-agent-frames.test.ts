@@ -2062,6 +2062,243 @@ describe('out-of-process iframes', () => {
     expect(unanchored.text).not.toContain('inlined secret token');
     expect(unanchored.text).toContain(`[origin withheld: ${OOPIF_ORIGIN}]`);
   });
+
+  it('fails closed when targeting a subframe inside an OOPIF whose withheld child lacks an owner anchor', async () => {
+    const secretOrigin = 'https://secret.example.com';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                childFrames: [
+                  {
+                    frame: {
+                      id: 'oopif-secret',
+                      parentId: 'oopif-sub',
+                      url: `${secretOrigin}/embed`,
+                    },
+                  },
+                ],
+                frame: {
+                  id: 'oopif-sub',
+                  parentId: OOPIF_ID,
+                  url: `${OOPIF_ORIGIN}/sub`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [
+        `${OOPIF_SESSION}:oopif-sub`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 61,
+              name: { value: 'inlined secret token' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Accessibility.getFullAXTree': (params, sessionId) =>
+        axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+      'DOM.getFrameOwner': () => ({}),
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] },
+      { rootFrameId: 'oopif-sub' }
+    );
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.readableFrameIds).toStrictEqual([]);
+    expect(capture.text).not.toContain('inlined secret token');
+  });
+
+  it('propagates unanchored withheld owners across nested OOPIFs to a fixpoint', async () => {
+    const innerOrigin = 'https://inner.example.com';
+    const secretOrigin = 'https://secret.example.com';
+    const innerSession = 'child-session-2';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+      [
+        `${innerSession}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-secret',
+                  parentId: 'oopif-inner',
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: 'oopif-inner', parentId: OOPIF_ID, url: `${innerOrigin}/inner` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, OOPIF_CHILD_TREE],
+      [
+        `${innerSession}:undefined`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 71,
+              name: { value: 'inlined secret token' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const owners = new Map<string, number>([[`:${OOPIF_ID}`, 5]]);
+    const session = oopifSession(
+      {
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': (params, sessionId) => ({
+          backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        }),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      },
+      new Map([
+        [OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }],
+        ['oopif-inner', { sessionId: innerSession, url: `${innerOrigin}/inner` }],
+      ])
+    );
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN, innerOrigin],
+    });
+
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+    expect(capture.text).toContain(`- iframe [ref=e5] [origin withheld: ${OOPIF_ORIGIN}]`);
+    expect(capture.text).not.toContain('oopif marker-9');
+    expect(capture.text).not.toContain('inlined secret token');
+  });
+
+  it('does not withhold an unrelated sibling OOPIF when targeting another OOPIF', async () => {
+    const siblingOrigin = 'https://sibling.example.com';
+    const secretOrigin = 'https://secret.example.com';
+    const siblingSession = 'child-session-b';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'secret-a',
+                  parentId: OOPIF_ID,
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+      [
+        `${siblingSession}:tree`,
+        {
+          frameTree: {
+            frame: { id: 'oopif-b', parentId: 'main', url: `${siblingOrigin}/panel` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [
+        `${siblingSession}:undefined`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 81,
+              name: { value: 'oopif-b text' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const session = oopifSession(
+      {
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': () => ({}),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      },
+      new Map([
+        [OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }],
+        ['oopif-b', { sessionId: siblingSession, url: `${siblingOrigin}/panel` }],
+      ])
+    );
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN, siblingOrigin] },
+      { rootFrameId: 'oopif-b' }
+    );
+
+    expect(capture.text).toContain('- text: oopif-b text');
+    expect(capture.readableFrameIds).toStrictEqual(['oopif-b']);
+    expect(capture.withheldFrames).toStrictEqual([secretOrigin]);
+  });
 });
 
 describe('snapshot probe caching', () => {

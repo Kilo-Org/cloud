@@ -42430,6 +42430,57 @@
     ],
     "searchBlob": "organizations.subOrganizations.permissions Get roles, permissions, and SSO/feature settings across the organization's sub-organizations. organizations suborganizations permissions organizationid organizationId"
   },
+  "organizations.subOrganizations.usage": {
+    "path": "organizations.subOrganizations.usage",
+    "kind": "query",
+    "summary": "Get usage metrics (cost, requests, and tokens) for an organization's sub-organizations over a date range.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "week",
+            "month"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "startDate",
+        "endDate",
+        "granularity"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "suborganizations",
+      "usage",
+      "organizationid",
+      "startdate",
+      "enddate",
+      "granularity"
+    ],
+    "searchBlob": "organizations.subOrganizations.usage Get usage metrics (cost, requests, and tokens) for an organization's sub-organizations over a date range. organizations suborganizations usage organizationid startdate enddate granularity organizationId startDate endDate granularity"
+  },
   "organizations.subscription.cancel": {
     "path": "organizations.subscription.cancel",
     "kind": "mutation",

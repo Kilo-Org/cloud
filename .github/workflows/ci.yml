@@ -6,9 +6,10 @@ on:
   pull_request:
   merge_group:
 
-# Cancel in-progress runs when a new commit is pushed to the same PR
+# Cancel in-progress runs when a new commit is pushed to the same PR; give main
+# pushes and merge groups unique run groups so queued runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -1392,12 +1393,11 @@ jobs:
       CI_SKIP_NEXT_TYPECHECK: '1'
       CI_SKIP_SENTRY: '1'
       CI_VERIFY_LFS_POINTER: '1'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 30
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        # next.config.mjs accepts the real LFS object or, with
-        # CI_VERIFY_LFS_POINTER=1, a valid Git LFS pointer, so this job skips LFS.
+        # Skip LFS download; the check below validates the LFS pointer directly.
         with:
           persist-credentials: false
           lfs: false
@@ -1433,57 +1433,31 @@ jobs:
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/pnpm-store
 
-      # The build runs one Next production build, and that build's type check
-      # reads the app's tsconfig include: the app sources and tests, the two
-      # web-shared ambient declaration files the config lists, the ai-gateway
-      # sources a web test imports, and the sources of one billing service that
-      # two web tests import inside apps/web. That service imports
-      # @kilocode/organization-entitlement, so its dependents are selected
-      # rather than every other workspace: a project outside the install scope
-      # has no node_modules, and the type check then fails on an unresolvable
-      # import. Only those closures and the root project are installed, so the
-      # job stops linking the workspaces its build never reads. Widen the filter
-      # when a step here imports a workspace outside the closure.
+      # Fast pre-deploy build invariants without duplicating Vercel's Next.js
+      # production bundle (tsgo covers TypeScript and stage-app builds on Vercel).
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter '...@kilocode/organization-entitlement' --filter kilocode-monorepo
-
-      - name: Cache Next.js build
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: ${{ github.workspace }}/apps/web/.next/cache
-          # Key on the build inputs, not the commit: a cache entry is immutable,
-          # so a key that carries github.sha writes a new entry on every run for
-          # one dependency graph. The lockfile digest keeps its own segment, so
-          # the prefix restore-key below still matches this key when only a
-          # source file changed, which also reaches the sha-keyed entries left
-          # by earlier runs. The app compiles its workspace dependencies from
-          # the TypeScript sources their exports point at, so every package
-          # source tree and manifest is a build input too. None of the globs
-          # walks node_modules: pnpm puts it beside src, and each package
-          # manifest is one file.
-          key: ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/src/**/*', 'apps/web/*.mjs', 'apps/web/*.ts', 'apps/web/*.tsx', 'apps/web/*.json', 'apps/web/.env', 'apps/web/.env.test', 'packages/*/src/**/*', 'packages/*/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-
-
-      - name: Setup dummy build env
-        if: steps.check_cache.outputs.cache-hit != 'true'
-        working-directory: apps/web
-        run: cp .env.test .env.production.local
+        run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
 
       - name: Build application
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           NODE_ENV: production
+          VERCEL: '1'
           VERCEL_ENV: production
-          NEXTAUTH_URL: https://ci-build.invalid
-          POSTGRES_URL: postgres://unused:unused@localhost:5432/unused
-          UPSTASH_REDIS_REST_URL: https://redis.test.invalid
-          UPSTASH_REDIS_REST_TOKEN: dummy-test-redis-token
-          SENTRY_AUTH_TOKEN: ''
-          NODE_OPTIONS: '--max-old-space-size=8192'
-        run: pnpm run build
+          ADMIN_ALLOWED_NETWORKS: '10.0.0.0/8'
+        run: |
+          set -euo pipefail
+          pnpm --filter web script src/scripts/check-admin-allowed-networks.ts
+          node -e "
+            const { readFileSync, statSync } = require('node:fs');
+            const p = 'apps/web/public/kilo-anim.mp4';
+            const st = statSync(p);
+            if (st.size < 1024) {
+              const m = readFileSync(p, 'utf8').match(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize (\d+)\s*$/);
+              if (!m || Number(m[1]) < 1024) throw new Error(p + ' is not a valid Git LFS pointer');
+            }
+          "
 
       - name: Write check cache marker
         if: >-

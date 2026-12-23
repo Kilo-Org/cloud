@@ -410,6 +410,7 @@ export const organizationSsoRouter = createTRPCRouter({
     .input(DomainSchema)
     .mutation(async opts => {
       const { organizationId, domain } = opts.input;
+      await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       // An organization bound to a WorkOS SSO organization only claims domains WorkOS verified for
       // it, so a local add never grants sign-in authority the provider never confirmed. The binding
@@ -570,6 +571,7 @@ export const organizationSsoRouter = createTRPCRouter({
     .input(RemovableDomainSchema)
     .mutation(async opts => {
       const { organizationId, domain } = opts.input;
+      await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
       const apply = async (tx: DrizzleTransaction) => {
         const [organization] = await tx

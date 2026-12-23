@@ -19,8 +19,11 @@ import {
   providerLocations,
   sortedCountries,
 } from '@/components/organizations/providers-and-models/ProviderCountry';
-import { compareRecommendedThenSourceIndex } from '@/components/organizations/providers-and-models/recommendedModelOrder';
-import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import { compareModelRows } from '@/components/organizations/providers-and-models/modelOrder';
+import {
+  matchesPolicyFilters,
+  NO_POLICY_FILTERS,
+} from '@/components/organizations/providers-and-models/policyFilters';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -67,6 +70,7 @@ export function ModelAccessPolicyEditor({
   const { data: byokRules } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
+  const showOpenRouterRequired = gateway?.available === true;
   const editorData =
     editorDataQuery.data?.policyType === 'model_access' ? editorDataQuery.data : undefined;
   const providers = useMemo(() => editorData?.catalog.providers ?? [], [editorData]);
@@ -89,8 +93,7 @@ export function ModelAccessPolicyEditor({
   const [selectedModelsOnly, setSelectedModelsOnly] = useState(false);
   const [providerSearch, setProviderSearch] = useState('');
   const [selectedProvidersOnly, setSelectedProvidersOnly] = useState(false);
-  const [trainsFilter, setTrainsFilter] = useState<ProviderPolicyFilter>('all');
-  const [retainsFilter, setRetainsFilter] = useState<ProviderPolicyFilter>('all');
+  const [providerFilters, setProviderFilters] = useState(NO_POLICY_FILTERS);
   const [locations, setLocations] = useState<string[]>([]);
 
   const selectedModels = useMemo(() => new Set(modelIds.map(normalizeModelId)), [modelIds]);
@@ -114,7 +117,7 @@ export function ModelAccessPolicyEditor({
     const preferredIndexByModelId = new Map(
       preferredModels.map((modelId, index) => [normalizeModelId(modelId), index])
     );
-    const rows = models.map((model, sourceIndex) => {
+    const rows = models.map(model => {
       const modelId = normalizeModelId(model.slug);
       const routes = [...(providerIndex.get(modelId) ?? [])];
       return {
@@ -122,10 +125,9 @@ export function ModelAccessPolicyEditor({
         modelName: model.name,
         providerSlugs: routes,
         preferredIndex: preferredIndexByModelId.get(modelId),
-        sourceIndex,
       };
     });
-    return rows.sort(compareRecommendedThenSourceIndex);
+    return rows.sort(compareModelRows);
   }, [models, preferredModels, providerIndex]);
 
   const filteredModels = useMemo(() => {
@@ -175,8 +177,21 @@ export function ModelAccessPolicyEditor({
     const search = providerSearch.trim().toLowerCase();
     return providerRows.filter(row => {
       if (selectedProvidersOnly && !selectedProviders.has(row.providerSlug)) return false;
-      if (trainsFilter !== 'all' && row.trains !== (trainsFilter === 'yes')) return false;
-      if (retainsFilter !== 'all' && row.retainsPrompts !== (retainsFilter === 'yes')) return false;
+      if (
+        !matchesPolicyFilters(
+          {
+            trains: row.trains,
+            retainsPrompts: row.retainsPrompts,
+            requirements: byokRules && {
+              openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
+              byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+              hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+            },
+          },
+          providerFilters
+        )
+      )
+        return false;
       if (locations.length > 0 && !providerLocations(row).some(code => locations.includes(code)))
         return false;
       return (
@@ -186,13 +201,14 @@ export function ModelAccessPolicyEditor({
       );
     });
   }, [
+    byokRules,
     locations,
+    providerFilters,
     providerRows,
     providerSearch,
-    retainsFilter,
     selectedProviders,
     selectedProvidersOnly,
-    trainsFilter,
+    showOpenRouterRequired,
   ]);
 
   const selectedModelCountByProvider = useMemo(() => {
@@ -297,15 +313,14 @@ export function ModelAccessPolicyEditor({
               </p>
             )}
             <ProvidersTab
-              showOpenRouterRequired={gateway?.available === true}
+              showOpenRouterRequired={showOpenRouterRequired}
               scope="group"
               showDetails={false}
               isLoading={false}
               canEdit
               search={providerSearch}
               enabledOnly={selectedProvidersOnly}
-              providerTrainsFilter={trainsFilter}
-              providerRetainsPromptsFilter={retainsFilter}
+              filters={providerFilters}
               providerLocationsFilter={locations}
               providerLocationOptions={locationOptions}
               filteredProviderRows={filteredProviders}
@@ -313,8 +328,7 @@ export function ModelAccessPolicyEditor({
               enabledModelCountByProviderSlug={selectedModelCountByProvider}
               onSearchChange={setProviderSearch}
               onEnabledOnlyChange={setSelectedProvidersOnly}
-              onProviderTrainsFilterChange={setTrainsFilter}
-              onProviderRetainsPromptsFilterChange={setRetainsFilter}
+              onFiltersChange={setProviderFilters}
               onProviderLocationsFilterChange={setLocations}
               onToggleProviderEnabled={(providerSlug, selected) =>
                 setProviderSlugs(current =>

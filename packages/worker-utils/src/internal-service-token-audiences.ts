@@ -50,3 +50,15 @@ export function withinExportAssertionBounds(
   );
 }
 export const SESSION_INGEST_USER_DELETION_AUDIENCE = 'session-ingest:user-deletion';
+
+/** Lifetime ceiling for bounded internal assertions addressed to Session Ingest. */
+export const SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS = 60 * 60;
+/** Lifetime ceiling for every other bounded internal assertion audience. */
+export const DEFAULT_INTERNAL_ASSERTION_MAX_LIFETIME_SECONDS = 5 * 60;
+
+/** The canonical lifetime ceiling for an internal assertion addressed to `audience`. */
+export function internalAssertionMaxLifetimeSeconds(audience?: string): number {
+  return audience === SESSION_INGEST_AUDIENCE
+    ? SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS
+    : DEFAULT_INTERNAL_ASSERTION_MAX_LIFETIME_SECONDS;
+}

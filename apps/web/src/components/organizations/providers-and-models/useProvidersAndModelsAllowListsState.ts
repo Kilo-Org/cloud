@@ -16,9 +16,8 @@ import {
   type OpenRouterModelSlugSnapshot,
   type OpenRouterProviderModelsSnapshot,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
+import { NO_POLICY_FILTERS, type PolicyFilters } from './policyFilters';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-
-export type ProviderPolicyFilter = 'all' | 'yes' | 'no';
 
 export type ProvidersAndModelsAllowListsReadyState = {
   status: 'ready';
@@ -28,11 +27,11 @@ export type ProvidersAndModelsAllowListsReadyState = {
   initialProviderAllowList: string[];
   modelSearch: string;
   modelSelectedOnly: boolean;
+  modelFilters: PolicyFilters;
   infoModelId: string | null;
   providerSearch: string;
   enabledProvidersOnly: boolean;
-  providerTrainsFilter: ProviderPolicyFilter;
-  providerRetainsPromptsFilter: ProviderPolicyFilter;
+  providerFilters: PolicyFilters;
   providerLocationsFilter: string[];
   infoProviderSlug: string | null;
 };
@@ -42,11 +41,11 @@ export type ProvidersAndModelsAllowListsState =
       status: 'loading';
       modelSearch: string;
       modelSelectedOnly: boolean;
+      modelFilters: PolicyFilters;
       infoModelId: string | null;
       providerSearch: string;
       enabledProvidersOnly: boolean;
-      providerTrainsFilter: ProviderPolicyFilter;
-      providerRetainsPromptsFilter: ProviderPolicyFilter;
+      providerFilters: PolicyFilters;
       providerLocationsFilter: string[];
       infoProviderSlug: string | null;
     }
@@ -97,12 +96,12 @@ export type ProvidersAndModelsAllowListsAction =
       value: boolean;
     }
   | {
-      type: 'SET_PROVIDER_TRAINS_FILTER';
-      value: ProviderPolicyFilter;
+      type: 'SET_PROVIDER_FILTERS';
+      value: PolicyFilters;
     }
   | {
-      type: 'SET_PROVIDER_RETAINS_PROMPTS_FILTER';
-      value: ProviderPolicyFilter;
+      type: 'SET_MODEL_FILTERS';
+      value: PolicyFilters;
     }
   | {
       type: 'SET_PROVIDER_LOCATIONS_FILTER';
@@ -118,11 +117,11 @@ export function createProvidersAndModelsAllowListsInitialState(): ProvidersAndMo
     status: 'loading',
     modelSearch: '',
     modelSelectedOnly: false,
+    modelFilters: NO_POLICY_FILTERS,
     infoModelId: null,
     providerSearch: '',
     enabledProvidersOnly: false,
-    providerTrainsFilter: 'all',
-    providerRetainsPromptsFilter: 'all',
+    providerFilters: NO_POLICY_FILTERS,
     providerLocationsFilter: [],
     infoProviderSlug: null,
   };
@@ -168,11 +167,11 @@ export function providersAndModelsAllowListsReducer(
         initialProviderAllowList: nextProviderAllowList,
         modelSearch: state.modelSearch,
         modelSelectedOnly: state.modelSelectedOnly,
+        modelFilters: state.modelFilters,
         infoModelId: state.infoModelId,
         providerSearch: state.providerSearch,
         enabledProvidersOnly: state.enabledProvidersOnly,
-        providerTrainsFilter: state.providerTrainsFilter,
-        providerRetainsPromptsFilter: state.providerRetainsPromptsFilter,
+        providerFilters: state.providerFilters,
         providerLocationsFilter: state.providerLocationsFilter,
         infoProviderSlug: state.infoProviderSlug,
       };
@@ -229,10 +228,10 @@ export function providersAndModelsAllowListsReducer(
       return { ...state, providerSearch: action.value };
     case 'SET_ENABLED_PROVIDERS_ONLY':
       return { ...state, enabledProvidersOnly: action.value };
-    case 'SET_PROVIDER_TRAINS_FILTER':
-      return { ...state, providerTrainsFilter: action.value };
-    case 'SET_PROVIDER_RETAINS_PROMPTS_FILTER':
-      return { ...state, providerRetainsPromptsFilter: action.value };
+    case 'SET_PROVIDER_FILTERS':
+      return { ...state, providerFilters: action.value };
+    case 'SET_MODEL_FILTERS':
+      return { ...state, modelFilters: action.value };
     case 'SET_PROVIDER_LOCATIONS_FILTER':
       return { ...state, providerLocationsFilter: action.value };
     case 'SET_INFO_PROVIDER_SLUG':
@@ -268,8 +267,8 @@ export function useProvidersAndModelsAllowListsState(params: {
     setInfoModelId: (value: string | null) => void;
     setProviderSearch: (value: string) => void;
     setEnabledProvidersOnly: (value: boolean) => void;
-    setProviderTrainsFilter: (value: ProviderPolicyFilter) => void;
-    setProviderRetainsPromptsFilter: (value: ProviderPolicyFilter) => void;
+    setProviderFilters: (value: PolicyFilters) => void;
+    setModelFilters: (value: PolicyFilters) => void;
     setProviderLocationsFilter: (value: string[]) => void;
     setInfoProviderSlug: (value: string | null) => void;
   };
@@ -379,10 +378,9 @@ export function useProvidersAndModelsAllowListsState(params: {
       setProviderSearch: (value: string) => dispatch({ type: 'SET_PROVIDER_SEARCH', value }),
       setEnabledProvidersOnly: (value: boolean) =>
         dispatch({ type: 'SET_ENABLED_PROVIDERS_ONLY', value }),
-      setProviderTrainsFilter: (value: ProviderPolicyFilter) =>
-        dispatch({ type: 'SET_PROVIDER_TRAINS_FILTER', value }),
-      setProviderRetainsPromptsFilter: (value: ProviderPolicyFilter) =>
-        dispatch({ type: 'SET_PROVIDER_RETAINS_PROMPTS_FILTER', value }),
+      setProviderFilters: (value: PolicyFilters) =>
+        dispatch({ type: 'SET_PROVIDER_FILTERS', value }),
+      setModelFilters: (value: PolicyFilters) => dispatch({ type: 'SET_MODEL_FILTERS', value }),
       setProviderLocationsFilter: (value: string[]) =>
         dispatch({ type: 'SET_PROVIDER_LOCATIONS_FILTER', value }),
       setInfoProviderSlug: (value: string | null) =>

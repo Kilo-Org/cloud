@@ -418,8 +418,8 @@ function validate(workflow) {
   );
   assert.equal(
     mobileWorkflow.concurrency?.group,
-    '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}',
-    'the mobile workflow must keep one concurrency group per pull request and ref'
+    "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
+    'the mobile workflow must keep one concurrency group per pull request and unique run groups on main'
   );
   assert.equal(
     mobileWorkflow.concurrency?.['cancel-in-progress'],

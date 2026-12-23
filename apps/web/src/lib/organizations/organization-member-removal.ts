@@ -12,8 +12,9 @@ import {
 } from '@kilocode/db/schema';
 import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
 import {
-  ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
+  canManageOrganization,
+  canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -93,8 +94,8 @@ export function organizationMembershipRemoval(
  * `ORGANIZATION_PARENT_ACCESS_ROLES` is deleted from the parent.
  *
  * A child with no direct membership is revoked. A child where the subject keeps a direct
- * membership is preserved, except that losing a managing parent role while only a non-managing
- * direct role remains demotes the membership.
+ * membership is preserved, except that losing a managing or billing parent role while the direct
+ * role does not preserve that authority demotes the membership.
  */
 export async function inheritedOrganizationMembershipRemovals(
   tx: DrizzleTransaction,
@@ -105,7 +106,8 @@ export async function inheritedOrganizationMembershipRemovals(
 ): Promise<InheritedMembershipRemoval[]> {
   if (!ORGANIZATION_PARENT_ACCESS_ROLES.some(role => role === removedRole)) return [];
   const excluded = new Set(options.excludeOrganizationIds ?? []);
-  const parentWasManaging = ORGANIZATION_MANAGE_ROLES.some(role => role === removedRole);
+  const parentWasManaging = canManageOrganization(removedRole);
+  const parentWasBilling = canManageOrganizationBilling(removedRole);
   const rows = await tx
     .select({
       organizationId: organizations.id,
@@ -132,8 +134,8 @@ export async function inheritedOrganizationMembershipRemovals(
     if (row.directRole === null) {
       removals.push({ organizationId: row.organizationId, change: 'removed' });
     } else if (
-      parentWasManaging &&
-      !ORGANIZATION_MANAGE_ROLES.some(role => role === row.directRole)
+      (parentWasManaging && !canManageOrganization(row.directRole)) ||
+      (parentWasBilling && !canManageOrganizationBilling(row.directRole))
     ) {
       removals.push({ organizationId: row.organizationId, change: 'demoted' });
     }

@@ -359,7 +359,7 @@ test.describe('organization model allow list', () => {
       const keepDisabled = page.getByRole('button', { name: 'Keep disabled' });
       await keepDisabled.click();
       await expect(modelCheckbox(page, modelC)).not.toBeChecked();
-      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.getByRole('button', { name: 'Discard changes' }).click();
       await keepDisabled.click();
       const input = await saveAndCaptureInput(page);
       expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });

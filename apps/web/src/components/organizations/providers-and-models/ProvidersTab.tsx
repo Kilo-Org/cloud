@@ -25,7 +25,7 @@ import {
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { KILO_BYOK_ONLY_PROVIDER_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import type { PolicyFilters } from '@/components/organizations/providers-and-models/policyFilters';
 
 export function ProvidersTab({
   isLoading,
@@ -33,8 +33,7 @@ export function ProvidersTab({
   isSaving = false,
   search,
   enabledOnly,
-  providerTrainsFilter,
-  providerRetainsPromptsFilter,
+  filters,
   providerLocationsFilter,
   providerLocationOptions,
   filteredProviderRows,
@@ -42,8 +41,7 @@ export function ProvidersTab({
   enabledModelCountByProviderSlug,
   onSearchChange,
   onEnabledOnlyChange,
-  onProviderTrainsFilterChange,
-  onProviderRetainsPromptsFilterChange,
+  onFiltersChange,
   onProviderLocationsFilterChange,
   onToggleProviderEnabled,
   onSetProvidersEnabled,
@@ -57,8 +55,7 @@ export function ProvidersTab({
   isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
-  providerTrainsFilter: ProviderPolicyFilter;
-  providerRetainsPromptsFilter: ProviderPolicyFilter;
+  filters: PolicyFilters;
   providerLocationsFilter: string[];
   providerLocationOptions: string[];
   filteredProviderRows: ReadonlyArray<ProviderRow>;
@@ -66,8 +63,7 @@ export function ProvidersTab({
   enabledModelCountByProviderSlug: ReadonlyMap<string, number>;
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
-  onProviderTrainsFilterChange: (value: ProviderPolicyFilter) => void;
-  onProviderRetainsPromptsFilterChange: (value: ProviderPolicyFilter) => void;
+  onFiltersChange: (value: PolicyFilters) => void;
   onProviderLocationsFilterChange: (value: string[]) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onSetProvidersEnabled: (providerSlugs: string[], nextEnabled: boolean) => void;
@@ -92,7 +88,7 @@ export function ProvidersTab({
             ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
             : 'An enabled provider grants every model it offers, including models the organization disabled.'}
         </p>
-        <ListPrivacyDescription list="providers" />
+        <ListPrivacyDescription list={scope === 'group' ? 'group-providers' : 'providers'} />
         {filteredProviderRows.some(row => row.byokOnly) ? (
           <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
         ) : null}
@@ -147,13 +143,14 @@ export function ProvidersTab({
             </div>
             <div className="border-b px-4 py-3">
               <ProviderFilters
-                trains={providerTrainsFilter}
-                retainsPrompts={providerRetainsPromptsFilter}
-                locations={providerLocationsFilter}
-                locationOptions={providerLocationOptions}
-                onTrainsChange={onProviderTrainsFilterChange}
-                onRetainsPromptsChange={onProviderRetainsPromptsFilterChange}
-                onLocationsChange={onProviderLocationsFilterChange}
+                filters={filters}
+                onFiltersChange={onFiltersChange}
+                showOpenRouter={showOpenRouterRequired}
+                location={{
+                  selected: providerLocationsFilter,
+                  options: providerLocationOptions,
+                  onChange: onProviderLocationsFilterChange,
+                }}
               />
             </div>
             <div className="@container relative max-h-[560px] overflow-y-auto">

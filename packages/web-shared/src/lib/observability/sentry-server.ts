@@ -13,7 +13,6 @@ import {
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
-import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
@@ -21,11 +20,11 @@ import {
   isSessionMessagesPageTimeout,
   isSessionMessagesPageUnavailable,
 } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 import {
-  dropTraceTransactionName,
-  scrubSentryBreadcrumb,
-  scrubSentryEvent,
-} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+  attachSentryBaseHooks,
+  createSentryBaseOptions,
+} from '@kilocode/web-shared/lib/observability/sentry-base-options';
 import {
   getUtsOrgMembershipDenialTags,
   UTS_ORG_AUTH_DENIAL_MESSAGE,
@@ -207,31 +206,11 @@ export function initServerSentry(): void {
   }
 
   const client = init({
-    dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-
-    // Tracing is fully disabled.
-    tracesSampleRate: 0,
-    // An incoming `sentry-trace` header with a positive decision outranks the
-    // rate; a sampler outranks the header, so no transaction or span is built.
-    // Spans stream by default and skip beforeSend, so every span name is also
-    // ignored in case one is still started.
-    tracesSampler: () => 0,
-    ignoreSpans: [/.*/],
-
-    // Setting this option to true will print useful information to the console while you're setting up Sentry.
-    debug: false,
-    normalizeDepth: 5,
-
-    // SDK 11 attaches a synthetic stack trace to captureMessage events by default, which
-    // groups them by minified call site instead of by message and splits every existing
-    // message issue into new ones.
-    attachStacktrace: false,
+    ...createSentryBaseOptions(),
 
     // The Vercel OTel setup in node-instrumentation.ts owns the tracer provider, so Sentry
     // must not install one of its own.
     enableOpenTelemetrySetup: false,
-
-    dataCollection: RESTRICTED_DATA_COLLECTION,
 
     // No consoleLoggingIntegration: the SDK formats console arguments into the log
     // body before beforeSendLog runs, so the body keeps any credential passed as an
@@ -388,8 +367,6 @@ export function initServerSentry(): void {
 
       return scrubSentryEvent(event);
     },
-
-    beforeBreadcrumb: scrubSentryBreadcrumb,
   });
-  client?.on('createDsc', dropTraceTransactionName);
+  attachSentryBaseHooks(client);
 }

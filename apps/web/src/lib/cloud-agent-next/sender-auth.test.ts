@@ -1,13 +1,13 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import type * as StsTokens from '@kilocode/web-shared/lib/sts-service-tokens';
-import type * as LegacyCredential from '@kilocode/web-shared/lib/internal-api-secret';
-import type * as Trpc from './cloud-agent-client';
-import type * as Internal from './cloud-agent-internal-api';
-import type * as ReviewBilling from '@/lib/code-reviews/compute-billing';
-import type * as ContainerBilling from '@/lib/cloud-agent/compute-billing-mode';
+import type * as StsTokensType from '@kilocode/web-shared/lib/sts-service-tokens';
+import type * as LegacyCredentialType from '@kilocode/web-shared/lib/internal-api-secret';
+import type * as TrpcType from './cloud-agent-client';
+import type * as InternalType from './cloud-agent-internal-api';
+import type * as ReviewBillingType from '@/lib/code-reviews/compute-billing';
+import type * as ContainerBillingType from '@/lib/cloud-agent/compute-billing-mode';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
@@ -18,6 +18,31 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
   readInternalApiSecret: jest.fn(),
 }));
+
+let StsTokens: typeof StsTokensType;
+let LegacyCredential: typeof LegacyCredentialType;
+let CloudAgentNextClient: typeof TrpcType.CloudAgentNextClient;
+let internal: typeof InternalType;
+let ReviewBilling: typeof ReviewBillingType;
+let ContainerBilling: typeof ContainerBillingType;
+
+beforeAll(async () => {
+  [
+    StsTokens,
+    LegacyCredential,
+    { CloudAgentNextClient },
+    internal,
+    ReviewBilling,
+    ContainerBilling,
+  ] = await Promise.all([
+    import('@kilocode/web-shared/lib/sts-service-tokens'),
+    import('@kilocode/web-shared/lib/internal-api-secret'),
+    import('./cloud-agent-client'),
+    import('./cloud-agent-internal-api'),
+    import('@/lib/code-reviews/compute-billing'),
+    import('@/lib/cloud-agent/compute-billing-mode'),
+  ]);
+});
 
 const base = 'https://cloud-agent-next.kilosessions.ai';
 const sessionId = 'session-fixture';
@@ -36,24 +61,16 @@ function harness(overrides: Record<string, string | undefined> = {}) {
     CLOUD_AGENT_NEXT_API_URL: base,
     ...overrides,
   });
-  jest.resetModules();
-  const mint = jest.mocked(
-    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
-  );
+  const mint = jest.mocked(StsTokens.stsCallerToken);
+  mint.mockReset();
   mint.mockImplementation(async (_environment, request: ServiceTokenRequest) => request.scope);
-  const credentialFailure = jest.mocked(
-    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
-      .stsTokenFailure
-  );
+  const credentialFailure = jest.mocked(StsTokens.stsTokenFailure);
+  credentialFailure.mockReset();
   credentialFailure.mockImplementation(() => ({ errorName: 'FixtureMintFailure' }));
-  const legacyRead = jest.mocked(
-    jest.requireMock<typeof LegacyCredential>('@kilocode/web-shared/lib/internal-api-secret')
-      .readInternalApiSecret
-  );
+  const legacyRead = jest.mocked(LegacyCredential.readInternalApiSecret);
+  legacyRead.mockReset();
   legacyRead.mockResolvedValue('legacy-fixture');
   const fetch = jest.spyOn(globalThis, 'fetch');
-  const { CloudAgentNextClient } = jest.requireActual<typeof Trpc>('./cloud-agent-client');
-  const internal = jest.requireActual<typeof Internal>('./cloud-agent-internal-api');
   return { mint, credentialFailure, legacyRead, fetch, CloudAgentNextClient, internal };
 }
 
@@ -69,26 +86,26 @@ function wireRequest(fetch: jest.SpiedFunction<typeof globalThis.fetch>) {
 }
 
 describe('Cloud Agent Next Web sender', () => {
-  const prepare = (client: Trpc.CloudAgentNextClient) =>
+  const prepare = (client: TrpcType.CloudAgentNextClient) =>
     client.prepareSession({
       prompt: 'fixture',
       mode: 'code',
       model: 'fixture-model',
       githubRepo: 'owner/repo',
     });
-  const send = (client: Trpc.CloudAgentNextClient) =>
+  const send = (client: TrpcType.CloudAgentNextClient) =>
     client.sendMessage({
       cloudAgentSessionId: sessionId,
       messageId: 'msg_fixture',
       payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
     });
 
-  const sendMessage = (client: Trpc.CloudAgentNextClient) =>
+  const sendMessage = (client: TrpcType.CloudAgentNextClient) =>
     client.sendMessage({
       cloudAgentSessionId: sessionId,
       payload: { type: 'prompt', prompt: 'fixture', mode: 'code', model: 'fixture-model' },
     });
-  const initiate = (client: Trpc.CloudAgentNextClient) =>
+  const initiate = (client: TrpcType.CloudAgentNextClient) =>
     client.initiateFromPreparedSession({ cloudAgentSessionId: sessionId });
 
   it.each([
@@ -102,7 +119,7 @@ describe('Cloud Agent Next Web sender', () => {
     ['health', client => client.health(), null, false, false],
   ] satisfies [
     string,
-    (client: Trpc.CloudAgentNextClient) => Promise<unknown>,
+    (client: TrpcType.CloudAgentNextClient) => Promise<unknown>,
     string | null,
     boolean,
     boolean,
@@ -560,19 +577,13 @@ describe('Cloud Agent Next Web sender', () => {
 const billingReads = [
   [
     'Code Review',
-    () =>
-      jest
-        .requireActual<typeof ReviewBilling>('@/lib/code-reviews/compute-billing')
-        .isCodeReviewComputeBillingEnabled({ type: 'org', id: 'org-fixture' }),
+    () => ReviewBilling.isCodeReviewComputeBillingEnabled({ type: 'org', id: 'org-fixture' }),
     { enabled: true },
     true,
   ],
   [
     'personal container',
-    () =>
-      jest
-        .requireActual<typeof ContainerBilling>('@/lib/cloud-agent/compute-billing-mode')
-        .readPersonalContainersBillingMode('user-fixture', 'standard-3'),
+    () => ContainerBilling.readPersonalContainersBillingMode('user-fixture', 'standard-3'),
     { billingMode: 'shadow' },
     'shadow',
   ],
@@ -667,7 +678,7 @@ describe.each(billingReads)('%s billing deadline', (_label, read, data, value) =
   });
 });
 
-type RestCall = (internal: typeof Internal) => Promise<unknown>;
+type RestCall = (client: typeof InternalType) => Promise<unknown>;
 const organizationId = 'org-fixture';
 const userId = 'user-fixture';
 
@@ -677,20 +688,14 @@ describe('Cloud Agent Next internal HTTP sender', () => {
       'GET',
       '/internal/code-review/billing/org/org-fixture',
       'code-review-billing.read',
-      () =>
-        jest
-          .requireActual<typeof ReviewBilling>('@/lib/code-reviews/compute-billing')
-          .isCodeReviewComputeBillingEnabled({ type: 'org', id: organizationId }),
+      () => ReviewBilling.isCodeReviewComputeBillingEnabled({ type: 'org', id: organizationId }),
       { enabled: true },
     ],
     [
       'GET',
       '/internal/containers/billing/user/user-fixture/standard-3',
       'container-billing.read',
-      () =>
-        jest
-          .requireActual<typeof ContainerBilling>('@/lib/cloud-agent/compute-billing-mode')
-          .readPersonalContainersBillingMode(userId, 'standard-3'),
+      () => ContainerBilling.readPersonalContainersBillingMode(userId, 'standard-3'),
       { billingMode: 'shadow' },
     ],
     [

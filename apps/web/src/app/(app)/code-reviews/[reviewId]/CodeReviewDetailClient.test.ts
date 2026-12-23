@@ -9,6 +9,7 @@ import type { CodeReviewStreamView as CodeReviewStreamViewComponent } from '@/co
 import type { CodeReviewDetailClient as CodeReviewDetailClientComponent } from './CodeReviewDetailClient';
 
 type DetailOutput = inferRouterOutputs<RootRouter>['codeReviews']['get'];
+type DetailSuccess = Extract<DetailOutput, { success: true }>;
 type StreamProps = ComponentProps<typeof CodeReviewStreamViewComponent>;
 type DetailProps = ComponentProps<typeof CodeReviewDetailClientComponent>;
 
@@ -114,7 +115,7 @@ function installDom() {
   };
 }
 
-function detail(options: { status?: string; agentVersion?: string } = {}): DetailOutput {
+function detail(options: { status?: string; agentVersion?: string } = {}): DetailSuccess {
   return {
     success: true,
     review: {
@@ -148,7 +149,7 @@ function detail(options: { status?: string; agentVersion?: string } = {}): Detai
     sessionCostMusd: null,
     containerCostMusd: null,
     tokenUsage: { input: 0, output: 0, cached: 0 },
-  } as unknown as DetailOutput;
+  } as unknown as DetailSuccess;
 }
 
 async function advanceTime(milliseconds: number) {
@@ -341,5 +342,28 @@ describe('CodeReviewDetailClient', () => {
     expect(mockGetDetail).toHaveBeenCalledTimes(2);
     await advanceTime(5000);
     expect(mockGetDetail).toHaveBeenCalledTimes(3);
+  });
+
+  it('renders review timestamps in UTC so server and browser markup match', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      mockGetDetail.mockResolvedValue({
+        ...detail({ status: 'completed' }),
+        review: {
+          ...detail({ status: 'completed' }).review,
+          started_at: timestamp,
+          completed_at: timestamp,
+        },
+      } as DetailOutput);
+      await render();
+
+      const text = dom.container.textContent ?? '';
+      expect(text).toContain('Aug 29, 2026 00:00:00');
+      expect(text).not.toContain('Aug 28, 2026');
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
   });
 });

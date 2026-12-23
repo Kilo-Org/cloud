@@ -28,8 +28,21 @@ export function DataPrivacyLegend() {
   );
 }
 
+const LIST_PRIVACY_SCOPE = {
+  models:
+    '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request with Kilo credits. Group policies can grant access to other providers. BYOK-only providers do not count: your agreement with the provider governs requests with your own key. A dash or no badge means at least one counted provider does not report it, there is none to count, or the model is a router that picks a provider per request.',
+  providers:
+    '✓ or a badge means the protection is reported for every enabled model of the provider, including models that enable on the next sync. A dash or no badge means it is not reported for at least one, or no model is enabled. Enabling a model, or a new model that is enabled by default, can change this.',
+  'group-providers':
+    '✓ or a badge means the protection is reported for every model the provider offers, because granting a provider grants them all. A dash or no badge means it is not reported for at least one.',
+};
+
 /** Explains the privacy columns of the Models and Providers lists. */
-export function ListPrivacyDescription({ list }: { list: 'models' | 'providers' }) {
+export function ListPrivacyDescription({
+  list,
+}: {
+  list: 'models' | 'providers' | 'group-providers';
+}) {
   return (
     <>
       <p>
@@ -39,12 +52,7 @@ export function ListPrivacyDescription({ list }: { list: 'models' | 'providers' 
         provider does not routinely store them. “Safety only” means they may be kept for abuse
         monitoring. Legal exceptions may apply.
       </p>
-      <p>
-        {list === 'models'
-          ? '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request. A dash or no badge means at least one enabled provider does not report it, none is enabled, or the model is a router that picks a provider per request.'
-          : '✓ or a badge means the protection is reported for every model the provider offers, including disabled models. A dash or no badge means it is not reported for at least one.'}{' '}
-        Based on public sources. Not verified by Anaconda.
-      </p>
+      <p>{LIST_PRIVACY_SCOPE[list]} Based on public sources. Not verified by Anaconda.</p>
     </>
   );
 }
@@ -109,7 +117,7 @@ export function ProviderPolicyTags({
   const tag = `${PILL_BASE} border-status-success-border bg-status-success-surface text-status-success`;
   return (
     <>
-      {showScope && <span className="text-muted-foreground text-xs">All models:</span>}
+      {showScope && <span className="text-muted-foreground text-xs">Enabled models:</span>}
       {!provider.trains && <span className={tag}>No training</span>}
       {!provider.retainsPrompts &&
         (provider.safetyRetention ? (

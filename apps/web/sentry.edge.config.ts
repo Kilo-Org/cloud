@@ -6,38 +6,19 @@
 // https://docs.sentry.io/platforms/javascript/guides/nextjs/opentelemetry/custom-setup/
 
 import { init } from '@sentry/nextjs';
-import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
+import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 import {
-  dropTraceTransactionName,
-  scrubSentryBreadcrumb,
-  scrubSentryEvent,
-} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+  attachSentryBaseHooks,
+  createSentryBaseOptions,
+} from '@kilocode/web-shared/lib/observability/sentry-base-options';
 
 if (process.env.NODE_ENV !== 'development') {
   const client = init({
-    dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-
-    // Tracing is fully disabled.
-    tracesSampleRate: 0,
-    // The same tracing lock as initServerSentry.
-    tracesSampler: () => 0,
-    ignoreSpans: [/.*/],
-
-    // Setting this option to true will print useful information to the console while you're setting up Sentry.
-    debug: false,
-    normalizeDepth: 5,
-
-    // Keep SDK 10 grouping of captureMessage events; see initServerSentry.
-    attachStacktrace: false,
-
-    dataCollection: RESTRICTED_DATA_COLLECTION,
+    ...createSentryBaseOptions(),
 
     // No consoleLoggingIntegration, for the reason given in initServerSentry.
 
-    // The same scrubbing policy as initServerSentry, so an edge event leaves
-    // this process with the same data as a server one.
     beforeSend: scrubSentryEvent,
-    beforeBreadcrumb: scrubSentryBreadcrumb,
   });
-  client?.on('createDsc', dropTraceTransactionName);
+  attachSentryBaseHooks(client);
 }

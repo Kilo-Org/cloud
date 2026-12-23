@@ -39,6 +39,23 @@ const frameBoxModel: CdpHandler = params =>
     ? { model: { content: [40, 60, 240, 60, 240, 260, 40, 260], height: 200, width: 200 } }
     : { model: { content: [0, 0, 100, 0, 100, 100, 0, 100], height: 100, width: 100 } };
 
+const sessionScopedKey = (sessionId: string | undefined, key: string): string =>
+  `${sessionId ?? ''}:${key}`;
+
+const createSessionScopedBoxHandlers = (input: {
+  readonly boxModels: ReadonlyMap<string, Record<string, unknown>>;
+  readonly layoutMetrics?: ReadonlyMap<string, Record<string, unknown>>;
+  readonly owners: ReadonlyMap<string, number>;
+}): Record<string, CdpHandler> => ({
+  'DOM.getBoxModel': (params, sessionId) =>
+    input.boxModels.get(sessionScopedKey(sessionId, String(params?.['backendNodeId']))),
+  'DOM.getFrameOwner': (params, sessionId) => ({
+    backendNodeId: input.owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+  }),
+  'Page.getLayoutMetrics': (_params, sessionId) =>
+    input.layoutMetrics?.get(sessionScopedKey(sessionId, 'metrics')),
+});
+
 interface FakeSession {
   readonly refs: BrowserToolRefEntry[][];
   readonly send: (
@@ -224,6 +241,85 @@ describe('scoped snapshot', () => {
     expect(capture.text).not.toContain('marker-42');
     expect(capture.text).not.toContain('leaked inner text');
     expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
+  it('fails closed instead of leaking inlined AX nodes when a tab-session withheld frame lacks an owner anchor', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({}),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.readableFrameIds).toStrictEqual([]);
+    expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
+  it('withholds an anchored same-process parent frame when its nested withheld child lacks an owner anchor', async () => {
+    const nestedFrames = {
+      frameTree: {
+        childFrames: [
+          {
+            childFrames: [
+              {
+                frame: {
+                  id: 'secret',
+                  parentId: 'mid',
+                  securityOrigin: 'https://secret.example.com',
+                  url: 'https://secret.example.com/embed',
+                },
+              },
+            ],
+            frame: {
+              id: 'mid',
+              parentId: 'main',
+              securityOrigin: 'https://mid.example.com',
+              url: 'https://mid.example.com/',
+            },
+          },
+        ],
+        frame: {
+          id: 'main',
+          securityOrigin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+      },
+    };
+    const midTree = {
+      nodes: [
+        { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 21,
+          name: { value: 'inlined nested secret' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const trees = new Map<string, Record<string, unknown>>([
+      ['main', MAIN_TREE],
+      ['mid', midTree],
+    ]);
+    const owners = new Map<string, number>([['mid', 10]]);
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params => trees.get(String(params?.['frameId'])),
+      'DOM.getFrameOwner': params => ({ backendNodeId: owners.get(String(params?.['frameId'])) }),
+      'Page.getFrameTree': () => nestedFrames,
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://mid.example.com'],
+    });
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).toContain('- iframe [ref=e10] [origin withheld: https://mid.example.com]');
+    expect(capture.text).not.toContain('inlined nested secret');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 
   it('maps an iframe owner node to the frame it hosts', async () => {
@@ -672,6 +768,260 @@ describe('screenshot geometry', () => {
     expect('boxes' in boxes).toBe(false);
   });
 
+  it('masks the axis-aligned bounding box of rotated, scaled, skewed, and flipped withheld frames', async () => {
+    const readForModel = (model: Record<string, unknown>) =>
+      readWithheldFrameBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        }),
+        FRAMES,
+        [{ frameId: 'f1', origin: 'https://pay.example.com' }]
+      );
+
+    await expect(
+      readForModel({ content: [140, 20, 280, 160, 140, 300, 0, 160], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 280, left: 0, top: 20, width: 280 }] });
+    await expect(
+      readForModel({ content: [40, 60, 440, 60, 440, 260, 40, 260], height: 100, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 400 }] });
+    await expect(
+      readForModel({ content: [40, 60, 240, 60, 300, 260, 100, 260], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 260 }] });
+    await expect(
+      readForModel({ content: [240, 60, 40, 60, 40, 260, 240, 260], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 200 }] });
+  });
+
+  it('fails closed when a withheld frame box-model quad is malformed or non-finite', async () => {
+    const readForQuad = (content: readonly number[]) =>
+      readWithheldFrameBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model: { content, height: 100, width: 100 } }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        }),
+        FRAMES,
+        [{ frameId: 'f1', origin: 'https://pay.example.com' }]
+      );
+
+    await expect(readForQuad([10, 20, 110, 20, 110, 120])).resolves.toHaveProperty('error');
+    await expect(readForQuad([10, 20, 110, 20, 110, 120, 10, 120, 0, 0])).resolves.toHaveProperty(
+      'error'
+    );
+    await expect(readForQuad([Number.NaN, 20, 110, 20, 110, 120, 10, 120])).resolves.toHaveProperty(
+      'error'
+    );
+    await expect(
+      readForQuad([-1e308, 0, 1e308, 0, 1e308, 100, -1e308, 100])
+    ).resolves.toHaveProperty('error');
+  });
+
+  it('normalizes and clips nested withheld frames inside an out-of-process iframe', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'inner',
+        origin: 'https://mid.example.com',
+        parentId: 'mid',
+        url: 'https://mid.example.com/inner',
+      },
+      {
+        id: 'leaf',
+        origin: 'https://pay.example.com',
+        parentId: 'inner',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const childSessions = new Map([['mid', 'child-session-mid']]);
+    const session = createFakeSession(
+      createSessionScopedBoxHandlers({
+        boxModels: new Map<string, Record<string, unknown>>([
+          [
+            ':10',
+            {
+              model: { content: [100, 200, 220, 200, 220, 300, 100, 300], height: 100, width: 120 },
+            },
+          ],
+          [
+            'child-session-mid:20',
+            {
+              model: { content: [20, 30, 160, 30, 160, 120, 20, 120], height: 90, width: 140 },
+            },
+          ],
+          [
+            'child-session-mid:30',
+            {
+              model: { content: [40, 50, 130, 50, 130, 110, 40, 110], height: 60, width: 90 },
+            },
+          ],
+        ]),
+        layoutMetrics: new Map<string, Record<string, unknown>>([
+          [
+            'child-session-mid:metrics',
+            { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
+          ],
+        ]),
+        owners: new Map<string, number>([
+          [':mid', 10],
+          ['child-session-mid:inner', 20],
+          ['child-session-mid:leaf', 30],
+        ]),
+      })
+    );
+
+    await expect(
+      readWithheldFrameBoxes(
+        session,
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 50, left: 140, top: 250, width: 80 }],
+    });
+  });
+
+  it('masks a transformed OOPIF whole when it holds a withheld nested frame', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'leaf',
+        origin: 'https://pay.example.com',
+        parentId: 'mid',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const session = createFakeSession(
+      createSessionScopedBoxHandlers({
+        boxModels: new Map<string, Record<string, unknown>>([
+          [
+            ':10',
+            {
+              model: { content: [140, 20, 280, 160, 140, 300, 0, 160], height: 200, width: 200 },
+            },
+          ],
+          [
+            'child-session-mid:20',
+            {
+              model: { content: [10, 10, 50, 10, 50, 50, 10, 50], height: 40, width: 40 },
+            },
+          ],
+        ]),
+        layoutMetrics: new Map<string, Record<string, unknown>>([
+          [
+            'child-session-mid:metrics',
+            { cssLayoutViewport: { clientHeight: 200, clientWidth: 200 } },
+          ],
+        ]),
+        owners: new Map<string, number>([
+          [':mid', 10],
+          ['child-session-mid:leaf', 20],
+        ]),
+      })
+    );
+
+    await expect(
+      readWithheldFrameBoxes(
+        session,
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions: new Map([['mid', 'child-session-mid']]) }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 280, left: 0, top: 20, width: 280 }],
+    });
+  });
+
+  it('masks a zoomed or unverified OOPIF whole when it holds a withheld nested frame', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'leaf',
+        origin: 'https://pay.example.com',
+        parentId: 'mid',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const childSessions = new Map([['mid', 'child-session-mid']]);
+    const createZoomedOopifSession = (
+      layoutMetrics: ReadonlyMap<string, Record<string, unknown>>
+    ) =>
+      createFakeSession(
+        createSessionScopedBoxHandlers({
+          boxModels: new Map<string, Record<string, unknown>>([
+            [
+              ':10',
+              {
+                model: {
+                  border: [100, 200, 340, 200, 340, 400, 100, 400],
+                  content: [100, 200, 340, 200, 340, 400, 100, 400],
+                  height: 200,
+                  width: 240,
+                },
+              },
+            ],
+            [
+              'child-session-mid:20',
+              {
+                model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 },
+              },
+            ],
+          ]),
+          layoutMetrics,
+          owners: new Map<string, number>([
+            [':mid', 10],
+            ['child-session-mid:leaf', 20],
+          ]),
+        })
+      );
+
+    await expect(
+      readWithheldFrameBoxes(
+        createZoomedOopifSession(
+          new Map([
+            [
+              'child-session-mid:metrics',
+              { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
+            ],
+          ])
+        ),
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 200, left: 100, top: 200, width: 240 }],
+    });
+    await expect(
+      readWithheldFrameBoxes(
+        createZoomedOopifSession(new Map()),
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 200, left: 100, top: 200, width: 240 }],
+    });
+  });
+
   it('derives the device scale from the layout metrics', async () => {
     const session = createFakeSession({
       'Page.getLayoutMetrics': () => ({
@@ -714,7 +1064,7 @@ describe('sensitive field masking', () => {
     scrollY: 7,
   });
 
-  it('translates a password field box into document coordinates', async () => {
+  it('translates a password field box into viewport coordinates', async () => {
     const session = createFakeSession({
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
       'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
@@ -725,7 +1075,7 @@ describe('sensitive field masking', () => {
       readSensitiveFieldBoxes(session, FRAMES, ['https://app.example.com'], {
         offset: offsetOf(-1, -2),
       })
-    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 34, top: 45, width: 120 }] });
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 29, top: 38, width: 120 }] });
   });
 
   it('adds the iframe origin for a field inside a readable frame', async () => {
@@ -743,11 +1093,11 @@ describe('sensitive field masking', () => {
       'https://pay.example.com',
     ]);
 
-    // The main frame's field sits at its own scroll-adjusted position; the child frame's adds the iframe's content origin.
+    // The main frame's field stays in root-viewport coordinates; the child frame's adds the iframe's content origin.
     expect(result).toStrictEqual({
       boxes: [
-        { height: 20, left: 35, top: 47, width: 120 },
-        { height: 20, left: 75, top: 107, width: 120 },
+        { height: 20, left: 30, top: 40, width: 120 },
+        { height: 20, left: 70, top: 100, width: 120 },
       ],
     });
   });
@@ -830,10 +1180,10 @@ describe('sensitive field masking', () => {
     [30, { model: { content: [30, 40, 80, 40, 80, 90, 30, 90], height: 50, width: 50 } }],
   ]);
   const NESTED_FIELD_BOXES = [
-    { height: 20, left: 35, top: 47, width: 120 },
-    { height: 20, left: 45, top: 67, width: 120 },
-    { height: 20, left: 65, top: 97, width: 120 },
-    { height: 20, left: 75, top: 107, width: 120 },
+    { height: 20, left: 30, top: 40, width: 120 },
+    { height: 20, left: 40, top: 60, width: 70 },
+    { height: 10, left: 50, top: 70, width: 20 },
+    { height: 10, left: 60, top: 80, width: 20 },
   ];
 
   const nestedHandlers = (): Record<string, CdpHandler> => ({
@@ -950,10 +1300,361 @@ describe('sensitive field masking', () => {
     const result = await readSensitiveFieldBoxes(session, NESTED_FRAMES, NESTED_ORIGINS);
 
     expect(result).toStrictEqual({
-      boxes: [{ height: 20, left: 65, top: 97, width: 120 }],
+      boxes: [{ height: 10, left: 50, top: 70, width: 20 }],
     });
     expect(ownerCalls.toSorted()).toStrictEqual(['a', 'mid']);
     expect(boxCalls.toSorted((left, right) => left - right)).toStrictEqual([10, 20]);
+  });
+
+  it('keeps a sensitive field masked inside a scrolled readable iframe', async () => {
+    const scrolledPayload = JSON.stringify({
+      // prettier-ignore
+      boxes: [{ height: 24, width: 100, 'x': 20, 'y': 50 }],
+      scrollX: 150,
+      scrollY: 200,
+    });
+    const session = createFakeSession({
+      'DOM.getBoxModel': () => ({
+        model: { content: [40, 100, 240, 100, 240, 300, 40, 300], height: 200, width: 200 },
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({ result: { value: scrolledPayload } }),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, FRAMES, ['https://pay.example.com'])
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 24, left: 60, top: 150, width: 100 }],
+    });
+  });
+
+  it('masks the full AABB of a rotated, scaled, or flipped readable frame with a sensitive field', async () => {
+    const fieldPayload = JSON.stringify({
+      // prettier-ignore
+      boxes: [{ height: 20, width: 80, 'x': 10, 'y': 20 }],
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const readForModel = (model: Record<string, unknown>, payload = fieldPayload) =>
+      readSensitiveFieldBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+          'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+          'Runtime.evaluate': () => ({ result: { value: payload } }),
+        }),
+        FRAMES,
+        ['https://pay.example.com']
+      );
+
+    await expect(
+      readForModel({ content: [140, 20, 280, 160, 140, 300, 0, 160], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 280, left: 0, top: 20, width: 280 }] });
+    await expect(
+      readForModel({ content: [40, 60, 440, 60, 440, 260, 40, 260], height: 100, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 400 }] });
+    await expect(
+      readForModel({ content: [240, 60, 40, 60, 40, 260, 240, 260], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 200 }] });
+    await expect(
+      readForModel(
+        { content: [140, 20, 280, 160, 140, 300, 0, 160], height: 200, width: 200 },
+        JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 })
+      )
+    ).resolves.toStrictEqual({ boxes: [] });
+  });
+
+  it('keeps exact field masks for an untransformed iframe whose border quad matches model dimensions', async () => {
+    const fieldPayload = JSON.stringify({
+      // prettier-ignore
+      boxes: [{ height: 20, width: 80, 'x': 10, 'y': 20 }],
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const session = createFakeSession({
+      'DOM.getBoxModel': () => ({
+        model: {
+          border: [40, 60, 248, 60, 248, 268, 40, 268],
+          content: [44, 64, 244, 64, 244, 264, 44, 264],
+          height: 208,
+          width: 208,
+        },
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({ result: { value: fieldPayload } }),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, FRAMES, ['https://pay.example.com'])
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 20, left: 54, top: 84, width: 80 }],
+    });
+  });
+
+  it('fails closed on subtle sub-pixel scale transforms while keeping rounding ties exact', async () => {
+    const fieldPayload = JSON.stringify({
+      // prettier-ignore
+      boxes: [{ height: 20, width: 80, 'x': 10, 'y': 20 }],
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const readForModel = (model: Record<string, unknown>) =>
+      readSensitiveFieldBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+          'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+          'Runtime.evaluate': () => ({ result: { value: fieldPayload } }),
+        }),
+        FRAMES,
+        ['https://pay.example.com']
+      );
+
+    await expect(
+      readForModel({ content: [0, 0, 200, 0, 200, 1001, 0, 1001], height: 1000, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 1001, left: 0, top: 0, width: 200 }] });
+    await expect(
+      readForModel({ content: [40, 60, 240.4, 60, 240.4, 260, 40, 260], height: 200, width: 200 })
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 50, top: 80, width: 80 }] });
+  });
+
+  it('masks the full AABB when CSS zoom scales a readable iframe or its ancestor', async () => {
+    const readWithViewport = (
+      model: Record<string, unknown>,
+      viewport: { readonly height: number; readonly width: number }
+    ) =>
+      readSensitiveFieldBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+          'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+          'Runtime.evaluate': () => ({
+            result: {
+              value: JSON.stringify({
+                // prettier-ignore
+                boxes: [{ height: 20, width: 80, 'x': 10, 'y': 20 }],
+                scrollX: 0,
+                scrollY: 0,
+                viewport,
+              }),
+            },
+          }),
+        }),
+        FRAMES,
+        ['https://pay.example.com']
+      );
+
+    await expect(
+      readWithViewport(
+        {
+          border: [40, 60, 440, 60, 440, 260, 40, 260],
+          content: [40, 60, 440, 60, 440, 260, 40, 260],
+          height: 200,
+          width: 400,
+        },
+        { height: 100, width: 200 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 400 }] });
+    await expect(
+      readWithViewport(
+        {
+          border: [0, 0, 200, 0, 200, 1001, 0, 1001],
+          content: [0, 0, 200, 0, 200, 1001, 0, 1001],
+          height: 1001,
+          width: 200,
+        },
+        { height: 1000, width: 200 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 1001, left: 0, top: 0, width: 200 }] });
+    await expect(
+      readWithViewport(
+        {
+          border: [40, 60, 440, 60, 440, 260, 40, 260],
+          content: [40, 60, 440, 60, 440, 260, 40, 260],
+          height: 200,
+          width: 400,
+        },
+        { height: 200, width: 400 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 50, top: 80, width: 80 }] });
+  });
+
+  it('translates nested sensitive fields from root-viewport owner boxes and clips to the ancestor chain', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'inner',
+        origin: 'https://pay.example.com',
+        parentId: 'mid',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const innerFields = JSON.stringify({
+      boxes: [
+        // prettier-ignore
+        { height: 5, width: 10, 'x': 5, 'y': 0 },
+        // prettier-ignore
+        { height: 20, width: 40, 'x': 10, 'y': 5 },
+        // prettier-ignore
+        { height: 30, width: 50, 'x': 110, 'y': 95 },
+      ],
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const boxModels = new Map<number, Record<string, unknown>>([
+      [
+        10,
+        {
+          model: { content: [100, 100, 220, 100, 220, 200, 100, 200], height: 100, width: 120 },
+        },
+      ],
+      [20, { model: { content: [80, 90, 240, 90, 240, 220, 80, 220], height: 130, width: 160 } }],
+    ]);
+    const ownerNodes = new Map<unknown, number>([
+      ['inner', 20],
+      ['mid', 10],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => boxModels.get(Number(params?.['backendNodeId'])),
+      'DOM.getFrameOwner': params => ({ backendNodeId: ownerNodes.get(params?.['frameId']) }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({ result: { value: innerFields } }),
+    });
+
+    await expect(
+      readWithheldFrameBoxes(session, frames, [
+        { frameId: 'inner', origin: 'https://pay.example.com' },
+      ])
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 100, left: 100, top: 100, width: 120 }],
+    });
+    await expect(
+      readSensitiveFieldBoxes(session, frames, ['https://pay.example.com'])
+    ).resolves.toStrictEqual({
+      boxes: [
+        { height: 15, left: 100, top: 100, width: 30 },
+        { height: 15, left: 190, top: 185, width: 30 },
+      ],
+    });
+  });
+
+  it('normalizes and clips nested sensitive fields inside an out-of-process iframe', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'inner',
+        origin: 'https://pay.example.com',
+        parentId: 'mid',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const childSessions = new Map([['mid', 'child-session-mid']]);
+    const probeSessions: (string | undefined)[] = [];
+    const evaluateSessions: (string | undefined)[] = [];
+    const innerFields = JSON.stringify({
+      // prettier-ignore
+      boxes: [{ height: 20, width: 110, 'x': 10, 'y': 15 }],
+      scrollX: 0,
+      scrollY: 0,
+    });
+    const createOopifFieldSession = (midModel: Record<string, unknown>) =>
+      createFakeSession({
+        ...createSessionScopedBoxHandlers({
+          boxModels: new Map<string, Record<string, unknown>>([
+            [':10', { model: midModel }],
+            [
+              'child-session-mid:20',
+              {
+                model: { content: [20, 30, 160, 30, 160, 120, 20, 120], height: 90, width: 140 },
+              },
+            ],
+          ]),
+          layoutMetrics: new Map<string, Record<string, unknown>>([
+            [
+              'child-session-mid:metrics',
+              { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
+            ],
+          ]),
+          owners: new Map<string, number>([
+            [':mid', 10],
+            ['child-session-mid:inner', 20],
+          ]),
+        }),
+        'Page.createIsolatedWorld': (_params, sessionId) => {
+          probeSessions.push(sessionId);
+
+          return { executionContextId: 9 };
+        },
+        'Runtime.evaluate': (_params, sessionId) => {
+          evaluateSessions.push(sessionId);
+
+          return { result: { value: innerFields } };
+        },
+      });
+
+    await expect(
+      readSensitiveFieldBoxes(
+        createOopifFieldSession({
+          content: [100, 200, 220, 200, 220, 300, 100, 300],
+          height: 100,
+          width: 120,
+        }),
+        frames,
+        ['https://pay.example.com'],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 20, left: 130, top: 245, width: 90 }],
+    });
+    await expect(
+      readSensitiveFieldBoxes(
+        createOopifFieldSession({
+          content: [140, 20, 280, 160, 140, 300, 0, 160],
+          height: 200,
+          width: 200,
+        }),
+        frames,
+        ['https://pay.example.com'],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 280, left: 0, top: 20, width: 280 }],
+    });
+    expect(probeSessions).toStrictEqual(['child-session-mid', 'child-session-mid']);
+    expect(evaluateSessions).toStrictEqual(['child-session-mid', 'child-session-mid']);
+  });
+
+  it('fails closed when a readable frame box-model quad is malformed', async () => {
+    const session = createFakeSession({
+      'DOM.getBoxModel': () => ({
+        model: {
+          content: [Number.POSITIVE_INFINITY, 0, 100, 0, 100, 100, 0, 100],
+          height: 100,
+          width: 100,
+        },
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({ result: { value: probePayload } }),
+    });
+
+    await expect(
+      readSensitiveFieldBoxes(session, FRAMES, ['https://pay.example.com'])
+    ).resolves.toHaveProperty('error');
   });
 });
 
@@ -1174,6 +1875,508 @@ describe('out-of-process iframes', () => {
     expect(inventory.frames).toStrictEqual([
       { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
     ]);
+  });
+
+  it('discovers same-process subframes hosted inside an out-of-process iframe', async () => {
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                childFrames: [
+                  {
+                    frame: {
+                      id: 'oopif-leaf',
+                      parentId: 'oopif-inner',
+                      url: `${OOPIF_ORIGIN}/leaf`,
+                    },
+                  },
+                ],
+                frame: {
+                  id: 'oopif-inner',
+                  parentId: OOPIF_ID,
+                  url: `${OOPIF_ORIGIN}/inner`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.frames).toStrictEqual([
+      { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+      { id: OOPIF_ID, origin: OOPIF_ORIGIN, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+      {
+        id: 'oopif-inner',
+        origin: OOPIF_ORIGIN,
+        parentId: OOPIF_ID,
+        url: `${OOPIF_ORIGIN}/inner`,
+      },
+      {
+        id: 'oopif-leaf',
+        origin: OOPIF_ORIGIN,
+        parentId: 'oopif-inner',
+        url: `${OOPIF_ORIGIN}/leaf`,
+      },
+    ]);
+    expect([...inventory.childSessions.entries()]).toStrictEqual([[OOPIF_ID, OOPIF_SESSION]]);
+  });
+
+  it('routes Accessibility.getFullAXTree with frameId and snapshot probes through the enclosing OOPIF session for nested subframes', async () => {
+    const axCalls: {
+      readonly params: Record<string, unknown> | undefined;
+      readonly sessionId: string | undefined;
+    }[] = [];
+    const probeWorldCalls: {
+      readonly frameId: unknown;
+      readonly sessionId: string | undefined;
+    }[] = [];
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-inner',
+                  parentId: OOPIF_ID,
+                  url: `${OOPIF_ORIGIN}/inner`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const oopifTreeWithChild = {
+      nodes: [
+        { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 51,
+          name: { value: 'oopif marker-9' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 60, childIds: [], nodeId: '3', role: { value: 'Iframe' } },
+      ],
+    };
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, oopifTreeWithChild],
+      [
+        `${OOPIF_SESSION}:oopif-inner`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 61,
+              name: { value: 'nested subframe text' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const owners = new Map<string, number>([
+      [`:${OOPIF_ID}`, 5],
+      [`${OOPIF_SESSION}:oopif-inner`, 60],
+    ]);
+    const session = oopifSession({
+      'Accessibility.getFullAXTree': (params, sessionId) => {
+        axCalls.push({ params, sessionId });
+
+        return axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId'])));
+      },
+      'DOM.getFrameOwner': (params, sessionId) => ({
+        backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+      }),
+      'Page.createIsolatedWorld': (params, sessionId) => {
+        probeWorldCalls.push({ frameId: params?.['frameId'], sessionId });
+
+        return { executionContextId: 7 };
+      },
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN],
+    });
+
+    expect(view.readableFrameIds).toStrictEqual(['main', OOPIF_ID, 'oopif-inner']);
+    expect(view.text).toContain('- text: nested subframe text');
+    expect(axCalls).toContainEqual({ params: {}, sessionId: OOPIF_SESSION });
+    expect(axCalls).toContainEqual({
+      params: { frameId: 'oopif-inner' },
+      sessionId: OOPIF_SESSION,
+    });
+    expect(probeWorldCalls).toContainEqual({
+      frameId: 'oopif-inner',
+      sessionId: OOPIF_SESSION,
+    });
+  });
+
+  it('withholds a nested subframe at its OOPIF owner node and fails closed if that owner cannot be read', async () => {
+    const secretOrigin = 'https://secret.example.com';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-secret',
+                  parentId: OOPIF_ID,
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const oopifTreeWithInlinedSecret = {
+      nodes: [
+        { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 51,
+          name: { value: 'oopif marker-9' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 60, childIds: ['4'], nodeId: '3', role: { value: 'Iframe' } },
+        {
+          backendDOMNodeId: 61,
+          name: { value: 'inlined secret token' },
+          nodeId: '4',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, oopifTreeWithInlinedSecret],
+    ]);
+    const createNestedWithheldSession = (owners: ReadonlyMap<string, number>) =>
+      oopifSession({
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': (params, sessionId) => ({
+          backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        }),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      });
+
+    const anchored = await captureAgentAriaSnapshot(
+      createNestedWithheldSession(
+        new Map<string, number>([
+          [`:${OOPIF_ID}`, 5],
+          [`${OOPIF_SESSION}:oopif-secret`, 60],
+        ])
+      ),
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] }
+    );
+
+    expect(anchored.text).toContain('- text: oopif marker-9');
+    expect(anchored.text).toContain(`- iframe [ref=e60] [origin withheld: ${secretOrigin}]`);
+    expect(anchored.text).not.toContain('inlined secret token');
+
+    const unanchored = await captureAgentAriaSnapshot(
+      createNestedWithheldSession(new Map<string, number>([[`:${OOPIF_ID}`, 5]])),
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] }
+    );
+
+    expect(unanchored.text).not.toContain('inlined secret token');
+    expect(unanchored.text).toContain(`[origin withheld: ${OOPIF_ORIGIN}]`);
+  });
+
+  it('fails closed when targeting a subframe inside an OOPIF whose withheld child lacks an owner anchor', async () => {
+    const secretOrigin = 'https://secret.example.com';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                childFrames: [
+                  {
+                    frame: {
+                      id: 'oopif-secret',
+                      parentId: 'oopif-sub',
+                      url: `${secretOrigin}/embed`,
+                    },
+                  },
+                ],
+                frame: {
+                  id: 'oopif-sub',
+                  parentId: OOPIF_ID,
+                  url: `${OOPIF_ORIGIN}/sub`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [
+        `${OOPIF_SESSION}:oopif-sub`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 61,
+              name: { value: 'inlined secret token' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Accessibility.getFullAXTree': (params, sessionId) =>
+        axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+      'DOM.getFrameOwner': () => ({}),
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN] },
+      { rootFrameId: 'oopif-sub' }
+    );
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.readableFrameIds).toStrictEqual([]);
+    expect(capture.text).not.toContain('inlined secret token');
+  });
+
+  it('propagates unanchored withheld owners across nested OOPIFs to a fixpoint', async () => {
+    const innerOrigin = 'https://inner.example.com';
+    const secretOrigin = 'https://secret.example.com';
+    const innerSession = 'child-session-2';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+      [
+        `${innerSession}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-secret',
+                  parentId: 'oopif-inner',
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: 'oopif-inner', parentId: OOPIF_ID, url: `${innerOrigin}/inner` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, OOPIF_CHILD_TREE],
+      [
+        `${innerSession}:undefined`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 71,
+              name: { value: 'inlined secret token' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const owners = new Map<string, number>([[`:${OOPIF_ID}`, 5]]);
+    const session = oopifSession(
+      {
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': (params, sessionId) => ({
+          backendNodeId: owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        }),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      },
+      new Map([
+        [OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }],
+        ['oopif-inner', { sessionId: innerSession, url: `${innerOrigin}/inner` }],
+      ])
+    );
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN, innerOrigin],
+    });
+
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+    expect(capture.text).toContain(`- iframe [ref=e5] [origin withheld: ${OOPIF_ORIGIN}]`);
+    expect(capture.text).not.toContain('oopif marker-9');
+    expect(capture.text).not.toContain('inlined secret token');
+  });
+
+  it('does not withhold an unrelated sibling OOPIF when targeting another OOPIF', async () => {
+    const siblingOrigin = 'https://sibling.example.com';
+    const secretOrigin = 'https://secret.example.com';
+    const siblingSession = 'child-session-b';
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'secret-a',
+                  parentId: OOPIF_ID,
+                  url: `${secretOrigin}/embed`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+      [
+        `${siblingSession}:tree`,
+        {
+          frameTree: {
+            frame: { id: 'oopif-b', parentId: 'main', url: `${siblingOrigin}/panel` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [
+        `${siblingSession}:undefined`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 81,
+              name: { value: 'oopif-b text' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const session = oopifSession(
+      {
+        'Accessibility.getFullAXTree': (params, sessionId) =>
+          axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
+        'DOM.getFrameOwner': () => ({}),
+        'Page.getFrameTree': (_params, sessionId) =>
+          frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+      },
+      new Map([
+        [OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }],
+        ['oopif-b', { sessionId: siblingSession, url: `${siblingOrigin}/panel` }],
+      ])
+    );
+
+    const capture = await captureAgentAriaSnapshot(
+      session,
+      { readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN, siblingOrigin] },
+      { rootFrameId: 'oopif-b' }
+    );
+
+    expect(capture.text).toContain('- text: oopif-b text');
+    expect(capture.readableFrameIds).toStrictEqual(['oopif-b']);
+    expect(capture.withheldFrames).toStrictEqual([secretOrigin]);
   });
 });
 

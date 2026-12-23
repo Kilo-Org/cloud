@@ -1,11 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
-  SESSION_INGEST_DELETE_SCOPE,
-  resourceOriginOf,
-} from '@kilocode/uts-contracts';
+import * as UtsContracts from '@kilocode/uts-contracts';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -20,10 +16,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
 const OPERATIONS = {
-  read: { scope: 'session-ingest:sessions.read' },
-  share: { scope: 'session-ingest:sessions.share' },
-  delete: { scope: SESSION_INGEST_DELETE_SCOPE },
-  renameNotify: { scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE },
+  read: { scope: UtsContracts.SESSION_INGEST_SESSIONS_READ_SCOPE },
+  share: { scope: UtsContracts.SESSION_INGEST_SESSIONS_SHARE_SCOPE },
+  delete: { scope: UtsContracts.SESSION_INGEST_DELETE_SCOPE },
+  renameNotify: { scope: UtsContracts.SESSION_INGEST_RENAME_NOTIFY_SCOPE },
 } as const;
 
 type Operation = keyof typeof OPERATIONS;
@@ -143,7 +139,10 @@ export async function sessionIngestUserCredential(
   if (setup === null) {
     throw failedCredential(operation, 'configuration', 'browser_sessions_off');
   }
-  if (SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)) {
+  if (
+    SESSION_INGEST_WORKER_URL !==
+    UtsContracts.resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
+  ) {
     throw failedCredential(operation, 'configuration', 'worker_url_mismatch');
   }
 

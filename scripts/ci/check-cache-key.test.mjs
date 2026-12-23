@@ -665,3 +665,34 @@ test('every required ROOT_FILES_BY_KIND entry exists in the live repository', ()
     assert.equal(ROOT_FILES_BY_KIND.lint.includes(lintOnly), true, `lint hashes ${lintOnly}`);
   }
 });
+
+test('storybook typecheck target hashes apps/storybook independently of web and dev', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('apps/storybook/package.json', JSON.stringify({ name: '@kilocode/storybook' }) + '\n');
+  repo.write('apps/storybook/src/index.ts', 'export const story = 1;\n');
+  repo.write('dev/helper.ts', 'export const dev = 1;\n');
+  repo.commit('initial');
+
+  const webArgs = argsFor('web', 'typecheck');
+  const storybookArgs = argsFor('storybook', 'typecheck');
+  const webBase = run(repo.root, webArgs);
+  const storybookBase = run(repo.root, storybookArgs);
+  assert.equal(storybookBase.cacheable, 'true', 'storybook target is cacheable');
+  assert.notEqual(storybookBase.key, webBase.key, 'storybook and web keys are distinct');
+
+  repo.write('apps/storybook/src/index.ts', 'export const story = 2;\n');
+  repo.commit('storybook-edit');
+  const storybookAfterStory = run(repo.root, storybookArgs).key;
+  assert.notEqual(storybookAfterStory, storybookBase.key, 'storybook key tracks apps/storybook');
+  assert.equal(run(repo.root, webArgs).key, webBase.key, 'web key ignores apps/storybook');
+
+  repo.write('dev/helper.ts', 'export const dev = 2;\n');
+  repo.commit('dev-edit');
+  assert.notEqual(run(repo.root, webArgs).key, webBase.key, 'web key tracks dev');
+  assert.equal(
+    run(repo.root, storybookArgs).key,
+    storybookAfterStory,
+    'storybook key excludes dev'
+  );
+});

@@ -12,7 +12,10 @@ import {
   useOpenRouterModels,
   useOpenRouterModelsAndProviders,
 } from '@/lib/hooks/use-openrouter-models';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
 import { useUserOrganizationRole } from '../OrganizationContext';
@@ -21,8 +24,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { providerLocations, sortedCountries } from './ProviderCountry';
 import { buildProviderRows } from './providerRows';
-import { compareRecommendedThenSourceIndex } from './recommendedModelOrder';
-import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
+import { buildModelRoutePolicies } from './modelRoutePolicies';
+import { compareModelRows } from './modelOrder';
+import { matchesPolicyFilters } from './policyFilters';
+import {
+  ModelSelectionDialogFooter,
+  ModelSelectionStatusBar,
+} from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
 import { ProvidersTab } from '@/components/organizations/providers-and-models/ProvidersTab';
@@ -35,10 +43,7 @@ import type {
   ProviderOffering,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import {
-  useProvidersAndModelsAllowListsState,
-  type ProviderPolicyFilter,
-} from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import { useProvidersAndModelsAllowListsState } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 import { modelSelectionFromSettings } from '@kilocode/app-shared/organizations/model-access';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
@@ -64,6 +69,8 @@ type Props = {
   role: OrganizationRole;
   initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
 };
+
+const NO_ROUTE_POLICIES: ReadonlyMap<string, ModelRoutePolicy> = new Map();
 
 function OrganizationAutoRouting({
   organizationId,
@@ -131,9 +138,14 @@ function EnterpriseModelAccess({
     trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
   );
   const gatewaySettings = gateway?.available ? gateway : undefined;
-  const { data: kiloByokOnlyProviderRules } = useQuery(
+  const {
+    data: kiloByokOnlyProviderRules,
+    isError: isByokRulesError,
+    refetch: refetchByokRules,
+  } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
+  const hasByokRules = kiloByokOnlyProviderRules !== undefined;
   const isKiloByokOnlyOffering = useMemo(
     () =>
       kiloByokOnlyProviderRules
@@ -172,20 +184,15 @@ function EnterpriseModelAccess({
       const normalizedModelId = normalizeModelId(model.slug);
       const providerSlugs = providerIndex.get(normalizedModelId);
 
-      const sourceIndex = rows.length;
       rows.push({
         modelId: normalizedModelId,
         modelName: model.name,
         providerSlugs: providerSlugs ? [...providerSlugs].sort() : [],
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
-        sourceIndex,
       });
     }
 
-    // Recommended sorting:
-    // 1) recommendedModels order
-    // 2) otherwise preserve OpenRouter-provided order
-    rows.sort(compareRecommendedThenSourceIndex);
+    rows.sort(compareModelRows);
     return rows;
   }, [openRouterModels, preferredIndexByModelId, providerIndex]);
 
@@ -214,6 +221,7 @@ function EnterpriseModelAccess({
 
   const enabledProviderSlugs = selectors.enabledProviderSlugs;
   const allowedModelIds = selectors.allowedModelIds;
+  const pendingAutoEnable = selectors.pendingAutoEnable;
 
   const isLoading = isOpenRouterLoading || state.status !== 'ready';
   const isProvidersLoading = isLoading;
@@ -277,11 +285,38 @@ function EnterpriseModelAccess({
     updateOrganizationSettings,
   ]);
 
+  const routePolicyByModelId = useMemo(
+    () =>
+      // Without the rules a protection could be shown for a route that only takes the organization's key.
+      kiloByokOnlyProviderRules
+        ? buildModelRoutePolicies(openRouterProviders, enabledProviderSlugs, isKiloByokOnlyOffering)
+        : NO_ROUTE_POLICIES,
+    [enabledProviderSlugs, isKiloByokOnlyOffering, kiloByokOnlyProviderRules, openRouterProviders]
+  );
+
   const filteredModelRows = useMemo((): ModelRow[] => {
     const normalizedSearch = state.modelSearch.trim().toLowerCase();
 
     return modelRows.filter(row => {
       if (state.modelSelectedOnly && !allowedModelIds.has(row.modelId)) {
+        return false;
+      }
+
+      const policy = routePolicyByModelId.get(row.modelId);
+      if (
+        !matchesPolicyFilters(
+          {
+            // Without an enabled provider the row shows dashes, and there is no route to classify.
+            trains: hasByokRules ? (policy?.trains ?? true) : undefined,
+            retainsPrompts: hasByokRules ? (policy?.retainsPrompts ?? true) : undefined,
+            requirements: policy && {
+              ...policy,
+              openRouterRequired: showGatewayAvailability && policy.openRouterRequired,
+            },
+          },
+          state.modelFilters
+        )
+      ) {
         return false;
       }
 
@@ -303,7 +338,16 @@ function EnterpriseModelAccess({
 
       return false;
     });
-  }, [allowedModelIds, modelRows, state.modelSearch, state.modelSelectedOnly]);
+  }, [
+    allowedModelIds,
+    hasByokRules,
+    modelRows,
+    routePolicyByModelId,
+    showGatewayAvailability,
+    state.modelFilters,
+    state.modelSearch,
+    state.modelSelectedOnly,
+  ]);
 
   const infoModel = useMemo((): ModelRow | null => {
     if (!state.infoModelId) return null;
@@ -343,7 +387,8 @@ function EnterpriseModelAccess({
 
       const providerSlug = normalizeInferenceProviderId(provider.slug);
       const kiloByokOnly =
-        !provider.byokOnly && isKiloByokOnlyOffering(infoModel.modelId, providerSlug);
+        !provider.byokOnly &&
+        isKiloByokOnlyOffering(getSnapshotModelVariantId(model), providerSlug);
       offerings.push({
         providerSlug,
         providerDisplayName: provider.displayName,
@@ -378,41 +423,16 @@ function EnterpriseModelAccess({
     return map;
   }, [allowedModelIds, openRouterProviders]);
 
-  const routePolicyByModelId = useMemo(() => {
-    const map = new Map<string, ModelRoutePolicy>();
-    for (const provider of openRouterProviders) {
-      if (!enabledProviderSlugs.has(normalizeInferenceProviderId(provider.slug))) continue;
-      for (const model of provider.models) {
-        if (!model.endpoint) continue;
-        const modelId = normalizeModelId(model.slug);
-        const current = map.get(modelId);
-        const policy = getOfferingDataPolicy(provider, model);
-        map.set(modelId, {
-          trains: current?.trains || policy.trains,
-          retainsPrompts: current?.retainsPrompts || policy.retainsPrompts,
-          safetyRetention: current?.safetyRetention || policy.safetyRetention,
-          openRouterRequired:
-            (current?.openRouterRequired ?? true) && model.endpoint.openrouter_required === true,
-        });
-      }
-    }
-    return map;
-  }, [enabledProviderSlugs, openRouterProviders]);
-
-  const byokOnlyProviderSlugs = useMemo(
-    () =>
-      new Set(
-        openRouterProviders
-          .filter(provider => provider.byokOnly)
-          .map(provider => normalizeInferenceProviderId(provider.slug))
-      ),
-    [openRouterProviders]
-  );
-
   const providerRows = useMemo(
     () =>
-      buildProviderRows(openRouterProviders, normalizeInferenceProviderId, isKiloByokOnlyOffering),
-    [isKiloByokOnlyOffering, openRouterProviders]
+      buildProviderRows(
+        openRouterProviders,
+        normalizeInferenceProviderId,
+        isKiloByokOnlyOffering,
+        // Pending models turn on without another decision here, so their policy already counts.
+        new Set([...allowedModelIds, ...pendingAutoEnable])
+      ),
+    [allowedModelIds, isKiloByokOnlyOffering, openRouterProviders, pendingAutoEnable]
   );
 
   const providerLocationOptions = useMemo(
@@ -427,18 +447,23 @@ function EnterpriseModelAccess({
         return false;
       }
 
-      if (state.providerTrainsFilter !== 'all') {
-        const wantsTrains = state.providerTrainsFilter === 'yes';
-        if (row.trains !== wantsTrains) {
-          return false;
-        }
-      }
-
-      if (state.providerRetainsPromptsFilter !== 'all') {
-        const wantsRetainsPrompts = state.providerRetainsPromptsFilter === 'yes';
-        if (row.retainsPrompts !== wantsRetainsPrompts) {
-          return false;
-        }
+      if (
+        !matchesPolicyFilters(
+          {
+            trains: row.trains,
+            retainsPrompts: row.retainsPrompts,
+            requirements: hasByokRules
+              ? {
+                  openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
+                  byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+                  hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+                }
+              : undefined,
+          },
+          state.providerFilters
+        )
+      ) {
+        return false;
       }
 
       if (state.providerLocationsFilter.length > 0) {
@@ -466,12 +491,13 @@ function EnterpriseModelAccess({
     });
   }, [
     enabledProviderSlugs,
+    hasByokRules,
+    showGatewayAvailability,
     state.enabledProvidersOnly,
     state.providerLocationsFilter,
-    state.providerRetainsPromptsFilter,
+    state.providerFilters,
     providerRows,
     state.providerSearch,
-    state.providerTrainsFilter,
   ]);
 
   const infoProvider = useMemo((): ProviderRow | null => {
@@ -491,26 +517,36 @@ function EnterpriseModelAccess({
     for (const model of provider.models) {
       if (!model.endpoint) continue;
       const normalizedModelId = normalizeModelId(model.slug);
-      const sourceIndex = rows.length;
       rows.push({
         modelId: normalizedModelId,
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
-        sourceIndex,
         openRouterRequired: model.endpoint.openrouter_required === true,
+        kiloByokOnly: isKiloByokOnlyOffering(
+          getSnapshotModelVariantId(model),
+          infoProvider.providerSlug
+        ),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
       });
     }
 
-    rows.sort(compareRecommendedThenSourceIndex);
+    rows.sort(compareModelRows);
 
     return rows;
-  }, [infoProvider, openRouterProviders, preferredIndexByModelId]);
+  }, [infoProvider, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
 
-  const providerTrainsFilter: ProviderPolicyFilter = state.providerTrainsFilter;
-  const providerRetainsPromptsFilter: ProviderPolicyFilter = state.providerRetainsPromptsFilter;
+  const changeActions = {
+    isSaving: updateOrganizationSettings.isPending,
+    selectedProvidersCount: enabledProviderSlugs.size,
+    selectedModelsCount: allowedModelIds.size,
+    onSave: handleSaveChanges,
+    onCancel: handleCancelChanges,
+  };
+  const dialogFooter = canEdit ? (
+    <ModelSelectionDialogFooter hasUnsavedChanges={hasUnsavedChanges} {...changeActions} />
+  ) : null;
   const catalogUnavailable =
     !isOpenRouterLoading && selectors.allModelIds.length === 0 ? (
       <div className="flex items-center gap-3" role="alert">
@@ -523,6 +559,15 @@ function EnterpriseModelAccess({
 
   return (
     <>
+      {isByokRulesError && !kiloByokOnlyProviderRules && (
+        <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
+          Unable to load which models need your own API key. Model protections are hidden and BYOK
+          requirements may be missing.
+          <Button variant="outline" size="sm" onClick={() => void refetchByokRules()}>
+            Retry
+          </Button>
+        </div>
+      )}
       <Tabs
         defaultValue="models"
         onValueChange={value => {
@@ -549,11 +594,11 @@ function EnterpriseModelAccess({
               enabledOnly={state.modelSelectedOnly}
               onSearchChange={actions.setModelSearch}
               onEnabledOnlyChange={actions.setModelSelectedOnly}
+              filters={state.modelFilters}
+              onFiltersChange={actions.setModelFilters}
               allowedModelIds={allowedModelIds}
               pendingAutoEnable={selectors.pendingAutoEnable}
               enabledProviderSlugs={enabledProviderSlugs}
-              byokOnlyProviderSlugs={byokOnlyProviderSlugs}
-              isKiloByokOnlyOffering={isKiloByokOnlyOffering}
               filteredModelRows={filteredModelRows}
               routePolicyByModelId={routePolicyByModelId}
               showOpenRouterRequired={showGatewayAvailability}
@@ -574,8 +619,7 @@ function EnterpriseModelAccess({
               isSaving={updateOrganizationSettings.isPending}
               search={state.providerSearch}
               enabledOnly={state.enabledProvidersOnly}
-              providerTrainsFilter={providerTrainsFilter}
-              providerRetainsPromptsFilter={providerRetainsPromptsFilter}
+              filters={state.providerFilters}
               providerLocationsFilter={state.providerLocationsFilter}
               providerLocationOptions={providerLocationOptions}
               filteredProviderRows={filteredProviderRows}
@@ -583,8 +627,7 @@ function EnterpriseModelAccess({
               enabledModelCountByProviderSlug={enabledModelCountByProviderSlug}
               onSearchChange={actions.setProviderSearch}
               onEnabledOnlyChange={actions.setEnabledProvidersOnly}
-              onProviderTrainsFilterChange={actions.setProviderTrainsFilter}
-              onProviderRetainsPromptsFilterChange={actions.setProviderRetainsPromptsFilter}
+              onFiltersChange={actions.setProviderFilters}
               onProviderLocationsFilterChange={actions.setProviderLocationsFilter}
               onToggleProviderEnabled={handleToggleProviderEnabled}
               onSetProvidersEnabled={(providerSlugs, nextEnabled) => {
@@ -641,6 +684,7 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onClose={() => actions.setInfoModelId(null)}
+        footer={dialogFooter}
       />
 
       <ProviderDetailsDialog
@@ -652,20 +696,18 @@ function EnterpriseModelAccess({
         infoProviderModels={infoProviderModels}
         allowedModelIds={allowedModelIds}
         pendingAutoEnable={selectors.pendingAutoEnable}
-        isKiloByokOnlyOffering={isKiloByokOnlyOffering}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onToggleModelAllowed={handleToggleModelAllowed}
         onSetModelsAllowed={handleSetModelsAllowed}
         onClose={() => actions.setInfoProviderSlug(null)}
+        footer={dialogFooter}
       />
 
       <ModelSelectionStatusBar
-        isVisible={hasUnsavedChanges}
-        isSaving={updateOrganizationSettings.isPending}
-        selectedProvidersCount={enabledProviderSlugs.size}
-        selectedModelsCount={allowedModelIds.size}
-        onSave={handleSaveChanges}
-        onCancel={handleCancelChanges}
+        isVisible={
+          hasUnsavedChanges && state.infoModelId === null && state.infoProviderSlug === null
+        }
+        {...changeActions}
       />
     </>
   );

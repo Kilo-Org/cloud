@@ -26,13 +26,8 @@ import {
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { ModelFamilyIcon } from '@/components/organizations/providers-and-models/ModelFamilyIcon';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
-import {
-  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
-  NO_KILO_BYOK_ONLY_OFFERINGS,
-  type IsKiloByokOnlyOffering,
-} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
-
-const NO_PROVIDERS: ReadonlySet<string> = new Set();
+import { ProviderFilters } from './ProviderFilters';
+import type { PolicyFilters } from './policyFilters';
 
 function ProviderGrants({ names }: { names: readonly string[] }) {
   return (
@@ -68,11 +63,11 @@ export function ModelsTab({
   enabledOnly,
   onSearchChange,
   onEnabledOnlyChange,
+  filters,
+  onFiltersChange,
   allowedModelIds,
   pendingAutoEnable,
   enabledProviderSlugs,
-  byokOnlyProviderSlugs = NO_PROVIDERS,
-  isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
   routePolicyByModelId,
   providerGrantsByModelId,
@@ -91,12 +86,12 @@ export function ModelsTab({
   enabledOnly: boolean;
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
+  /** Omit with `routePolicyByModelId`, which the filters depend on. */
+  filters?: PolicyFilters;
+  onFiltersChange?: (value: PolicyFilters) => void;
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
-  /** Enabled providers among these only serve the organization's own keys. */
-  byokOnlyProviderSlugs?: ReadonlySet<string>;
-  isKiloByokOnlyOffering?: IsKiloByokOnlyOffering;
   filteredModelRows: ReadonlyArray<ModelRow>;
   /** Models with an enabled provider. Omit to hide the privacy columns. */
   routePolicyByModelId?: ReadonlyMap<string, ModelRoutePolicy>;
@@ -154,7 +149,7 @@ export function ModelsTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
               <Input
                 value={search}
                 onChange={e => onSearchChange(e.target.value)}
@@ -186,6 +181,17 @@ export function ModelsTab({
                   Disable all shown ({modelsToDisable.length})
                 </Button>
               </div>
+            </div>
+            <div className="border-b px-4 pb-3">
+              {filters && onFiltersChange && (
+                <div className="pt-3">
+                  <ProviderFilters
+                    filters={filters}
+                    onFiltersChange={onFiltersChange}
+                    showOpenRouter={showOpenRouterRequired}
+                  />
+                </div>
+              )}
             </div>
             <div className="@container relative max-h-[560px] overflow-y-auto">
               <Table aria-label="Models" className="table-fixed [&_td]:py-1">
@@ -234,17 +240,9 @@ export function ModelsTab({
                     const checkboxId = `${id}-${row.modelId}`;
                     const checked = allowedModelIds.has(row.modelId);
                     const providerCount = row.providerSlugs.length;
-                    const enabledProviders = row.providerSlugs.filter(slug =>
+                    const enabledProviderCount = row.providerSlugs.filter(slug =>
                       enabledProviderSlugs.has(slug)
-                    );
-                    const enabledProviderCount = enabledProviders.length;
-                    const enabledByokOnly =
-                      enabledProviderCount > 0 &&
-                      enabledProviders.every(
-                        slug =>
-                          byokOnlyProviderSlugs.has(slug) ||
-                          isKiloByokOnlyOffering(row.modelId, slug)
-                      );
+                    ).length;
                     const noEnabledProviders =
                       showEnabledProviders && checked && enabledProviderCount === 0;
                     const routePolicy = routePolicyByModelId?.get(row.modelId);
@@ -279,19 +277,15 @@ export function ModelsTab({
                                 </span>
                               </span>
                             </label>
-                            {showEnabledProviders && checked ? (
+                            {showEnabledProviders && (
                               <RouteRequirements
                                 openRouter={
                                   showOpenRouterRequired && routePolicy?.openRouterRequired
                                 }
-                                byok={enabledByokOnly}
-                                byokDescription={
-                                  enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
-                                    ? undefined
-                                    : KILO_BYOK_ONLY_OFFERING_DESCRIPTION
-                                }
+                                byok={routePolicy?.byokRequired}
+                                byokDescription={routePolicy?.byokDescription}
                               />
-                            ) : null}
+                            )}
                           </div>
                           <div className="text-muted-foreground text-xs @2xl:hidden">
                             {providerCount} {providerCount === 1 ? 'provider' : 'providers'}

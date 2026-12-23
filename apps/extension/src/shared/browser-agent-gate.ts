@@ -23,6 +23,8 @@ import type {
   StepTokenTake,
 } from './browser-agent-checks';
 import {
+  frameParentMap,
+  frameSessionIdOf,
   frameWithOwnerNode,
   mainFrameOf,
   readAgentFrameTree,
@@ -642,10 +644,15 @@ const sensitiveStepFor = async (input: {
       frame =>
         frame.origin === mainOrigin || isOriginGranted(input.authorized, 'read', frame.origin)
     );
+    const parents = frameParentMap(input.frames);
     // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
     const verdicts = await Promise.all(
       reachable.map(frame =>
-        readFrameSensitiveFields(input.session, frame.id, input.childSessions.get(frame.id))
+        readFrameSensitiveFields(
+          input.session,
+          frame.id,
+          frameSessionIdOf(parents, input.childSessions, frame.id)
+        )
       )
     );
 

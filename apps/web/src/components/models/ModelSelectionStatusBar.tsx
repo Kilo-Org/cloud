@@ -4,23 +4,60 @@ import { Button } from '@/components/ui/button';
 import { Save, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-interface ModelSelectionStatusBarProps {
-  isVisible: boolean;
+type ModelSelectionActionsProps = {
+  hasUnsavedChanges: boolean;
   isSaving?: boolean;
   selectedProvidersCount: number;
   selectedModelsCount: number;
   onSave: () => void;
   onCancel: () => void;
-}
+};
 
-export function ModelSelectionStatusBar({
-  isVisible,
+function ModelSelectionActions({
+  hasUnsavedChanges,
   isSaving = false,
   selectedProvidersCount,
   selectedModelsCount,
   onSave,
   onCancel,
-}: ModelSelectionStatusBarProps) {
+}: ModelSelectionActionsProps) {
+  const disabled = !hasUnsavedChanges || isSaving;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-foreground text-sm font-medium">
+        {selectedProvidersCount} {selectedProvidersCount === 1 ? 'Provider' : 'Providers'} enabled
+        and {selectedModelsCount} {selectedModelsCount === 1 ? 'model' : 'models'} enabled
+      </span>
+      <div className="flex items-center gap-2">
+        <Button
+          variant="outline"
+          disabled={disabled}
+          onClick={onCancel}
+          size="sm"
+          className="flex items-center gap-2"
+        >
+          <X className="h-4 w-4" />
+          Discard changes
+        </Button>
+        <Button
+          variant="primary"
+          disabled={disabled}
+          onClick={onSave}
+          size="sm"
+          className="flex items-center gap-2"
+        >
+          <Save className="h-4 w-4" />
+          Save changes
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function ModelSelectionStatusBar({
+  isVisible,
+  ...actions
+}: Omit<ModelSelectionActionsProps, 'hasUnsavedChanges'> & { isVisible: boolean }) {
   return (
     <div
       inert={!isVisible}
@@ -31,38 +68,20 @@ export function ModelSelectionStatusBar({
       )}
     >
       <div className="px-6 py-4">
-        <div className="flex items-center justify-between">
-          <div className="text-muted-foreground flex items-center gap-2 text-sm">
-            <span className="text-foreground font-medium">
-              {selectedProvidersCount} {selectedProvidersCount === 1 ? 'Provider' : 'Providers'}{' '}
-              enabled and {selectedModelsCount} {selectedModelsCount === 1 ? 'model' : 'models'}{' '}
-              enabled
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="default"
-              disabled={!isVisible || isSaving}
-              onClick={onCancel}
-              size="sm"
-              className="flex items-center gap-2"
-            >
-              <X className="h-4 w-4" />
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!isVisible || isSaving}
-              onClick={onSave}
-              size="sm"
-              className="flex items-center gap-2"
-            >
-              <Save className="h-4 w-4" />
-              Save Changes
-            </Button>
-          </div>
-        </div>
+        <ModelSelectionActions hasUnsavedChanges={isVisible} {...actions} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * The same actions inside a modal dialog, which covers the page's status bar. Always rendered, so
+ * the dialog does not resize when the first change is made.
+ */
+export function ModelSelectionDialogFooter(props: ModelSelectionActionsProps) {
+  return (
+    <div className="shrink-0 border-t pt-4">
+      <ModelSelectionActions {...props} />
     </div>
   );
 }

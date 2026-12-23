@@ -201,8 +201,12 @@ function groupTarget(kind, target, workspaces) {
 
   if (kind === 'typecheck') {
     if (target === 'web') {
-      const roots = dirsWhere(info => ['web', '@kilocode/storybook'].includes(info.name));
+      const roots = dirsWhere(info => info.name === 'web');
       return roots.length > 0 ? { roots, extras: ['dev'] } : null;
+    }
+    if (target === 'storybook') {
+      const roots = dirsWhere(info => info.name === '@kilocode/storybook');
+      return roots.length > 0 ? { roots, extras: [] } : null;
     }
     if (target === 'packages-1' || target === 'packages-2') {
       const groups = packageTypecheckGroups(

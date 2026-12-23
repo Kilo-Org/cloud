@@ -69,9 +69,9 @@ export async function withWebAuthorityReadiness<T>(
     : sql``;
   const subjectOutboxCheck = allowed?.subject
     ? sql`OR EXISTS (
-        SELECT 1 FROM ${uts_web_authority_outbox} s
-        WHERE s.subject = ${allowed.subject}
-          AND NOT ${retiredWebAuthorityRow('s')}
+        SELECT 1 FROM ${uts_web_authority_outbox} q
+        WHERE q.subject = ${allowed.subject}
+          AND NOT ${retiredWebAuthorityRow('q')}
       )`
     : sql``;
   // Start the monotonic budget before reading the primary clock. The DB floors

@@ -58,8 +58,8 @@ never reaches OpenRouter, on any error or retry.
 
 The worker uses the configured classifier when it is listed, and otherwise the regional classifier.
 That one has no default in code: an admin sets it on the Auto Routing admin page, which stores
-`regional_classifier_model` in the `AUTO_ROUTING_CONFIG` KV namespace. When none is set, or neither
-is listed (no classifier runs in the region, or a policy forbids it), the decision is
+`regional_classifier_model` in the `AUTO_ROUTING_CONFIG` KV namespace. While none is set, only
+regions that serve the configured classifier are classified. When neither is listed, the decision is
 `policy_denied`.
 
 The Vercel key is the STS secret `AI_GATEWAY_PROVIDER_API_KEY`, which the web app and the AI gateway

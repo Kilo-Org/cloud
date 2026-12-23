@@ -237,8 +237,8 @@ async function regionalClassifierBlock(
   input: ClassifierPolicyInput,
   { model, regional }: Pick<AutoRoutingClassifierModelResponse, 'model' | 'regional'>
 ): Promise<ClassifierBlock | null> {
-  // An older worker, or one without a regional classifier or its Vercel key, classifies nothing in a region.
-  if (!regional?.model || regional.keyConfigured === false) return { reason: 'inference_region' };
+  // An older worker, or one without its Vercel key, classifies nothing in a region.
+  if (!regional || regional.keyConfigured === false) return { reason: 'inference_region' };
   if (regional.keyConfigured === null)
     throw new Error('Regional classifier key status unavailable');
   const select = (evaluation: ClassifierEvaluation) =>

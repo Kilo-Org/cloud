@@ -413,6 +413,13 @@ describe('getOrganizationClassifierBlock', () => {
       await expect(blockWith({ data_region: 'eu' }, JEV, regional)).resolves.toBeNull();
     });
 
+    it('reports nothing when the configured classifier runs in the region', async () => {
+      serveRegional();
+      await expect(
+        blockWith({ data_region: 'eu' }, CLEF, { ...regional, model: null })
+      ).resolves.toBeNull();
+    });
+
     it.each([
       ['the worker has no key', { ...regional, keyConfigured: false }, 'eu'],
       ['no regional classifier is set', { ...regional, model: null }, 'eu'],

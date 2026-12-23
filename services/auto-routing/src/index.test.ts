@@ -2768,6 +2768,8 @@ describe('auto routing worker', () => {
         regional: { model: MODEL, keyConfigured: true },
       });
       expect([...stored]).toEqual([['regional_classifier_model', MODEL]]);
+      configGet.mockResolvedValue(null);
+      await expect(put(MODEL)).resolves.toMatchObject({ regional: { model: MODEL } });
       regionalClassifierKey = undefined;
       await expect(put(null)).resolves.toMatchObject({
         regional: { model: null, keyConfigured: false },
@@ -3674,6 +3676,20 @@ describe('auto routing worker', () => {
       },
     });
     expect(configDelete).toHaveBeenCalledWith('classifier_model');
+  });
+
+  it('rejects an update that names both classifiers without changing either', async () => {
+    const response = await request('/admin/classifier-model', {
+      method: 'PUT',
+      headers: {
+        authorization: 'Bearer classifier-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ model: null, regionalModel: 'lab/regional' }),
+    });
+    expect(response.status).toBe(400);
+    expect(configPut).not.toHaveBeenCalled();
+    expect(configDelete).not.toHaveBeenCalled();
   });
 
   it('rejects blank classifier model updates', async () => {

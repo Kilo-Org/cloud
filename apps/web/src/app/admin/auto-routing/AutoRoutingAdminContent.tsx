@@ -383,7 +383,10 @@ function ClassifierTab({
   const saveMutation = useMutation({
     mutationFn: (model: string | null) => saveClassifierModel({ model }),
     onSuccess: (data, model) => {
-      queryClient.setQueryData(['auto-routing', 'classifier-model'], data);
+      queryClient.setQueryData<AutoRoutingClassifierModelResponse>(
+        ['auto-routing', 'classifier-model'],
+        previous => ({ ...data, regional: previous?.regional ?? data.regional })
+      );
       setSelectedModel(data.override ?? data.model);
       if (model === null) {
         toast.success(`Override cleared — ${data.model} in effect`);
@@ -498,13 +501,16 @@ function ClassifierTab({
           regional={classifierModelQuery.data.regional}
           models={systemOneModelsQuery.data ?? []}
           isLoading={systemOneModelsQuery.isLoading}
-          error={systemOneModelsError}
-          save={async regionalModel =>
-            queryClient.setQueryData(
-              ['auto-routing', 'classifier-model'],
-              await saveClassifierModel({ regionalModel })
-            )
-          }
+          error={classifierModelError ?? systemOneModelsError}
+          save={async regionalModel => {
+            const queryKey = ['auto-routing', 'classifier-model'];
+            const data = await saveClassifierModel({ regionalModel });
+            // A read that started before the save would restore the old value.
+            await queryClient.cancelQueries({ queryKey });
+            queryClient.setQueryData<AutoRoutingClassifierModelResponse>(queryKey, previous =>
+              previous ? { ...previous, regional: data.regional } : data
+            );
+          }}
         />
       ) : null}
 

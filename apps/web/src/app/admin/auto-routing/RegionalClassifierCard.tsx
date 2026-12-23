@@ -14,8 +14,8 @@ type Regional = NonNullable<AutoRoutingClassifierModelResponse['regional']>;
 
 function statusText({ model, keyConfigured }: Regional): string {
   if (keyConfigured === false) return 'Off: the Worker has no Vercel AI Gateway key.';
-  if (model === null) return 'Off: no model is set.';
   if (keyConfigured === null) return 'Unknown: the Worker could not read its secrets.';
+  if (model === null) return 'Not set: only regions that serve the effective model are classified.';
   return 'On';
 }
 
@@ -56,6 +56,7 @@ export function RegionalClassifierCard({
         <p className="text-sm">{statusText(regional)}</p>
         <div className="grid gap-4 lg:grid-cols-[1fr_auto_auto] lg:items-end">
           <ModelCombobox
+            id="regional-classifier-model"
             label="Model"
             models={models}
             value={selected}

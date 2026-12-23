@@ -378,7 +378,7 @@ export const AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH = '/admin/classifier-a
 // model: null clears the admin override (benchmark winner takes effect).
 // regionalModel: the classifier for inference regions that do not serve `model`; null unsets it.
 export const UpdateClassifierModelRequestSchema = z.union([
-  z.object({ model: z.string().trim().min(1).nullable() }),
+  z.strictObject({ model: z.string().trim().min(1).nullable() }),
   z.strictObject({ regionalModel: z.string().trim().min(1).nullable() }),
 ]);
 export type UpdateClassifierModelRequest = z.infer<typeof UpdateClassifierModelRequestSchema>;

@@ -122,6 +122,18 @@ describe('ManagerClient', () => {
       detail: 'manager create failed with status 429',
       retryAfterMs: 7000,
     });
+    const createDown = standIn(() => new Response(null, { status: 502 }));
+    expect(
+      await new ManagerClient(CONFIG, signed, createDown.fetcher).createIdentityStoreSecret(
+        NAME,
+        VALUE
+      )
+    ).toEqual({
+      status: 'unreachable',
+      detail: 'manager create failed with status 502',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    });
     const down = standIn(loginOk, () => new Response(null, { status: 502 }));
     expect(
       await new ManagerClient(CONFIG, signed, down.fetcher).describeIdentityStoreSecret(NAME)
@@ -160,6 +172,7 @@ describe('ManagerClient', () => {
       status: 'unreachable',
       detail: 'manager create request failed',
       retryAfterMs: null,
+      mayHaveMutated: true,
     });
 
     const timeout = () => {
@@ -172,6 +185,7 @@ describe('ManagerClient', () => {
       status: 'unreachable',
       detail: 'manager create request timed out',
       retryAfterMs: null,
+      mayHaveMutated: true,
     });
 
     const timedOutLogin = new ManagerClient(CONFIG, signed, standIn(timeout, timeout).fetcher);
@@ -258,7 +272,11 @@ describe('ManagerClient', () => {
     const odd = standIn(() => Response.json({ unexpected: true }));
     expect(
       await new ManagerClient(CONFIG, signed, odd.fetcher).createIdentityStoreSecret(NAME, VALUE)
-    ).toEqual({ status: 'refused', detail: 'manager create response did not match' });
+    ).toEqual({
+      status: 'refused',
+      detail: 'manager create response did not match',
+      mayHaveMutated: true,
+    });
   });
 
   it('treats truncated, empty, errored, and timed-out 2xx create answers as unreachable', async () => {
@@ -304,7 +322,12 @@ describe('ManagerClient', () => {
           VALUE
         ),
         fault.label
-      ).toEqual({ status: 'unreachable', detail: fault.detail, retryAfterMs: null });
+      ).toEqual({
+        status: 'unreachable',
+        detail: fault.detail,
+        retryAfterMs: null,
+        mayHaveMutated: true,
+      });
     }
   });
 

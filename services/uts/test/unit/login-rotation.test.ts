@@ -417,7 +417,12 @@ describe('approval pending', () => {
 
 describe('describe missing', () => {
   it('keeps awaiting approval after a lost create answer and does not create it twice', async () => {
-    world.createOverride = { status: 'unreachable', detail: 'timeout', retryAfterMs: null };
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'timeout',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    };
     await run();
     expect(job()).toMatchObject({ phase: 'awaiting_approval', nextCheckAt: START + MINUTE });
     // The create landed, but its answer was lost.
@@ -450,6 +455,7 @@ describe('approval policy fault injection', () => {
         status: 'unreachable',
         detail: 'manager create failed with status 502',
         retryAfterMs: null,
+        mayHaveMutated: true,
       },
     },
     {
@@ -458,6 +464,7 @@ describe('approval policy fault injection', () => {
         status: 'unreachable',
         detail: 'manager request timed out',
         retryAfterMs: null,
+        mayHaveMutated: true,
       },
     },
   ];
@@ -515,6 +522,7 @@ describe('approval policy fault injection', () => {
       status: 'unreachable',
       detail: 'manager request timed out',
       retryAfterMs: null,
+      mayHaveMutated: true,
     };
     await run();
     const first = 'uts_app_b_20261127_030000';
@@ -626,6 +634,7 @@ describe('approval policy fault injection', () => {
       status: 'unreachable',
       detail: 'manager create failed with status 503',
       retryAfterMs: 10 * MINUTE,
+      mayHaveMutated: true,
     };
     await run();
     expect(job()).toMatchObject({

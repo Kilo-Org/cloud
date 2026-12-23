@@ -22,9 +22,15 @@ const CreateResponseSchema = z.union([
 
 export type ManagerFailure =
   /** A timeout, a transport failure, 429 or 5xx: the next run tries again. */
-  | { status: 'unreachable'; detail: string; retryAfterMs: number | null }
+  | {
+      status: 'unreachable';
+      detail: string;
+      retryAfterMs: number | null;
+      /** The manager may have applied the create POST before the answer was lost. */
+      mayHaveMutated?: true;
+    }
   /** A refused login, a missing permission or a malformed answer: a configuration error. */
-  | { status: 'refused'; detail: string };
+  | { status: 'refused'; detail: string; mayHaveMutated?: true };
 
 export type SecretWrite = { status: 'created' } | { status: 'approval_pending' } | ManagerFailure;
 
@@ -55,6 +61,7 @@ function transportError(error: unknown, action?: 'login' | 'create'): ManagerErr
     status: 'unreachable',
     detail: timedOut ? `${source} request timed out` : `${source} request failed`,
     retryAfterMs: null,
+    ...(action === 'create' ? { mayHaveMutated: true as const } : {}),
   });
 }
 
@@ -79,6 +86,7 @@ async function boundedJson(response: Response, action: 'login' | 'create'): Prom
       status: 'unreachable',
       detail: `manager ${action} response truncated`,
       retryAfterMs: null,
+      ...(action === 'create' ? { mayHaveMutated: true as const } : {}),
     });
   }
 }
@@ -91,6 +99,7 @@ function failureFor(response: Response, action: string): ManagerError {
       status: 'unreachable',
       detail,
       retryAfterMs: response.status === 429 ? retryAfterMs(response) : null,
+      ...(action === 'create' && response.status >= 500 ? { mayHaveMutated: true as const } : {}),
     });
   }
   return new ManagerError({ status: 'refused', detail });
@@ -142,7 +151,11 @@ export class ManagerClient {
       }
       const parsed = CreateResponseSchema.safeParse(await boundedJson(response, 'create'));
       if (!parsed.success) {
-        return { status: 'refused', detail: 'manager create response did not match' };
+        return {
+          status: 'refused',
+          detail: 'manager create response did not match',
+          mayHaveMutated: true as const,
+        };
       }
       return 'secret' in parsed.data ? { status: 'created' } : { status: 'approval_pending' };
     });

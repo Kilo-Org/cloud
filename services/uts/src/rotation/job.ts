@@ -89,12 +89,10 @@ function isRateLimit(failure: ManagerFailure): boolean {
 
 /** Whether a create failed before the manager could have opened a secret or approval request. */
 function isPreMutationCreateFailure(failure: ManagerFailure): boolean {
-  // Once the create POST returned 2xx, a response mismatch is post-mutation contract drift:
-  // keep the write-ahead awaiting_approval state so the next run polls describe instead of
-  // posting the same secret again.
-  if (failure.status === 'refused') return !failure.detail.includes('create response');
-  if (isRateLimit(failure)) return true;
-  return failure.detail.toLowerCase().includes('login');
+  // The manager client marks failures where the create POST may have landed (a lost, timed-out,
+  // 5xx, or mismatched 2xx answer). Keep the write-ahead awaiting_approval state for those so
+  // the next run polls describe instead of posting the same secret again.
+  return failure.mayHaveMutated !== true;
 }
 
 /** Rolls back to `storing` after a pre-mutation create failure, bounding a 429's Retry-After. */

@@ -809,14 +809,13 @@ export function identityStoreProviderSignIn(
         cliAuthorityPromise,
         sessionSsoPromise,
       ]);
-      return store.transaction(async tx => {
-        await lockReplacedSession(tx, input.replacedSessionTokenHash, ssoDecision);
-        return await completeFlow(
+      return store.transaction(tx =>
+        completeFlow(
           tx,
           { ...input, authority, sso: ssoDecision, membership, sessionSso },
           cliAuthority
-        );
-      });
+        )
+      );
     },
     localSignInOwner: (provider, subject) =>
       store.drizzle(async db => {
@@ -911,10 +910,7 @@ export function identityStoreProviderSignIn(
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })
       );
-      return await store.transaction(async tx => {
-        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
-        return await completeSignUp(tx, input, decision);
-      });
+      return await store.transaction(tx => completeSignUp(tx, input, decision));
     },
   };
 }

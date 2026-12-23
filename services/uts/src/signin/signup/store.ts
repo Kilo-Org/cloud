@@ -12,6 +12,7 @@ import {
   dbInputError,
   signInWithMethod,
 } from '../identity-settlement';
+import { lockReplacedSession } from '../../bff/session-end';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -174,6 +175,10 @@ export async function completeSignUp(
     )
     .for('update');
   if (row === undefined) return { outcome: 'expired' };
+  // After locking the parked row FOR UPDATE and before `signInWithMethod` takes account/session
+  // locks: matches `applyBackchannelLogout`'s `sign_in_pending_signups -> subject -> accounts`
+  // order so a concurrent OpenAI logout cannot deadlock against a browser with a live session.
+  await lockReplacedSession(tx, input.replacedSessionTokenHash, sso);
   const method = signUpMethod(row.method);
   const provenAuthTime = method === 'oauth' ? row.provenAuthTime : row.createdAt;
   const providerSession =

@@ -27,6 +27,7 @@ import {
   signInWithMethod,
   ssoDomain,
 } from '../identity-settlement';
+import { lockReplacedSession } from '../../bff/session-end';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { claimAccountDeniedAudit } from '../rate-store';
 import { writeSignInAudit } from '../store-effects';
@@ -389,8 +390,7 @@ export async function readFlow(
     .from(f)
     .where(liveFlow(state, binder, provider));
   if (flow === undefined) return null;
-  const { createdAt, ...stored } = flow;
-  return { ...stored, startedAt: new Date(createdAt) };
+  return { ...flow, startedAt: new Date(flow.createdAt) };
 }
 
 /**
@@ -543,6 +543,17 @@ export async function completeFlow(
     }))
   )
     return { outcome: 'invalid_state' };
+
+  // After `loggedOutUpstream` and before any account or session lock: matches
+  // `applyBackchannelLogout`'s `(bcl-sid, bcl-sub) -> subject -> accounts` lock order so a
+  // concurrent OpenAI logout cannot deadlock against a re-authenticating browser session.
+  if (flow.intent !== 'link') {
+    await lockReplacedSession(
+      tx,
+      input.replacedSessionTokenHash,
+      input.sso ?? { checkedAccountId: null }
+    );
+  }
 
   // An automatic device renewal is bound in its own stored return path, so no browser cookie
   // can drop the binding. The initiating session must still be the request's live one, and the

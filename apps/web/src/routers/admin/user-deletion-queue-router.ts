@@ -40,6 +40,7 @@ import {
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
   enqueueHistoricalUserDeletion,
+  previewHistoricalUserDeletions,
   type BackfillResult,
 } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
 import { inspectDeletionTargets } from '@/lib/user/deletion-queue/deletion-preview';
@@ -150,6 +151,8 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
+  // Sequential per-ID transactions keep submission writes isolated; read-only
+  // previews use previewHistoricalUserDeletions instead.
   const results: HistoricalUserResult[] = [];
   for (const userId of params.userIds) {
     try {
@@ -442,12 +445,19 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
       },
     })
     .input(HistoricalUsersInputSchema)
-    .mutation(({ ctx, input }) => {
-      return processHistoricalUsers({
-        userIds: input.userIds,
-        adminUserId: ctx.user.id,
-        execute: false,
-      });
+    .mutation(async ({ ctx, input }): Promise<HistoricalUserResult[]> => {
+      try {
+        const results = await previewHistoricalUserDeletions({
+          userIds: input.userIds,
+          adminUserId: ctx.user.id,
+        });
+        return results.map((result, index) => ({
+          userId: input.userIds[index],
+          ...result,
+        }));
+      } catch {
+        return input.userIds.map(userId => ({ userId, status: 'failed' as const }));
+      }
     }),
 
   submitHistoricalUsers: adminProcedure

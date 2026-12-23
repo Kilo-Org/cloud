@@ -657,6 +657,7 @@ async function fetchGatewayChatModels({
       const test =
         served &&
         gatewayKeyTestTraits(served, {
+          modelId: model.id,
           endpoints: served.endpoints,
           recommended: recommended.has(model.id),
         });
@@ -669,7 +670,11 @@ async function fetchGatewayChatModels({
     for (const [providerId, endpoints] of endpointsByProvider) {
       if (!providerId) continue;
       // Kilo recommends the most capable model of a vendor, so its cheapest one tests a key faster.
-      const test = gatewayKeyTestTraits(vercelModel, { endpoints, recommended: false });
+      const test = gatewayKeyTestTraits(vercelModel, {
+        modelId: model.id,
+        endpoints,
+        recommended: false,
+      });
       addSupportedModel(providerId, model, test);
     }
   };

@@ -11,8 +11,12 @@ function gatewayModel(fields: Partial<GatewayModelWithEndpoints>): GatewayModelW
   return { id: 'acme/model', name: 'Model', endpoints: [], ...fields };
 }
 
-function traitsOf(model: GatewayModelWithEndpoints) {
-  return gatewayKeyTestTraits(model, { endpoints: model.endpoints, recommended: false });
+function traitsOf(model: GatewayModelWithEndpoints, modelId = model.id) {
+  return gatewayKeyTestTraits(model, {
+    modelId,
+    endpoints: model.endpoints,
+    recommended: false,
+  });
 }
 
 function defaultOf(models: Record<string, KeyTestTraits | undefined>) {
@@ -39,9 +43,13 @@ describe('gatewayKeyTestTraits', () => {
   it.each([
     ['models that also output images', { architecture: { output_modalities: ['image', 'text'] } }],
     ['deprecated models', { deprecated_at: 1 }],
-    ['latest aliases', { id: '~acme/model-latest' }],
   ])('offers %s, but not as a typical model', (_kind, fields) => {
     expect(traitsOf(gatewayModel(fields))).toMatchObject({ typical: false });
+  });
+
+  it('recognises a latest alias by the id it is listed under', () => {
+    expect(traitsOf(gatewayModel({}), '~acme/model-latest')).toMatchObject({ typical: false });
+    expect(traitsOf(gatewayModel({}))).toMatchObject({ typical: true });
   });
 
   it('takes the lowest positive price of the endpoints that serve the key', () => {

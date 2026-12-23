@@ -416,9 +416,16 @@ describe('BYOK key dialog', () => {
       expect(mockTestStored).toHaveBeenCalledWith({ id: 'key-1', modelId: 'own-model' });
     });
 
-    it('explains that a key of a removed provider cannot be tested', async () => {
-      await openTest({ provider_id: 'gmicloud' });
-      expect(container.textContent).toContain('This provider is no longer supported');
+    it.each([
+      ['gmicloud', 'This provider is no longer supported'],
+      ['private-a1b2c3d4e5', 'The configuration of this private provider is not available'],
+    ])('explains why a %s key cannot be tested, even without models', async (provider_id, text) => {
+      mockProviderModels = async () => {
+        throw new Error('unavailable');
+      };
+      await openTest({ provider_id });
+      expect(container.textContent).toContain(text);
+      expect(button('Try again')).toBeUndefined();
       expect(button('Test key')?.disabled).toBe(true);
     });
   });

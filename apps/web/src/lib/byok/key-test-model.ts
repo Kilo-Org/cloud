@@ -28,22 +28,31 @@ function lowestPrice(endpoints: readonly Endpoint[]): number | null {
 }
 
 /**
- * The traits of a gateway chat model served by `endpoints`, or undefined when a text prompt cannot
+ * The traits of a gateway chat model listed as `modelId` and served by `endpoints`, or undefined when a text prompt cannot
  * test it: image-only models return no text, audio and video models need other request settings,
  * and OpenRouter serves `:batch` variants only through its batch API.
  */
 export function gatewayKeyTestTraits(
   model: GatewayModelWithEndpoints,
-  { endpoints, recommended }: { endpoints: readonly Endpoint[]; recommended: boolean }
+  {
+    modelId,
+    endpoints,
+    recommended,
+  }: {
+    /** Differs from `model.id` for Vercel models, which latest aliases resolve to. */
+    modelId: string;
+    endpoints: readonly Endpoint[];
+    recommended: boolean;
+  }
 ): KeyTestTraits | undefined {
   const outputs = model.modalities?.output ?? model.architecture?.output_modalities ?? ['text'];
   const isTestable =
     outputs.includes('text') &&
     outputs.every(output => output === 'text' || output === 'image') &&
-    !model.id.endsWith(':batch');
+    !modelId.endsWith(':batch');
   if (!isTestable) return undefined;
   return {
-    typical: outputs.length === 1 && !model.deprecated_at && !isLatestAliasId(model.id),
+    typical: outputs.length === 1 && !model.deprecated_at && !isLatestAliasId(modelId),
     recommended,
     price: lowestPrice(endpoints),
   };

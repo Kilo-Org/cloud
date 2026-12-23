@@ -940,6 +940,8 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     const isManaged = !organizationId && key.management_source === 'coding_plan';
                     const displayName = keyDisplayName(key);
                     const objectLabel = keyObjectLabel(key);
+                    const isPrivateProvider = isByokPrivateProviderId(key.provider_id);
+                    const isSupported = UserByokProviderIdSchema.safeParse(key.provider_id).success;
                     return (
                       <tr
                         key={key.id}
@@ -1048,20 +1050,22 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                               keyLabel={objectLabel}
                               providerId={key.provider_id}
                               models={
-                                isByokPrivateProviderId(key.provider_id)
+                                isPrivateProvider
                                   ? privateTestModels(key)
                                   : getProviderModels(key.provider_id, key.serve_catalog_models)
                               }
                               modelsState={
-                                isByokPrivateProviderId(key.provider_id)
+                                isPrivateProvider || !isSupported
                                   ? 'ready'
                                   : modelListState(key.serve_catalog_models)
                               }
                               onRetryModels={() => retryModels(key.serve_catalog_models)}
                               emptyText={
-                                UserByokProviderIdSchema.safeParse(key.provider_id).success
-                                  ? 'No models are available to test this key with.'
-                                  : 'This provider is no longer supported, so its key cannot be tested.'
+                                !isSupported
+                                  ? 'This provider is no longer supported, so its key cannot be tested.'
+                                  : isPrivateProvider && !key.private_provider
+                                    ? 'The configuration of this private provider is not available, so its key cannot be tested.'
+                                    : 'No models are available to test this key with.'
                               }
                             />
                             {!isManaged ? (

@@ -142,6 +142,41 @@ describe('computeProviderSelectionsForSummaryCard', () => {
     expect(selections).toEqual([{ slug: 'openai', models: ['openai/gpt-4'] }]);
   });
 
+  test('merges snapshot providers that normalize to the same slug', () => {
+    const openRouterProviders = [
+      {
+        slug: 'deepinfra',
+        models: [
+          { slug: 'anthropic/claude', endpoint: 'chat' },
+          { slug: 'openai/gpt-4', endpoint: 'chat' },
+        ],
+      },
+      {
+        slug: 'DeepInfra/turbo',
+        models: [
+          { slug: 'anthropic/claude', endpoint: 'chat' },
+          { slug: 'meta/llama', endpoint: 'chat' },
+        ],
+      },
+    ];
+
+    const selections = computeProviderSelectionsForSummaryCard({
+      openRouterProviders,
+      availableModels: [
+        { id: 'anthropic/claude', inference_provider_ids: ['deepinfra'] },
+        { id: 'openai/gpt-4', inference_provider_ids: ['deepinfra'] },
+        { id: 'meta/llama', inference_provider_ids: ['deepinfra'] },
+      ],
+    });
+
+    expect(selections).toEqual([
+      {
+        slug: 'deepinfra',
+        models: ['anthropic/claude', 'openai/gpt-4', 'meta/llama'],
+      },
+    ]);
+  });
+
   test('lists an available model under every allowed provider that serves it', () => {
     const openRouterProviders = [
       { slug: 'anthropic', models: [{ slug: 'anthropic/claude-3-opus', endpoint: 'chat' }] },
@@ -272,6 +307,38 @@ describe('computeProvidersAndModelsSummary', () => {
         { slug: 'anthropic', displayName: 'Anthropic', modelCount: 1 },
         { slug: 'openai', displayName: 'OpenAI', modelCount: 1 },
       ],
+    });
+  });
+
+  test('emits each normalized provider slug once and unions its eligible models', () => {
+    const summary = computeProvidersAndModelsSummary({
+      snapshot: {
+        providers: [
+          {
+            slug: 'deepinfra',
+            displayName: 'DeepInfra',
+            models: [{ slug: 'meta/llama', endpoint: 'chat' }],
+          },
+          {
+            slug: 'DeepInfra/turbo',
+            displayName: 'DeepInfra Turbo',
+            models: [
+              { slug: 'meta/llama', endpoint: 'chat' },
+              { slug: 'openai/gpt-4', endpoint: 'chat' },
+            ],
+          },
+        ],
+      },
+      availableModels: [
+        { id: 'meta/llama', inference_provider_ids: ['deepinfra'] },
+        { id: 'openai/gpt-4', inference_provider_ids: ['deepinfra'] },
+      ],
+    });
+
+    expect(summary).toEqual({
+      modelCount: 2,
+      providersUnavailable: false,
+      providers: [{ slug: 'deepinfra', displayName: 'DeepInfra', modelCount: 2 }],
     });
   });
 });

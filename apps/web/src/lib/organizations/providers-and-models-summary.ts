@@ -49,6 +49,10 @@ export function computeProviderSelectionsForSummaryCard(params: {
   }
 
   const selections: ProviderSelection[] = [];
+  const selectionsBySlug = new Map<
+    string,
+    { selection: ProviderSelection; modelSlugs: Set<string> }
+  >();
 
   for (const provider of params.openRouterProviders) {
     const providerSlug = normalizeInferenceProviderId(provider.slug);
@@ -59,11 +63,26 @@ export function computeProviderSelectionsForSummaryCard(params: {
       .filter(model => model.endpoint && eligibleModels.has(normalizeModelId(model.slug)))
       .map(model => model.slug);
 
-    if (availableModels.length > 0) {
-      selections.push({
+    if (availableModels.length === 0) continue;
+
+    const existing = selectionsBySlug.get(providerSlug);
+    if (existing) {
+      for (const modelSlug of availableModels) {
+        if (!existing.modelSlugs.has(modelSlug)) {
+          existing.modelSlugs.add(modelSlug);
+          existing.selection.models.push(modelSlug);
+        }
+      }
+    } else {
+      const selection: ProviderSelection = {
         slug: providerSlug,
         models: availableModels,
+      };
+      selectionsBySlug.set(providerSlug, {
+        selection,
+        modelSlugs: new Set(availableModels),
       });
+      selections.push(selection);
     }
   }
 

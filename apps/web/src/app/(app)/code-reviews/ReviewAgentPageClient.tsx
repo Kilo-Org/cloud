@@ -57,7 +57,7 @@ function isRetryableQueryError(error: unknown): boolean {
 const PROVIDER_TABS_LIST_CLASS =
   'grid h-auto w-full max-w-md grid-cols-2 gap-1 rounded-lg border border-border bg-surface-raised p-1 sm:inline-grid sm:w-auto sm:max-w-none';
 const PROVIDER_TAB_TRIGGER_CLASS =
-  'flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none hover:bg-surface-hover data-[state=active]:border-border-strong data-[state=active]:bg-surface-selected data-[state=active]:text-foreground data-[state=active]:shadow-none sm:min-h-9';
+  'flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none hover:bg-surface-hover data-[state=active]:border-[color:var(--border-strong)] data-[state=active]:bg-surface-selected data-[state=active]:text-foreground data-[state=active]:shadow-none sm:min-h-9';
 const DASHBOARD_TABS_LIST_CLASS =
   'flex h-auto w-full justify-start gap-6 rounded-none border-b border-border bg-transparent p-0';
 const DASHBOARD_TAB_TRIGGER_CLASS =

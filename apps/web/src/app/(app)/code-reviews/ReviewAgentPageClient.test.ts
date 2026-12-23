@@ -477,7 +477,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(providerTabs).toHaveLength(2);
     for (const tab of providerTabs) {
       expect(tab.className).toContain('data-[state=active]:bg-surface-selected');
-      expect(tab.className).toContain('data-[state=active]:border-border-strong');
+      expect(tab.className).toContain('data-[state=active]:border-[color:var(--border-strong)]');
       expect(tab.className).toContain('hover:bg-surface-hover');
       expect(tab.className).toContain('min-h-11');
       expect(tab.className).toContain('sm:min-h-9');
@@ -524,7 +524,9 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       expect(tab.className).toContain('data-[state=active]:bg-transparent');
       expect(tab.className).toContain('data-[state=active]:shadow-none');
       expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');
-      expect(tab.className).not.toContain('data-[state=active]:border-border-strong');
+      expect(tab.className).not.toContain(
+        'data-[state=active]:border-[color:var(--border-strong)]'
+      );
       expect(tab.className).toContain('min-h-11');
       expect(tab.className).toContain('sm:min-h-9');
       expect(tab.className).toContain('focus-visible:ring-[3px]');
@@ -541,17 +543,17 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     };
     await renderClient({ initialPlatform: 'gitlab' });
 
-    const gitlabDashboardTabList = container.querySelector<HTMLElement>(
+    const gitlabTabList = container.querySelector<HTMLElement>(
       '[role="tablist"][aria-label="Code Reviewer sections"]'
     );
-    expect(gitlabDashboardTabList?.className).toContain('rounded-none');
-    expect(gitlabDashboardTabList?.className).toContain('border-b');
-    expect(gitlabDashboardTabList?.className).toContain('bg-transparent');
-    const gitlabDashboardTabs = Array.from(
-      gitlabDashboardTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    expect(gitlabTabList?.className).toContain('rounded-none');
+    expect(gitlabTabList?.className).toContain('border-b');
+    expect(gitlabTabList?.className).toContain('bg-transparent');
+    const gitlabTabs = Array.from(
+      gitlabTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
     );
-    expect(gitlabDashboardTabs.map(tab => tab.textContent?.trim())).toEqual(['Config', 'Jobs']);
-    for (const tab of gitlabDashboardTabs) {
+    expect(gitlabTabs.map(tab => tab.textContent?.trim())).toEqual(['Config', 'Jobs']);
+    for (const tab of gitlabTabs) {
       expect(tab.className).toContain('data-[state=active]:border-foreground');
       expect(tab.className).toContain('data-[state=active]:bg-transparent');
       expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');

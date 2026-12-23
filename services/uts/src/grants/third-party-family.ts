@@ -6,17 +6,14 @@ import {
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
+import {
+  THIRD_PARTY_GRANT_FAMILY_LIFETIME,
+  THIRD_PARTY_REFRESH_IDLE_DAYS,
+  THIRD_PARTY_REFRESH_IDLE_INTERVAL,
+} from '../third-party/grant-lifetimes';
 
 export const BEARER_FAMILY_LIFETIME_SECONDS = UTS_ACCESS_TOKEN_LIFETIME_SECONDS + 60;
-
-/**
- * The idle window one third-party refresh token lives: family creation stamps it, renewal
- * slides it, always clamped to the family's absolute deadline. The
- * `third_party_refresh_tokens_lifetime` check repeats the bound as an independent storage
- * boundary; changing it here must move that check too.
- */
-export const THIRD_PARTY_REFRESH_IDLE_DAYS = 30;
-export const THIRD_PARTY_REFRESH_IDLE_INTERVAL = sql`make_interval(days => ${THIRD_PARTY_REFRESH_IDLE_DAYS})`;
+export { THIRD_PARTY_REFRESH_IDLE_DAYS, THIRD_PARTY_REFRESH_IDLE_INTERVAL };
 
 type NewFamily = Pick<
   typeof thirdPartyGrantFamilies.$inferInsert,
@@ -57,7 +54,7 @@ export function storedAuthorizationDetails(value: unknown): {
 export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   // Signing starts after commit. Leave one minute before the family itself becomes unusable.
   const lifetime = family.refreshable
-    ? sql`interval '90 days'`
+    ? THIRD_PARTY_GRANT_FAMILY_LIFETIME
     : sql`make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
   await tx.execute(sql`
     INSERT INTO ${thirdPartyGrantFamilies} (

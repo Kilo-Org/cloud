@@ -45,6 +45,10 @@ import {
 } from './column-types';
 import type { FeedEntry } from '../revocation/entries';
 import * as clientLimits from '../third-party/limits';
+import {
+  THIRD_PARTY_GRANT_FAMILY_LIFETIME_BOUND,
+  THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND,
+} from '../third-party/grant-lifetimes';
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -963,7 +967,7 @@ export const thirdPartyGrantFamilies = uts.table(
     ),
     check(
       'third_party_grant_families_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '90 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${THIRD_PARTY_GRANT_FAMILY_LIFETIME_BOUND})))`
     ),
     check(
       'third_party_grant_families_status_shape',
@@ -1510,7 +1514,7 @@ export const thirdPartyRefreshTokens = uts.table(
     unique('third_party_refresh_tokens_token_hash_key').on(table.tokenHash),
     check(
       'third_party_refresh_tokens_lifetime',
-      sql`((idle_expires_at > issued_at) AND (idle_expires_at <= (issued_at + '30 days'::interval)))`
+      sql`((idle_expires_at > issued_at) AND (idle_expires_at <= (issued_at + ${THIRD_PARTY_REFRESH_IDLE_LIFETIME_BOUND})))`
     ),
   ]
 );

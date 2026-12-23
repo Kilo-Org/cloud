@@ -518,21 +518,16 @@ export function isClosingDelimiterQuote(
   // assignment that opens a subsequent quoted value (not a quoted secret like `password: " hunter2"`
   // or base64 `password: " aGVsbG8="` after an unmatched quote).
   const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
-  const openingQuotePrecededByFieldAssign = (): boolean => {
+  const openingQuotePrecededByEquals = (): boolean => {
     let i = matchIndex - 1;
     while (i >= 0 && text[i] !== '\n' && text[i] !== '\r') {
       if (text[i] === quote) {
         let bs = 0;
         while (i - 1 - bs >= 0 && text[i - 1 - bs] === '\\') bs += 1;
-        const matchesDepth =
-          (escapeDepth === 0 && bs % 2 === 0) ||
-          (escapeDepth === 1 && bs % 4 === 1) ||
-          (escapeDepth === 3 && bs % 8 === 3);
-        if (matchesDepth) {
+        if (bs === escapeDepth) {
           const isWordApostrophe =
             quote === "'" &&
             escapeDepth === 0 &&
-            bs === 0 &&
             i > 0 &&
             /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
             /[A-Za-z]/.test(text[i + 1] ?? '');
@@ -542,8 +537,7 @@ export function isClosingDelimiterQuote(
           }
           let before = i - escapeDepth - 1;
           while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) before -= 1;
-          const prev = text[before];
-          return prev === '=' || prev === ':';
+          return text[before] === '=';
         }
         i -= bs + 1;
         continue;
@@ -562,14 +556,15 @@ export function isClosingDelimiterQuote(
     const restOfLine = text.slice(afterQuote, lineEnd);
     return (
       INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
-      (openingQuotePrecededByFieldAssign() &&
+      (lineEnd < text.length &&
+        openingQuotePrecededByEquals() &&
         /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine))
     );
   }
   if (nextQuote.kind === 'capped') {
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      (openingQuotePrecededByFieldAssign() &&
+      (openingQuotePrecededByEquals() &&
         /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head)) ||
       (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
@@ -577,11 +572,17 @@ export function isClosingDelimiterQuote(
   const between = text.slice(afterQuote, nextQuote.index);
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
-  // Treat `valueStart` as closing a structured `key="... token:"` field before a subsequent
-  // `key="value"` assignment only when the matching opening quote itself followed `=` or `:`
-  // (not an unmatched prose quote like `He said "unterminated password: " aGVsbG8=" ...`) and
-  // `nextQuote` has content following it rather than terminating at EOF.
-  return openingQuotePrecededByFieldAssign() && nextQuote.index + quoteLen < text.length;
+  // Treat `valueStart` as closing a prior field before a subsequent `key="value"` assignment only
+  // when the trailing key is itself sensitive (so consuming `" key="` would otherwise destroy the
+  // next credential's key) and `nextQuote` has content following it. Non-sensitive base64/prose
+  // values ending in `=` (e.g. `msg="unterminated password: " aGVsbG8=" user="alice"`) therefore
+  // fail closed to redaction.
+  const trailingKeyMatch = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(between);
+  return (
+    trailingKeyMatch !== null &&
+    isSensitiveFieldKey(trailingKeyMatch[1] ?? '') &&
+    nextQuote.index + quoteLen < text.length
+  );
 }
 
 export function skipConsumedSpanParity(

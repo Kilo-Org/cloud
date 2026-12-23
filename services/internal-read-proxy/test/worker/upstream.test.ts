@@ -385,7 +385,13 @@ describe('redactSensitive', () => {
       ['He said "unterminated password: " hunter2"', 'hunter2'],
       ['He said "unterminated password: " hunter2', 'hunter2'],
       ['He said "unterminated password: " a=b', 'a=b'],
+      ['He said: "unterminated password: " a=b', 'a=b'],
+      ['msg="unterminated password: " a=b', 'a=b'],
       ['y=\\\\" password: " a=b', 'a=b'],
+      ['msg="unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['He said: "unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
+      ['msg="unterminated password: " aGVsbG8="\n', 'aGVsbG8='],
+      ['msg="unterminated password=" aGVsbG8=" user="alice"', 'aGVsbG8='],
       [
         `He said "unterminated password: " aGVsbG8=" user="alice" padding=${'x'.repeat(5000)}`,
         'aGVsbG8=',

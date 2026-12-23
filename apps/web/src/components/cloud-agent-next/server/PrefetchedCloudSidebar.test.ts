@@ -1,5 +1,6 @@
 import React from 'react';
-import { QueryClient, hydrate } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, hydrate, useQueryClient } from '@tanstack/react-query';
+import { renderToString } from 'react-dom/server';
 import { PrefetchedCloudSidebar } from './PrefetchedCloudSidebar';
 
 Object.assign(globalThis, { React });
@@ -74,6 +75,29 @@ it('defaults optional children to null', async () => {
   hydrate(client, page.props.state);
   expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
   client.clear();
+});
+
+it('renders children with prefetched sidebar data during server rendering', async () => {
+  const { userId, organizationId, updatedSince, preferences } = scope;
+  function SidebarData(): React.ReactNode {
+    const client = useQueryClient();
+    const list = client.getQueryData<{ cliSessions: unknown[] }>([
+      'list',
+      { userId: scope.userId },
+    ]);
+    return React.createElement('div', null, `sessions:${list?.cliSessions.length ?? 'missing'}`);
+  }
+  const page = await PrefetchedCloudSidebar({
+    userId,
+    organizationId,
+    updatedSince,
+    preferences,
+    children: React.createElement(SidebarData),
+  });
+  const html = renderToString(
+    React.createElement(QueryClientProvider, { client: new QueryClient() }, page)
+  );
+  expect(html).toContain('sessions:0');
 });
 
 it('hydrates workspace counts and standalone sessions without details or a separate order request', async () => {

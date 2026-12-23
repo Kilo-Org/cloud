@@ -1,5 +1,9 @@
 import 'server-only';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { sandboxSelectionCapabilitiesSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   createCloudAgentNextClient,
@@ -13,7 +17,7 @@ import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send'
 import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { createCloudAgentControlToken as createRequestCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
@@ -125,13 +129,7 @@ async function createCloudAgentControlToken(
   headersList: Headers | undefined,
   organizationId: string
 ): Promise<string> {
-  return (
-    await createControlTokenForRequest(user, 'cloud-agent-next', {
-      headers: headersList,
-      organizationId,
-      tokenSource: 'cloud-agent',
-    })
-  ).token;
+  return createRequestCloudAgentControlToken(user, headersList, { organizationId });
 }
 import { mintTerminalTicket, type EntryTicketAuth } from '@/lib/cloud-agent/uts-entry-ticket';
 import { issuePreviewOpen } from '@/lib/cloud-agent/preview-open-url';
@@ -579,6 +577,70 @@ const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, 
  * All mutations return immediately with execution info; streaming is handled
  * separately via WebSocket connection.
  */
+type OrganizationSessionMessagesPageInput = z.infer<typeof GetSessionMessagesPageInput>;
+
+/**
+ * Reads one organization Cloud Agent transcript page for a session whose
+ * ownership and organization access were already verified.
+ */
+export async function readOrganizationCloudAgentSessionMessagesPage(
+  ctx: TRPCContext,
+  input: OrganizationSessionMessagesPageInput,
+  signal?: AbortSignal
+) {
+  const authToken = await createCloudAgentControlToken(
+    ctx.user,
+    ctx.headersList,
+    input.organizationId
+  );
+  const client = createCloudAgentNextClient(authToken);
+
+  const readStartedAt = performance.now();
+  try {
+    return await withControlPlaneReadBudget({
+      clock: ctx,
+      message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      read: budget =>
+        signal === undefined
+          ? client.getSessionMessagesPage(
+              {
+                sessionId: input.sessionId,
+                kiloSessionId: input.kiloSessionId,
+                cursor: input.cursor,
+                limit: input.limit,
+                toolDisplay: input.toolDisplay,
+              },
+              ctx.cloudAgentAuthority ? input.organizationId : undefined
+            )
+          : client.getSessionMessagesPage(
+              {
+                sessionId: input.sessionId,
+                kiloSessionId: input.kiloSessionId,
+                cursor: input.cursor,
+                limit: input.limit,
+                toolDisplay: input.toolDisplay,
+              },
+              ctx.cloudAgentAuthority ? input.organizationId : undefined,
+              { signal: AbortSignal.any([signal, budget]) }
+            ),
+    });
+  } catch (error) {
+    throwIfCallerAborted(signal, error);
+    throw (
+      organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
+      sessionReadTrpcError(
+        error,
+        {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+        },
+        { path: ctx.trpcPath, startedAt: readStartedAt }
+      ) ??
+      error
+    );
+  }
+}
+
 export const organizationCloudAgentNextRouter = createTRPCRouter({
   getSandboxSelectionOptions: organizationMemberProcedure
     .input(
@@ -1838,57 +1900,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
-      const client = createCloudAgentNextClient(authToken);
-
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          read: budget =>
-            signal === undefined
-              ? client.getSessionMessagesPage(
-                  {
-                    sessionId: input.sessionId,
-                    kiloSessionId: input.kiloSessionId,
-                    cursor: input.cursor,
-                    limit: input.limit,
-                    toolDisplay: input.toolDisplay,
-                  },
-                  ctx.cloudAgentAuthority ? input.organizationId : undefined
-                )
-              : client.getSessionMessagesPage(
-                  {
-                    sessionId: input.sessionId,
-                    kiloSessionId: input.kiloSessionId,
-                    cursor: input.cursor,
-                    limit: input.limit,
-                    toolDisplay: input.toolDisplay,
-                  },
-                  ctx.cloudAgentAuthority ? input.organizationId : undefined,
-                  { signal: AbortSignal.any([signal, budget]) }
-                ),
-        });
-      } catch (error) {
-        throwIfCallerAborted(signal, error);
-        throw (
-          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
-          sessionReadTrpcError(
-            error,
-            {
-              notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-            },
-            { path: ctx.trpcPath, startedAt: readStartedAt }
-          ) ??
-          error
-        );
-      }
+      return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
     }),
 
   getBackgroundActivity: organizationMemberProcedure

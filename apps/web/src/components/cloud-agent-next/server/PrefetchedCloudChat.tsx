@@ -13,7 +13,15 @@ import {
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
-import { rootRouter } from '@/routers/root-router';
+import {
+  buildCliSessionWithRuntimeState,
+  loadAuthorizedCliSession,
+  readCliSessionMessagesPageForSession,
+  readCliSessionRuntimeState,
+  type AuthorizedCliSessionRow,
+} from '@/routers/cli-sessions-v2-router';
+import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
+import { readOrganizationCloudAgentSessionMessagesPage } from '@/routers/organizations/organization-cloud-agent-next-router';
 import { toFetchedSessionData } from '../fetched-session-data';
 import {
   fetchWebCloudSessionSnapshotPage,
@@ -24,6 +32,13 @@ import {
   transcriptCacheKey,
   transcriptCacheScope,
 } from '../session-transcript-cache';
+
+type CloudAgentSessionPageInput = Parameters<
+  typeof readCloudAgentSessionMessagesPageForSession
+>[1]['input'];
+type OrgCloudAgentSessionPageInput = Parameters<
+  typeof readOrganizationCloudAgentSessionMessagesPage
+>[1];
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const CHAT_PREFETCH_TIMEOUT_MS = 1500;
@@ -74,30 +89,42 @@ function isExpectedSessionReadError(error: unknown): boolean {
   );
 }
 
-type RootCaller = ReturnType<typeof rootRouter.createCaller>;
-
 /**
  * Reads the same first page the browser transport reads, so a Cloud Agent chat
  * is seeded with bounded tool previews rather than complete tool bodies.
  */
 async function readFirstPage(
-  caller: RootCaller,
-  sessionId: KiloSessionId,
-  cloudAgentSessionId: string | null,
+  context: Awaited<ReturnType<typeof createTRPCContext>>,
+  loaded: AuthorizedCliSessionRow,
   organizationId: string | null,
   signal: AbortSignal
 ): Promise<CachedSessionSnapshotPage | null> {
   if (signal.aborted) return null;
+  const session = loaded.session;
+  const sessionId = session.session_id as KiloSessionId;
+  const cloudAgentSessionId = session.cloud_agent_session_id;
   if (cloudAgentSessionId?.startsWith('workspace_')) {
     const wirePage = await fetchWebCloudSessionSnapshotPage(
       {
         cloudAgentNext: {
-          getSessionMessagesPage: { query: caller.cloudAgentNext.getSessionMessagesPage },
+          getSessionMessagesPage: {
+            query: (input, options) =>
+              readCloudAgentSessionMessagesPageForSession(context, {
+                rootKiloSessionId: sessionId,
+                input: input as CloudAgentSessionPageInput,
+                signal: options?.signal ?? signal,
+              }),
+          },
         },
         organizations: {
           cloudAgentNext: {
             getSessionMessagesPage: {
-              query: caller.organizations.cloudAgentNext.getSessionMessagesPage,
+              query: (input, options) =>
+                readOrganizationCloudAgentSessionMessagesPage(
+                  context,
+                  input as OrgCloudAgentSessionPageInput,
+                  options?.signal ?? signal
+                ),
             },
           },
         },
@@ -127,7 +154,15 @@ async function readFirstPage(
   const outcome = await fetchWebSessionSnapshotPage(
     {
       cliSessionsV2: {
-        getSessionMessagesPage: { query: caller.cliSessionsV2.getSessionMessagesPage },
+        getSessionMessagesPage: {
+          query: (input, options) =>
+            readCliSessionMessagesPageForSession(
+              context,
+              session,
+              input,
+              options?.signal ?? signal
+            ),
+        },
       },
     },
     sessionId,
@@ -151,19 +186,46 @@ async function seedCachedTranscript(
   if (signal.aborted) return;
   const context = await createTRPCContext();
   if (signal.aborted) return;
-  const caller = rootRouter.createCaller(context, { signal });
-  const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
-  if (signal.aborted) return;
-  if (session.organization_id !== organizationId) return;
-  const page = await readFirstPage(
-    caller,
-    sessionId,
-    session.cloud_agent_session_id,
-    organizationId,
-    signal
-  );
+  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId);
+  if (signal.aborted || !loaded) return;
+
+  let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;
+  let page: CachedSessionSnapshotPage | null = null;
+  if (loaded.session.cloud_agent_session_id?.startsWith('workspace_')) {
+    const runtimeController = new AbortController();
+    const transcriptController = new AbortController();
+    const abortBoth = () => {
+      runtimeController.abort();
+      transcriptController.abort();
+    };
+    if (signal.aborted) abortBoth();
+    else signal.addEventListener('abort', abortBoth, { once: true });
+    const readWithSiblingAbort = <T,>(
+      controller: AbortController,
+      read: (legSignal: AbortSignal) => Promise<T>
+    ) =>
+      read(controller.signal).catch((error: unknown) => {
+        abortBoth();
+        throw error;
+      });
+    try {
+      [runtimeState, page] = await Promise.all([
+        readWithSiblingAbort(runtimeController, legSignal =>
+          readCliSessionRuntimeState(context, loaded.session, legSignal)
+        ),
+        readWithSiblingAbort(transcriptController, legSignal =>
+          readFirstPage(context, loaded, organizationId, legSignal)
+        ),
+      ]);
+    } finally {
+      signal.removeEventListener('abort', abortBoth);
+    }
+  } else {
+    page = await readFirstPage(context, loaded, organizationId, signal);
+  }
   if (signal.aborted || !page) return;
 
+  const session = buildCliSessionWithRuntimeState(loaded, runtimeState);
   const data = toFetchedSessionData(sessionId, session);
   // Settings are cached only for Cloud Agent sessions, as the SDK caches them.
   const isCloudAgent = data.cloudAgentSessionId !== null && session.runtimeState !== null;

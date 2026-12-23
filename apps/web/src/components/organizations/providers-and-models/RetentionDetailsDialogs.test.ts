@@ -191,9 +191,9 @@ it.each([
           modelName: `Model ${index}`,
           openRouterRequired: index === 1,
           inferenceRegions: index === 0 ? ['us', 'eu'] : [],
+          kiloByokOnly: index === 1,
           preferredIndex: undefined,
         })),
-        isKiloByokOnlyOffering: id => id === 'vendor/model-1',
         onSetModelsAllowed: jest.fn(),
       })
     );

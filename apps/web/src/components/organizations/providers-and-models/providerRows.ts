@@ -1,5 +1,8 @@
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   NO_KILO_BYOK_ONLY_OFFERINGS,
   type IsKiloByokOnlyOffering,
@@ -23,6 +26,8 @@ export function buildProviderRows(
     if (!models.length) continue;
 
     const providerSlug = normalizeSlug ? normalizeSlug(provider.slug) : provider.slug;
+    const isByokOnly = (model: (typeof models)[number]) =>
+      isKiloByokOnlyOffering(getSnapshotModelVariantId(model), providerSlug);
     const policies = models
       .filter(model => !enabledModelIds || enabledModelIds.has(normalizeModelId(model.slug)))
       .map(model => getOfferingDataPolicy(provider, model));
@@ -38,9 +43,10 @@ export function buildProviderRows(
       headquarters: provider.headquarters,
       datacenters: provider.datacenters,
       byokOnly: provider.byokOnly,
-      allModelsByokOnly: models.every(model =>
-        isKiloByokOnlyOffering(normalizeModelId(model.slug), providerSlug)
-      ),
+      allModelsByokOnly: models.every(isByokOnly),
+      hasUnrestrictedRoute:
+        !provider.byokOnly &&
+        models.some(model => !isByokOnly(model) && model.endpoint?.openrouter_required !== true),
       openRouterRequired: models.every(model => model.endpoint?.openrouter_required === true),
     });
   }

@@ -12,7 +12,10 @@ import {
   useOpenRouterModels,
   useOpenRouterModelsAndProviders,
 } from '@/lib/hooks/use-openrouter-models';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
 import { useUserOrganizationRole } from '../OrganizationContext';
@@ -34,6 +37,7 @@ import { ProvidersTab } from '@/components/organizations/providers-and-models/Pr
 import { ModelDetailsDialog } from '@/components/organizations/providers-and-models/ModelDetailsDialog';
 import { ProviderDetailsDialog } from '@/components/organizations/providers-and-models/ProviderDetailsDialog';
 import type {
+  ModelRoutePolicy,
   ModelRow,
   ProviderModelRow,
   ProviderOffering,
@@ -64,6 +68,8 @@ type Props = {
   role: OrganizationRole;
   initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
 };
+
+const NO_ROUTE_POLICIES: ReadonlyMap<string, ModelRoutePolicy> = new Map();
 
 function OrganizationAutoRouting({ organizationId }: { organizationId: string }) {
   const readonly = !canManageOrganizationBilling(useUserOrganizationRole());
@@ -123,7 +129,11 @@ function EnterpriseModelAccess({
     trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
   );
   const gatewaySettings = gateway?.available ? gateway : undefined;
-  const { data: kiloByokOnlyProviderRules } = useQuery(
+  const {
+    data: kiloByokOnlyProviderRules,
+    isError: isByokRulesError,
+    refetch: refetchByokRules,
+  } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
   const isKiloByokOnlyOffering = useMemo(
@@ -267,8 +277,11 @@ function EnterpriseModelAccess({
 
   const routePolicyByModelId = useMemo(
     () =>
-      buildModelRoutePolicies(openRouterProviders, enabledProviderSlugs, isKiloByokOnlyOffering),
-    [enabledProviderSlugs, isKiloByokOnlyOffering, openRouterProviders]
+      // Without the rules a protection could be shown for a route that only takes the organization's key.
+      kiloByokOnlyProviderRules
+        ? buildModelRoutePolicies(openRouterProviders, enabledProviderSlugs, isKiloByokOnlyOffering)
+        : NO_ROUTE_POLICIES,
+    [enabledProviderSlugs, isKiloByokOnlyOffering, kiloByokOnlyProviderRules, openRouterProviders]
   );
 
   const filteredModelRows = useMemo((): ModelRow[] => {
@@ -287,6 +300,7 @@ function EnterpriseModelAccess({
             retainsPrompts: policy?.retainsPrompts ?? true,
             openRouterRequired: showGatewayAvailability && policy?.openRouterRequired === true,
             byokRequired: policy?.byokRequired === true,
+            hasUnrestrictedRoute: policy?.hasUnrestrictedRoute === true,
           },
           state.modelFilters
         )
@@ -360,7 +374,8 @@ function EnterpriseModelAccess({
 
       const providerSlug = normalizeInferenceProviderId(provider.slug);
       const kiloByokOnly =
-        !provider.byokOnly && isKiloByokOnlyOffering(infoModel.modelId, providerSlug);
+        !provider.byokOnly &&
+        isKiloByokOnlyOffering(getSnapshotModelVariantId(model), providerSlug);
       offerings.push({
         providerSlug,
         providerDisplayName: provider.displayName,
@@ -426,6 +441,7 @@ function EnterpriseModelAccess({
             retainsPrompts: row.retainsPrompts,
             openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
             byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+            hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
           },
           state.providerFilters
         )
@@ -488,6 +504,10 @@ function EnterpriseModelAccess({
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         openRouterRequired: model.endpoint.openrouter_required === true,
+        kiloByokOnly: isKiloByokOnlyOffering(
+          getSnapshotModelVariantId(model),
+          infoProvider.providerSlug
+        ),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
@@ -497,7 +517,7 @@ function EnterpriseModelAccess({
     rows.sort(compareModelRows);
 
     return rows;
-  }, [infoProvider, openRouterProviders, preferredIndexByModelId]);
+  }, [infoProvider, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
 
   const changeActions = {
     isSaving: updateOrganizationSettings.isPending,
@@ -521,6 +541,15 @@ function EnterpriseModelAccess({
 
   return (
     <>
+      {isByokRulesError && !kiloByokOnlyProviderRules && (
+        <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
+          Unable to load which models need your own API key. Model protections are hidden and BYOK
+          requirements may be missing.
+          <Button variant="outline" size="sm" onClick={() => void refetchByokRules()}>
+            Retry
+          </Button>
+        </div>
+      )}
       <Tabs
         defaultValue="models"
         onValueChange={value => {
@@ -645,7 +674,6 @@ function EnterpriseModelAccess({
         infoProviderModels={infoProviderModels}
         allowedModelIds={allowedModelIds}
         pendingAutoEnable={selectors.pendingAutoEnable}
-        isKiloByokOnlyOffering={isKiloByokOnlyOffering}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onToggleModelAllowed={handleToggleModelAllowed}
         onSetModelsAllowed={handleSetModelsAllowed}

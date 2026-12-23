@@ -30,9 +30,9 @@ export function DataPrivacyLegend() {
 
 const LIST_PRIVACY_SCOPE = {
   models:
-    '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request with Kilo credits. BYOK-only providers do not count: your agreement with the provider governs requests with your own key. A dash or no badge means at least one counted provider does not report it, there is none to count, or the model is a router that picks a provider per request.',
+    '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request with Kilo credits. Group policies can grant access to other providers. BYOK-only providers do not count: your agreement with the provider governs requests with your own key. A dash or no badge means at least one counted provider does not report it, there is none to count, or the model is a router that picks a provider per request.',
   providers:
-    '✓ or a badge means the protection is reported for every enabled model of the provider. A dash or no badge means it is not reported for at least one, or no model is enabled. Enabling a model, or a new model that is enabled by default, can change this.',
+    '✓ or a badge means the protection is reported for every enabled model of the provider, including models that enable on the next sync. A dash or no badge means it is not reported for at least one, or no model is enabled. Enabling a model, or a new model that is enabled by default, can change this.',
   'group-providers':
     '✓ or a badge means the protection is reported for every model the provider offers, because granting a provider grants them all. A dash or no badge means it is not reported for at least one.',
 };

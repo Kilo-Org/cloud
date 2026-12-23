@@ -1,5 +1,5 @@
 export type ProviderPolicyFilter = 'all' | 'yes' | 'no';
-export type RequirementFilter = 'all' | 'openrouter' | 'byok' | 'none';
+export type RequirementFilter = 'all' | 'openrouter' | 'byok' | 'either' | 'none';
 
 export type PolicyFilters = {
   trains: ProviderPolicyFilter;
@@ -19,6 +19,7 @@ export function matchesPolicyFilters(
     retainsPrompts: boolean;
     openRouterRequired: boolean;
     byokRequired: boolean;
+    hasUnrestrictedRoute: boolean;
   },
   filters: PolicyFilters
 ): boolean {
@@ -32,7 +33,10 @@ export function matchesPolicyFilters(
       return row.openRouterRequired;
     case 'byok':
       return row.byokRequired;
+    // Some rows mix routes that need OpenRouter with routes that need a key, and match neither alone.
+    case 'either':
+      return row.openRouterRequired || row.byokRequired || !row.hasUnrestrictedRoute;
     case 'none':
-      return !row.openRouterRequired && !row.byokRequired;
+      return row.hasUnrestrictedRoute;
   }
 }

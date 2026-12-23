@@ -140,6 +140,7 @@ export function ModelAccessPolicyEditor({
             retainsPrompts: row.retainsPrompts,
             openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
             byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+            hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
           },
           providerFilters
         )

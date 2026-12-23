@@ -1,5 +1,8 @@
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -38,7 +41,9 @@ export function buildModelRoutePolicies(
       offerings.push({
         ...getOfferingDataPolicy(provider, model),
         openRouterRequired: model.endpoint.openrouter_required === true,
-        byokOnly: provider.byokOnly === true || isKiloByokOnlyOffering(modelId, providerSlug),
+        byokOnly:
+          provider.byokOnly === true ||
+          isKiloByokOnlyOffering(getSnapshotModelVariantId(model), providerSlug),
         providerByokOnly: provider.byokOnly === true,
       });
       offeringsByModelId.set(modelId, offerings);
@@ -55,6 +60,7 @@ export function buildModelRoutePolicies(
       safetyRetention: kiloRoutes.some(offering => offering.safetyRetention),
       openRouterRequired: offerings.every(offering => offering.openRouterRequired),
       byokRequired,
+      hasUnrestrictedRoute: kiloRoutes.some(offering => !offering.openRouterRequired),
       ...(byokRequired && {
         byokDescription: offerings.some(offering => offering.providerByokOnly)
           ? BYOK_ONLY_DESCRIPTION

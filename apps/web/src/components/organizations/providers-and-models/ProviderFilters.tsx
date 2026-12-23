@@ -25,6 +25,7 @@ const requirementFilterOptions = [
   { value: 'all', label: 'All' },
   { value: 'openrouter', label: 'OpenRouter' },
   { value: 'byok', label: 'BYOK' },
+  { value: 'either', label: 'OpenRouter or BYOK' },
   { value: 'none', label: 'None' },
 ] satisfies Array<{ value: RequirementFilter; label: string }>;
 
@@ -113,7 +114,9 @@ export function ProviderFilters({
         options={
           showOpenRouter
             ? requirementFilterOptions
-            : requirementFilterOptions.filter(option => option.value !== 'openrouter')
+            : requirementFilterOptions.filter(
+                option => option.value !== 'openrouter' && option.value !== 'either'
+              )
         }
         value={filters.requirement}
         onChange={requirement => onFiltersChange({ ...filters, requirement })}

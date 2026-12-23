@@ -24,10 +24,7 @@ import {
   DataPrivacyLegend,
   ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import {
-  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
-  type IsKiloByokOnlyOffering,
-} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
+import { KILO_BYOK_ONLY_OFFERING_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
   ProviderRow,
@@ -46,7 +43,6 @@ export function ProviderDetailsDialog({
   infoProviderModels,
   allowedModelIds,
   pendingAutoEnable,
-  isKiloByokOnlyOffering,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -61,7 +57,6 @@ export function ProviderDetailsDialog({
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
-  isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
@@ -189,10 +184,7 @@ export function ProviderDetailsDialog({
               <TableBody>
                 {infoProviderModels.map(model => {
                   const isAllowed = allowedModelIds.has(model.modelId);
-                  const kiloByokOnly =
-                    !!infoProvider &&
-                    !infoProvider.byokOnly &&
-                    isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
                   const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
                     <TableRow key={model.modelId}>

@@ -1,11 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
-import { NO_KILO_BYOK_ONLY_OFFERINGS } from './kilo-byok-only-offerings';
+import { kiloByokOnlyOfferings, NO_KILO_BYOK_ONLY_OFFERINGS } from './kilo-byok-only-offerings';
 import { buildModelRoutePolicies } from './modelRoutePolicies';
 
 const provider = (
   slug: string,
   protectedData: boolean,
-  options: { byokOnly?: boolean; openRouter?: boolean } = {}
+  options: { byokOnly?: boolean; openRouter?: boolean; variant?: string } = {}
 ) => ({
   slug,
   displayName: slug,
@@ -13,9 +13,9 @@ const provider = (
   dataPolicy: { training: !protectedData, retainsPrompts: !protectedData },
   models: [
     {
-      slug: 'vendor/model:free',
+      slug: 'vendor/model',
       name: 'Model',
-      endpoint: { openrouter_required: options.openRouter },
+      endpoint: { openrouter_required: options.openRouter, variant: options.variant },
     },
   ],
 });
@@ -58,6 +58,27 @@ describe('buildModelRoutePolicies', () => {
       retainsPrompts: true,
       byokRequired: true,
     });
+  });
+
+  it('matches BYOK rules against the variant that is routed', () => {
+    const providers = [provider('safe', true), provider('free', false, { variant: 'free' })];
+    const rules = kiloByokOnlyOfferings([
+      { includes: ['vendor/'], excludes: [':free'], providers: ['free'] },
+    ]);
+    expect(policy(providers, rules)).toMatchObject({ trains: true, retainsPrompts: true });
+  });
+
+  it('finds a route without requirements only when one provider needs neither', () => {
+    const mixed = [
+      provider('openrouter', true, { openRouter: true }),
+      provider('own-key', true, { byokOnly: true }),
+    ];
+    expect(policy(mixed)).toMatchObject({
+      openRouterRequired: false,
+      byokRequired: false,
+      hasUnrestrictedRoute: false,
+    });
+    expect(policy([...mixed, provider('plain', true)])?.hasUnrestrictedRoute).toBe(true);
   });
 
   it('requires OpenRouter only when every enabled provider does', () => {

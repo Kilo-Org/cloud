@@ -25,23 +25,31 @@ it('lists recommended models in their order, then the rest by name', () => {
 });
 
 it.each<[RequirementFilter, string[]]>([
-  ['all', ['plain', 'openrouter', 'byok', 'both']],
+  ['all', ['plain', 'openrouter', 'byok', 'both', 'mixed']],
   ['openrouter', ['openrouter', 'both']],
   ['byok', ['byok', 'both']],
+  ['either', ['openrouter', 'byok', 'both', 'mixed']],
   ['none', ['plain']],
 ])('filters by requirement %s', (requirement, expected) => {
-  const row = (name: string, openRouterRequired: boolean, byokRequired: boolean) => ({
+  const row = (
+    name: string,
+    openRouterRequired: boolean,
+    byokRequired: boolean,
+    hasUnrestrictedRoute = false
+  ) => ({
     name,
     trains: false,
     retainsPrompts: false,
     openRouterRequired,
     byokRequired,
+    hasUnrestrictedRoute,
   });
   const rows = [
-    row('plain', false, false),
+    row('plain', false, false, true),
     row('openrouter', true, false),
     row('byok', false, true),
     row('both', true, true),
+    row('mixed', false, false),
   ];
   expect(
     rows

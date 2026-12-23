@@ -173,7 +173,75 @@ describe('tool diagnostics', () => {
 
   it('ignores invalid collections and unmatched files', () => {
     expect(readToolDiagnostics(null, '/workspace/src/a.ts')).toEqual([]);
+    expect(readToolDiagnostics([], '/workspace/src/a.ts')).toEqual([]);
+    expect(readToolDiagnostics('invalid', '/workspace/src/a.ts')).toEqual([]);
     expect(readToolDiagnostics({ '/workspace/src/a.ts': {} }, '/workspace/src/a.ts')).toEqual([]);
     expect(readToolDiagnostics({}, undefined)).toEqual([]);
+  });
+
+  it('reads only the requested own property and its normalized fallback', () => {
+    let unrelatedReads = 0;
+    let requestedReads = 0;
+    let normalizedReads = 0;
+    const diagnostics = {};
+    Object.defineProperty(diagnostics, '/workspace/src/unrelated.ts', {
+      enumerable: true,
+      get() {
+        unrelatedReads++;
+        return [{ severity: 1, message: 'unrelated' }];
+      },
+    });
+    Object.defineProperty(diagnostics, '\\workspace\\src\\a.ts', {
+      enumerable: true,
+      get() {
+        requestedReads++;
+        return undefined;
+      },
+    });
+    Object.defineProperty(diagnostics, '/workspace/src/a.ts', {
+      enumerable: true,
+      get() {
+        normalizedReads++;
+        return [{ severity: 1, message: 'normalized' }];
+      },
+    });
+
+    expect(readToolDiagnostics(diagnostics, '\\workspace\\src\\a.ts')).toEqual([
+      expect.objectContaining({ severity: 1, message: 'normalized' }),
+    ]);
+    expect(unrelatedReads).toBe(0);
+    expect(requestedReads).toBe(1);
+    expect(normalizedReads).toBe(1);
+
+    const inherited = Object.create({
+      '/workspace/src/a.ts': [{ severity: 1, message: 'inherited' }],
+    });
+    expect(readToolDiagnostics(inherited, '/workspace/src/a.ts')).toEqual([]);
+  });
+
+  it('bounds entry inspection for sparse arrays', () => {
+    const entries: unknown[] = new Array(10_000).fill(null);
+    entries[0] = { severity: 1, message: 'first' };
+    entries[1] = { severity: 1, message: 'second' };
+    entries[2] = { severity: 1, message: 'third' };
+    Object.defineProperty(entries, '5000', {
+      get() {
+        throw new Error('out-of-bound entry should not be read');
+      },
+    });
+
+    expect(
+      readToolDiagnostics({ '/workspace/src/a.ts': entries }, '/workspace/src/a.ts')
+    ).toMatchObject([{ message: 'first' }, { message: 'second' }, { message: 'third' }]);
+
+    const invalidEntries: unknown[] = new Array(10_000).fill({ severity: 2, message: 'warning' });
+    Object.defineProperty(invalidEntries, '5000', {
+      get() {
+        throw new Error('out-of-bound entry should not be read');
+      },
+    });
+    expect(
+      readToolDiagnostics({ '/workspace/src/a.ts': invalidEntries }, '/workspace/src/a.ts')
+    ).toEqual([]);
   });
 });

@@ -115,15 +115,24 @@ export function sumFileChanges(files: ToolFileChanges[]): ToolFileChanges {
   };
 }
 
+const MAX_TOOL_DIAGNOSTIC_ENTRIES = 100;
+
+function getOwnProperty(value: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(value, key)
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
+
 export function readToolDiagnostics(value: unknown, filePath: string | undefined) {
-  const result = z.record(z.string(), z.unknown()).safeParse(value);
-  if (!result.success || !filePath) return [];
-  const entries = result.data[filePath] ?? result.data[filePath.replaceAll('\\', '/')];
+  if (!filePath || typeof value !== 'object' || value === null || Array.isArray(value)) return [];
+  const entries =
+    getOwnProperty(value, filePath) ?? getOwnProperty(value, filePath.replaceAll('\\', '/'));
   if (!Array.isArray(entries)) return [];
 
   const diagnostics: z.infer<typeof diagnosticSchema>[] = [];
-  for (const entry of entries) {
-    const diagnostic = diagnosticSchema.safeParse(entry);
+  const limit = Math.min(entries.length, MAX_TOOL_DIAGNOSTIC_ENTRIES);
+  for (let index = 0; index < limit; index++) {
+    const diagnostic = diagnosticSchema.safeParse(entries[index]);
     if (!diagnostic.success) continue;
     const message = diagnostic.data.message;
     diagnostics.push({

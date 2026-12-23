@@ -6,6 +6,8 @@ import {
   closeAllDrizzleConnections,
   Pool,
   Client,
+  resetDbTouched,
+  wasDbTouched,
 } from '@kilocode/web-shared/lib/drizzle';
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
 import { kiloclaw_subscriptions } from '@kilocode/db/schema';
@@ -131,6 +133,9 @@ beforeAll(async () => {
   } finally {
     await testPool.end();
   }
+  // The setup pool migrated this worker's database before any test ran; that work does not
+  // count as a test touching the database.
+  resetDbTouched();
 
   // IMPORTANT: Update the environment variable for the current worker process.
   // We set it to the base URL (without worker ID) so that drizzle.ts can add the worker ID suffix
@@ -152,7 +157,15 @@ afterEach(() => {
 
 afterAll(async () => {
   const posthogPromise = shutdownPosthog();
-  await cleanupDbForTest();
+  // Pure unit tests never query Postgres, so their worker database is already clean. Skipping
+  // cleanup saves hundreds of table locks, recursive scans, and VACUUM passes per shard.
+  if (wasDbTouched()) {
+    try {
+      await cleanupDbForTest();
+    } finally {
+      resetDbTouched();
+    }
+  }
   await closeAllDrizzleConnections();
   await posthogPromise;
 }, 10000);

@@ -985,6 +985,9 @@ jobs:
         image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming,
+          # and keep a buffer pool that fits beside three Jest workers on a 4-vCPU runner.
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
           --tmpfs /var/lib/postgresql/data
           --health-cmd pg_isready
@@ -1021,8 +1024,9 @@ jobs:
       POSTGRES_CONNECT_TIMEOUT: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
-      # The medium runner has 4 vCPUs; one Jest worker per vCPU saturates it.
-      JEST_MAX_WORKERS: 4
+      # The medium runner has 4 vCPUs; keep one vCPU free for Postgres, Redis and SRH so Jest
+      # workers do not starve their database and hit 5s timeouts.
+      JEST_MAX_WORKERS: 3
 
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3

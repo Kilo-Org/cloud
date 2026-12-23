@@ -5,12 +5,15 @@ import {
   db,
   createReadDb,
   isUSRegion,
+  markDbTouched,
   replicaAffinityKey,
   requireIntegerEnv,
+  resetDbTouched,
   selectReplicaIndex,
   selectReplicaUrls,
   shouldExitOnPoolError,
   sql,
+  wasDbTouched,
   type CleanupVacuumAttempt,
 } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -611,6 +614,41 @@ describe('drizzle', () => {
       if (!ip) throw new Error(`no address hashes to replica ${index}`);
       return ip;
     }
+  });
+
+  describe('lazy database touch tracking', () => {
+    afterEach(resetDbTouched);
+
+    it('marks touched only after a real query or connection, and resets', async () => {
+      resetDbTouched();
+      expect(wasDbTouched()).toBe(false);
+
+      await pool.query('SELECT 1');
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+      expect(wasDbTouched()).toBe(false);
+
+      await db.execute(sql`SELECT 1`);
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+
+      const client = await pool.connect();
+      try {
+        expect(wasDbTouched()).toBe(true);
+      } finally {
+        client.release();
+      }
+      resetDbTouched();
+
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT 1`);
+      });
+      expect(wasDbTouched()).toBe(true);
+      resetDbTouched();
+
+      markDbTouched();
+      expect(wasDbTouched()).toBe(true);
+    });
   });
 
   describe('cleanupDbForTest', () => {

@@ -499,13 +499,24 @@ describe('code-review command guard policy', () => {
         "'-X' POST",
         '"-X" POST',
         '\\-X POST',
+        '\\-\\X POST',
         "-'X' POST",
         '-"X" POST',
         '-\\X POST',
+        '-""X POST',
+        "-''X POST",
+        "'-''X' POST",
         "'-'X POST",
         '"-"X POST',
         "''-X POST",
         '""-X POST',
+        '""-""X POST',
+        "''\"\"-X POST",
+        '\\-\\-method POST',
+        '--""method POST',
+        "--''method POST",
+        "''--\"\"method POST",
+        '-i""X POST',
         "'-f' body=hi",
         '"-f" body=hi',
         '\\-f body=hi',
@@ -577,22 +588,33 @@ describe('code-review command guard policy', () => {
       'gh api repos/o/r/issues/comments/31 -X PATCH -X DELETE --input -',
       "gh api repos/o/r/issues/comments/31 -X PATCH '--method' DELETE",
       'gh api repos/o/r/issues/comments/31 -X PATCH\t-X DELETE',
+      // Flag-before-suffix injection attempting to match a read or publication suffix.
+      'gh api repos/o/r/pulls/7/merge -X PUT -H x:/pulls/7/reviews',
+      "gh api repos/o/r/pulls/7/merge -X PUT -H x:/pulls/7/reviews --input - << 'EOF'\n{}\nEOF",
+      'gh api repos/o/r/pulls/7/merge -X PUT -H x:/issues/7/comments',
+      "gh api repos/o/r/pulls/7/merge -X PUT -H x:/issues/7/comments --input - << 'EOF'\n{}\nEOF",
+      'gh api repos/o/r/pulls/7/merge -X PUT -H x:/issues/comments/31 -X PATCH --input -',
+      "gh api repos/o/r/pulls/7/merge -X PUT -H x:/issues/comments/31 -X PATCH --input - << 'EOF'\n{}\nEOF",
+      'gh api repos/o/r/pulls/7 -X PATCH /reviews',
+      'gh api repos/o/r/issues/7 -X POST /comments',
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
     }
 
-    const bulletHeredoc = [
-      "gh api repos/o/r/pulls/7/reviews --input - << 'EOF'",
+    const proseHeredocBody = [
       '{',
-      '  "body": "- First finding\\n-- Second note\\n<!-- kilo-review -->"',
+      '  "body": "- First finding\\n-- Second note\\n<!-- kilo-review -->\\n> Avoid `rm -f`, `git push --force`, `--fix`, `--mode`, `--retry`, `--help`, and see https://github.com/o/r/pulls/42"',
       '}',
-      'EOF',
     ].join('\n');
     for (const command of [
       "gh api repos/o/r/pulls/7/reviews --paginate --jq '.[] | {id,state,body}'",
       "gh api repos/o/r/pulls/7/comments --paginate --jq '.[] | {id,path,body}'",
-      "gh api repos/o/r/issues/7/comments --paginate --jq '.[] | {id,body}'",
-      bulletHeredoc,
+      'gh api repos/o/r/issues/7/comments --paginate --jq \'.[] | (.body // "")\'',
+      'gh api repos/o/r/issues/comments/31 -X PATCH --input -',
+      `gh api repos/o/r/pulls/7/reviews --input - << 'EOF'\n${proseHeredocBody}\nEOF`,
+      `gh api repos/o/r/issues/7/comments --input - << 'EOF'\n${proseHeredocBody}\nEOF`,
+      `gh api repos/o/r/issues/comments/31 -X PATCH --input - << 'EOF'\n${proseHeredocBody}\nEOF`,
+      `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - << 'EOF'\n${proseHeredocBody}\nEOF`,
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
@@ -615,8 +637,14 @@ describe('code-review command guard policy', () => {
       'rg "--pre" sh src',
       "rg '--pre=sh' src",
       'rg \\--pre sh src',
+      'rg \\-\\-pre sh src',
       'rg -\\-pre sh src',
       'rg --\\pre sh src',
+      'rg --""pre sh src',
+      "rg --''pre sh src",
+      'rg -""-pre sh src',
+      "rg ''--\"\"pre sh src",
+      'rg ""\'\'--pre sh src',
       "rg --p'r'e sh src",
       'rg --p"r""e" sh src',
       'rg --p\\re sh src',
@@ -667,13 +695,25 @@ describe('code-review command guard policy', () => {
       "gh api repos/o/r/pulls/7/reviews -t '{{.body}}' > notes.txt",
       "gh api repos/o/r/issues/7/comments '--jq' '.[0].body' > notes.txt",
       "gh api repos/o/r/issues/7/comments\t--jq '.[0].body' > notes.txt",
-      // Inline redirects placed on a heredoc publication command line.
+      // Inline redirects placed on a heredoc publication command line across
+      // arbitrary delimiters, file descriptors, operators, and spoofed bodies.
       heredoc('gh api repos/o/r/pulls/7/reviews --input - > /tmp/pwn'),
       heredoc('gh api repos/o/r/issues/7/comments --input - 1> /tmp/pwn'),
       heredoc(
         'glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - > /tmp/pwn'
       ),
       `gh api repos/o/r/pulls/7/reviews --input - << 'EOF' > /tmp/pwn\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' > src/index.ts\n${body}\nEND`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<-EOF > src/index.ts\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<-'EOF' > src/index.ts\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' >| src/index.ts\n${body}\nEND`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' &> src/index.ts\n${body}\nEND`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' 2> src/index.ts\n${body}\nEND`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'EOF' 3>/tmp/pwn\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'EOF' 3<>/tmp/pwn\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<'END' > src/index.ts\n/pulls/7/reviews --input - << 'EOF'\n${body}\nEND`,
+      `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" > src/index.ts --input - << 'EOF'\n${body}\nEOF`,
+      `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - <<'END' > src/index.ts\n${body}\nEND`,
       // Redirects targeting `.git` or user/XDG gitconfig in any path, quote, escape, or glob form.
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > /workspace/.git/config\n${body}\nEND`,
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > ".git/config"\n${body}\nEND`,
@@ -697,9 +737,13 @@ describe('code-review command guard policy', () => {
 
     for (const command of [
       heredoc('gh api repos/o/r/pulls/7/reviews --input -'),
+      `gh api repos/o/r/pulls/7/reviews --input - <<'EOF'\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<-'EOF'\n${body}\nEOF`,
+      `gh api repos/o/r/pulls/7/reviews --input - <<EOF\n${body}\nEOF`,
       heredoc('gh api repos/o/r/issues/7/comments --input -'),
       heredoc('gh api repos/o/r/issues/comments/31 -X PATCH --input -'),
       heredoc('glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input -'),
+      `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" \\\n  -H "Content-Type: application/json" --input - << 'EOF'\n${body}\nEOF`,
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }

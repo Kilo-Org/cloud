@@ -127,26 +127,26 @@ const BITBUCKET_CODE_REVIEW_DIFF_NAME_ONLY_DENIED_COMMANDS = [
 // `rg --pre` executes an arbitrary preprocessor command for every searched file.
 // Ripgrep requires the exact `--pre` / `--pre-glob` spelling (no prefix
 // abbreviation), so `--pretty` and `--prefix` stay allowed while every plain,
-// `=`, tab, quoted, backslash-escaped, and line-continued form of `--pre` is
-// refused.
+// `=`, tab, single/multi-quote, single/multi-backslash (normalized to `/`), and
+// line-continued form of `--pre` is refused.
 const RG_PRE_FLAG_TOKENS = [
   '--pre',
   '--pre\t*',
   '--pre=*',
   '--pre-glob*',
-  "'--p*",
-  '"--p*',
-  '/--p*',
-  "''--p*",
-  '""--p*',
-  "'-'-p*",
-  '"-"-p*',
-  "-'-p*",
-  '-"-p*',
-  '-/-p*',
-  "--'p*",
-  '--"p*',
-  '--/p*',
+  "'-*",
+  '"-*',
+  '/-*',
+  "''-*",
+  '""-*',
+  "''*pre*",
+  '""*pre*',
+  "-'*",
+  '-"*',
+  '-/*',
+  "--'*",
+  '--"*',
+  '--/*',
   "--p'*",
   '--p"*',
   '--p/*',
@@ -163,131 +163,99 @@ const RG_PRE_DENIED_PATTERNS = [
   'rg*/\n*',
 ];
 
-const CODE_REVIEW_GH_API_READ_ENDPOINTS = [
-  {
-    endpoint: 'gh api repos/*/pulls/*/reviews',
-    legacyFlags: ['--method', '-X', '-f', '-F', '--field', '--raw-field'],
-    denyInput: false,
-  },
-  {
-    endpoint: 'gh api repos/*/pulls/*/comments',
-    legacyFlags: ['--method', '-X', '-f', '-F', '--field', '--raw-field', '--input'],
-    denyInput: true,
-  },
-  {
-    endpoint: 'gh api repos/*/issues/*/comments',
-    legacyFlags: ['--method', '-X', '-f', '-F', '--field', '--raw-field'],
-    denyInput: false,
-  },
-] as const;
+const CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS = [
+  ...[
+    'gh api repos/*/pulls/*/reviews',
+    'gh api repos/*/pulls/*/comments',
+    'gh api repos/*/issues/*/comments',
+  ].flatMap(endpoint =>
+    ['--method', '-X', '-f', '-F', '--field', '--raw-field'].map(flag => `${endpoint} ${flag}*`)
+  ),
+  'gh api repos/*/pulls/*/comments --input*',
+];
 
 const CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS = ['X', 'f', 'F'] as const;
 const CODE_REVIEW_GH_API_SHORT_BUNDLE_PREFIXES = ['i', 's'] as const;
 
-// Matches every plain, equals-form, tab-separated, multi-space, intervening-arg,
-// short-option-bundle, quoted, quote-split, backslash-escaped, and
-// line-continued spelling of a mutating `gh api` flag on the read endpoints.
-// Patterns avoid matching a markdown bullet like `"- item"` inside review
-// heredoc bodies by naming the flag letters rather than an open `"-*`.
-const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
-  ...CODE_REVIEW_GH_API_READ_ENDPOINTS.flatMap(({ endpoint, legacyFlags, denyInput }) => {
-    const flagTokens = [
-      ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.flatMap(flag => [
-        `-${flag}*`,
-        `'-${flag}*`,
-        `"-${flag}*`,
-        `/-${flag}*`,
-        `''-${flag}*`,
-        `""-${flag}*`,
-        `-'${flag}*`,
-        `-"${flag}*`,
-        `-/${flag}*`,
-        `'-'${flag}*`,
-        `"-"${flag}*`,
-      ]),
-      ...CODE_REVIEW_GH_API_SHORT_BUNDLE_PREFIXES.flatMap(prefix => [
-        `-'${prefix}*`,
-        `-"${prefix}*`,
-        `-/${prefix}*`,
-        ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.flatMap(flag => [
-          `-${prefix}${flag}*`,
-          `'-${prefix}${flag}*`,
-          `"-${prefix}${flag}*`,
-          `/-${prefix}${flag}*`,
-          `-${prefix}'${flag}*`,
-          `-${prefix}"${flag}*`,
-          `-${prefix}/${flag}*`,
-        ]),
-      ]),
-      '-ii*',
-      // No legitimate read flag on these endpoints starts with `--m`, `--f`,
-      // `--r`, or `--ho`, so these prefixes cover `--method`, `--field`,
-      // `--raw-field`, and `--hostname` including every internal quote/escape
-      // split and `=` value form.
-      '--m*',
-      '--f*',
-      '--r*',
-      '--ho*',
-      "--h'*",
-      '--h"*',
-      '--h/*',
-      ...['m', 'f', 'r', 'h', ...(denyInput ? ['i'] : [])].flatMap(letter => [
-        `'--${letter}*`,
-        `"--${letter}*`,
-        `/--${letter}*`,
-        `''--${letter}*`,
-        `""--${letter}*`,
-        `'-'-${letter}*`,
-        `"-"-${letter}*`,
-        `-'-${letter}*`,
-        `-"-${letter}*`,
-        `-/-${letter}*`,
-        `--'${letter}*`,
-        `--"${letter}*`,
-        `--/${letter}*`,
-        `'--'${letter}*`,
-        `"--"${letter}*`,
-      ]),
-      "--''*",
-      '--""*',
-      ...(denyInput ? ['--inp*', "--i'*", '--i"*', '--i/*', "--in'*", '--in"*', '--in/*'] : []),
-    ];
-    return [
-      ...legacyFlags.map(flag => `${endpoint} ${flag}*`),
-      ...flagTokens.flatMap(token => [`${endpoint}* ${token}`, `${endpoint}*\t${token}`]),
-      `${endpoint}*/\n*`,
-    ];
-  }),
-  // Require the comment id directly before `-X PATCH`, and reject a second
-  // method override after `-X PATCH`.
-  'gh api repos/*/issues/comments/* * -X PATCH*',
-  ...[
-    '-X*',
-    "'-X*",
-    '"-X*',
-    '/-X*',
-    "-'X*",
-    '-"X*',
-    '-/X*',
-    '--m*',
-    "'--m*",
-    '"--m*',
-    '/--m*',
-    "'-'-m*",
-    '"-"-m*',
-    "-'-m*",
-    '-"-m*',
-    '-/-m*',
-    "--'m*",
-    '--"m*',
-    '--/m*',
-    "'--'m*",
-    '"--"m*',
-  ].flatMap(token => [
-    `gh api repos/*/issues/comments/* -X PATCH* ${token}`,
-    `gh api repos/*/issues/comments/* -X PATCH*\t${token}`,
+// Installed in `denied` BEFORE the exact `CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS`
+// re-allows, so mutating flags anywhere on `gh api *` (including before the
+// endpoint path suffix, or across multi-quote / multi-backslash / tab / bundle
+// spellings) are refused without causing false positives on review heredoc
+// bodies mentioning prose like `rm -f`, `--force`, or `--mode`.
+const CODE_REVIEW_GH_API_GLOBAL_FLAG_TOKENS = [
+  ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.map(flag => `-${flag}*`),
+  ...CODE_REVIEW_GH_API_SHORT_BUNDLE_PREFIXES.flatMap(prefix => [
+    `-${prefix}'*`,
+    `-${prefix}"*`,
+    `-${prefix}/*`,
+    ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.map(flag => `-${prefix}${flag}*`),
   ]),
-  'gh api repos/*/issues/comments/* -X PATCH*/\n*',
+  '-ii*',
+  '--m*',
+  '--f*',
+  '--r*',
+  '--ho*',
+  "--h'*",
+  '--h"*',
+  '--h/*',
+  "'-*",
+  '"-*',
+  '/-*',
+  "''-*",
+  '""-*',
+  "''\"\"-*",
+  '""\'\'-*',
+  "''/*",
+  '""/*',
+  "-'*",
+  '-"*',
+  '-/*',
+  "--'*",
+  '--"*',
+  '--/*',
+];
+
+const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
+  ...CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS,
+  ...CODE_REVIEW_GH_API_GLOBAL_FLAG_TOKENS.flatMap(token => [
+    `gh api * ${token}`,
+    `gh api *\t${token}`,
+  ]),
+  // `pulls/*/comments` never accepts `--input`.
+  ...['--inp*', "--i'*", '--i"*', '--i/*', "--in'*", '--in"*', '--in/*'].flatMap(token => [
+    `gh api repos/*/pulls/*/comments* ${token}`,
+    `gh api repos/*/pulls/*/comments*\t${token}`,
+  ]),
+  // Prevent spaces or tabs inside the repository/PR/comment path segments of a
+  // non-heredoc `gh api` command (e.g. `gh api repos/o/r/pulls/7/merge -X PUT -H x:/pulls/7/reviews`).
+  'gh api repos/* */pulls/*',
+  'gh api repos/*\t*/pulls/*',
+  'gh api repos/*/pulls/* */*',
+  'gh api repos/*/pulls/*\t*/*',
+  'gh api repos/* */issues/*',
+  'gh api repos/*\t*/issues/*',
+  'gh api repos/*/issues/* */comments*',
+  'gh api repos/*/issues/*\t*/comments*',
+  'gh api */\n*',
+];
+
+// Installed AFTER `allowedAfterDenied` so even a heredoc publication command
+// cannot smuggle flags or another endpoint before `/pulls/*/reviews`,
+// `/issues/*/comments`, or `/issues/comments/* -X PATCH`, while ordinary
+// heredoc body references like `/pulls/42` stay allowed.
+const CODE_REVIEW_GH_API_HEREDOC_PATH_INJECTION_DENIED_PATTERNS = [
+  'gh api repos/* */pulls/*/reviews --input -*<<*',
+  'gh api repos/*\t*/pulls/*/reviews --input -*<<*',
+  'gh api repos/*/pulls/* */reviews --input -*<<*',
+  'gh api repos/*/pulls/*\t*/reviews --input -*<<*',
+  'gh api repos/* */issues/*/comments --input -*<<*',
+  'gh api repos/*\t*/issues/*/comments --input -*<<*',
+  'gh api repos/*/issues/* */comments --input -*<<*',
+  'gh api repos/*/issues/*\t*/comments --input -*<<*',
+  'gh api repos/* */issues/comments/* -X PATCH*',
+  'gh api repos/*\t*/issues/comments/* -X PATCH*',
+  'gh api repos/*/issues/comments/* * -X PATCH*',
+  'gh api repos/*/issues/comments/*\t* -X PATCH*',
 ];
 
 const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
@@ -541,20 +509,37 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
 // Kilo v2 includes a heredoc body in the classified command text, and the forge
 // publication commands send their JSON payload as a heredoc whose body often
 // carries `>`. Output redirects are denied on every allowed command first, and
-// only the exact `--input - <<` heredoc publication forms are re-allowed
-// afterward, still subject to all write-flag, shaped-redirect, inline-redirect,
-// and `.git`/gitconfig target denials below. Remove this heredoc exemption once
-// the CLI hides heredoc bodies from the matched text.
+// only the exact `--input - << 'EOF'\n` (and `<<-` / `"EOF"` / `EOF`) heredoc
+// publication forms with an immediate newline after the delimiter are
+// re-allowed afterward. Requiring `\n` immediately after the delimiter rejects
+// any redirect (any FD, operator, or custom delimiter) placed after `<<` on the
+// command line, while the `*>*--input -*<<*` denial below rejects any redirect
+// placed before `--input - <<` (including body-spoofed headers). Remove this
+// heredoc exemption once the CLI hides heredoc bodies from the matched text.
 //
 // Known remaining gaps: a `?` in the endpoint and endpoint pinning for the glab
 // forms.
+const CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES = [
+  'gh api repos/*/pulls/*/reviews',
+  'gh api repos/*/issues/*/comments',
+  'gh api repos/*/issues/comments/* -X PATCH',
+  'glab api --method POST *merge_requests/*/notes*',
+  'glab api --method PUT *merge_requests/*/notes/*',
+  'glab api --method POST *merge_requests/*/discussions*',
+];
+
 const CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS = [
-  'gh api repos/*/pulls/*/reviews --input -*<<*',
-  'gh api repos/*/issues/*/comments --input -*<<*',
-  'gh api repos/*/issues/comments/* -X PATCH*--input -*<<*',
-  'glab api --method POST *merge_requests/*/notes*--input -*<<*',
-  'glab api --method PUT *merge_requests/*/notes/*--input -*<<*',
-  'glab api --method POST *merge_requests/*/discussions*--input -*<<*',
+  // Exact non-heredoc PATCH publication form (re-allowed after `gh api * -X*`).
+  'gh api repos/*/issues/comments/* -X PATCH --input -',
+  ...CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES.flatMap(prefix =>
+    ['<<', '<<-'].flatMap(operator =>
+      [' ', ''].flatMap(space =>
+        ["'EOF'", '"EOF"', 'EOF'].map(
+          delimiter => `${prefix} --input - ${operator}${space}${delimiter}\n*`
+        )
+      )
+    )
+  ),
 ];
 
 // `--jq`, `-q`, `--template`, and `-t` let gh choose the bytes it writes. The
@@ -652,32 +637,11 @@ const CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
   '*>*gitconfi?*',
 ];
 
-// Redirects placed inline on a heredoc publication command line (right after
-// `--input -` or right after a standard heredoc delimiter before the newline).
-const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
-  '*--input ->*',
-  '*--input - >*',
-  '*--input -\t>*',
-  '*--input -1>*',
-  '*--input -2>*',
-  '*--input -&>*',
-  '*--input - 1>*',
-  '*--input - 2>*',
-  '*--input - &>*',
-  '*--input -\t1>*',
-  '*--input -\t2>*',
-  '*--input -\t&>*',
-  ...["'EOF'", '"EOF"', 'EOF'].flatMap(delimiter =>
-    [' ', '', '\t'].flatMap(beforeDelimiter =>
-      [' ', '', '\t'].flatMap(beforeRedirect => [
-        `*<<${beforeDelimiter}${delimiter}${beforeRedirect}>*`,
-        `*<<${beforeDelimiter}${delimiter}${beforeRedirect}1>*`,
-        `*<<${beforeDelimiter}${delimiter}${beforeRedirect}2>*`,
-        `*<<${beforeDelimiter}${delimiter}${beforeRedirect}&>*`,
-      ])
-    )
-  ),
-];
+// Reject any `>` appearing before `--input - ... <<`, closing redirects placed
+// before `--input -` on `glab api` commands as well as attempts to spoof an
+// allowed `--input - << 'EOF'\n` header inside a heredoc body after a command-
+// line redirect.
+const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = ['*>*--input -*<<*'];
 
 // The policy denies the edit tool, so a review session writes no file. An output
 // redirect on an allow-listed command is the one write form a pattern can name,
@@ -1175,13 +1139,17 @@ export function getCommandGuardPolicy(
       denied: [
         ...DEFAULT_DENIED_COMMAND_PATTERNS,
         ...CODE_REVIEW_DENIED_COMMAND_PATTERNS,
+        ...CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS,
+        ...CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS,
         ...CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS,
         'git',
       ],
-      // The read set and heredoc publication forms are installed after the git
-      // and redirect denials, and the last matching rule wins. All read-option,
-      // write-flag, shaped-redirect, inline-redirect, and `.git`/gitconfig
-      // target denials are installed after them so they always win.
+      // The read set and exact heredoc publication forms are installed after
+      // the git, write-flag, and redirect denials, so legitimate review heredoc
+      // bodies mentioning prose like `rm -f` or `--force` stay allowed. All
+      // read-option, git-redirect, heredoc path-injection, inline-redirect, and
+      // `.git`/gitconfig target denials are installed after them so they always
+      // win.
       allowedAfterDenied: [
         ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
           `git ${subcommand}`,
@@ -1192,8 +1160,7 @@ export function getCommandGuardPolicy(
       deniedAfterAllowedOverrides: [
         ...CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS,
         ...CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS,
-        ...CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS,
-        ...CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_GH_API_HEREDOC_PATH_INJECTION_DENIED_PATTERNS,
         ...CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS,
         ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
       ],

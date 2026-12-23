@@ -730,6 +730,48 @@ function downgradeValueToAsk(value: PermissionValue): PermissionValue {
   return rules;
 }
 
+function combineSessionToolPolicy(
+  entries: ReadonlyArray<[string, PermissionValue]>
+): ToolPolicy | undefined {
+  const flattened: Array<[string, PermissionAction]> = [];
+  for (const [, value] of entries) {
+    const rules = permissionRulesOf(value);
+    if (rules === undefined) continue;
+    for (const [pattern, action] of Object.entries(rules)) {
+      flattened.push([pattern, action]);
+    }
+  }
+  if (flattened.length === 0) return undefined;
+  const lastIndex = new Map<string, number>();
+  flattened.forEach(([pattern], index) => {
+    lastIndex.set(pattern, index);
+  });
+  const deduped: Array<[string, PermissionAction]> = [];
+  const indexByPattern = new Map<string, number>();
+  flattened.forEach(([pattern, action], index) => {
+    if (lastIndex.get(pattern) !== index) return;
+    indexByPattern.set(pattern, deduped.length);
+    deduped.push([pattern, action]);
+  });
+  return { entries: deduped, indexByPattern, activeDenies: undefined };
+}
+
+function toolPolicyLeavesNonDeniedCommands(policy: ToolPolicy): boolean {
+  const entries = policy.entries;
+  let wildcardDenyIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (entries[index][0] === '*' && entries[index][1] === 'deny') {
+      wildcardDenyIndex = index;
+      break;
+    }
+  }
+  if (wildcardDenyIndex < 0) return true;
+  for (let index = wildcardDenyIndex + 1; index < entries.length; index++) {
+    if (entries[index][1] !== 'deny') return true;
+  }
+  return false;
+}
+
 /**
  * Compose a profile agent's flat `'ask'` against a session policy that holds
  * denials. Every session `'deny'` rule stays `'deny'`, every session `'allow'`
@@ -745,8 +787,21 @@ function composeFlatAsk(session: PermissionMap): PermissionMap {
       Object.hasOwn(sessionWildcard, '*'));
 
   if (sessionWildcardCoversAll) {
+    const wildcardPolicy = combineSessionToolPolicy([['*', sessionWildcard]]);
+    const wildcardDeniesEverything =
+      wildcardPolicy !== undefined && !toolPolicyLeavesNonDeniedCommands(wildcardPolicy);
     const composed: PermissionMap = {};
+    let seenWildcard = false;
     for (const [tool, value] of Object.entries(session)) {
+      if (tool === '*') {
+        seenWildcard = true;
+        composed[tool] = downgradeValueToAsk(value);
+        continue;
+      }
+      // Entries preceding a catch-all `'*': 'deny'` are completely shadowed by
+      // it in the session policy; omitting them avoids dead rules and keeps
+      // repeated narrowing passes identical.
+      if (!seenWildcard && wildcardDeniesEverything) continue;
       composed[tool] = downgradeValueToAsk(value);
     }
     return composed;
@@ -762,13 +817,17 @@ function composeFlatAsk(session: PermissionMap): PermissionMap {
 
   // `session['*']` is a pattern map without a catch-all `'*'` rule. Place `'*'`
   // first with default `'*': 'ask'` followed by its own downgraded rules, then
-  // place earlier session entries after `'*'` with `session['*']`'s denials
-  // preserved so no earlier allowance can override a wildcard session denial.
+  // replay all of `session['*']`'s downgraded rules (both denials and later
+  // allow-as-ask overrides, in exact session order) onto every entry written
+  // before `'*'` in `session` so rule precedence is preserved.
   const wildcardRules: PermissionRuleMap = { '*': 'ask' };
-  const wildcardDenies: Array<[string, 'deny']> = [];
+  const wildcardTail: Array<[string, PermissionAction]> = [];
+  let wildcardHasNonDeny = false;
   for (const [pattern, action] of Object.entries(sessionWildcard)) {
-    wildcardRules[pattern] = action === 'deny' ? 'deny' : 'ask';
-    if (action === 'deny') wildcardDenies.push([pattern, 'deny']);
+    const downgradedAction: PermissionAction = action === 'deny' ? 'deny' : 'ask';
+    wildcardRules[pattern] = downgradedAction;
+    wildcardTail.push([pattern, downgradedAction]);
+    if (downgradedAction !== 'deny') wildcardHasNonDeny = true;
   }
   const composed: PermissionMap = { '*': wildcardRules };
   let seenWildcard = false;
@@ -777,29 +836,49 @@ function composeFlatAsk(session: PermissionMap): PermissionMap {
       seenWildcard = true;
       continue;
     }
-    if (seenWildcard || wildcardDenies.length === 0) {
-      composed[tool] = downgradeValueToAsk(value);
+    const downgraded = downgradeValueToAsk(value);
+    if (seenWildcard || wildcardTail.length === 0) {
+      composed[tool] = downgraded;
       continue;
     }
-    const downgraded = downgradeValueToAsk(value);
-    if (downgraded === 'deny') {
+    if (downgraded === 'deny' && !wildcardHasNonDeny) {
       composed[tool] = 'deny';
       continue;
     }
-    if (typeof downgraded === 'string') {
-      // `value` was `'allow'` or `'ask'` before `session['*']`; `composed['*']`
-      // already asks by default and applies `session['*']`'s denials, so adding
-      // `tool: 'ask'` after `'*'` would lift those denials.
-      continue;
+    const baseRules: PermissionRuleMap =
+      typeof downgraded === 'string' ? { '*': downgraded } : { ...downgraded };
+    for (const [pattern, action] of wildcardTail) {
+      delete baseRules[pattern];
+      baseRules[pattern] = action;
     }
-    const rules: PermissionRuleMap = { ...downgraded };
-    for (const [denyPattern] of wildcardDenies) {
-      delete rules[denyPattern];
-      rules[denyPattern] = 'deny';
-    }
-    composed[tool] = rules;
+    composed[tool] = baseRules;
   }
   return composed;
+}
+
+function narrowedPreservesSessionToolDenials(
+  context: PolicyContext,
+  session: PermissionMap,
+  sessionTool: string,
+  narrowedValue: PermissionValue | undefined
+): boolean {
+  if (narrowedValue === undefined) return false;
+  if (narrowedValue === 'deny') return true;
+  if (typeof narrowedValue === 'string') return false;
+  const effectivePolicy = !hasGlobChars(sessionTool)
+    ? combineSessionToolPolicy(
+        Object.entries(session).filter(([key]) => context.mayCover(sessionTool, key))
+      )
+    : combineSessionToolPolicy(
+        Object.entries(session).filter(
+          ([key]) => context.coveredBy(sessionTool, key) === 'covered'
+        )
+      );
+  if (effectivePolicy === undefined) return true;
+  const activeDenies = getActiveDenies(context, effectivePolicy);
+  return activeDenies.every(
+    deny => narrowedValue[deny.pattern] === 'deny' || narrowedValue['*'] === 'deny'
+  );
 }
 
 function narrowPermissionWithContext(
@@ -819,8 +898,12 @@ function narrowPermissionWithContext(
     return context.sessionHasDenial() ? undefined : agent;
   }
   if (typeof agent !== 'object' || agent === null) return undefined;
+  const agentEntries = Object.entries(agent);
   const narrowed: PermissionMap = {};
-  for (const [tool, agentValue] of Object.entries(agent)) {
+  let deferredWildcard: { index: number; value: PermissionValue } | undefined;
+
+  for (let entryIndex = 0; entryIndex < agentEntries.length; entryIndex++) {
+    const [tool, agentValue] = agentEntries[entryIndex];
     const exactToolKey = !context.sessionHasGlobKey && !hasGlobChars(tool);
     let sessionEntries: Array<[string, PermissionValue]> | undefined;
     const overlappingSessionEntries = (): Array<[string, PermissionValue]> => {
@@ -832,7 +915,16 @@ function narrowPermissionWithContext(
     if (isPermissionAction(agentValue)) {
       if (exactToolKey) {
         const sessionValue = session[tool];
-        if (agentValue !== 'deny' && valueHasDenial(sessionValue)) continue;
+        if (agentValue !== 'deny' && valueHasDenial(sessionValue)) {
+          if (agentValue === 'ask') {
+            const policy = context.toolPolicy(tool);
+            if (policy !== undefined && toolPolicyLeavesNonDeniedCommands(policy)) {
+              const rules = composeRuleMap(context, policy, { '*': 'ask' });
+              if (rules !== undefined) narrowed[tool] = rules;
+            }
+          }
+          continue;
+        }
         narrowed[tool] = valueHasAsk(sessionValue) && agentValue === 'allow' ? 'ask' : agentValue;
         continue;
       }
@@ -841,7 +933,23 @@ function narrowPermissionWithContext(
         continue;
       }
       const entries = overlappingSessionEntries();
-      if (entries.some(([, sessionValue]) => valueHasDenial(sessionValue))) continue;
+      if (entries.some(([, sessionValue]) => valueHasDenial(sessionValue))) {
+        if (agentValue === 'ask') {
+          if (tool === '*' && !valueHasDenial(session['*'])) {
+            deferredWildcard = { index: entryIndex, value: 'ask' };
+          } else if (!hasGlobChars(tool)) {
+            const combined = combineSessionToolPolicy(entries);
+            if (combined !== undefined && toolPolicyLeavesNonDeniedCommands(combined)) {
+              const rules = composeRuleMap(context, combined, { '*': 'ask' });
+              if (rules !== undefined) {
+                const keys = Object.keys(rules);
+                narrowed[tool] = keys.length === 1 && rules['*'] === 'ask' ? 'ask' : rules;
+              }
+            }
+          }
+        }
+        continue;
+      }
       narrowed[tool] =
         agentValue === 'allow' && entries.some(([, sessionValue]) => valueHasAsk(sessionValue))
           ? 'ask'
@@ -872,10 +980,39 @@ function narrowPermissionWithContext(
       );
       continue;
     }
-    if (!hasGlobChars(tool) && entries.length === 1) {
-      const rules = composeRuleMap(context, context.toolPolicy(entries[0][0]), agentRules);
+    if (!hasGlobChars(tool)) {
+      const combined =
+        entries.length === 1
+          ? context.toolPolicy(entries[0][0])
+          : combineSessionToolPolicy(entries);
+      const rules = composeRuleMap(context, combined, agentRules);
       if (rules !== undefined) narrowed[tool] = rules;
       continue;
+    }
+    if (tool === '*' && Object.values(agentRules).includes('ask')) {
+      const composedWildcard = composeRuleMap(context, context.toolPolicy('*'), agentRules);
+      if (composedWildcard !== undefined) {
+        deferredWildcard = { index: entryIndex, value: composedWildcard };
+        continue;
+      }
+    }
+    if (Object.hasOwn(session, tool) && tool !== '*') {
+      const coveringEntries = entries.filter(
+        ([sessionTool]) => context.coveredBy(tool, sessionTool) === 'covered'
+      );
+      const hasUncoveredDenial = entries.some(
+        ([sessionTool, sessionValue]) =>
+          context.coveredBy(tool, sessionTool) !== 'covered' && valueHasDenial(sessionValue)
+      );
+      if (!hasUncoveredDenial && coveringEntries.length > 0) {
+        const rules = composeRuleMap(
+          context,
+          combineSessionToolPolicy(coveringEntries),
+          agentRules
+        );
+        if (rules !== undefined) narrowed[tool] = rules;
+        continue;
+      }
     }
     // A wildcard/glob tool key can name tools the session policy restricts, so
     // only refusals can safely narrow it further; allowances and asks are
@@ -886,6 +1023,62 @@ function narrowPermissionWithContext(
     }
     if (Object.keys(denyRules).length > 0) narrowed[tool] = denyRules;
   }
+
+  // A leading `'*'` entry carrying `'ask'` (for instance, the result of a prior
+  // `composeFlatAsk` pass) is safe to preserve only when every other session
+  // tool with denials appears after `'*'` in `narrowed` and preserves all of
+  // its active session denials. This makes `narrowProfilePermission` idempotent
+  // across repeated application (`registration.ts` + `runtime-profile.ts`).
+  if (deferredWildcard !== undefined) {
+    const narrowedPosition = new Map<string, number>();
+    agentEntries.forEach(([key], index) => {
+      if (Object.hasOwn(narrowed, key)) narrowedPosition.set(key, index);
+    });
+    const otherSessionDenialsPreserved = Object.entries(session).every(
+      ([sessionTool, sessionValue]) => {
+        if (sessionTool === '*' || !valueHasDenial(sessionValue)) return true;
+        const pos = narrowedPosition.get(sessionTool);
+        if (pos === undefined || pos <= deferredWildcard.index) return false;
+        return narrowedPreservesSessionToolDenials(
+          context,
+          session,
+          sessionTool,
+          narrowed[sessionTool]
+        );
+      }
+    );
+    if (otherSessionDenialsPreserved) {
+      const ordered: PermissionMap = {};
+      for (let entryIndex = 0; entryIndex < agentEntries.length; entryIndex++) {
+        const [key] = agentEntries[entryIndex];
+        if (entryIndex === deferredWildcard.index) {
+          ordered['*'] = deferredWildcard.value;
+        } else if (Object.hasOwn(narrowed, key)) {
+          ordered[key] = narrowed[key];
+        }
+      }
+      return ordered;
+    }
+    if (typeof deferredWildcard.value === 'object' && deferredWildcard.value !== null) {
+      const denyRules: PermissionRuleMap = {};
+      for (const [pattern, action] of Object.entries(deferredWildcard.value)) {
+        if (action === 'deny') denyRules[pattern] = action;
+      }
+      if (Object.keys(denyRules).length > 0) {
+        const ordered: PermissionMap = {};
+        for (let entryIndex = 0; entryIndex < agentEntries.length; entryIndex++) {
+          const [key] = agentEntries[entryIndex];
+          if (entryIndex === deferredWildcard.index) {
+            ordered['*'] = denyRules;
+          } else if (Object.hasOwn(narrowed, key)) {
+            ordered[key] = narrowed[key];
+          }
+        }
+        return ordered;
+      }
+    }
+  }
+
   return Object.keys(narrowed).length > 0 ? narrowed : undefined;
 }
 

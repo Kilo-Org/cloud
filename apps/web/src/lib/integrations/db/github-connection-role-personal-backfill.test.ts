@@ -18,7 +18,7 @@ import { assertGitHubInstallationRuntimeAuthorized } from '@/lib/integrations/gi
 const userId = 'oauth/github-personal-role-backfill';
 const otherUserId = 'oauth/github-personal-role-backfill-other';
 
-const BACKFILL_MIGRATION = '0363_github_connection_role_personal_backfill.sql';
+const BACKFILL_MIGRATION = '0559_reconcile_github_connection_role_personal_backfill.sql';
 
 async function applyConnectionRoleBackfill() {
   const migration = readFileSync(
@@ -354,4 +354,86 @@ describe('personal GitHub installation role backfill', () => {
 
     expect(await readRole(row.id)).toBeNull();
   });
+
+  test('keeps an already assigned healthy personal installation on the workflow role', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890013', { github_connection_role: 'workflow' }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('clears the workflow role from an ambiguous installation assigned by the earlier backfill', async () => {
+    const [first] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890014', {
+          created_at: '2026-01-01T00:00:00.000Z',
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+    const [second] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890014', {
+          created_at: '2026-02-01T00:00:00.000Z',
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(first.id)).toBeNull();
+    expect(await readRole(second.id)).toBeNull();
+  });
+
+  test('clears the workflow role from a previously assigned blocked owner', async () => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890015', { github_connection_role: 'workflow' }))
+      .returning();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date('2026-01-01T00:00:00.000Z').toISOString() })
+      .where(eq(kilocode_users.id, userId));
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test.each([
+    ['sharing_mode = web_cloud_agent', { sharing_mode: 'web_cloud_agent' as const }],
+    [
+      'an auth-invalid canonical record',
+      { auth_invalid_at: new Date('2026-01-01T00:00:00.000Z').toISOString() },
+    ],
+  ])(
+    'clears the workflow role from a previously assigned installation bound to %s',
+    async (_label, canonicalOverrides) => {
+      const [canonical] = await db
+        .insert(github_app_installations)
+        .values({ ...installation('890016'), ...canonicalOverrides })
+        .returning();
+      const [row] = await db
+        .insert(platform_integrations)
+        .values(
+          personalIntegration('890016', {
+            github_installation_id: canonical.id,
+            github_connection_role: 'workflow',
+          })
+        )
+        .returning();
+
+      await applyConnectionRoleBackfill();
+
+      expect(await readRole(row.id)).toBeNull();
+    }
+  );
 });

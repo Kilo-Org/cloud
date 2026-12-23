@@ -3914,6 +3914,13 @@
       "when": 1797985159509,
       "tag": "0558_kilocode_users_backfill_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 559,
+      "version": "7",
+      "when": 1797998958114,
+      "tag": "0559_reconcile_github_connection_role_personal_backfill",
+      "breakpoints": true
     }
   ]
 }

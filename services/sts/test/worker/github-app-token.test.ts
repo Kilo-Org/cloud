@@ -17,6 +17,7 @@ import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
   KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   MINTING_FOLDER,
@@ -50,6 +51,9 @@ const KWF_SLUG = 'kilo-kwf-readonly';
 const PUB_CLIENT_ID = 'Iv23lijtA0k2aHGkvemj';
 const PUB_INSTALLATION_ID = 193195957;
 const PUB_SLUG = 'kilo-kwf-publisher';
+const RUNNER_CLIENT_ID = 'Iv23li0082Ov52Kq90Dt';
+const RUNNER_INSTALLATION_ID = 196514838;
+const RUNNER_SLUG = 'kilo-kwf-gh-runner';
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
@@ -289,6 +293,15 @@ function installFakes(
                   secretPath: MINTING_FOLDER,
                   secretValueHidden: false,
                 },
+                {
+                  id: 'kilo-kwf-gh-runner-key-id',
+                  secretKey: KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
+                  secretValue: runnerKey.pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
               ]
             : [];
         return Response.json({ secrets, imports: [] });
@@ -340,12 +353,19 @@ function installFakes(
               slug: PUB_SLUG,
               installationId: PUB_INSTALLATION_ID,
             }
-          : {
-              publicKey,
-              clientId: CLIENT_ID,
-              slug: 'kilo-maintainer',
-              installationId: INSTALLATION_ID,
-            };
+          : iss === RUNNER_CLIENT_ID
+            ? {
+                publicKey: runnerKey.publicKey,
+                clientId: RUNNER_CLIENT_ID,
+                slug: RUNNER_SLUG,
+                installationId: RUNNER_INSTALLATION_ID,
+              }
+            : {
+                publicKey,
+                clientId: CLIENT_ID,
+                slug: 'kilo-maintainer',
+                installationId: INSTALLATION_ID,
+              };
     const jwtIss = (value: string | null): unknown => {
       if (value === null) return null;
       try {
@@ -409,7 +429,8 @@ function installFakes(
     if (
       (path === `/app/installations/${INSTALLATION_ID}/access_tokens` ||
         path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens` ||
-        path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`) &&
+        path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens` ||
+        path === `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`) &&
       method === 'POST'
     ) {
       if (faults.createStatus !== 200) {
@@ -437,7 +458,9 @@ function installFakes(
           ? KWF_CLIENT_ID
           : path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`
             ? PUB_CLIENT_ID
-            : CLIENT_ID
+            : path === `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`
+              ? RUNNER_CLIENT_ID
+              : CLIENT_ID
       );
       if (app.clientId !== pathApp.clientId) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
@@ -513,6 +536,7 @@ let vercel: TestProvider;
 let key: { publicKey: CryptoKey; pem: string };
 let kwfKey: { publicKey: CryptoKey; pem: string };
 let pubKey: { publicKey: CryptoKey; pem: string };
+let runnerKey: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
@@ -523,6 +547,8 @@ beforeAll(async () => {
   kwfKey = { publicKey: kwfPair.publicKey, pem: await exportPKCS8(kwfPair.privateKey) };
   const pubPair = await generateKeyPair('RS256', { extractable: true });
   pubKey = { publicKey: pubPair.publicKey, pem: await exportPKCS8(pubPair.privateKey) };
+  const runnerPair = await generateKeyPair('RS256', { extractable: true });
+  runnerKey = { publicKey: runnerPair.publicKey, pem: await exportPKCS8(runnerPair.privateKey) };
   GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
@@ -4321,6 +4347,231 @@ dynamic:
     GithubAppTokenDO.policyIndexOverride = syntheticOverride(extraPermGrant);
     expect(
       await mintAs(extraPermGrant, ['Kilo-Org/cloud'], { actions_variables: 'write' })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints kilo-kwf-gh-runner for pinned production kwf-webhook and denies non-pinned identities, extra repos, disallowed permissions, or cap overruns at the DO boundary', async () => {
+    const runnerIndex = loadPolicies({
+      'kwf-webhook.yaml': `
+workload: kwf-webhook
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-webhook@kilocode.iam.gserviceaccount.com
+  subject: '106228513654147855689'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-kwf-gh-runner
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions: write
+      organization_self_hosted_runners: write
+    maxPerHour: 120
+`,
+    });
+    const pinnedPolicy = runnerIndex.get('production', 'kwf-webhook');
+    const runnerGrant = pinnedPolicy === null ? undefined : githubAppTokenGrant(pinnedPolicy);
+    if (pinnedPolicy === null || runnerGrant === undefined) {
+      throw new Error('no kwf-webhook kilo-kwf-gh-runner grant');
+    }
+
+    const installed = fake();
+    const webhookCaller = {
+      workload: 'kwf-webhook',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    // Happy path: pinned kwf-webhook mints with kilo-kwf-gh-runner's own key, client id and installation.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...runnerIndex,
+      get: (_environment, name) =>
+        name === 'kwf-webhook' ? { ...pinnedPolicy, dynamic: [runnerGrant] } : null,
+    };
+    const minted = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(runnerIndex, 'production', 'kwf-webhook'),
+      caller: webhookCaller,
+      grant: runnerGrant,
+      repositories: ['Kilo-Org/cloud'],
+      permissions: {
+        actions: 'write',
+        organization_self_hosted_runners: 'write',
+      },
+      requestedAt: Date.now(),
+    });
+    expect(minted.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: RUNNER_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: {
+        actions: 'write',
+        organization_self_hosted_runners: 'write',
+      },
+    });
+
+    // Narrowing to read-only actions succeeds as well.
+    expect(
+      (
+        await getGithubAppTokenStub(env, config).mint({
+          environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            runnerIndex,
+            'production',
+            'kwf-webhook'
+          ),
+          caller: webhookCaller,
+          grant: runnerGrant,
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { actions: 'read' },
+          requestedAt: Date.now(),
+        })
+      ).status
+    ).toBe('minted');
+
+    const mintDenied = async (
+      policy: typeof pinnedPolicy,
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>,
+      caller: GithubAppTokenMintRequest['caller'] = webhookCaller
+    ) => {
+      const override: PolicyIndex = {
+        ...runnerIndex,
+        get: (_environment, name) =>
+          name === caller.workload ? { ...policy, dynamic: [grant] } : null,
+      };
+      GithubAppTokenDO.policyIndexOverride = override;
+      return await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(override, 'production', caller.workload),
+        caller,
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+    };
+
+    // Wrong workload (kwf-publisher) or github-oidc caller is refused.
+    expect(
+      await mintDenied(
+        { ...pinnedPolicy, workload: 'kwf-publisher' },
+        runnerGrant,
+        ['Kilo-Org/cloud'],
+        { actions: 'write' },
+        { workload: 'kwf-publisher', identity: 'gcp', channel: 'http', run: null }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await mintDenied(
+        pinnedPolicy,
+        runnerGrant,
+        ['Kilo-Org/cloud'],
+        { actions: 'write' },
+        {
+          workload: 'kwf-webhook',
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: WORKFLOW,
+            runId: '3001',
+            runAttempt: '1',
+          },
+        }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Spoofed GCP identity (wrong email, wrong subject, or non-production environments) is refused.
+    expect(
+      await mintDenied(
+        {
+          ...pinnedPolicy,
+          identity: {
+            kind: 'gcp-oidc',
+            serviceAccountEmail: 'other@kilocode.iam.gserviceaccount.com',
+            subject: '106228513654147855689',
+          },
+        },
+        runnerGrant,
+        ['Kilo-Org/cloud'],
+        { actions: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await mintDenied(
+        {
+          ...pinnedPolicy,
+          identity: {
+            kind: 'gcp-oidc',
+            serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
+            subject: '999999999999999999999',
+          },
+        },
+        runnerGrant,
+        ['Kilo-Org/cloud'],
+        { actions: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await mintDenied(
+        { ...pinnedPolicy, environments: ['production', 'development'] },
+        runnerGrant,
+        ['Kilo-Org/cloud'],
+        { actions: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Wrong repo or multi-repo grant is refused even if caller narrows to Kilo-Org/cloud.
+    expect(
+      await mintDenied(
+        pinnedPolicy,
+        { ...runnerGrant, repositories: ['Kilo-Org/bouncer'] },
+        ['Kilo-Org/bouncer'],
+        { actions: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await mintDenied(
+        pinnedPolicy,
+        { ...runnerGrant, repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'] },
+        ['Kilo-Org/cloud'],
+        { actions: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Disallowed permissions (administration, contents, workflows) in grant are refused even when narrowed.
+    for (const extra of [
+      { administration: 'write' as const },
+      { contents: 'read' as const },
+      { workflows: 'write' as const },
+    ]) {
+      expect(
+        await mintDenied(
+          pinnedPolicy,
+          { ...runnerGrant, permissions: { ...runnerGrant.permissions, ...extra } },
+          ['Kilo-Org/cloud'],
+          { actions: 'write' }
+        )
+      ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    }
+
+    // Exceeding the 120/hr cap or setting maxPerRun on a runless GCP caller is refused.
+    expect(
+      await mintDenied(pinnedPolicy, { ...runnerGrant, maxPerHour: 121 }, ['Kilo-Org/cloud'], {
+        actions: 'write',
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(
+      await mintDenied(pinnedPolicy, { ...runnerGrant, maxPerRun: 2 }, ['Kilo-Org/cloud'], {
+        actions: 'write',
+      })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 

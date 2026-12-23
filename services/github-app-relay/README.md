@@ -6,7 +6,7 @@ Its single purpose is forwarding production Kilo STS's pinned GitHub App token c
 egress the allow list refuses.
 
 The allowed GitHub Apps — `kilo-maintainer`, the read-only and cap-limited workflow Apps,
-`kilo-release-committer`, and `kilo-env-sync` — and each App's pinned installation id, owner,
+`kilo-release-committer`, `kilo-env-sync`, and `kilo-kwf-gh-runner` — and each App's pinned installation id, owner,
 and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
 `packages/sts-contracts/src/github-app-token.ts`.
 

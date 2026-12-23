@@ -353,6 +353,34 @@ describe('loadLegalMainHtml', () => {
     expect(extract).toHaveBeenCalledTimes(2);
   });
 
+  test('does not let a pre-global-invalidation in-flight fetch repopulate the cache', async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await gate;
+        return okResponse('<main>Old</main>');
+      }
+      return okResponse('<main>New</main>');
+    });
+    const extract = jest.fn((source: string) => source);
+
+    const first = loadLegalMainHtml({ sourceUrl, extract });
+    invalidateLegalMainHtmlCache();
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+
+    releaseFirst();
+    await expect(first).resolves.toBe('<main>Old</main>');
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
   test('does not cache fetch rejections', async () => {
     let calls = 0;
     global.fetch = jest.fn(async () => {

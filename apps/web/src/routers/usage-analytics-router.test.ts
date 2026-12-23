@@ -1441,6 +1441,131 @@ describe('scopes', () => {
     });
   });
 
+  test('user breakdown labels resolve members in org-wide and multi-org scopes', async () => {
+    const orgWide = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+    expect(orgWide.breakdown.map(item => [item.key, item.label])).toEqual([
+      [other.id, other.google_user_email],
+      [user.id, user.google_user_email],
+    ]);
+
+    const multiOrg = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      organizationIds: [orgA.id, orgB.id],
+    });
+    expect(multiOrg.breakdown.map(item => [item.key, item.label])).toEqual([
+      [other.id, other.google_user_email],
+      [user.id, user.google_user_email],
+    ]);
+  });
+
+  test('self-scoped user breakdown resolves only the caller label', async () => {
+    const { breakdown } = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      organizationId: orgA.id,
+      viewAs: 'self',
+    });
+
+    expect(breakdown.map(item => [item.key, item.label, item.value])).toEqual([
+      [user.id, user.google_user_email, 2],
+    ]);
+  });
+
+  test('personal user breakdowns and non-user breakdowns keep labels equal to keys', async () => {
+    const { breakdown } = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(breakdown.map(item => [item.key, item.label])).toEqual([[user.id, user.id]]);
+
+    const byOrganization = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'organization',
+      metric: 'requests',
+      limit: 100,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+    expect(byOrganization.breakdown.map(item => [item.key, item.label])).toEqual([
+      [orgA.id, orgA.id],
+    ]);
+  });
+
+  test('user breakdown leaves users outside the visibility boundary as raw keys', async () => {
+    const hidden = await insertTestUser();
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(hidden),
+      organizationNumericId: orgA.organization_numeric_id,
+      requestCount: 16,
+    });
+
+    const { breakdown } = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+
+    expect(breakdown.map(item => [item.key, item.label])).toEqual([
+      [hidden.id, hidden.id],
+      [other.id, other.google_user_email],
+      [user.id, user.google_user_email],
+    ]);
+  });
+
+  test('user breakdown resolves legacy OAuth alias keys in org-wide scopes', async () => {
+    const legacyMember = await insertTestUserAndGoogleAuth({
+      google_user_name: 'Legacy member',
+      google_user_email: 'legacy-member@example.test',
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: legacyMember.id, role: 'member' });
+    const aliasId = `oauth/google:google-${legacyMember.id}`;
+    const aliasRow = await insertTestUser({
+      id: aliasId,
+      google_user_email: 'alias-row@example.test',
+    });
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(aliasRow),
+      organizationNumericId: orgA.organization_numeric_id,
+      requestCount: 32,
+    });
+
+    const { breakdown } = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      organizationId: orgA.id,
+      viewAs: 'org-wide',
+    });
+
+    expect(breakdown.map(item => [item.key, item.label])).toEqual([
+      [aliasId, legacyMember.google_user_email],
+      [other.id, other.google_user_email],
+      [user.id, user.google_user_email],
+    ]);
+  });
+
   test('table groups by user', async () => {
     const { rows } = await callerFor().getTable({
       ...baseInput,

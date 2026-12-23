@@ -1,8 +1,12 @@
+/* eslint-disable max-lines -- one suite pins rehydration teardown races, registry snapshots, and owner/forward cleanup. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { type SshForward } from '../forwards';
 import { type SshHost } from '../hosts';
+import { type LiveSession } from './live';
+import type * as Manager from './manager';
 
 const HOST: SshHost = {
   id: 'host-1',
@@ -35,13 +39,40 @@ const nativeSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
   ...overrides,
 });
 
+function liveEntry(id: string, authEpoch: number, nativeSessionId: string | null): LiveSession {
+  return {
+    id,
+    authEpoch,
+    host: HOST,
+    nativeSessionId,
+    attempt: 1,
+    reconnecting: false,
+    timer: null,
+    hostKey: null,
+    prompts: null,
+    passwords: new Map(),
+    authHostId: null,
+    jumpSessionIds: [],
+    passphrase: null,
+    connecting: false,
+    attemptAbort: null,
+    connectAttemptId: null,
+  };
+}
+
 const state = vi.hoisted(() => ({
   sessions: [] as SessionInfo[],
   forwards: [] as ForwardInfo[],
   secureStore: new Map<string, string>(),
   listSessionsError: false,
+  listSessionsGate: null as Promise<SessionInfo[]> | null,
+  onListSessions: null as (() => void) | null,
   getItemGate: null as Promise<string | null> | null,
   onGetItem: null as (() => void) | null,
+  setItemGate: null as Promise<undefined> | null,
+  onSetItem: null as (() => void) | null,
+  forwardsForHost: [] as SshForward[],
+  adoptForwards: vi.fn(),
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
   closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
@@ -60,9 +91,14 @@ vi.mock('expo-secure-store', () => ({
     }
     return Promise.resolve(state.secureStore.get(key) ?? null);
   }),
-  setItemAsync: vi.fn((key: string, value: string) => {
+  setItemAsync: vi.fn(async (key: string, value: string) => {
+    state.onSetItem?.();
+    if (state.setItemGate !== null) {
+      const gate = state.setItemGate;
+      state.setItemGate = null;
+      await gate;
+    }
     state.secureStore.set(key, value);
-    return Promise.resolve();
   }),
   deleteItemAsync: vi.fn((key: string) => {
     state.secureStore.delete(key);
@@ -71,12 +107,18 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 vi.mock('../native', () => ({
+  nativeErrorCode: () => null,
   sshPackage: () =>
     Promise.resolve({
-      listSessions: () =>
-        state.listSessionsError
-          ? Promise.reject(new Error('registry unavailable'))
-          : Promise.resolve(state.sessions),
+      listSessions: () => {
+        state.onListSessions?.();
+        if (state.listSessionsError) {
+          return Promise.reject(new Error('registry unavailable'));
+        }
+        const gate = state.listSessionsGate;
+        state.listSessionsGate = null;
+        return gate ?? Promise.resolve(state.sessions);
+      },
       listForwards: () => Promise.resolve(state.forwards),
       stopForwardById: state.stopForwardById,
       disconnect: state.disconnect,
@@ -86,13 +128,37 @@ vi.mock('../native', () => ({
 }));
 
 vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
-vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../hosts', () => ({
+  getHost: vi.fn(),
+  listHosts: () => [HOST],
+  updateHost: vi.fn(),
+}));
+vi.mock('../forwards', () => ({ listForwardsForHost: () => state.forwardsForHost }));
 vi.mock('../forwards-runtime', () => ({
-  adoptForwards: () => undefined,
+  adoptForwards: state.adoptForwards,
+  autoStartForwards: vi.fn(),
+  handleForwardError: vi.fn(),
   resetSessionForwards: () => Promise.resolve(),
 }));
-vi.mock('./manager', () => ({ ensureSshEvents: () => Promise.resolve() }));
+vi.mock('../keys', () => ({ getKey: vi.fn() }));
+vi.mock('../id', () => ({ newId: () => 'generated-id' }));
+vi.mock('../analytics', () => ({
+  trackSshConnectFailed: vi.fn(),
+  trackSshConnectSucceeded: vi.fn(),
+  trackSshReconnect: vi.fn(),
+}));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('react-native', () => ({
+  AppState: {
+    currentState: 'active',
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+}));
+vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
+vi.mock('./manager', async importOriginal => {
+  const actual = await importOriginal<typeof Manager>();
+  return { ...actual, ensureSshEvents: () => Promise.resolve() };
+});
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
 
 beforeEach(() => {
@@ -102,8 +168,13 @@ beforeEach(() => {
   state.forwards = [];
   state.secureStore.clear();
   state.listSessionsError = false;
+  state.listSessionsGate = null;
+  state.onListSessions = null;
   state.getItemGate = null;
   state.onGetItem = null;
+  state.setItemGate = null;
+  state.onSetItem = null;
+  state.forwardsForHost = [];
   state.disconnect.mockImplementation(sessionId => {
     state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
     return Promise.resolve();
@@ -284,6 +355,134 @@ describe('SSH rehydration ownership teardown invariants', () => {
     expect(store.sessionsRehydrated()).toBe(false);
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
     expect(state.stopForwardById).toHaveBeenCalledWith('foreign-fwd');
+  });
+
+  it('keeps a live session that gains a native id while the empty registry read is pending', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    const listGate = Promise.withResolvers<SessionInfo[]>();
+    const listStarted = Promise.withResolvers<undefined>();
+    state.listSessionsGate = listGate.promise;
+    state.onListSessions = () => {
+      listStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const authEpoch = currentAuthEpoch();
+    live.set('healthy-app', liveEntry('healthy-app', authEpoch, null));
+
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
+    await listStarted.promise;
+    const healthy = live.get('healthy-app');
+    if (healthy === undefined) {
+      throw new Error('live fixture missing');
+    }
+    healthy.nativeSessionId = 'fresh-native';
+    listGate.resolve([]);
+
+    const result = await pending;
+
+    expect(result.closed).toBe(0);
+    expect(live.get('healthy-app')).toBe(healthy);
+    expect(healthy.nativeSessionId).toBe('fresh-native');
+  });
+
+  it('keeps a live session whose native id changes or survives during a non-empty registry read', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [
+      nativeSession({ sessionId: 'stable-native', appSessionId: 'stable-app' }),
+      nativeSession({ sessionId: 'other-native', appSessionId: 'other-app' }),
+    ];
+    const listGate = Promise.withResolvers<SessionInfo[]>();
+    const listStarted = Promise.withResolvers<undefined>();
+    state.listSessionsGate = listGate.promise;
+    state.onListSessions = () => {
+      listStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const authEpoch = currentAuthEpoch();
+    live.set('stable-app', liveEntry('stable-app', authEpoch, 'stable-native'));
+    live.set('changed-app', liveEntry('changed-app', authEpoch, 'old-native'));
+
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
+    await listStarted.promise;
+    const changed = live.get('changed-app');
+    if (changed === undefined) {
+      throw new Error('live fixture missing');
+    }
+    changed.nativeSessionId = 'fresh-native';
+    listGate.resolve(state.sessions);
+
+    const result = await pending;
+
+    expect(result.closed).toBe(0);
+    expect(live.get('stable-app')?.nativeSessionId).toBe('stable-native');
+    expect(live.get('changed-app')).toBe(changed);
+    expect(changed.nativeSessionId).toBe('fresh-native');
+  });
+
+  it('omits an adopted session closed before owner verification and stops its forwards as orphans', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [
+      nativeSession({
+        sessionId: 'adopted-native',
+        appSessionId: 'adopted-app',
+        shellIds: ['adopted-shell'],
+        forwardIds: ['adopted-fwd'],
+      }),
+    ];
+    state.forwards = [
+      {
+        forwardId: 'adopted-fwd',
+        sessionId: 'adopted-native',
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 8080,
+        port: 8080,
+      },
+    ];
+    state.forwardsForHost = [
+      {
+        id: 'stored-fwd',
+        hostId: HOST.id,
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 8080,
+        destinationHost: 'db.internal',
+        destinationPort: 5432,
+        autoStart: true,
+        label: null,
+      },
+    ];
+    const setGate = Promise.withResolvers<undefined>();
+    const setStarted = Promise.withResolvers<undefined>();
+    state.setItemGate = setGate.promise;
+    state.onSetItem = () => {
+      setStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const store = await import('./session-store');
+    const { closeSession } = await import('./manager');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const authEpoch = currentAuthEpoch();
+
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
+    await setStarted.promise;
+    expect(live.has('adopted-app')).toBe(true);
+
+    await closeSession('adopted-app');
+    setGate.resolve(undefined);
+
+    const result = await pending;
+
+    expect(result.orphans).toBe(1);
+    expect(live.has('adopted-app')).toBe(false);
+    expect(store.sessionById('adopted-app')).toBeNull();
+    expect(state.adoptForwards).not.toHaveBeenCalled();
+    expect(state.stopForwardById).toHaveBeenCalledWith('adopted-fwd');
   });
 
   it('fails closed when a stopped foreign forward remains in listForwards', async () => {

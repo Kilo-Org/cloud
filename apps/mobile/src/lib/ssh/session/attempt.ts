@@ -41,6 +41,11 @@ type ChainOpening = Readonly<{
   opened: string[];
 }>;
 
+type AuthResult =
+  | { readonly kind: 'auth'; readonly auth: SshPackage.SshAuth }
+  | { readonly kind: 'interrupted' }
+  | { readonly kind: 'cancelled' };
+
 function forgetOpeningIds(opened: readonly string[]): void {
   for (const id of opened) {
     openingNativeSessionIds.delete(id);
@@ -75,13 +80,13 @@ async function openChain(
   if (hop === undefined) {
     return true;
   }
-  const auth = await authFor(entry, db, hop);
-  if (auth === null) {
-    const interrupted = isSignOutActive();
+  const result = await authFor(entry, db, hop);
+  if (result.kind !== 'auth') {
     await abandonOpened(entry, opened);
-    failIfInterrupted(entry, interrupted);
+    failIfInterrupted(entry, result.kind === 'interrupted');
     return false;
   }
+  const { auth } = result;
   entry.connectAttemptId = newId();
   const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
@@ -256,9 +261,9 @@ async function authFor(
   entry: LiveSession,
   db: SshDatabase,
   host: SshHost
-): Promise<SshPackage.SshAuth | null> {
+): Promise<AuthResult> {
   if (!canProceedWithSessionWork(entry)) {
-    return null;
+    return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
   }
   if (host.authMethod === 'password') {
     const password = passwordFor(host, entry.passwords);
@@ -270,25 +275,25 @@ async function authFor(
         label: host.id === entry.host.id ? null : host.label,
       });
       finishReconnect(entry, 'requires_input');
-      return null;
+      return { kind: 'cancelled' };
     }
-    return { type: 'password', password };
+    return { kind: 'auth', auth: { type: 'password', password } };
   }
 
   if (host.authMethod === 'key') {
     const key = host.keyId === null ? null : getKey(db, host.keyId);
     if (key === null) {
       fail(entry, 'key-missing');
-      return null;
+      return { kind: 'cancelled' };
     }
     if (!(await requireKeyAccess(i18n.t('ssh.session.keyPrompt'), entry.attemptAbort?.signal))) {
       if (!entry.attemptAbort?.signal.aborted) {
         fail(entry, 'AuthCancelled');
       }
-      return null;
+      return { kind: 'cancelled' };
     }
     if (!canProceedWithSessionWork(entry)) {
-      return null;
+      return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
     }
     const passphrase = entry.passphrase ?? key.passphrase ?? undefined;
     try {
@@ -299,15 +304,18 @@ async function authFor(
       if (reason === 'WrongPassphrase') {
         setPhase(entry, { kind: 'awaiting-passphrase', failed: passphrase !== undefined });
         finishReconnect(entry, 'requires_input');
-        return null;
+        return { kind: 'cancelled' };
       }
       fail(entry, reason);
-      return null;
+      return { kind: 'cancelled' };
     }
-    return { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase };
+    return {
+      kind: 'auth',
+      auth: { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase },
+    };
   }
 
-  return { type: 'keyboardInteractive' };
+  return { kind: 'auth', auth: { type: 'keyboardInteractive' } };
 }
 
 function tmuxAttachCommand(host: SshHost): string {

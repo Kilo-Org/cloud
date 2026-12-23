@@ -190,6 +190,72 @@ describe('SshSessionRuntime', () => {
     }
   });
 
+  it('drops late rehydration results and clears a pending retry on unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      state.sessionsRehydrated = false;
+      const deferred = Promise.withResolvers<{
+        adopted: number;
+        closed: number;
+        orphans: number;
+        unmatched: number;
+      }>();
+      state.rehydrateSshSessions.mockReturnValueOnce(deferred.promise);
+      const first: { renderer?: ReactTestRenderer } = {};
+      await act(async () => {
+        first.renderer = TestRenderer.create(createElement(SshSessionRuntime));
+        await Promise.resolve();
+      });
+      const firstRenderer = first.renderer;
+      if (firstRenderer === undefined) {
+        throw new Error('SshSessionRuntime did not mount');
+      }
+      try {
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: true };
+        await act(async () => {
+          firstRenderer.update(createElement(SshSessionRuntime));
+          await Promise.resolve();
+        });
+        await act(async () => {
+          deferred.resolve({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 });
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        act(() => {
+          firstRenderer.unmount();
+        });
+      }
+
+      state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: false };
+      const second: { renderer?: ReactTestRenderer } = {};
+      await act(async () => {
+        second.renderer = TestRenderer.create(createElement(SshSessionRuntime));
+        await Promise.resolve();
+      });
+      const secondRenderer = second.renderer;
+      if (secondRenderer === undefined) {
+        throw new Error('SshSessionRuntime did not mount');
+      }
+      expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => {
+        secondRenderer.unmount();
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await Promise.resolve();
+      });
+      expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips rehydration while signing out or without a resolved account', async () => {
     state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: true };
     const held: { renderer?: ReactTestRenderer } = {};

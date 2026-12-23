@@ -23,13 +23,7 @@ import {
   snapshotPreReadNativeIds,
   stopOrphans,
 } from './rehydrate-cleanup';
-import {
-  type ForwardTarget,
-  nativeTarget,
-  planForwards,
-  planSessions,
-  planStale,
-} from './rehydrate-plan';
+import { type ForwardTarget, nativeTarget, planForwards, planSessions } from './rehydrate-plan';
 import { markSessionsRehydrated, sessionsRehydrated, writeSession } from './session-store';
 
 export type Rehydration = {
@@ -244,10 +238,7 @@ async function adoptRegistrySessions(
   }
 
   const alive = new Set(registry.sessions.map(session => session.sessionId));
-  const stale = planStale([...live.values()], alive);
-  for (const id of stale) {
-    closeStale(id);
-  }
+  const closed = closePreReadStale(preReadNativeIds, alive);
 
   const db = await sshDatabase();
   if (!isRehydrationCurrent(authEpoch)) {
@@ -331,7 +322,7 @@ async function adoptRegistrySessions(
 
   return {
     adopted: plan.adopt.length,
-    closed: stale.length,
+    closed,
     orphans: forwards.orphans.length,
     unmatched: plan.unmatched.length,
   };

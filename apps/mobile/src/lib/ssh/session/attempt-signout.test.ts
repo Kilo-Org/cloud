@@ -102,6 +102,31 @@ beforeEach(() => {
   state.openShell.mockResolvedValue('new-shell');
 });
 
+it('fails a session whose key unlock is interrupted even when sign-out clears before the next turn', async () => {
+  const entry = live.get('app');
+  if (entry === undefined) {
+    throw new Error('live fixture missing');
+  }
+  const accessGate = Promise.withResolvers<boolean>();
+  state.access.mockReturnValueOnce(accessGate.promise);
+  const pending = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.access).toHaveBeenCalledTimes(1);
+  });
+  setSignOutActive(true);
+  accessGate.resolve(true);
+  queueMicrotask(() => {
+    setSignOutActive(false);
+  });
+  await pending;
+  expect(entry.connecting).toBe(false);
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'disconnected',
+    retryable: true,
+  });
+});
+
 it('transitions an in-flight connecting session to a retryable closed phase when sign-out interrupts it', async () => {
   const entry = live.get('app');
   if (entry === undefined) {

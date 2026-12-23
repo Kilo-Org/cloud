@@ -35,13 +35,22 @@ export function snapshotPreReadNativeIds(): Map<string, string> {
   return ids;
 }
 
-export function closePreReadStale(preRead: ReadonlyMap<string, string>): number {
+export function closePreReadStale(
+  preRead: ReadonlyMap<string, string>,
+  alive?: ReadonlySet<string>
+): number {
   let closed = 0;
   for (const entry of live.values()) {
-    if (entry.nativeSessionId !== null && preRead.get(entry.id) === entry.nativeSessionId) {
-      closeStale(entry.id);
-      closed += 1;
+    const nativeSessionId = entry.nativeSessionId;
+    if (
+      nativeSessionId === null ||
+      preRead.get(entry.id) !== nativeSessionId ||
+      alive?.has(nativeSessionId)
+    ) {
+      continue;
     }
+    closeStale(entry.id);
+    closed += 1;
   }
   return closed;
 }

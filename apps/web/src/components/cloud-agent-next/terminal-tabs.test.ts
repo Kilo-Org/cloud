@@ -99,6 +99,7 @@ const mockManager = {
   switchSession: jest.fn(),
   destroy: jest.fn(),
   send: jest.fn(async () => true),
+  trimRetainedHistory: jest.fn(),
   setCloudAgentModelOverride: jest.fn(),
 };
 const mockQueryClient = { invalidateQueries: jest.fn(), query: jest.fn() };
@@ -260,6 +261,7 @@ jest.mock('./hooks/useSessionModels', () => ({
   }),
 }));
 jest.mock('./older-messages-scroll', () => ({
+  OLDER_MESSAGES_NEAR_BOTTOM_PX: 100,
   useOlderMessagesPagination: () => ({
     requestOlderMessages: mockRequestOlderMessages,
     tryLoadOlderFromScroll: jest.fn(),
@@ -1566,6 +1568,40 @@ describe('CloudChatPage terminal ownership across navigation', () => {
           typeof value === 'object' && value !== null && 'shouldAutoScroll' in value
       );
   }
+
+  it('writes chatUI follow state only when scrolling crosses the follow boundary', () => {
+    render();
+    const scroller = dom.container.querySelector<HTMLElement>('div[class*="overflow-y-auto"]');
+    if (!scroller) throw new Error('Missing transcript scroll container');
+    let scrollTop = 0;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    mockSetAtom.mockClear();
+
+    const scrollTo = (top: number) => {
+      scrollTop = top;
+      act(() => {
+        scroller.dispatchEvent(new window.Event('scroll'));
+      });
+    };
+
+    scrollTo(600);
+    scrollTo(500);
+    scrollTo(400);
+    expect(chatUiWrites()).toEqual([{ shouldAutoScroll: false }]);
+
+    scrollTo(850);
+    scrollTo(860);
+    scrollTo(870);
+    expect(chatUiWrites()).toEqual([{ shouldAutoScroll: false }, { shouldAutoScroll: true }]);
+  });
 
   it('hands a resolved but unrendered ?at= anchor back to the tail', () => {
     mockAtParam = 'msg_1';

@@ -326,12 +326,16 @@ export function useCloudThreadScroll({
     lastScrollTopRef.current = el.scrollTop;
 
     if (scrolledUp || distanceFromBottom >= OLDER_MESSAGES_NEAR_BOTTOM_PX) {
-      shouldAutoScrollRef.current = false;
-      setChatUI({ shouldAutoScroll: false });
+      if (shouldAutoScrollRef.current) {
+        shouldAutoScrollRef.current = false;
+        setChatUI({ shouldAutoScroll: false });
+      }
       cancelScheduledAutoScroll();
     } else if (distanceFromBottom < OLDER_MESSAGES_NEAR_BOTTOM_PX) {
-      shouldAutoScrollRef.current = true;
-      setChatUI({ shouldAutoScroll: true });
+      if (!shouldAutoScrollRef.current) {
+        shouldAutoScrollRef.current = true;
+        setChatUI({ shouldAutoScroll: true });
+      }
     }
 
     tryLoadOlderFromScroll(el.scrollTop);

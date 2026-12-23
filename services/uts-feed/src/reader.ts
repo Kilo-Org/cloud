@@ -15,7 +15,7 @@ import {
   WidgetGrantStatusOptionsSchema,
   WidgetGrantStatusSidsSchema,
 } from '@kilocode/uts-contracts';
-import { WorkloadNameSchema } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';

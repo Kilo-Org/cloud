@@ -1,5 +1,6 @@
 import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, WorkloadNameSchema } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import {
   decodeBase64Url,
   encodeBase64Url,

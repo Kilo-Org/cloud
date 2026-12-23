@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { WorkloadNameSchema } from './service-names';
+
+export { WorkloadNameSchema };
+export type { WorkloadName } from './service-names';
 
 export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
@@ -20,10 +24,6 @@ export function requireWorkerEnvironment(value: string | undefined): StsEnvironm
   if (environment === undefined) throw new Error(WORKER_ENV_ERROR_MESSAGE);
   return environment;
 }
-
-/** A workload name equals the Worker name or the policy file name. */
-export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
-export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 
 /** Canonical secret names: `<SERVICE>_<PURPOSE>`, no environment suffix. */
 export const SecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);

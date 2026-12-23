@@ -1,4 +1,4 @@
-import { WorkloadNameSchema } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {

@@ -62,7 +62,17 @@ export async function observeWatchPrWebhook(input: {
           : eq(cloud_agent_pr_watches.head_sha, event.sha);
   const candidates = await db
     .select({
-      watch: cloud_agent_pr_watches,
+      watch: {
+        id: cloud_agent_pr_watches.id,
+        kilo_user_id: cloud_agent_pr_watches.kilo_user_id,
+        organization_id: cloud_agent_pr_watches.organization_id,
+        integration_id: cloud_agent_pr_watches.integration_id,
+        pr_number: cloud_agent_pr_watches.pr_number,
+        head_ref: cloud_agent_pr_watches.head_ref,
+        base_ref: cloud_agent_pr_watches.base_ref,
+        head_sha: cloud_agent_pr_watches.head_sha,
+        expires_at: cloud_agent_pr_watches.expires_at,
+      },
       userId: platform_integrations.owned_by_user_id,
       organizationId: platform_integrations.owned_by_organization_id,
       repositoryAccess: platform_integrations.repository_access,
@@ -107,20 +117,27 @@ export async function observeWatchPrWebhook(input: {
     await retainWatchPrCiEvent({ event, deliveryId: input.deliveryId, appType: input.appType });
   }
 
+  const authorizedIntegrations = new Map<string, boolean>();
   for (const candidate of eligible) {
     const { watch } = candidate;
     if (!eventTargetsWatch(watch, event)) continue;
-    try {
-      await assertGitHubInstallationRuntimeAuthorized(
-        event.installationId,
-        input.appType,
-        watch.integration_id,
-        'agent'
-      );
-    } catch (error) {
-      if (error instanceof GitHubRuntimeAuthorizationError) continue;
-      throw error;
+    let authorized = authorizedIntegrations.get(watch.integration_id);
+    if (authorized === undefined) {
+      try {
+        await assertGitHubInstallationRuntimeAuthorized(
+          event.installationId,
+          input.appType,
+          watch.integration_id,
+          'agent'
+        );
+        authorized = true;
+      } catch (error) {
+        if (!(error instanceof GitHubRuntimeAuthorizationError)) throw error;
+        authorized = false;
+      }
+      authorizedIntegrations.set(watch.integration_id, authorized);
     }
+    if (!authorized) continue;
     await db.transaction(async tx => {
       const [current] = await tx
         .select()

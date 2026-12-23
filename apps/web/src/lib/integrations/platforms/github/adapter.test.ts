@@ -138,6 +138,27 @@ describe('exchangeGitHubOAuthCode', () => {
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
+      code_verifier: 'the-code-verifier',
+    });
+  });
+
+  it('includes grant_type and the matching redirect_uri in the token request', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(tokenResponse());
+
+    await exchangeGitHubOAuthCode(
+      'auth-code',
+      'standard',
+      'the-code-verifier',
+      'https://kilo.example/api/integrations/github/connection/callback'
+    );
+
+    expect(requestBody(fetchMock)).toEqual({
+      client_id: 'github-client-id',
+      client_secret: 'github-client-secret',
+      code: 'auth-code',
+      grant_type: 'authorization_code',
+      redirect_uri: 'https://kilo.example/api/integrations/github/connection/callback',
       code_verifier: 'the-code-verifier',
     });
   });
@@ -153,10 +174,12 @@ describe('exchangeGitHubOAuthCode', () => {
 
     const body = requestBody(fetchMock);
     expect(body).not.toHaveProperty('code_verifier');
+    expect(body).not.toHaveProperty('redirect_uri');
     expect(body).toEqual({
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
     });
   });
 

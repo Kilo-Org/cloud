@@ -36,7 +36,9 @@ export async function getPRHeadCommit(
 
 export async function exchangeGitHubOAuthCode(
   _code: string,
-  _appType: GitHubAppType = 'standard'
+  _appType: GitHubAppType = 'standard',
+  _codeVerifier?: string,
+  _redirectUri?: string
 ): Promise<{ id: string; login: string; accessToken: string }> {
   return { id: '12345', login: 'octocat', accessToken: 'mock-access-token' };
 }

@@ -7,6 +7,7 @@ import {
   completeGitHubConnectionAttempt,
   recordGitHubConnectionDiscovery,
 } from '@/lib/integrations/github/connection-service';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import {
   discoverAuthorizedGitHubInstallations,
@@ -114,6 +115,12 @@ test('records only server-authorized discovery candidates', async () => {
     candidates: [candidate],
   });
   expect(response.headers.get('location')).toContain(`github_connection_attempt=${attemptId}`);
+  expect(mockedExchange).toHaveBeenCalledWith(
+    'code',
+    'standard',
+    'verifier',
+    new URL('/api/integrations/github/connection/callback', APP_URL).toString()
+  );
 });
 
 test('rechecks GitHub and Kilo authority before completing confirmation', async () => {

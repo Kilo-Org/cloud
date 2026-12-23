@@ -121,7 +121,12 @@ export async function GET(request: NextRequest) {
   }
   let stage: CallbackStage = 'exchange_oauth_code';
   try {
-    const oauth = await exchangeGitHubOAuthCode(code, attempt.github_app_type, state.codeVerifier);
+    const oauth = await exchangeGitHubOAuthCode(
+      code,
+      attempt.github_app_type,
+      state.codeVerifier,
+      new URL('/api/integrations/github/connection/callback', APP_URL).toString()
+    );
     stage = 'load_app_credentials';
     const credentials = await getGitHubAppCredentials(attempt.github_app_type);
     if (state.stage === 'discover') {

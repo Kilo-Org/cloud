@@ -4,6 +4,7 @@ import { Octokit } from '@octokit/rest';
 import { NextRequest, NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { getUserFromAuth, readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import { linkKiloUser } from '@/lib/bot-identity';
@@ -167,6 +168,7 @@ function mockConsumedInstallState(state: GitHubInstallState) {
   mockedConsumeInstallState.mockResolvedValue({ status: 'success', state });
 }
 
+const BOT_LINK_REDIRECT_URI = new URL('/api/integrations/github/callback', APP_URL).toString();
 const USER_ID = 'oauth/test-callback-alice';
 const OTHER_USER_ID = 'test-callback-bob';
 const GITHUB_USER_ID = '12345';
@@ -389,7 +391,14 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
 
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toContain('GitHub account octocat has been linked');
-    expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalledWith('abc', 'standard');
+    // RFC 6749 section 4.1.3: the token request repeats the redirect_uri from
+    // the authorization request in /github/link.
+    expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalledWith(
+      'abc',
+      'standard',
+      undefined,
+      BOT_LINK_REDIRECT_URI
+    );
     expect(mockedFindGitHubBotLinkIntegrations).toHaveBeenCalledWith({
       installationId: INSTALLATION_ID,
       appType: 'standard',
@@ -448,7 +457,12 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       appType: 'lite',
       platformIntegrationId: '00000000-0000-4000-8000-000000000099',
     });
-    expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalledWith('abc', 'lite');
+    expect(mockedExchangeGitHubOAuthCode).toHaveBeenCalledWith(
+      'abc',
+      'lite',
+      undefined,
+      BOT_LINK_REDIRECT_URI
+    );
     expect(mockedLinkKiloUser).toHaveBeenCalledWith(
       mockState,
       expect.objectContaining({ githubAppType: 'lite' }),

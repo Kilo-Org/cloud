@@ -205,11 +205,11 @@ const SECRET_SCRUB_PATTERNS = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
   // Quoted values (including multi-word values inside JSON / JS diffs)
   [
-    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*")([^"\\r\\n]+)(")`, 'gi'),
+    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*")([^"\\r\\n]+)("?)`, 'gi'),
     '$1[REDACTED]$3',
   ],
   [
-    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*')([^'\\r\\n]+)(')`, 'gi'),
+    new RegExp(`\\b(${CREDENTIAL_KEY_RE}["']?\\s*[:=]\\s*')([^'\\r\\n]+)('?)`, 'gi'),
     '$1[REDACTED]$3',
   ],
   // Unquoted values (env dumps, headers, query params)

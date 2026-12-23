@@ -2206,6 +2206,158 @@ describe('workload OIDC grant form (RFC 8693)', () => {
   });
 });
 
+describe('workload OIDC grant signer audit correlation and failure', () => {
+  const orgId = '00000000-0000-0000-0000-000000000000';
+  const botUserId = 'bot-sa-00000000-0000-0000-0000-000000000000';
+  const utsIssuer = 'https://uts.kiloapps.io';
+  const issuer = 'https://oidc-handler-audit.example.com';
+
+  async function runGrant(signed: { status: 'signed'; tokens: string[] }) {
+    clearOidcJwksCache();
+    clearOidcPolicyTouchCache();
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+    const now = Math.floor(Date.now() / 1000);
+    const signingInput = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url(
+      {
+        iss: issuer,
+        sub: 'repo:acme/app:main',
+        aud: utsIssuer,
+        iat: now,
+        exp: now + 300,
+      }
+    )}`;
+    const signature = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const token = `${signingInput}.${bytesToBase64Url(new Uint8Array(signature))}`;
+    const fetcher = (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+
+    type Envelope = { type: string; data: { attributes: Record<string, unknown> } };
+    const audits: Envelope[] = [];
+    const rows = [
+      {
+        id: 'pol-handler-audit',
+        orgId,
+        botUserId,
+        name: 'pol-handler-audit',
+        issuer,
+        audience: null,
+        subjectPattern: 'repo:acme/*',
+        extraClaims: {},
+        maxTtlSeconds: 300,
+        status: 'active',
+        createdBy: 'u1',
+        createdAt: new Date(0).toISOString(),
+        lastUsedAt: null,
+        revokedAt: null,
+      },
+    ];
+    const db = {
+      select: () => ({ from: () => ({ where: async () => rows }) }),
+      execute: async (query: { queryChunks: unknown[] }) => {
+        const envelope = query.queryChunks.find(
+          (chunk): chunk is string =>
+            typeof chunk === 'string' && chunk.startsWith('{"specversion"')
+        );
+        if (envelope !== undefined) {
+          audits.push(JSON.parse(envelope) as Envelope);
+          return { rows: [] };
+        }
+        return {
+          rows: [{ active: true, dpop_consumed: true, assertion_consumed: true }],
+        };
+      },
+    };
+    const run = async (work: (tx: unknown) => Promise<unknown>) => work(db);
+    const store = { drizzle: run, transaction: run } as never;
+    const signs: { grantId: string; claims: Record<string, unknown> }[] = [];
+    const deps = {
+      config: { endpoints: { issuer: utsIssuer }, environment: 'production' },
+      sign: async (grantId: string, claims: Record<string, unknown>[]) => {
+        signs.push({ grantId, claims: claims[0] ?? {} });
+        return signed;
+      },
+      ports: {
+        orgs: async () => ({ outcome: 'ok' as const, organizations: [{ id: orgId }] }),
+      },
+    } as never;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = fetcher;
+    try {
+      const response = await handleWorkloadOidcGrant(
+        new Request(`${utsIssuer}/token`, { method: 'POST' }),
+        paramsOf(
+          new URLSearchParams([
+            ['subject_token', token],
+            ['subject_token_type', 'urn:ietf:params:oauth:token-type:jwt'],
+            ['service_account_id', botUserId],
+          ])
+        ),
+        deps,
+        async work => work(store)
+      );
+      return { response, audits, signs };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('forwards claims.jti into the signed JWT and the token.issued audit tokenRefs', async () => {
+    const { response, audits, signs } = await runGrant({
+      status: 'signed',
+      tokens: ['minted-jwt'],
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ access_token: 'minted-jwt' });
+    expect(signs).toHaveLength(1);
+    const jti = signs[0]?.claims.jti;
+    expect(jti).toEqual(expect.any(String));
+    expect(jti).not.toBe('');
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      type: 'ai.kilo.uts.token.issued',
+      data: { attributes: { tokenRefs: [jti] } },
+    });
+  });
+
+  it.each<[string, string[]]>([
+    ['an empty tokens array', []],
+    ['an empty token string', ['']],
+  ])('returns 500 and writes no token.issued audit for %s', async (_name, tokens) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { response, audits } = await runGrant({ status: 'signed', tokens });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: 'server_error' });
+    expect(audits).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(errors.mock.calls[0]?.[0]))).toMatchObject({
+      event: 'uts.oidc.sign_failed',
+      status: 'misconfigured',
+      reason: 'no_token',
+      grantType: 'token_exchange',
+      policyId: 'pol-handler-audit',
+    });
+  });
+});
+
 describe('touchOidcPolicyLastUsed throttling', () => {
   function fakeTouchStore(options: { updateRows?: () => unknown[]; activeRows?: () => unknown[] }) {
     const calls = { updates: 0, selects: 0 };

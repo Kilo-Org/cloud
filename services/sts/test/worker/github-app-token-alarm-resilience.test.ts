@@ -1,4 +1,9 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+} from '@kilocode/sts-contracts';
 import { exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { STALE_ALARM_GRACE_MS } from '../../src/audit/log';
@@ -21,6 +26,7 @@ import { config, env, fixtureIdentityDigest } from './test-env';
 const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
 const WORKLOAD = 'ci-app-token';
 const INSTALLATION_ID = 77;
+const RELAY_URL = 'https://github-app-relay.sts-test.invalid/sts-github-app';
 
 const policyIndex = loadPolicies({
   'ci-app-token.yaml': `
@@ -90,6 +96,7 @@ type DeleteAnswer =
 
 type Recorded = {
   method: string;
+  origin: string;
   path: string;
   authorization: string | null;
   body: unknown;
@@ -143,46 +150,63 @@ function installFakes(pem: string): Fakes {
       }
       return new Response('not found', { status: 404 });
     }
-    if (url.origin !== 'https://api.github.com') return new Response('not found', { status: 404 });
+    const isRelay =
+      url.origin === new URL(RELAY_URL).origin && url.pathname.startsWith('/sts-github-app/');
+    if (url.origin !== 'https://api.github.com' && !isRelay) {
+      return new Response('not found', { status: 404 });
+    }
+    const path = isRelay ? url.pathname.slice('/sts-github-app'.length) : url.pathname;
+    const upstreamHeaders: Record<string, string> = isRelay
+      ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
+      : {};
     const raw = init?.body;
     const body: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
     calls.push({
       method,
-      path: url.pathname,
+      origin: url.origin,
+      path,
       authorization: new Headers(init?.headers).get('authorization'),
       body,
     });
-    if (url.pathname === '/orgs/Kilo-Org/installation' && method === 'GET') {
-      return Response.json({
-        id: INSTALLATION_ID,
-        app_slug: 'kilo-maintainer',
-        account: { login: 'Kilo-Org' },
-      });
+    if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
+      return Response.json(
+        {
+          id: INSTALLATION_ID,
+          app_slug: 'kilo-maintainer',
+          account: { login: 'Kilo-Org' },
+        },
+        { headers: upstreamHeaders }
+      );
     }
-    if (
-      url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens` &&
-      method === 'POST'
-    ) {
+    if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
       await fakes.onCreate?.();
       const request = body as { repositories: string[]; permissions: Record<string, string> };
       serial += 1;
-      return Response.json({
-        token: `ghs_fault_injected_${serial}`,
-        expires_at: new Date(Date.now() + 3600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        permissions: { ...request.permissions, metadata: 'read' },
-        repositories: request.repositories.map(name => ({ full_name: `Kilo-Org/${name}` })),
-        repository_selection: 'selected',
-      });
+      return Response.json(
+        {
+          token: `ghs_fault_injected_${serial}`,
+          expires_at: new Date(Date.now() + 3600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          permissions: { ...request.permissions, metadata: 'read' },
+          repositories: request.repositories.map(name => ({ full_name: `Kilo-Org/${name}` })),
+          repository_selection: 'selected',
+        },
+        { headers: upstreamHeaders }
+      );
     }
-    if (url.pathname === '/installation/token' && method === 'DELETE') {
+    if (path === '/installation/token' && method === 'DELETE') {
       await fakes.onDelete?.();
       const answer = fakes.deleteAnswers.shift();
       if (answer !== undefined && 'transportError' in answer) {
         throw new TypeError('seeded transport failure');
       }
+      // A relay-originated refusal must not carry the upstream GitHub response marker.
+      const headers: Record<string, string> =
+        answer?.headers?.[GITHUB_RELAY_ERROR_HEADER] !== undefined
+          ? { ...answer.headers }
+          : { ...upstreamHeaders, ...answer?.headers };
       return new Response(answer?.body ?? null, {
         status: answer?.status ?? fakes.deleteStatus,
-        headers: answer?.headers,
+        headers,
       });
     }
     return new Response('not found', { status: 404 });
@@ -549,4 +573,58 @@ it('preserves a 502-triggered revocation backoff across a cold restart and retri
   }));
   expect(recovered).toEqual({ backoff: undefined, sealed: 0 });
   expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(9);
+});
+
+it('persists exponential backoff for relay-refused 401 revocations and recovers on relay 204', async () => {
+  const start = 1_800_090_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(3);
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const relayEnv = { ...env, GITHUB_APP_RELAY_URL: RELAY_URL };
+  const relayRefused = (): DeleteAnswer => ({
+    status: 401,
+    headers: { [GITHUB_RELAY_ERROR_HEADER]: 'expired' },
+  });
+  const runRelayAlarm = async (): Promise<void> => {
+    await runInDurableObject(stub(), async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      await new GithubAppTokenDO(state, relayEnv).alarm();
+    });
+  };
+  const snapshot = async () =>
+    await runInDurableObject(stub(), async (_instance, state) => ({
+      backoff: state.storage.kv.get('github-token-revoke-backoff'),
+      sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+    }));
+
+  fakes.deleteAnswers.push(relayRefused(), relayRefused(), relayRefused());
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({
+    backoff: { until: start + 60_000, consecutiveFailures: 1 },
+    sealed: 3,
+  });
+
+  vi.setSystemTime(start + 60_001);
+  fakes.deleteAnswers.push(relayRefused(), relayRefused(), relayRefused());
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({
+    backoff: { until: start + 180_001, consecutiveFailures: 2 },
+    sealed: 3,
+  });
+
+  vi.setSystemTime(start + 180_002);
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({ backoff: undefined, sealed: 0 });
+
+  const deletes = fakes.calls.filter(call => call.method === 'DELETE');
+  expect(deletes).toHaveLength(9);
+  expect(
+    deletes.every(
+      call => call.origin === new URL(RELAY_URL).origin && call.path === '/installation/token'
+    )
+  ).toBe(true);
 });

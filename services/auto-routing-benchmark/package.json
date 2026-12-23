@@ -31,6 +31,7 @@
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "auto-routing": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
     "zod": "catalog:"

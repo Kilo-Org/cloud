@@ -148,8 +148,8 @@ export async function serveMint(
     }
     const shard = pickTokenSignerShard();
     const started = performance.now();
-    // Rollout step 2: bind the digest of the exact policy that admitted this caller. The
-    // signer still accepts an absent digest from a draining older isolate (step 3 requires it).
+    // Bind the digest of the exact policy that admitted this caller; the signer refuses absent
+    // or mismatched digests.
     const identityDigest = await policyIdentityDigest(policy);
     const outcome = await callWithDeadline(
       async () =>

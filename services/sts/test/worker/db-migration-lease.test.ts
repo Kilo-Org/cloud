@@ -2411,20 +2411,14 @@ describe('db migration lease grant withdrawal revocation', () => {
     expect(issued.expiresAt).toBeGreaterThan(Date.now() + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
   });
 
-  it('keeps a pre-existing lease without a grant snapshot until its grant is withdrawn', async () => {
+  it('revokes a lease whose grant snapshot is missing', async () => {
     const issued = await issueAppLease('990008');
-    // A row issued before snapshots existed holds no KV entry.
     await runInDurableObject(getDbMigrationLeaseStub(env, config), async (_instance, state) => {
       const keys = [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(
         ([key]) => key
       );
       await state.storage.delete(keys);
     });
-    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
-    expect(fakePg.dropped).toEqual([]);
-    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
-
-    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', null);
     await expectGrantWithdrawn(issued.roleName);
   });
 
@@ -2444,8 +2438,7 @@ describe('db migration lease grant withdrawal revocation', () => {
     vi.useFakeTimers();
     vi.setSystemTime(start);
     // The snapshot must land before the row turns active: if its write fails, the created role
-    // is still owed the deadline/late drop of a pending row, never an active lease without a
-    // snapshot (which the sweep cannot tell from a pre-snapshot legacy row).
+    // is still owed the deadline/late drop of a pending row, never an active lease without one.
     await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
       const originalPut = state.storage.kv.put.bind(state.storage.kv);
       const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {

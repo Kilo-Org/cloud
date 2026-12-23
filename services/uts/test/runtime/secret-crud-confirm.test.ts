@@ -184,11 +184,15 @@ describe('secret-crud confirmation', () => {
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    // The Key row flows straight into the Request row, exactly as before the fields existed.
     expect(html).toContain(
-      `<dt>Key</dt><dd><code>APP_SECRET</code></dd>\n<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`
+      '<span class="secret-key"><span class="sr-only">Key: </span>APP_SECRET</span>'
     );
-    expect(html).not.toContain('Requester');
+    expect(html).toContain('<details class="disclosure">');
+    expect(html.match(/<dl class="details">/g)).toHaveLength(1);
+    expect(html).toContain(`<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`);
+    expect(html).not.toContain('<dt>Requester</dt>');
+    expect(html).not.toContain('<dt>Reason</dt>');
+    expect(html).not.toContain('<dt>Ticket</dt>');
     expect(html).not.toContain('KILO-123');
   });
 

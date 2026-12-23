@@ -23,6 +23,7 @@ import { jsonResponse } from '../responses';
 import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
+import { PASSKEY_MARK } from './icons';
 import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
 import {
   AuthenticationResponseSchema,
@@ -263,18 +264,32 @@ export async function handleSecretCrudConfirmPage(
       ? null
       : `<dt>Ticket</dt><dd><code>${escapeHtml(canonical.ticketRef)}</code></dd>`,
   ].filter(row => row !== null);
+  const decisionTone = canonical.decision === 'approve' ? 'pill-success' : 'pill-error';
+  const operationTone = canonical.operation === 'delete' ? 'pill-error' : 'pill-info';
+  const buttonClass = canonical.operation === 'delete' ? ' class="button-destructive"' : '';
   const body = `<p>You are confirming a production secret change decision.</p>
+<div class="details-panel">
+<div class="secret-hero">
+<div class="pill-row">
+<span class="pill ${decisionTone}"><span class="sr-only">Decision: </span>${escapeHtml(canonical.decision.toUpperCase())}</span>
+<span class="pill ${operationTone}"><span class="sr-only">Operation: </span>${escapeHtml(canonical.operation.toUpperCase())}</span>
+<span class="pill pill-warning"><span class="sr-only">Environment: </span>${escapeHtml(canonical.environment)}</span>
+</div>
+<div class="secret-target">
+<span class="secret-folder"><span class="sr-only">Folder: </span>${escapeHtml(canonical.folder)}</span>
+<span class="secret-key"><span class="sr-only">Key: </span>${escapeHtml(canonical.key)}</span>
+</div>
+</div>
+${detailRows.length === 0 ? '' : `<dl class="details">\n${detailRows.join('\n')}\n</dl>\n`}</div>
+<details class="disclosure">
+<summary>Technical identifiers (Request &amp; Nonce)</summary>
 <dl class="details">
-<dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
-<dt>Operation</dt><dd><strong>${escapeHtml(canonical.operation.toUpperCase())}</strong></dd>
-<dt>Environment</dt><dd><code>${escapeHtml(canonical.environment)}</code></dd>
-<dt>Folder</dt><dd><code>${escapeHtml(canonical.folder)}</code></dd>
-<dt>Key</dt><dd><code>${escapeHtml(canonical.key)}</code></dd>
-${detailRows.length === 0 ? '' : `${detailRows.join('\n')}\n`}<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
+<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
+</details>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
-<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<button type="button" id="secret-crud-confirm-button"${buttonClass} data-passkey>${PASSKEY_MARK}<span>Confirm with passkey</span></button>
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
 <a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
 <a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_REAUTH_PATH))}" hidden>Return to the admin secrets page and sign in again</a>

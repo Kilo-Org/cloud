@@ -1,4 +1,12 @@
 import type { Hono } from 'hono';
+import {
+  USAGE_QUEUE_DEPTH_PATH,
+  USAGE_WRITER_COUNTS_PATH,
+} from '@kilocode/app-shared/observability';
+import { readO11ySecret } from '../secrets';
+import { createAxiomClient } from '../signals/axiom';
+import { queryUsageQueueBacklog } from './usage-queue-backlog-query';
+import { readUsageWriterCounts } from './usage-writer-counts';
 import { zodJsonValidator } from '@kilocode/worker-utils';
 import { requireAdmin } from '../admin-middleware';
 import {
@@ -27,6 +35,23 @@ function queryModelParam(c: { req: { query(name: string): string | undefined } }
 }
 
 export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.get(USAGE_QUEUE_DEPTH_PATH, requireAdmin('alertingRead'), async c => {
+    c.header('Cache-Control', 'no-store');
+    const observedAtMs = Date.now();
+    const metrics = await queryUsageQueueBacklog(c.env, c.executionCtx);
+    return c.json({ observedAtMs, backlog: metrics.backlogCount });
+  });
+
+  app.get(USAGE_WRITER_COUNTS_PATH, requireAdmin('alertingRead'), async c => {
+    c.header('Cache-Control', 'no-store');
+    const token = await readO11ySecret(c.env, 'O11Y_AXIOM_QUERY_TOKEN', c.executionCtx);
+    const observedAtMs = Date.now();
+    const writer = await readUsageWriterCounts(createAxiomClient(fetch, token), observedAtMs);
+    return writer
+      ? c.json({ observedAtMs, writer })
+      : c.json({ error: 'Writer counts unavailable' }, 503);
+  });
+
   app.get('/alerting/config', requireAdmin('alertingRead'), async c => {
     const configs = await listAlertingConfigs(c.env);
     return c.json({ success: true, configs });

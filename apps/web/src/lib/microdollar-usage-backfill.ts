@@ -8,6 +8,7 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
+import { ingestSafety } from '@/lib/usage-backfill-ingest';
 import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
@@ -225,11 +226,14 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   };
   while (progress.batches < maxBatches && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
+      const ingest = await ingestSafety(telemetry);
+      if (ingest.stop !== null) return { status: 'unsafe', stop: ingest.stop, ...progress };
       const stop = await safeToCopy(db, telemetry);
       // Only operators change paused. End this run and probe again next minute.
       if (stop) return { status: 'unsafe', stop, ...progress };
-      nextProbe = Date.now() + 20_000;
+      nextProbe = Math.min(Date.now() + 20_000, ingest.expiresAt);
       if (Date.now() >= deadline) break;
+      if (Date.now() >= nextProbe) continue;
     }
     const started = Date.now();
     context.phase = 'copy';

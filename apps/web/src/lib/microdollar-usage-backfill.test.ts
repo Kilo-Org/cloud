@@ -21,11 +21,13 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas';
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { ingestSafety } from '@/lib/usage-backfill-ingest';
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
+jest.mock('@/lib/usage-backfill-ingest', () => ({ ingestSafety: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
   grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
 }));
@@ -52,6 +54,10 @@ async function runFinalBatch(scanned: number, inserted = scanned) {
 
 describe('backfillUsageBatch', () => {
   beforeEach(async () => {
+    jest
+      .mocked(ingestSafety)
+      .mockReset()
+      .mockResolvedValue({ stop: null, expiresAt: Date.now() + 90_000 });
     await cleanupDbForTest();
     await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
   });
@@ -579,6 +585,62 @@ describe('backfillUsageBatch', () => {
       })),
     };
   }
+
+  test('fails closed on missing health and retries at the saved pace', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.insert(microdollar_usage).values(usage());
+    jest.mocked(ingestSafety).mockResolvedValueOnce({ stop: 'ingest_unavailable' });
+    expect(await runUsageBackfill(db)).toMatchObject({
+      status: 'unsafe',
+      stop: 'ingest_unavailable',
+      batches: 0,
+    });
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { paused: false, scanned: 0, batch_rows: 500, interval_ms: 5000 },
+    ]);
+    expect(await runUsageBackfill(db)).toMatchObject({
+      status: 'complete',
+      inserted: 1,
+    });
+  });
+
+  test('ends an active run at the first critical probe and recovery never undoes an operator pause', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = 500`);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 501) n
+    `);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const telemetry = createBackfillTelemetry();
+      jest.spyOn(telemetry, 'log').mockImplementation(event => {
+        if (event === 'batch') clock.mockReturnValue(now + 1_000);
+      });
+      jest
+        .mocked(ingestSafety)
+        .mockResolvedValueOnce({ stop: null, expiresAt: now + 1_000 })
+        .mockResolvedValueOnce({ stop: 'queue_backlog_critical', expiresAt: now + 90_000 });
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'queue_backlog_critical',
+        batches: 1,
+        inserted: 500,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { paused: false, scanned: 500, interval_ms: 500 },
+    ]);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
+    expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    expect(ingestSafety).toHaveBeenCalledTimes(2);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+    expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
+  });
 
   test('logs replication, vacuum and batch progress on the first healthy tick', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());

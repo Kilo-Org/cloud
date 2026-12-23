@@ -14,8 +14,8 @@ import {
   ADMIN_SECRETS_PRODUCTION_PATH,
   PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_SECRET_CRUD_CONFIRM_PATH,
+  raceRpcCall,
   resourceOriginOf,
-  withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { RETRY_AFTER_SECONDS, classifyFailure, failureResponse } from '../oauth/errors';
@@ -55,6 +55,12 @@ import type { BrowserSession } from './store';
  * the consumed record, never from caller-supplied fields.
  */
 
+/**
+ * How long a secret-challenge lookup waits for the `STS` broker binding before the caller
+ * treats it as unavailable. A hung binding must not hold the confirmation page or start open.
+ */
+export const SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS = 5_000;
+
 /** The broker surface this page needs from the `STS` binding (caller `uts`). */
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
@@ -70,24 +76,32 @@ export function secretCrudChallengeLookup(
   brokerProof: WebBrokerProof
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
-    if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    if (binding === undefined) return null;
+    const lookup = binding.secretCrudChallenge;
+    if (typeof lookup !== 'function') return null;
     const proofOptions = validateBrokerProofOptions(
       typeof brokerProof === 'function' ? brokerProof() : brokerProof
     );
     // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
     // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
     // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument, minted per call.
-    const raw: unknown = await binding.secretCrudChallenge(
-      request,
-      { includeContext: true },
-      await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+    // proof is a fresh trailing argument, minted per call. The deadline bounds a stalled
+    // service-binding call; a late answer is disposed by raceRpcCall without use.
+    const raced = await raceRpcCall(
+      async () =>
+        lookup.call(
+          binding,
+          request,
+          { includeContext: true },
+          await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+        ),
+      SecretCrudChallengeLookupResultSchema,
+      SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS
     );
-    return withRpcResult(raw, () => {
-      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
-      if (!parsed.success) throw new Error('Invalid secret challenge broker response');
-      return parsed.data;
-    });
+    if (raced.status === 'ok') return raced.data;
+    if (raced.status === 'invalid') throw new Error('Invalid secret challenge broker response');
+    if (raced.status === 'failed') throw raced.error;
+    throw new Error('Secret challenge broker lookup timed out');
   };
 }
 

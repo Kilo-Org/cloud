@@ -57,10 +57,12 @@ jest.mock('@/lib/bot', () => {
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(),
   unlinkTeamKiloUsers: jest.fn(),
+  linearLinkPepperDigest: jest.fn((web: unknown, api: unknown) => `${web}:${api}`),
 }));
 jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
   getPlatformIntegrationById: jest.fn(),
+  isBotUserAccountAvailable: jest.fn(() => true),
 }));
 jest.mock('@/lib/bot/platforms', () => ({ getBotPlatform: jest.fn() }));
 jest.mock('@/lib/bot/linear-link-state', () => ({

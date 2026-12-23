@@ -31,7 +31,7 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getBot } from '@/lib/bot';
-import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import { linearLinkPepperDigest, linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   type VerifiedLinearBotLinkState,
@@ -40,7 +40,10 @@ import {
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
+  isBotUserAccountAvailable,
 } from '@/lib/bot/platform-helpers';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   appendIntegrationOAuthRedirectQuery,
@@ -154,12 +157,25 @@ async function handleLinearBotLinkCallback(
     return htmlPage('Link Failed', 'You do not have access to this Linear integration.', 403);
   }
 
+  const liveUser = await findUserById(user.id).catch(() => null);
+  if (!liveUser || !isBotUserAccountAvailable(liveUser)) {
+    return htmlPage('Link Failed', 'Your Kilo account is unavailable.', 403);
+  }
+  if (
+    auth.webSessionPepper !== undefined &&
+    !isWebSessionCurrent(auth.webSessionPepper, liveUser)
+  ) {
+    return htmlPage(
+      'Link Failed',
+      'Your sign-in session is no longer current. Please sign in again and retry.',
+      403
+    );
+  }
+
+  const interactiveSsoContext = buildInteractiveOrganizationSsoContext(auth);
   if (integration.owned_by_organization_id) {
     try {
-      await assertOrganizationSso(
-        buildInteractiveOrganizationSsoContext(auth),
-        integration.owned_by_organization_id
-      );
+      await assertOrganizationSso(interactiveSsoContext, integration.owned_by_organization_id);
     } catch (error) {
       if (!(error instanceof TRPCError)) throw error;
       if (error.code === 'FORBIDDEN') {
@@ -198,7 +214,23 @@ async function handleLinearBotLinkCallback(
         teamId: identity.organizationId,
         userId: identity.viewerId,
       },
-      user.id
+      user.id,
+      {
+        platformIntegrationId: integration.id,
+        organizationId: identity.organizationId,
+        pepperDigest: linearLinkPepperDigest(
+          liveUser.web_session_pepper,
+          liveUser.api_token_pepper
+        ),
+        ssoProof: {
+          ...(interactiveSsoContext.browserSso?.ssoOrganizationId !== undefined && {
+            kiloSourceOrganizationId: interactiveSsoContext.browserSso.ssoOrganizationId,
+          }),
+          ...(interactiveSsoContext.browserSso?.workosOrganizationId !== undefined && {
+            workosOrganizationId: interactiveSsoContext.browserSso.workosOrganizationId,
+          }),
+        },
+      }
     );
 
     return htmlPage(

@@ -116,6 +116,10 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
   unlinkTeamKiloUsers: jest.fn(async () => 0),
+  linearLinkPepperDigest: jest.fn(
+    (webSessionPepper: string | null, apiTokenPepper: string | null) =>
+      `digest:${webSessionPepper ?? 'null'}:${apiTokenPepper ?? 'null'}`
+  ),
 }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
@@ -123,6 +127,7 @@ jest.mock('@/lib/bot/linear-link-state', () => ({
 jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegrationById: jest.fn(),
   canKiloUserAccessPlatformIntegration: jest.fn(),
+  isBotUserAccountAvailable: jest.fn(() => true),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({ isEnabledForBot: mockIsEnabledForBot }),
@@ -930,8 +935,14 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
 });
 
 describe('GET /api/integrations/linear/callback bot-link flow', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    await insertTestUser({
+      id: USER_ID,
+      web_session_pepper: 'session-pepper',
+      api_token_pepper: 'api-pepper',
+    });
     mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
 
     mockedGetUserFromAuth.mockResolvedValue({
@@ -978,6 +989,10 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
       organizationName: 'Acme Workspace',
     });
     mockedRevokeLinearToken.mockResolvedValue(true);
+  });
+
+  afterEach(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
   });
 
   test('rejects when state.userId does not match the session user', async () => {
@@ -1098,7 +1113,13 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
         teamId: ORGANIZATION_ID,
         userId: OAUTH_VIEWER_LINEAR_ID,
       },
-      USER_ID
+      USER_ID,
+      expect.objectContaining({
+        platformIntegrationId: PLATFORM_INTEGRATION_ID,
+        organizationId: ORGANIZATION_ID,
+        pepperDigest: 'digest:session-pepper:api-pepper',
+        ssoProof: {},
+      })
     );
 
     // The comment author's Linear user id must never reach linkKiloUser.
@@ -1398,5 +1419,47 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects a link callback whose browser session was rotated after sign-out-everywhere', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      webSessionPepper: 'stale-session-pepper',
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.text()).resolves.toContain('no longer current');
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('records the verified browser SSO provenance on the bound link', async () => {
+    mockSsoPolicy = REQUIRED_SSO_POLICY;
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      webSessionPepper: 'session-pepper',
+      ssoSourceOrganizationId: 'org_1',
+    } as never);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedLinkKiloUser).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ teamId: ORGANIZATION_ID }),
+      USER_ID,
+      expect.objectContaining({
+        pepperDigest: 'digest:session-pepper:api-pepper',
+        ssoProof: { kiloSourceOrganizationId: 'org_1' },
+      })
+    );
   });
 });

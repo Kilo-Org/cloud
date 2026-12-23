@@ -17,6 +17,11 @@ import {
 } from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
+import {
+  authorizeLinearBotLink,
+  LINEAR_BOT_RECONNECT_MESSAGE,
+} from '@/lib/bot/linear-authorization';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
   type SpawnCloudAgentInput,
@@ -251,6 +256,39 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
       ? error.message
       : 'Mention Kilo again to get a link to reconnect your Kilo account.';
   };
+  let activeUser = params.user;
+  const authorizeLinearRun = async () => {
+    if (params.platformIntegration.platform !== PLATFORM.LINEAR) return null;
+    const providerAccountId = sourceMessage?.author.userId;
+    const teamId = params.platformIntegration.platform_installation_id;
+    if (!providerAccountId || !teamId) {
+      return {
+        authorized: false as const,
+        reason: 'missing' as const,
+        unlinked: false,
+        message: LINEAR_BOT_RECONNECT_MESSAGE,
+      };
+    }
+    return await authorizeLinearBotLink({
+      state: getBotState(),
+      identity: { platform: PLATFORM.LINEAR, teamId, userId: providerAccountId },
+      platformIntegration: params.platformIntegration,
+      expectedSubject: activeUser.id,
+    });
+  };
+  const linearGate = await authorizeLinearRun();
+  if (linearGate && !linearGate.authorized) {
+    const postedToThread = await promptReconnect();
+    return {
+      finalText: reconnectReply(new Error(linearGate.message), postedToThread),
+      replyAlreadyPosted: postedToThread,
+      startedCloudAgentSession: false,
+      collectedSteps: params.initialSteps ?? [],
+      responseTimeMs: Date.now() - startedAt,
+    };
+  }
+  if (linearGate?.authorized) activeUser = linearGate.user;
+
   const headers: Record<string, string> = {
     'X-KiloCode-Version': BOT_VERSION,
     'User-Agent': BOT_USER_AGENT,
@@ -278,7 +316,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     adapter: chatPlatform,
     integrationId: params.platformIntegration.id,
     providerAccountId: sourceMessage?.author.userId,
-    subject: params.user.id,
+    subject: activeUser.id,
     organizationId: params.platformIntegration.owned_by_organization_id,
   }).then(
     value => ({ ok: true as const, value }),
@@ -344,7 +382,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     ...(authorization ?? {
       baseURL: `${APP_URL}/api/openrouter`,
       apiKey: await generateApiToken(
-        params.user,
+        activeUser,
         { internalApiUse: true },
         { expiresIn: TOKEN_EXPIRY.oneHour }
       ),
@@ -422,17 +460,34 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
 
           let cloudAgentToken: string;
           try {
+            if (params.platformIntegration.platform === PLATFORM.LINEAR) {
+              let fresh;
+              try {
+                fresh = await authorizeLinearRun();
+              } catch {
+                fresh = null;
+              }
+              if (!fresh || !fresh.authorized) {
+                postedReconnectPromptToThread =
+                  (await promptReconnect()) || postedReconnectPromptToThread;
+                return {
+                  response:
+                    fresh && !fresh.authorized ? fresh.message : LINEAR_BOT_RECONNECT_MESSAGE,
+                };
+              }
+              activeUser = fresh.user;
+            }
             cloudAgentToken =
               (await botCloudAgentToken({
                 platform: params.platformIntegration.platform,
                 integrationId: params.platformIntegration.id,
                 providerAccountId: sourceMessage?.author.userId,
-                subject: params.user.id,
+                subject: activeUser.id,
                 organizationId: params.platformIntegration.owned_by_organization_id,
                 operation: 'launch',
               })) ??
               (await generateCloudAgentWorkflowToken(
-                await prepareCloudAgentWorkflowUser(params.user),
+                await prepareCloudAgentWorkflowUser(activeUser),
                 {
                   organizationId: owner.type === 'org' ? owner.id : undefined,
                   tokenSource: 'kilo-bot',
@@ -480,8 +535,8 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
               chatPlatform,
               currentStep,
               attachments: params.attachments,
-              payerUserId: params.user.id,
-              requesterUserId: params.user.id,
+              payerUserId: activeUser.id,
+              requesterUserId: activeUser.id,
               actorLogin: params.actorLogin,
               threadRepository: getGitHubRepositoryFullNameFromThread(params.thread.id),
             }

@@ -8,6 +8,8 @@ import {
   purgeKiloUserLinks,
   purgeKiloUserLinksForUsers,
   resolveKiloUserId,
+  resolveLinearBotLink,
+  unlinkLinearBotLinkIfSubjectMatches,
   verifyLinkToken,
 } from './bot-identity';
 
@@ -364,3 +366,202 @@ test.each(['standard', 'lite'] as const)(
     );
   }
 );
+
+describe('Linear bound links', () => {
+  const linearIdentity = {
+    platform: 'linear' as const,
+    teamId: 'linear-org-fixture',
+    userId: 'linear-user-fixture',
+  };
+  const binding = {
+    platformIntegrationId: 'linear-integration-fixture',
+    organizationId: 'linear-org-fixture',
+    pepperDigest: 'a'.repeat(64),
+    ssoProof: {},
+  };
+
+  test('stores a structured record with a 30-day hard TTL', async () => {
+    const store = new Map<string, unknown>();
+    const state = {
+      set: jest.fn(async (key: string, value: unknown) => {
+        store.set(key, value);
+      }),
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+    };
+
+    await linkKiloUser(state as never, linearIdentity, targetKiloUserId, binding);
+
+    const key = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+    expect(state.set).toHaveBeenCalledWith(
+      key,
+      expect.objectContaining({
+        version: 1,
+        kiloUserId: targetKiloUserId,
+        platformIntegrationId: binding.platformIntegrationId,
+        organizationId: binding.organizationId,
+        pepperDigest: binding.pepperDigest,
+      }),
+      30 * 24 * 60 * 60 * 1000
+    );
+  });
+
+  test('refuses to write a Linear link without a bound record', async () => {
+    const state = { set: jest.fn(async () => {}) };
+    await expect(linkKiloUser(state as never, linearIdentity, targetKiloUserId)).rejects.toThrow(
+      'bound record'
+    );
+    expect(state.set).not.toHaveBeenCalled();
+  });
+
+  test('rejects expired and legacy plain-string Linear links without sliding TTL', async () => {
+    const key = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+    const expire = jest.fn(async () => true);
+    const now = Date.now();
+    const expiredState = {
+      get: jest.fn(async () => ({
+        version: 1,
+        kiloUserId: targetKiloUserId,
+        platformIntegrationId: binding.platformIntegrationId,
+        organizationId: binding.organizationId,
+        pepperDigest: binding.pepperDigest,
+        ssoProof: {},
+        linkedAt: now - 31 * 24 * 60 * 60 * 1000,
+        expiresAt: now - 24 * 60 * 60 * 1000,
+      })),
+      set: jest.fn(async () => {}),
+      getClient: async () => ({ expire }),
+    };
+    await expect(resolveKiloUserId(expiredState as never, linearIdentity)).resolves.toBeNull();
+    expect(expire).not.toHaveBeenCalled();
+    expect(expiredState.set).not.toHaveBeenCalled();
+
+    const legacyState = {
+      get: jest.fn(async () => targetKiloUserId),
+      set: jest.fn(async () => {}),
+      getClient: async () => ({ expire }),
+    };
+    await expect(resolveKiloUserId(legacyState as never, linearIdentity)).resolves.toBeNull();
+    expect(expire).not.toHaveBeenCalled();
+    expect(legacyState.set).not.toHaveBeenCalled();
+    expect(key).toContain('identity:linear:');
+  });
+
+  test('resolves an active Linear link without extending its TTL', async () => {
+    const store = new Map<string, unknown>();
+    const expire = jest.fn(async () => true);
+    const getClient = jest.fn(async () => ({ expire }));
+    const state = {
+      set: jest.fn(async (key: string, value: unknown) => {
+        store.set(key, value);
+      }),
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      getClient,
+    };
+    await linkKiloUser(state as never, linearIdentity, targetKiloUserId, binding);
+    state.set.mockClear();
+
+    await expect(resolveKiloUserId(state as never, linearIdentity)).resolves.toBe(targetKiloUserId);
+    expect(state.set).not.toHaveBeenCalled();
+    expect(expire).not.toHaveBeenCalled();
+    expect(getClient).not.toHaveBeenCalled();
+
+    await expect(resolveLinearBotLink(state as never, linearIdentity)).resolves.toMatchObject({
+      kiloUserId: targetKiloUserId,
+    });
+    expect(state.set).not.toHaveBeenCalled();
+    expect(expire).not.toHaveBeenCalled();
+    expect(getClient).not.toHaveBeenCalled();
+  });
+
+  test('does not delete a Linear link replaced immediately before compare-and-delete', async () => {
+    const key = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+    const rawKey = `chat-sdk:cache:${key}`;
+    const original = {
+      version: 1,
+      kiloUserId: targetKiloUserId,
+      platformIntegrationId: binding.platformIntegrationId,
+      organizationId: binding.organizationId,
+      pepperDigest: binding.pepperDigest,
+      ssoProof: {},
+      linkedAt: Date.now() - 1000,
+      expiresAt: Date.now() + 1000,
+    };
+    const replacement = { ...original, kiloUserId: otherKiloUserId };
+    const rawValues = new Map([[rawKey, JSON.stringify(original)]]);
+    const deleteKey = jest.fn(async () => {
+      rawValues.delete(rawKey);
+    });
+    const state = {
+      get: jest.fn(async () => original),
+      delete: deleteKey,
+      getClient: async () => ({
+        get: jest.fn(async (rawKeyToRead: string) => rawValues.get(rawKeyToRead) ?? null),
+        eval: jest.fn(
+          async (
+            _script: string,
+            { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+          ) => {
+            // Simulate a relink that lands immediately before Redis runs the script.
+            rawValues.set(rawKey, JSON.stringify(replacement));
+            if (rawValues.get(keys[0]!) !== expected[0]) return 0;
+            rawValues.delete(keys[0]!);
+            return 1;
+          }
+        ),
+      }),
+    };
+
+    await expect(
+      unlinkLinearBotLinkIfSubjectMatches(state as never, linearIdentity, targetKiloUserId)
+    ).resolves.toBe(false);
+    expect(deleteKey).not.toHaveBeenCalled();
+    expect(rawValues.get(rawKey)).toBe(JSON.stringify(replacement));
+  });
+
+  test('purges structured Linear links by their bound kiloUserId', async () => {
+    const linearKey = botIdentityRedisKey('linear', linearIdentity.teamId, linearIdentity.userId);
+    const record = {
+      version: 1,
+      kiloUserId: targetKiloUserId,
+      platformIntegrationId: binding.platformIntegrationId,
+      organizationId: binding.organizationId,
+      pepperDigest: binding.pepperDigest,
+      ssoProof: {},
+      linkedAt: Date.now() - 1000,
+      expiresAt: Date.now() + 1000,
+    };
+    const { rawKeys, state } = createPurgeState([[linearKey, JSON.stringify(record)]]);
+    // The purge adapter decodes values through the state adapter, so mirror the
+    // structured value there as the chat SDK would after JSON decoding.
+    state.get.mockImplementation(async (key: string) =>
+      key === linearKey ? (record as never) : null
+    );
+    state.getClient = async () =>
+      ({
+        async *scanIterator() {
+          yield `chat-sdk:cache:${linearKey}`;
+        },
+        async mGet(keys: string[]) {
+          return keys.map(key => rawKeys.get(key) ?? null);
+        },
+        async eval(
+          _script: string,
+          { keys, arguments: expected }: { keys: string[]; arguments: string[] }
+        ) {
+          let deleted = 0;
+          for (let index = 0; index < keys.length; index += 1) {
+            if (rawKeys.get(keys[index]!) !== expected[index]) continue;
+            rawKeys.delete(keys[index]!);
+            deleted += 1;
+          }
+          return deleted;
+        },
+        async del(keys: string[]) {
+          for (const key of keys) rawKeys.delete(key);
+        },
+      }) as never;
+
+    await expect(purgeKiloUserLinks(state as never, targetKiloUserId)).resolves.toBe(1);
+    expect(rawKeys.has(`chat-sdk:cache:${linearKey}`)).toBe(false);
+  });
+});

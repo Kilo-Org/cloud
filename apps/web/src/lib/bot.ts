@@ -3,7 +3,14 @@ import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
-import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import {
+  inspectLinearBotLink,
+  resolveKiloUserId,
+  unlinkKiloUser,
+  unlinkLinearBotLinkIfSubjectMatches,
+} from '@/lib/bot-identity';
+import { authorizeLinearBotLink } from '@/lib/bot/linear-authorization';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -35,10 +42,25 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     message: Message
   ): Promise<void> {
     const identity = await botPlatform.getIdentity({ thread, message });
-    const [platformIntegration, kiloUserId] = await Promise.all([
+    const [platformIntegration, resolvedKiloUserId] = await Promise.all([
       getPlatformIntegration(identity),
       resolveKiloUserId(chatBot.getState(), identity),
     ]);
+    const kiloUserId = resolvedKiloUserId;
+    if (!kiloUserId && identity.platform === PLATFORM.LINEAR) {
+      try {
+        const inspection = await inspectLinearBotLink(chatBot.getState(), identity);
+        if (inspection.status === 'expired') {
+          await unlinkLinearBotLinkIfSubjectMatches(
+            chatBot.getState(),
+            identity,
+            inspection.record.kiloUserId
+          );
+        }
+      } catch {
+        // Lookup failures fail closed; the caller prompts to relink below.
+      }
+    }
 
     if (!platformIntegration) {
       captureException(new Error('No active platform integration found'), {
@@ -129,8 +151,38 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
+    let activeUser = user;
+    if (identity.platform === PLATFORM.LINEAR) {
+      const linearAuthorization = await authorizeLinearBotLink({
+        state: chatBot.getState(),
+        identity,
+        platformIntegration,
+        expectedSubject: kiloUserId,
+      });
+      if (!linearAuthorization.authorized) {
+        const authorization = await botPlatform.authorizeBotActions?.({
+          thread,
+          message,
+          platformIntegration,
+          requireActorWriteAccess: true,
+        });
+        if (authorization && !authorization.allowed) {
+          return;
+        }
+        await botPlatform.promptLinkAccount({
+          thread,
+          message,
+          identity,
+          platformIntegration,
+          state: chatBot.getState(),
+        });
+        return;
+      }
+      activeUser = linearAuthorization.user;
+    }
+
     try {
-      await processLinkedMessage({ thread, message, platformIntegration, user });
+      await processLinkedMessage({ thread, message, platformIntegration, user: activeUser });
     } catch (error) {
       console.error('[Bot] Unhandled error in message handler:', error);
       await thread.post({ markdown: 'Sorry, something went wrong while processing your message.' });

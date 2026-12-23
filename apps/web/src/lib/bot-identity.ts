@@ -11,6 +11,8 @@ const BOT_IDENTITY_KEY_PREFIX = 'identity:';
 const LINK_ACCOUNT_CONTEXT_KEY_PREFIX = 'link-account-context:';
 const BOT_IDENTITY_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const BOT_IDENTITY_TTL_SECONDS = Math.floor(BOT_IDENTITY_TTL_MS / 1000);
+const LINEAR_BOT_IDENTITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LINEAR_BOT_LINK_MAX_LIFETIME_MS = LINEAR_BOT_IDENTITY_TTL_MS;
 const BOT_IDENTITY_KEY_PATTERN = `${CHAT_SDK_CACHE_KEY_PREFIX}${BOT_IDENTITY_KEY_PREFIX}*`;
 const REDIS_SCAN_BATCH_SIZE = 100;
 const REDIS_DELETE_BATCH_SIZE = 100;
@@ -115,6 +117,158 @@ export type PlatformIdentity = {
   githubAppType?: 'standard' | 'lite';
 };
 
+export type LinearBotSsoProof = {
+  kiloSourceOrganizationId?: string;
+  workosOrganizationId?: string;
+};
+
+const linearBotSsoProofSchema = z.object({
+  kiloSourceOrganizationId: z.string().min(1).optional(),
+  workosOrganizationId: z.string().min(1).optional(),
+});
+
+const linearBotLinkRecordSchema = z.object({
+  version: z.literal(1),
+  kiloUserId: z.string().min(1),
+  platformIntegrationId: z.string().min(1),
+  organizationId: z.string().min(1),
+  pepperDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, 'pepperDigest must be a lowercase SHA-256 digest'),
+  ssoProof: linearBotSsoProofSchema,
+  linkedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+});
+
+export type LinearBotLinkRecord = z.infer<typeof linearBotLinkRecordSchema>;
+
+export type LinearBotLinkBinding = {
+  platformIntegrationId: string;
+  organizationId: string;
+  pepperDigest: string;
+  ssoProof: LinearBotSsoProof;
+  linkedAt?: number;
+  expiresAt?: number;
+};
+
+export type LinearBotLinkInspection =
+  | { status: 'missing' }
+  | { status: 'invalid' }
+  | { status: 'expired'; record: LinearBotLinkRecord }
+  | { status: 'valid'; record: LinearBotLinkRecord };
+
+/** Commit to the primary-DB credential peppers without storing their raw values. */
+export function linearLinkPepperDigest(
+  webSessionPepper: string | null | undefined,
+  apiTokenPepper: string | null | undefined
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([webSessionPepper ?? null, apiTokenPepper ?? null]))
+    .digest('hex');
+}
+
+export function decodeLinearBotLinkValue(value: unknown): LinearBotLinkRecord | null {
+  let raw = value;
+  if (typeof raw === 'string') {
+    if (!raw.startsWith('{')) return null;
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = linearBotLinkRecordSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function isLinearBotLinkCurrent(record: LinearBotLinkRecord, now: number): boolean {
+  if (record.expiresAt <= now) return false;
+  if (record.linkedAt > now) return false;
+  const lifetime = record.expiresAt - record.linkedAt;
+  return lifetime > 0 && lifetime <= LINEAR_BOT_LINK_MAX_LIFETIME_MS;
+}
+
+export async function inspectLinearBotLink(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  now: number = Date.now()
+): Promise<LinearBotLinkInspection> {
+  if (identity.platform !== PLATFORM.LINEAR) return { status: 'missing' };
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+  const value = await state.get<unknown>(key);
+  if (value === null || value === undefined) return { status: 'missing' };
+  const record = decodeLinearBotLinkValue(value);
+  if (!record) return { status: 'invalid' };
+  if (!isLinearBotLinkCurrent(record, now)) return { status: 'expired', record };
+  return { status: 'valid', record };
+}
+
+export async function resolveLinearBotLink(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  now: number = Date.now()
+): Promise<LinearBotLinkRecord | null> {
+  const inspection = await inspectLinearBotLink(state, identity, now);
+  return inspection.status === 'valid' ? inspection.record : null;
+}
+
+/**
+ * Deletes a stored Linear link only when the fresh value still belongs to the
+ * same Kilo subject, so a concurrent relink to another user is never removed.
+ * Uses an atomic Redis compare-and-delete when raw client access is available.
+ */
+export async function unlinkLinearBotLinkIfSubjectMatches(
+  state: StateAdapter,
+  identity: PlatformIdentity,
+  kiloUserId: string
+): Promise<boolean> {
+  if (identity.platform !== PLATFORM.LINEAR) return false;
+  const key = botIdentityRedisKey(identity.platform, identity.teamId, identity.userId);
+
+  if (hasRedisClient(state)) {
+    let client: RedisScanClient | undefined;
+    try {
+      client = await state.getClient();
+    } catch {
+      client = undefined;
+    }
+    if (client && typeof client.eval === 'function') {
+      const rawKey = rawBotIdentityCacheKey(key);
+      let raw: string | null | undefined;
+      if (typeof client.get === 'function') {
+        raw = await client.get(rawKey);
+      } else if (typeof client.mGet === 'function') {
+        raw = (await client.mGet([rawKey]))[0] ?? null;
+      }
+      if (raw === null) return false;
+      if (raw !== undefined) {
+        const record = decodeLinearBotLinkValue(raw);
+        if (!record || record.kiloUserId !== kiloUserId) return false;
+        const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+          keys: [rawKey],
+          arguments: [raw],
+        });
+        return typeof deleted === 'number' ? deleted > 0 : Number(deleted) > 0;
+      }
+    }
+  }
+
+  const value = await state.get<unknown>(key);
+  const record = decodeLinearBotLinkValue(value);
+  if (!record || record.kiloUserId !== kiloUserId) return false;
+  await state.delete(key);
+  return true;
+}
+
+function extractLinkedKiloUserId(value: unknown): string | null {
+  if (typeof value === 'string' && !value.startsWith('{')) {
+    return value.length > 0 ? value : null;
+  }
+  return decodeLinearBotLinkValue(value)?.kiloUserId ?? null;
+}
+
 type LinkAccountContext = {
   thread: SerializedThread;
   message: SerializedMessage;
@@ -138,13 +292,26 @@ export async function resolveKiloUserId(
 ): Promise<string | null> {
   const { platform, teamId, userId } = identity;
   const key = botIdentityRedisKey(platform, teamId, userId);
-  const kiloUserId = await state.get<string>(key);
-  if (!kiloUserId) return null;
+  const stored = await state.get<unknown>(key);
+  if (stored === null || stored === undefined) return null;
+
+  let kiloUserId: string;
+  if (platform === PLATFORM.LINEAR) {
+    // Linear links expire on a hard, non-sliding schedule and carry a bound
+    // record. Legacy bare strings and expired records fail closed.
+    const record = decodeLinearBotLinkValue(stored);
+    if (!record || !isLinearBotLinkCurrent(record, Date.now())) return null;
+    kiloUserId = record.kiloUserId;
+  } else {
+    if (typeof stored !== 'string' || stored.length === 0) return null;
+    kiloUserId = stored;
+  }
 
   // Renew an active link's idle expiry without rewriting the value: a plain
   // EXPIRE cannot resurrect a link deleted between the read and this call.
   // Throttle renewals per key so the message hot path does not write or open a
-  // client connection on every lookup.
+  // client connection on every lookup. Linear links never slide.
+  if (platform === PLATFORM.LINEAR) return kiloUserId;
   const rawKey = rawBotIdentityCacheKey(key);
   if (!claimBotIdentityRenewal(rawKey)) return kiloUserId;
   try {
@@ -169,10 +336,35 @@ export async function resolveKiloUserId(
 export async function linkKiloUser(
   state: StateAdapter,
   identity: PlatformIdentity,
-  kiloUserId: string
+  kiloUserId: string,
+  linearBinding?: LinearBotLinkBinding
 ): Promise<void> {
   const { platform, teamId, userId } = identity;
-  await state.set(botIdentityRedisKey(platform, teamId, userId), kiloUserId, BOT_IDENTITY_TTL_MS);
+  const key = botIdentityRedisKey(platform, teamId, userId);
+  if (platform === PLATFORM.LINEAR) {
+    if (!linearBinding) {
+      throw new Error('Linear bot links require a bound record');
+    }
+    const linkedAt = linearBinding.linkedAt ?? Date.now();
+    const expiresAt = linearBinding.expiresAt ?? linkedAt + LINEAR_BOT_IDENTITY_TTL_MS;
+    const lifetime = expiresAt - linkedAt;
+    if (lifetime <= 0 || lifetime > LINEAR_BOT_LINK_MAX_LIFETIME_MS) {
+      throw new Error('Linear bot link lifetime is out of bounds');
+    }
+    const record = linearBotLinkRecordSchema.parse({
+      version: 1,
+      kiloUserId,
+      platformIntegrationId: linearBinding.platformIntegrationId,
+      organizationId: linearBinding.organizationId,
+      pepperDigest: linearBinding.pepperDigest,
+      ssoProof: linearBinding.ssoProof,
+      linkedAt,
+      expiresAt,
+    });
+    await state.set(key, record, LINEAR_BOT_IDENTITY_TTL_MS);
+    return;
+  }
+  await state.set(key, kiloUserId, BOT_IDENTITY_TTL_MS);
 }
 
 /**
@@ -245,7 +437,7 @@ export async function purgeKiloUserLinksForUsers(
         for (const rawKey of identityKeys) {
           assertWithinBudget();
           const logicalKey = rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length);
-          const linkedUserId = await state.get<string>(logicalKey);
+          const linkedUserId = extractLinkedKiloUserId(await state.get<unknown>(logicalKey));
           if (linkedUserId !== null && targets.has(linkedUserId)) {
             await client.del([rawKey]);
             deletedKeys += 1;
@@ -258,15 +450,15 @@ export async function purgeKiloUserLinksForUsers(
         rawKey.slice(CHAT_SDK_CACHE_KEY_PREFIX.length)
       );
       const decodedValues = await Promise.all(
-        logicalKeys.map(logicalKey => state.get<string>(logicalKey))
+        logicalKeys.map(logicalKey => state.get<unknown>(logicalKey))
       );
       assertWithinBudget();
 
       const keysToCompare: string[] = [];
       const expectedValues: string[] = [];
       for (let index = 0; index < identityKeys.length; index += 1) {
-        const linkedUserId = decodedValues[index];
-        if (linkedUserId === null || linkedUserId === undefined || !targets.has(linkedUserId)) {
+        const linkedUserId = extractLinkedKiloUserId(decodedValues[index]);
+        if (linkedUserId === null || !targets.has(linkedUserId)) {
           continue;
         }
         const identityKey = identityKeys[index];

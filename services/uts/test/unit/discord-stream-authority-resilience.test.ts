@@ -216,13 +216,14 @@ function snapshot(state: FixtureState) {
   return {
     stream: state.stream === null ? null : { ...state.stream },
     tickets: state.tickets.map(ticket => ({ ...ticket })),
+    writes: [...state.writes],
   };
 }
 
 function expectNoMutation(state: FixtureState, before: ReturnType<typeof snapshot>) {
   expect(state.stream).toEqual(before.stream);
   expect(state.tickets).toEqual(before.tickets);
-  expect(state.writes).toEqual([]);
+  expect(state.writes).toEqual(before.writes);
 }
 
 function normalized(text: string): string {
@@ -345,10 +346,8 @@ function createFakeTx(state: FixtureState): UtsDb {
     if (tableName === 'discord_run_stream_tickets') {
       if (!leaseLive(state) || !accountMatchesWhere(state, whereSql)) return [];
       const hash = firstBytea(params);
-      const ticket =
-        hash === null
-          ? state.tickets.find(ticketLive)
-          : state.tickets.find(row => row.ticketHash.equals(hash) && ticketLive(row));
+      if (hash === null) return [];
+      const ticket = state.tickets.find(row => row.ticketHash.equals(hash) && ticketLive(row));
       if (ticket === undefined) return [];
       return [{ ...liveLeaseRow(state, keys), runId: ticket.runId }];
     }
@@ -424,7 +423,8 @@ function createFakeTx(state: FixtureState): UtsDb {
       // inserted ticket table before the stream table to avoid misclassifying issuance as register.
       if (text.includes('insert into') && text.includes('discord_run_stream_tickets')) {
         state.writes.push('issue');
-        const hash = firstBytea(compiled.params) ?? Buffer.alloc(32, 7);
+        const hash = firstBytea(compiled.params);
+        if (hash === null) throw new Error('ticket issuance must bind the ticket hash');
         let superseded = 0;
         const at = new Date().toISOString();
         for (const ticket of state.tickets) {
@@ -454,10 +454,8 @@ function createFakeTx(state: FixtureState): UtsDb {
       if (text.startsWith('update ') && text.includes('discord_run_stream_tickets')) {
         state.writes.push('redeem');
         const hash = firstBytea(compiled.params);
-        const ticket =
-          hash === null
-            ? state.tickets.find(ticketLive)
-            : state.tickets.find(row => row.ticketHash.equals(hash) && ticketLive(row));
+        if (hash === null) return { rows: [], rowCount: 0 };
+        const ticket = state.tickets.find(row => row.ticketHash.equals(hash) && ticketLive(row));
         const stream = matchingStream(state);
         if (ticket === undefined || stream === null) {
           return { rows: [], rowCount: 0 };
@@ -486,6 +484,7 @@ function createFakeSession(state: FixtureState): IdentityStoreSession {
       } catch (error) {
         state.stream = before.stream;
         state.tickets = before.tickets;
+        state.writes = before.writes;
         throw error;
       } finally {
         state.inTransaction = false;

@@ -1,53 +1,22 @@
-import * as z from 'zod';
 import { ai_gateway_request_logging_opt_ins } from '@kilocode/db/schema';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { eq } from 'drizzle-orm';
+import {
+  exceedsRequestLoggingOptInLimit,
+  isOptInExpired,
+  MAX_REQUEST_LOGGING_OPT_INS,
+  RequestLoggingOptInSchema,
+  RequestLoggingOptInsSchema,
+  resolveRequestLoggingMode,
+  type RequestLoggingMode,
+  type RequestLoggingOptIn,
+} from './request-logging-opt-ins.shared';
 
-export const RequestLoggingOptInSchema = z.object({
-  id: z.string().uuid(),
-  target_type: z.enum(['account', 'organization']),
-  target_id: z.string().trim().min(1).max(255),
-  reason: z.string().trim().min(1).max(1000),
-  added_by_email: z.string().email(),
-  added_at: z.string().datetime(),
-  errors_only: z.boolean().default(false),
-  starts_at: z.string().datetime().optional(),
-  expires_at: z.string().datetime().optional(),
-});
-
-// Keep existing persisted lists readable so admins can remove rules above the new limit.
-export const RequestLoggingOptInsSchema = z.array(RequestLoggingOptInSchema).max(500);
-export const MAX_REQUEST_LOGGING_OPT_INS = 10;
-
-export type RequestLoggingOptIn = z.infer<typeof RequestLoggingOptInSchema>;
-
-export type RequestLoggingMode = 'all' | 'errors_only';
+export * from './request-logging-opt-ins.shared';
 
 const REQUEST_LOGGING_OPT_INS_CACHE_TTL_MS = process.env.NODE_ENV === 'test' ? 0 : 10_000;
-
-export function exceedsRequestLoggingOptInLimit(optIns: RequestLoggingOptIn[]): boolean {
-  return optIns.length > MAX_REQUEST_LOGGING_OPT_INS;
-}
-
-/** A matching opt-in that logs all requests takes precedence over an errors-only one. */
-export function resolveRequestLoggingMode(
-  optIns: RequestLoggingOptIn[],
-  params: { accountId: string | null; organizationId: string | null }
-): RequestLoggingMode | null {
-  if (exceedsRequestLoggingOptInLimit(optIns)) return null;
-  const now = Date.now();
-  const matching = optIns.filter(
-    entry =>
-      (entry.starts_at === undefined || Date.parse(entry.starts_at) <= now) &&
-      (entry.expires_at === undefined || Date.parse(entry.expires_at) > now) &&
-      ((entry.target_type === 'account' && entry.target_id === params.accountId) ||
-        (entry.target_type === 'organization' && entry.target_id === params.organizationId))
-  );
-  if (matching.length === 0) return null;
-  return matching.every(entry => entry.errors_only) ? 'errors_only' : 'all';
-}
 
 export async function getRequestLoggingOptIns(
   fromDb: typeof db = db
@@ -85,7 +54,7 @@ export async function createRequestLoggingOptIn(
 
     const now = Date.now();
     const optIns = RequestLoggingOptInsSchema.parse(row.optIns).filter(
-      optIn => optIn.expires_at === undefined || Date.parse(optIn.expires_at) > now
+      optIn => !isOptInExpired(optIn, now)
     );
     if (
       optIns.some(
@@ -139,9 +108,7 @@ export async function deleteExpiredRequestLoggingOptIns(): Promise<number> {
 
     const now = Date.now();
     const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
-    const remaining = optIns.filter(
-      entry => entry.expires_at === undefined || Date.parse(entry.expires_at) > now
-    );
+    const remaining = optIns.filter(entry => !isOptInExpired(entry, now));
     const deletedCount = optIns.length - remaining.length;
     if (deletedCount > 0) {
       await tx

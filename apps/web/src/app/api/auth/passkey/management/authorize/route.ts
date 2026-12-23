@@ -12,6 +12,7 @@ import {
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   persistVerifiedNativeAdmission,
   verifyNativeAdmissionOrRefuse,
@@ -24,6 +25,7 @@ import {
 } from '@/lib/auth/passkey-management';
 
 const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
+const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
 const operationSchema = z.enum(['enroll', 'rename', 'remove']);
 
@@ -73,7 +75,16 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   if (!caller.ok) return caller.response;
   const { user, binding } = caller;
 
-  const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_AUTHORIZE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
+  const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }

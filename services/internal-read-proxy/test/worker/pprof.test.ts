@@ -185,4 +185,102 @@ describe('pprof decoder frame caching', () => {
     const malformed = await decodePprofProfile(referenced, 'cpu', 'service', value => value);
     expect(malformed).toEqual({ kind: 'malformed' });
   });
+
+  it('uses the first Line entry when a Location carries multiple inlined lines within the bound', async () => {
+    const firstLine = concatBytes(fieldVarint(1, 1n), fieldVarint(2, 42n));
+    const secondLine = concatBytes(fieldVarint(1, 2n), fieldVarint(2, 99n));
+    const multiLineLocation = concatBytes(
+      fieldVarint(1, 1n),
+      fieldBytes(4, firstLine),
+      fieldBytes(4, secondLine)
+    );
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'firstFn', 'secondFn', 'apps/example/src/route.ts'],
+      functions: [fn(1n, 3, 5), fn(2n, 4, 5)],
+      locations: [multiLineLocation],
+      samples: [sample([1n], 5n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.profile.frames).toEqual([
+      {
+        cumulativeValue: 5,
+        file: 'apps/example/src/route.ts',
+        line: 42,
+        selfValue: 5,
+        symbol: 'firstFn',
+      },
+    ]);
+  });
+
+  it('rejects a Location with more than MAX_LOCATION_LINES nested Line entries', async () => {
+    const emptyLine = fieldBytes(4, new Uint8Array(0));
+    const validLine = fieldBytes(4, concatBytes(fieldVarint(1, 1n), fieldVarint(2, 10n)));
+    const oversizedLocation = concatBytes(
+      fieldVarint(1, 1n),
+      validLine,
+      ...Array.from({ length: 64 }, () => emptyLine)
+    );
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/route.ts'],
+      functions: [fn(1n, 3, 4)],
+      locations: [oversizedLocation],
+      samples: [sample([1n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome).toEqual({ kind: 'malformed' });
+  });
+
+  it('enforces a profile-wide field budget across nested Location messages', async () => {
+    const emptyLine = fieldBytes(4, new Uint8Array(0));
+    const validLine = fieldBytes(4, concatBytes(fieldVarint(1, 1n), fieldVarint(2, 10n)));
+    // 60 Line entries per Location is under MAX_LOCATION_LINES (64), and 9,000 Locations is under
+    // MAX_LOCATIONS (50,000), but 9,000 * 62 nested fields (> 550,000) exceeds MAX_PB_FIELDS (500,000).
+    const repeatedEmptyLines = concatBytes(...Array.from({ length: 59 }, () => emptyLine));
+    const locations: Uint8Array[] = [];
+    for (let index = 1; index <= 9_000; index += 1) {
+      locations.push(concatBytes(fieldVarint(1, BigInt(index)), validLine, repeatedEmptyLines));
+    }
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/route.ts'],
+      functions: [fn(1n, 3, 4)],
+      locations,
+      samples: [sample([1n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome).toEqual({ kind: 'malformed' });
+  });
+
+  it('rejects repeated Location records sharing the same id past MAX_LOCATIONS', async () => {
+    const dupLocation = location(1n, 1n, 12n);
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/route.ts'],
+      functions: [fn(1n, 3, 4)],
+      locations: Array.from({ length: 50_001 }, () => dupLocation),
+      samples: [sample([1n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome).toEqual({ kind: 'malformed' });
+  });
+
+  it('rejects profiles with more than MAX_SAMPLE_TYPES sample types', async () => {
+    const sampleType = concatBytes(fieldVarint(1, 1n), fieldVarint(2, 2n));
+    const raw = concatBytes(
+      ...Array.from({ length: 65 }, () => fieldBytes(1, sampleType)),
+      fieldBytes(2, sample([1n], 1n)),
+      fieldBytes(4, location(1n, 1n, 12n)),
+      fieldBytes(5, fn(1n, 3, 4)),
+      ...['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/route.ts'].map(value =>
+        fieldBytes(6, ENCODER.encode(value))
+      )
+    );
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome).toEqual({ kind: 'malformed' });
+  });
 });

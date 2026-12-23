@@ -809,6 +809,60 @@ describe('POST bodies NextAuth parses', () => {
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
+
+  test('cancels both teed stream branches and returns 413 on a chunked oversized POST body', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/google', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: stream,
+        duplex: 'half',
+      }),
+      context(['callback', 'google'])
+    );
+
+    expect(response.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('returns 400 and cancels the body stream when an in-flight POST request aborts', async () => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const stream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(new TextEncoder().encode('csrfToken='));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const pending = POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: stream,
+        signal: controller.signal,
+        duplex: 'half',
+      }),
+      context(['signout'])
+    );
+    controller.abort();
+    const response = await pending;
+
+    expect(response.status).toBe(400);
+    expect(cancelled).toBe(true);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
 });
 
 describe('session reads where UTS browser sessions are on', () => {

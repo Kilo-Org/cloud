@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
@@ -20,6 +21,7 @@ import {
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES = 16 * 1024;
 const INVISIBLE_CHAR_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
 
 function hasControlChar(value: string): boolean {
@@ -38,9 +40,16 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
-  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(rawBody);
   const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
     Response.json(body, { status, headers });
 

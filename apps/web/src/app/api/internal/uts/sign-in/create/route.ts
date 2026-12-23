@@ -1,6 +1,7 @@
 import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   SsoRequiredDomainError,
@@ -49,6 +50,7 @@ import { and, eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_CREATE_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SIGN_IN_CREATE_BODY_BYTES = 32 * 1024;
 
 function refused(provider: UtsSignInCreateRequest['provider'], reason: string) {
   // The reason names no account, address or address fragment.
@@ -326,7 +328,16 @@ async function create(
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
-  const parsed = UtsSignInCreateRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SIGN_IN_CREATE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSignInCreateRequestSchema.safeParse(rawBody);
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   // The request is authenticated, valid, and enabled: warm the three cold STS mints this signup

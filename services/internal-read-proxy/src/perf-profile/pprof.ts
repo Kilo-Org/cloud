@@ -11,11 +11,15 @@ import type {
  */
 
 const DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+const EMPTY_BYTES = new Uint8Array(0);
 const MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024;
 const MAX_PB_FIELDS = 500_000;
+const MAX_TOTAL_PACKED_VARINTS = 500_000;
 const MAX_STRINGS = 200_000;
+const MAX_SAMPLE_TYPES = 64;
 const MAX_SAMPLES = 50_000;
 const MAX_LOCATIONS = 50_000;
+const MAX_LOCATION_LINES = 64;
 const MAX_FUNCTIONS = 50_000;
 const MAX_ACCUMULATED_FRAMES = 50_000;
 const MAX_PACKED_VARINTS = 4_096;
@@ -29,6 +33,11 @@ const MAX_LINE = 10_000_000;
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 class PprofDecodeError extends Error {}
+
+type ParseBudget = {
+  remainingFields: number;
+  remainingVarints: number;
+};
 
 type WireField = {
   field: number;
@@ -55,12 +64,11 @@ function readVarint(bytes: Uint8Array, start: number): { next: number; value: bi
   throw new PprofDecodeError('varint too long');
 }
 
-function* fieldsOf(bytes: Uint8Array): Generator<WireField> {
+function* fieldsOf(bytes: Uint8Array, budget: ParseBudget): Generator<WireField> {
   let pos = 0;
-  let count = 0;
   while (pos < bytes.length) {
-    count += 1;
-    if (count > MAX_PB_FIELDS) throw new PprofDecodeError('too many fields');
+    if (budget.remainingFields <= 0) throw new PprofDecodeError('too many fields');
+    budget.remainingFields -= 1;
     const tag = readVarint(bytes, pos);
     pos = tag.next;
     const fieldBig = tag.value >> 3n;
@@ -72,7 +80,7 @@ function* fieldsOf(bytes: Uint8Array): Generator<WireField> {
     if (wire === 0) {
       const value = readVarint(bytes, pos);
       pos = value.next;
-      yield { bytes: new Uint8Array(0), field, varint: value.value, wire };
+      yield { bytes: EMPTY_BYTES, field, varint: value.value, wire };
     } else if (wire === 2) {
       const length = readVarint(bytes, pos);
       pos = length.next;
@@ -85,7 +93,7 @@ function* fieldsOf(bytes: Uint8Array): Generator<WireField> {
     } else if (wire === 1 || wire === 5) {
       const size = wire === 1 ? 8 : 4;
       if (bytes.length - pos < size) throw new PprofDecodeError('truncated fixed field');
-      yield { bytes: new Uint8Array(0), field, varint: 0n, wire };
+      yield { bytes: EMPTY_BYTES, field, varint: 0n, wire };
       pos += size;
     } else {
       throw new PprofDecodeError('unsupported wire type');
@@ -108,9 +116,11 @@ function signed64(value: bigint): bigint {
   return value >= 1n << 63n ? value - (1n << 64n) : value;
 }
 
-function* packedVarints(bytes: Uint8Array): Generator<bigint> {
+function* packedVarints(bytes: Uint8Array, budget: ParseBudget): Generator<bigint> {
   let pos = 0;
   while (pos < bytes.length) {
+    if (budget.remainingVarints <= 0) throw new PprofDecodeError('too many packed varints');
+    budget.remainingVarints -= 1;
     const read = readVarint(bytes, pos);
     pos = read.next;
     yield read.value;
@@ -121,12 +131,12 @@ type ValueType = { type: number; unit: number };
 type Sample = { locationIds: bigint[]; values: bigint[] };
 type FunctionRecord = { filename: number; name: number; systemName: number };
 type LineRecord = { functionId: bigint; line: bigint };
-type LocationRecord = { id: bigint; lines: LineRecord[] };
+type LocationRecord = { id: bigint; line: LineRecord | undefined };
 
-function parseValueType(bytes: Uint8Array): ValueType {
+function parseValueType(bytes: Uint8Array, budget: ParseBudget): ValueType {
   let type = 0;
   let unit = 0;
-  for (const field of fieldsOf(bytes)) {
+  for (const field of fieldsOf(bytes, budget)) {
     requireWire(field, 0);
     const value = safeNonNegativeInt(field.varint);
     if (field.field === 1) type = value;
@@ -135,10 +145,10 @@ function parseValueType(bytes: Uint8Array): ValueType {
   return { type, unit };
 }
 
-function parseSample(bytes: Uint8Array): Sample {
+function parseSample(bytes: Uint8Array, budget: ParseBudget): Sample {
   const locationIds: bigint[] = [];
   const values: bigint[] = [];
-  for (const field of fieldsOf(bytes)) {
+  for (const field of fieldsOf(bytes, budget)) {
     if (field.field === 1) {
       if (field.wire === 0) {
         if (locationIds.length >= MAX_PACKED_VARINTS) {
@@ -146,7 +156,7 @@ function parseSample(bytes: Uint8Array): Sample {
         }
         locationIds.push(field.varint);
       } else if (field.wire === 2) {
-        for (const value of packedVarints(field.bytes)) {
+        for (const value of packedVarints(field.bytes, budget)) {
           if (locationIds.length >= MAX_PACKED_VARINTS) {
             throw new PprofDecodeError('too many sample locations');
           }
@@ -160,7 +170,7 @@ function parseSample(bytes: Uint8Array): Sample {
         }
         values.push(signed64(field.varint));
       } else if (field.wire === 2) {
-        for (const value of packedVarints(field.bytes)) {
+        for (const value of packedVarints(field.bytes, budget)) {
           if (values.length >= MAX_SAMPLE_VALUES) {
             throw new PprofDecodeError('too many sample values');
           }
@@ -172,10 +182,10 @@ function parseSample(bytes: Uint8Array): Sample {
   return { locationIds, values };
 }
 
-function parseLine(bytes: Uint8Array): LineRecord {
+function parseLine(bytes: Uint8Array, budget: ParseBudget): LineRecord {
   let functionId = 0n;
   let line = 0n;
-  for (const field of fieldsOf(bytes)) {
+  for (const field of fieldsOf(bytes, budget)) {
     requireWire(field, 0);
     if (field.field === 1) functionId = field.varint;
     else if (field.field === 2) line = signed64(field.varint);
@@ -183,27 +193,37 @@ function parseLine(bytes: Uint8Array): LineRecord {
   return { functionId, line };
 }
 
-function parseLocation(bytes: Uint8Array): LocationRecord {
+function parseLocation(bytes: Uint8Array, budget: ParseBudget): LocationRecord {
   let id = 0n;
-  const lines: LineRecord[] = [];
-  for (const field of fieldsOf(bytes)) {
+  let line: LineRecord | undefined;
+  let lineCount = 0;
+  for (const field of fieldsOf(bytes, budget)) {
     if (field.field === 1) {
       requireWire(field, 0);
       id = field.varint;
     } else if (field.field === 4) {
       requireWire(field, 2);
-      lines.push(parseLine(field.bytes));
+      lineCount += 1;
+      if (lineCount > MAX_LOCATION_LINES) {
+        throw new PprofDecodeError('too many location lines');
+      }
+      if (line === undefined) {
+        line = parseLine(field.bytes, budget);
+      }
     }
   }
-  return { id, lines };
+  return { id, line };
 }
 
-function parseFunction(bytes: Uint8Array): { id: bigint; value: FunctionRecord } {
+function parseFunction(
+  bytes: Uint8Array,
+  budget: ParseBudget
+): { id: bigint; value: FunctionRecord } {
   let id = 0n;
   let name = 0;
   let systemName = 0;
   let filename = 0;
-  for (const field of fieldsOf(bytes)) {
+  for (const field of fieldsOf(bytes, budget)) {
     requireWire(field, 0);
     if (field.field === 1) id = field.varint;
     else if (field.field === 2) name = safeNonNegativeInt(field.varint);
@@ -336,25 +356,33 @@ function decodeProfile(
     const locations = new Map<bigint, LocationRecord>();
     const functions = new Map<bigint, FunctionRecord>();
     let timeNanos = 0n;
+    let locationRecords = 0;
+    let functionRecords = 0;
+    const budget: ParseBudget = {
+      remainingFields: MAX_PB_FIELDS,
+      remainingVarints: MAX_TOTAL_PACKED_VARINTS,
+    };
 
-    for (const field of fieldsOf(bytes)) {
+    for (const field of fieldsOf(bytes, budget)) {
       if (field.field === 1) {
         requireWire(field, 2);
-        sampleTypes.push(parseValueType(field.bytes));
+        if (sampleTypes.length >= MAX_SAMPLE_TYPES) return { kind: 'malformed' };
+        sampleTypes.push(parseValueType(field.bytes, budget));
       } else if (field.field === 2) {
         requireWire(field, 2);
         if (samples.length >= MAX_SAMPLES) return { kind: 'malformed' };
-        samples.push(parseSample(field.bytes));
+        samples.push(parseSample(field.bytes, budget));
       } else if (field.field === 4) {
         requireWire(field, 2);
-        const location = parseLocation(field.bytes);
-        if (!locations.has(location.id) && locations.size >= MAX_LOCATIONS)
-          return { kind: 'malformed' };
+        if (locationRecords >= MAX_LOCATIONS) return { kind: 'malformed' };
+        locationRecords += 1;
+        const location = parseLocation(field.bytes, budget);
         locations.set(location.id, location);
       } else if (field.field === 5) {
         requireWire(field, 2);
-        const fn = parseFunction(field.bytes);
-        if (!functions.has(fn.id) && functions.size >= MAX_FUNCTIONS) return { kind: 'malformed' };
+        if (functionRecords >= MAX_FUNCTIONS) return { kind: 'malformed' };
+        functionRecords += 1;
+        const fn = parseFunction(field.bytes, budget);
         functions.set(fn.id, fn.value);
       } else if (field.field === 6) {
         requireWire(field, 2);
@@ -422,7 +450,7 @@ function decodeProfile(
         let frame = resolvedLocations.get(locationId);
         if (frame === undefined) {
           const location = locations.get(locationId);
-          const line = location?.lines[0];
+          const line = location?.line;
           const fn = line === undefined ? undefined : functions.get(line.functionId);
           if (location === undefined || line === undefined || fn === undefined) {
             frame = null;

@@ -25,6 +25,7 @@ import {
   lookupLiveSso,
   type WorkosAuthority,
 } from '@/lib/organizations/workos-authority';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getWorkOsClient } from '@/lib/workos';
 
 /**
@@ -36,6 +37,7 @@ import { getWorkOsClient } from '@/lib/workos';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SSO_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SSO_RESOLVE_BODY_BYTES = 16 * 1024;
 const notFound = { outcome: 'not_found' } as const;
 const retry = { outcome: 'retry' } as const;
 
@@ -346,7 +348,16 @@ function errorDetails(error: unknown): {
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
-  const parsed = UtsSsoResolveRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SSO_RESOLVE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSsoResolveRequestSchema.safeParse(rawBody);
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   // Zero-downtime opt-in: only a caller that understands the new field asks for it.
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';

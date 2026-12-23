@@ -252,4 +252,12 @@ describe('POST /api/auth/passkey/management/approve', () => {
       readPasskeyManagementSsoRequestForApproval(started.requestId)
     ).resolves.not.toBeNull();
   });
+
+  it('returns 413 when the form body exceeds the byte bound before touching session state', async () => {
+    const response = await POST(approveRequest('x'.repeat(17 * 1024)));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockSession).not.toHaveBeenCalled();
+  });
 });

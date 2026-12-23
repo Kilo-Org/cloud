@@ -5,6 +5,7 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   admitPasskeyManagementCaller,
   collectPasskeyManagementSsoGrant,
@@ -12,6 +13,7 @@ import {
 } from '@/lib/auth/passkey-management';
 
 const COLLECT_PATH = '/api/auth/passkey/management/sso/collect';
+const MAX_COLLECT_BODY_BYTES = 16 * 1024;
 
 const requestSchema = z.object({
   requestId: z.string().uuid(),
@@ -30,7 +32,15 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   if (!caller.ok) return caller.response;
   const { user, binding } = caller;
 
-  const rawBody: unknown = await request.json().catch(() => undefined);
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_COLLECT_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

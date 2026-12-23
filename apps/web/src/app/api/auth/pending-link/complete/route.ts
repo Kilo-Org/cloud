@@ -7,6 +7,7 @@ import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/li
 import { browserProblemResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   clearPendingLinkCookie,
   completePendingLink,
@@ -34,6 +35,7 @@ const codeProofSchema = z.object({
   code: z.string().regex(new RegExp(`^\\d{${SIGN_IN_METHOD_CHANGE_CODE_LENGTH}}$`)),
   challengeId: z.uuid(),
 });
+const MAX_COMPLETE_BODY_BYTES = 16 * 1024;
 
 function refused(refusal: SignInMethodChangeRefusal, status: number): NextResponse {
   return NextResponse.json({ error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] }, { status });
@@ -59,7 +61,16 @@ async function refuseUnprovenExistingAccountLink(
 ): Promise<NextResponse | null> {
   if (!webSessionId) return refused('sessionReauthRequired', 403);
 
-  const proof = codeProofSchema.safeParse(await request.json().catch(() => undefined));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_COMPLETE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
+  const proof = codeProofSchema.safeParse(rawBody);
   if (!proof.success) return refused('codeInvalid', 400);
   const result = await consumeSignInMethodChangeCode(
     {

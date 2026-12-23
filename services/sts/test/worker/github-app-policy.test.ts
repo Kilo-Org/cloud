@@ -1035,6 +1035,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: ${environment}
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main]
   callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]
   events: [push, schedule, workflow_dispatch]
@@ -1098,6 +1099,11 @@ ${permissions}
       'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
     );
     expect(problems(bouncerEnvSyncPolicy({ environments: '[production, development]' }))).toContain(
+      'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
+    );
+    expect(
+      problems(bouncerEnvSyncPolicy().replace('requireRefProtected: true', 'requireRefProtected: false'))
+    ).toContain(
       'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
     );
     expect(

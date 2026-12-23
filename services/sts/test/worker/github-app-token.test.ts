@@ -4240,6 +4240,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production-env-sync
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main
   callerWorkflowRefs:

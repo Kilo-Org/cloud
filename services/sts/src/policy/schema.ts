@@ -872,6 +872,7 @@ function isPinnedKiloEnvSyncPolicy(policy: Policy): boolean {
     identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
     identity.refs.length === 1 &&
     identity.refs[0] === 'refs/heads/main' &&
+    identity.requireRefProtected === true &&
     identity.jobWorkflowRefs?.length === 1 &&
     identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
     identity.callerWorkflowRefs !== undefined &&

@@ -27,8 +27,10 @@ runs:
       run: |
         if [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
           echo "available=true" >> "$GITHUB_OUTPUT"
-          if [ -n "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
+          if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
             echo "populated=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
+            rm -rf /run/kwf-warm/pnpm-store/* /run/kwf-warm/pnpm-store/.[!.]* /run/kwf-warm/pnpm-store/..?* 2>/dev/null || true
           fi
         fi
 
@@ -54,8 +56,12 @@ runs:
         IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
       run: |
         if [ "$IS_WARM_SPOT" = "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
-          if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ] && [ -z "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
-            cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/ 2>/dev/null || true
+          if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+            if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
+              cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/ && touch /run/kwf-warm/pnpm-store/.ready
+            else
+              touch /run/kwf-warm/pnpm-store/.ready
+            fi
           fi
           {
             echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"

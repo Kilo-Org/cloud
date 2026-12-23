@@ -225,10 +225,14 @@ function StreamingToolPlaceholder({ toolName }: { toolName: string }) {
   );
 }
 
-export function ToolPartRenderer({ part }: { part: Extract<Part, { type: 'tool' }> }) {
+export const ToolPartRenderer = memo(function ToolPartRenderer({
+  part,
+}: {
+  part: Extract<Part, { type: 'tool' }>;
+}) {
   if (!shouldRenderToolPart(part)) return null;
   return <ToolPartDetailBoundary part={part}>{renderToolPart}</ToolPartDetailBoundary>;
-}
+});
 
 function renderToolPart(part: Extract<Part, { type: 'tool' }>) {
   return <ToolPartCard part={part} />;
@@ -370,7 +374,7 @@ export function FilePartRenderer({ part }: { part: Extract<Part, { type: 'file' 
 /**
  * Renders a ReasoningPart as a collapsible card matching tool card visual language
  */
-export function ReasoningPartRenderer({
+export const ReasoningPartRenderer = memo(function ReasoningPartRenderer({
   part,
   isStreaming,
 }: {
@@ -411,7 +415,7 @@ export function ReasoningPartRenderer({
       />
     </ToolCardShell>
   );
-}
+});
 
 export function SubtaskPartRenderer({ part }: { part: Extract<Part, { type: 'subtask' }> }) {
   return (

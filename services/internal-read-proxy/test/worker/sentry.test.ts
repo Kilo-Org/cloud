@@ -229,7 +229,10 @@ describe('Sentry internal read proxy', () => {
     });
     expect(url.searchParams.getAll('project')).toEqual([body.project]);
     expect(url.hash).toBe('');
-    const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
+    const otherResult = await proxy.post(PATHS.sentryIssuesList, {
+      ...body,
+      query: 'is:resolved level:error',
+    });
     expect(otherResult.status).toBe(200);
 
     const events = await queryAudit(proxy.tokenId);
@@ -271,7 +274,7 @@ describe('Sentry internal read proxy', () => {
       statsPeriod: body.statsPeriod,
       cursor: body.cursor,
       limit: body.limit,
-      query: 'second term',
+      query: 'is:resolved level:error',
       hasQuery: true,
     });
     expect(events[2]?.data.attributes).toEqual({
@@ -352,7 +355,7 @@ describe('Sentry internal read proxy', () => {
     }
   );
 
-  it('discards direct event-ID hits from other projects and issues with unknown project scope', async () => {
+  it('discards structured-query hits from other projects and issues with unknown project scope', async () => {
     const crossProject = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
     const unscoped = { ...ISSUE, id: '98', project: undefined };
     const proxy = await setup(
@@ -360,7 +363,7 @@ describe('Sentry internal read proxy', () => {
     );
     const directHit = await proxy.post(PATHS.sentryIssuesList, {
       project: 'kilocode-web',
-      query: EVENT_ID,
+      query: 'is:unresolved',
     });
     const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web' });
     expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
@@ -375,7 +378,7 @@ describe('Sentry internal read proxy', () => {
     ]);
     const fetchUpstream = stubFetch(upstream);
     const proxy = await setup(fetchUpstream);
-    const result = await proxy.post(PATHS.sentryIssuesList, { query: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryIssuesList, { query: 'is:unresolved' });
     const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
     expect(url.searchParams.getAll('project')).toEqual(
       INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS
@@ -818,6 +821,9 @@ describe('Sentry internal read proxy', () => {
       'release:1.0" user.email:alice@example.com',
       'release:"a\\" user.email:alice@example.com',
       'release:"a\\\\" " user.email:alice@example.com "',
+      'second term',
+      '"quoted free text"',
+      'is:unresolved AND',
     ]) {
       const rejected = await proxy.post(PATHS.sentryIssuesList, { query: badQuery });
       expect(rejected.status, badQuery).toBe(400);

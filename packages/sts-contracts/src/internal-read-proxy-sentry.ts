@@ -178,14 +178,34 @@ export function isAllowedSentryQuery(query: string): boolean {
   if (query.includes('\\')) return false;
   const tokens = parseSentryQueryTerms(query);
   if (tokens === null) return false;
-  for (const raw of tokens) {
-    if (raw.startsWith('"')) continue;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const raw = tokens[index];
+    if (raw === undefined) return false;
+    if (raw === 'AND' || raw === 'OR') {
+      const previous = tokens[index - 1];
+      const next = tokens[index + 1];
+      if (
+        previous === undefined ||
+        next === undefined ||
+        previous === 'AND' ||
+        previous === 'OR' ||
+        next === 'AND' ||
+        next === 'OR'
+      ) {
+        return false;
+      }
+      continue;
+    }
+    // Standalone quoted strings and unquoted colon-free terms are free-text searches. Sentry
+    // evaluates them against unredacted issue and event text before response scrubbing.
+    if (raw.startsWith('"')) return false;
     const stripped = raw.replace(/^[!+-]+/, '');
     const colon = stripped.indexOf(':');
-    if (colon === -1) continue;
+    if (colon === -1) return false;
     const key = stripped.slice(0, colon).toLowerCase();
     if (key.length === 0) return false;
     const value = stripped.slice(colon + 1);
+    if (value.length === 0) return false;
     if (
       (value.includes('[') || value.includes(']')) &&
       !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)

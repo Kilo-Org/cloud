@@ -464,7 +464,7 @@ async function load(response: Response, browser: Browser) {
     },
     addEventListener: (type: string, listener: Listener) => {
       if (type === 'hashchange') hashListeners.push(listener);
-      if (type === 'pageshow') pageshowListeners.push(listener);
+      else if (type === 'pageshow') pageshowListeners.push(listener);
       else windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]);
     },
   };

@@ -121,4 +121,63 @@ describe('getTodoPresentation', () => {
       hiddenAfter: 0,
     });
   });
+
+  it('reuses parsed todos, counts, and views for the same input objects', () => {
+    let todoFieldReads = 0;
+    let viewFieldReads = 0;
+    const readTodo = {
+      get content() {
+        todoFieldReads++;
+        return 'Cached task';
+      },
+      status: 'completed',
+    };
+    const todos = [readTodo];
+    const view = {
+      get mode() {
+        viewFieldReads++;
+        return 'compact';
+      },
+      get todos() {
+        viewFieldReads++;
+        return [readTodo];
+      },
+      get hiddenBefore() {
+        viewFieldReads++;
+        return 1;
+      },
+      get hiddenAfter() {
+        viewFieldReads++;
+        return 2;
+      },
+    };
+    const metadata = { todos, view };
+
+    const first = getTodoPresentation([pending], metadata);
+    const todosReadsAfterFirst = todoFieldReads;
+    const viewReadsAfterFirst = viewFieldReads;
+    expect(todosReadsAfterFirst).toBeGreaterThan(0);
+    expect(viewReadsAfterFirst).toBeGreaterThan(0);
+
+    const second = getTodoPresentation([pending], metadata);
+    expect(todoFieldReads).toBe(todosReadsAfterFirst);
+    expect(viewFieldReads).toBe(viewReadsAfterFirst);
+    expect(second).toEqual(first);
+    expect(second).toEqual({
+      shown: [readTodo],
+      completed: 1,
+      total: 1,
+      hiddenBefore: 1,
+      hiddenAfter: 2,
+    });
+    expect(second.shown).toBe(first.shown);
+
+    const inputTodos = [readTodo];
+    const todosReadsBeforeInput = todoFieldReads;
+    const inputFirst = getTodoPresentation(inputTodos);
+    const inputSecond = getTodoPresentation(inputTodos);
+    expect(todoFieldReads).toBe(todosReadsBeforeInput + 1);
+    expect(inputSecond).toEqual(inputFirst);
+    expect(inputSecond.shown).toBe(inputFirst.shown);
+  });
 });

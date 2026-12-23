@@ -22,20 +22,56 @@ const todoViewSchema = z.object({
   hiddenAfter: z.number().int().nonnegative().catch(0),
 });
 
+type Todo = z.infer<typeof todoListSchema>[number];
+type TodoView = z.infer<typeof todoViewSchema>;
+
+const parsedTodoLists = new WeakMap<object, Todo[]>();
+const completedCounts = new WeakMap<object, number>();
+const parsedViews = new WeakMap<object, TodoView | undefined>();
+
+function parseTodos(source: unknown): Todo[] {
+  if (typeof source !== 'object' || source === null) {
+    const parsed = todoListSchema.safeParse(source);
+    return parsed.success ? parsed.data : [];
+  }
+  const cached = parsedTodoLists.get(source);
+  if (cached) return cached;
+  const parsed = todoListSchema.safeParse(source);
+  const todos = parsed.success ? parsed.data : [];
+  parsedTodoLists.set(source, todos);
+  return todos;
+}
+
+function parseView(raw: unknown): TodoView | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  if (parsedViews.has(raw)) return parsedViews.get(raw);
+  const parsed = todoViewSchema.safeParse(raw);
+  const view = parsed.success ? parsed.data : undefined;
+  parsedViews.set(raw, view);
+  return view;
+}
+
+function countCompleted(todos: Todo[]): number {
+  const cached = completedCounts.get(todos);
+  if (cached !== undefined) return cached;
+  let completed = 0;
+  for (const todo of todos) {
+    if (todo.status === 'completed') completed++;
+  }
+  completedCounts.set(todos, completed);
+  return completed;
+}
+
 export function getTodoPresentation(
   inputTodos: unknown,
   metadata?: { todos?: unknown; view?: unknown }
 ) {
-  const parsedTodos = todoListSchema.safeParse(
-    Array.isArray(metadata?.todos) ? metadata.todos : inputTodos
-  );
-  const todos = parsedTodos.success ? parsedTodos.data : [];
-  const parsedView = todoViewSchema.safeParse(metadata?.view);
-  const view = parsedView.success ? parsedView.data : undefined;
+  const todos = parseTodos(Array.isArray(metadata?.todos) ? metadata.todos : inputTodos);
+  const view = parseView(metadata?.view);
 
   return {
     shown: view?.todos ?? todos,
-    completed: todos.filter(todo => todo.status === 'completed').length,
+    completed: countCompleted(todos),
     total: todos.length,
     hiddenBefore: view?.mode === 'compact' ? view.hiddenBefore : 0,
     hiddenAfter: view?.mode === 'compact' ? view.hiddenAfter : 0,

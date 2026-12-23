@@ -11,7 +11,7 @@ import { BACKFILL_BATCH_SIZE } from './batch';
 
 const PAGES_PER_RUN = 15;
 // An IP can commit after a run has already indexed higher IDs. Rechecking the most recent IDs
-// picks it up without rescanning the full history.
+// picks it up without rescanning the full history. A full scan finds any older gaps.
 export const LOOKBACK_IDS = 10_000;
 
 function identifiersForIp(id: number, ip: string) {
@@ -26,9 +26,12 @@ function identifiersForIp(id: number, ip: string) {
   };
 }
 
-export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number) {
-  const [{ newest }] = await db.select({ newest: max(identifiers.http_ip_id) }).from(identifiers);
-  let after = (newest ?? 0) - LOOKBACK_IDS;
+export async function backfillAnonymousSafetyIdentifiers(deadlineAt: number, fullScan: boolean) {
+  let after = 0;
+  if (!fullScan) {
+    const [{ newest }] = await db.select({ newest: max(identifiers.http_ip_id) }).from(identifiers);
+    after = (newest ?? 0) - LOOKBACK_IDS;
+  }
   let processed = 0;
   for (let i = 0; i < PAGES_PER_RUN && Date.now() < deadlineAt; i++) {
     const rows = await db

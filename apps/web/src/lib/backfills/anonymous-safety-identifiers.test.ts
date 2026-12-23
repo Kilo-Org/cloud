@@ -16,7 +16,7 @@ async function insertIps(...ids: number[]) {
   await db.insert(http_ip).values(ids.map(id => ({ http_ip_id: id, http_ip: `192.0.2.${id}` })));
 }
 
-const run = () => backfillAnonymousSafetyIdentifiers(Infinity);
+const run = (fullScan = false) => backfillAnonymousSafetyIdentifiers(Infinity, fullScan);
 const ids = (start: number, count: number) => Array.from({ length: count }, (_, i) => start + i);
 
 const indexedIds = async () =>
@@ -37,18 +37,23 @@ it('works through a backlog larger than one run from oldest to newest', async ()
   expect(await indexedIds()).toEqual(ids(1, 32));
 });
 
-it('fills gaps behind the newest identifier, but only within the look-back', async () => {
+it('fills gaps behind the newest identifier, and older ones on a full scan', async () => {
   const newest = LOOKBACK_IDS + 10;
   await db.insert(http_ip).values({ http_ip_id: newest, http_ip: '198.51.100.1' });
   expect(await run()).toEqual({ processed: 1, remaining: false });
   await insertIps(10, 11);
   expect(await run()).toEqual({ processed: 1, remaining: false });
   expect(await indexedIds()).toEqual([11, newest]);
+  expect(await run(true)).toEqual({ processed: 1, remaining: false });
+  expect(await indexedIds()).toEqual([10, 11, newest]);
 });
 
 it('stops at the deadline', async () => {
   await insertIps(1);
-  expect(await backfillAnonymousSafetyIdentifiers(0)).toEqual({ processed: 0, remaining: true });
+  expect(await backfillAnonymousSafetyIdentifiers(0, false)).toEqual({
+    processed: 0,
+    remaining: true,
+  });
   expect(await indexedIds()).toEqual([]);
 });
 

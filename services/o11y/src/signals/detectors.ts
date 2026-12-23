@@ -280,9 +280,10 @@ export type ZeroSuccessContext = DetectorContext & {
 
 /**
  * Fires when a (method, route) has zero successes, at least
- * `MIN_DISTINCT_ACTORS` distinct failing actors, and the surface either
- * worked in the prior 7 days (a regression) or first appeared in the current
- * deployment (shipped broken). Long-dead or never-served surfaces stay silent.
+ * `ZERO_SUCCESS_MIN_ACTORS` distinct failing actors and
+ * `ZERO_SUCCESS_MIN_FAILS` failures, and the surface either worked in the
+ * prior 7 days (a regression) or first appeared in the current deployment
+ * (shipped broken). Long-dead or never-served surfaces stay silent.
  */
 export function evaluateZeroSuccess(
   aggregates: readonly RouteFailureAggregate[],

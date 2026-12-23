@@ -659,7 +659,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
           okCount: 0,
           failCount: 10,
           distinctActors: 10,
-          failingActors: 2,
+          failingActors: 6,
         },
         {
           method: 'POST',
@@ -667,7 +667,7 @@ describe('evaluateReleaseDeltaRoutes', () => {
           okCount: 0,
           failCount: 10,
           distinctActors: 10,
-          failingActors: 2,
+          failingActors: 6,
         },
       ],
       [{ method: 'POST', route: '/api/orgs/11111/members', ...prior }],
@@ -948,9 +948,14 @@ describe('new-refusal identity', () => {
 });
 
 describe('aggregate evaluators', () => {
+  it('excludes HTTP 415 in requestPrelude APL alongside 404 and 405', () => {
+    const apl = requestPrelude(0, 60_000);
+    expect(apl).toContain('status != 404 and status != 405 and status != 415');
+  });
+
   it('never sums actor counts of raw routes that normalize to one key', () => {
-    // Two raw paths, two failing actors each: the same actor can sit in both,
-    // so the merged key holds at least two actors, not four.
+    // Two raw paths, four failing actors each: the same actor can sit in both,
+    // so the merged key holds at least four actors, not eight.
     const aggregate = { method: 'POST', okCount: 0, failCount: 10, failingActors: 4 };
     const worked = new Set([servedKey('POST', '/api/orgs/[id]/members')]);
     expect(

@@ -1,8 +1,13 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
-import type { AllocationState } from './allocation.js';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  CONTROL_PLANE_PROTOCOL_VERSION,
+  SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES,
+  type ControlPlaneControlResult,
+} from '../../shared/control-plane-protocol.js';
+import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import {
   abandonSandboxProcesses,
@@ -19,6 +24,7 @@ import {
   type SandboxProcessDatabase,
 } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
+import { finishWrapperHello, handleWrapperFrame } from './wrapper-frames.js';
 
 const row = (index: number) => ({
   pid: `p-${index}`,
@@ -90,12 +96,14 @@ async function sqliteFixture() {
       pid, idempotency_key, request_sha256, argv_json, cwd, status, allocation_generation,
       started_at, ended_at, exit_code, signal, timed_out, error, last_seq,
       pending_signal, pending_signal_expires_at, pending_signal_request_id, updated_at
-    ) VALUES (?, NULL, NULL, '["echo"]', '/workspace', ?, ?, 1, ?, NULL, NULL, 0, NULL, 0, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, '["echo"]', '/workspace', ?, ?, 1, ?, NULL, NULL, 0, NULL, 0, ?, ?, ?, ?)`
   );
   const addProcess = (input: {
     pid: string;
     status: string;
     allocationGeneration?: string | null;
+    idempotencyKey?: string | null;
+    requestSha256?: string | null;
     endedAt?: number | null;
     pendingSignal?: string | null;
     pendingSignalExpiresAt?: number | null;
@@ -104,6 +112,8 @@ async function sqliteFixture() {
   }) => {
     insert.run(
       input.pid,
+      input.idempotencyKey ?? null,
+      input.requestSha256 ?? null,
       input.status,
       input.allocationGeneration ?? null,
       input.endedAt ?? null,
@@ -113,7 +123,7 @@ async function sqliteFixture() {
       input.updatedAt ?? 1
     );
   };
-  return { db, sqlite, statements, transactions, addProcess };
+  return { db, sqlite, statements, transactions, addProcess, storage };
 }
 
 function fakeDb(
@@ -744,4 +754,630 @@ describe('WorkspaceProcesses.readOutput', () => {
       'timedOut',
     ]);
   });
+});
+
+type ExecResult = Awaited<ReturnType<WorkspaceProcesses['exec']>>;
+type ProcessInventory = Array<{ processId: string; status: 'running' | 'exited' }>;
+type SentFrame = { type: string; processId?: string; bytes?: number; [key: string]: unknown };
+
+function connectedState(now = Date.now()): AllocationState {
+  return {
+    ...initialAllocationState(),
+    kind: 'connected',
+    allocationId: 'alloc-1',
+    connectionId: 'conn-1',
+    providerRef: 'provider-ref-1',
+    wrapperId: 'wrapper-1',
+    lastFrameAt: now,
+    lastActivityAt: now,
+  };
+}
+
+function createExecHarness(options: {
+  db: SandboxProcessDatabase;
+  state?: AllocationState;
+  start?: (
+    frame: { processId: string },
+    onWrapperReply?: () => void
+  ) => Promise<ControlPlaneControlResult>;
+  onAllocationRead?: (readIndex: number) => void;
+}) {
+  const state = options.state ?? connectedState();
+  const sent: SentFrame[] = [];
+  const socket = { readyState: WebSocket.OPEN } as unknown as WebSocket;
+  const startCalls: Array<{ processId?: string }> = [];
+  let allocationReads = 0;
+  const owners = {
+    allocation: {
+      read: async () => {
+        allocationReads += 1;
+        options.onAllocationRead?.(allocationReads);
+        return state;
+      },
+    },
+    wrapper: {
+      bound: (_state: AllocationState) => socket,
+      send: (_socket: WebSocket, frame: unknown) => {
+        sent.push(frame as SentFrame);
+        return true;
+      },
+    },
+    stop: { inFlight: () => false },
+    prepare: { ready: () => true },
+    io: {
+      request: async (
+        frame: { processId?: string },
+        _timeoutMs?: number,
+        onWrapperReply?: () => void
+      ): Promise<ControlPlaneControlResult> => {
+        startCalls.push(frame);
+        if (options.start !== undefined)
+          return options.start(frame as { processId: string }, onWrapperReply);
+        onWrapperReply?.();
+        return { ok: true, result: { processId: frame.processId } };
+      },
+    },
+    workspace: { networkSecretGrants: () => undefined },
+  };
+  const platform = {
+    sandboxId: 'sbx-test',
+    enqueue: async <T>(task: () => Promise<T>): Promise<T> => await task(),
+    reschedule: async () => {},
+  };
+  const processes = new WorkspaceProcesses(platform as never, options.db, owners as never);
+  return { processes, owners, platform, state, sent, socket, startCalls };
+}
+
+function observeExec(promise: Promise<ExecResult>) {
+  let settled = false;
+  const tracked = promise.then(result => {
+    settled = true;
+    return result;
+  });
+  return { promise: tracked, isSettled: () => settled };
+}
+
+async function waitFor(predicate: () => boolean, message: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error(message);
+}
+
+function creditFrames(sent: SentFrame[]): SentFrame[] {
+  return sent.filter(frame => frame.type === 'sandbox.process.credit');
+}
+
+async function deliverHeartbeat(
+  db: SandboxProcessDatabase,
+  processes: WorkspaceProcesses,
+  state: AllocationState,
+  inventory: ProcessInventory
+): Promise<void> {
+  const ws = { readyState: WebSocket.OPEN } as unknown as WebSocket;
+  const platform = {
+    sandboxId: 'sbx-test',
+    env: () => ({}),
+    timers: () => ({
+      sandbox: { providerStopAttemptMs: 1_000 },
+      wrapper: { heartbeatAckTimeoutMs: 1_000 },
+    }),
+    dispatch: async () => state,
+    reschedule: async () => {},
+    waitUntil: () => {},
+    enqueue: async <T>(task: () => Promise<T>): Promise<T> => await task(),
+  };
+  const owners = {
+    allocation: { read: async () => state },
+    wrapper: {
+      attachment: () => ({
+        allocationId: state.allocationId,
+        connectionId: state.connectionId,
+        wrapperId: state.wrapperId,
+        billingCheckedAt: Date.now(),
+      }),
+      send: () => true,
+      write: () => {},
+    },
+    processes,
+    snapshots: { fence: () => {} },
+    workspace: { idleTimeoutMs: () => 600_000 },
+  };
+  await handleWrapperFrame(
+    platform as never,
+    {} as never,
+    db,
+    owners as never,
+    ws,
+    JSON.stringify({
+      type: 'heartbeat',
+      active: false,
+      degraded: false,
+      processes: inventory,
+    })
+  );
+}
+
+async function deliverHello(
+  db: SandboxProcessDatabase,
+  processes: WorkspaceProcesses,
+  state: AllocationState,
+  inventory: ProcessInventory
+): Promise<void> {
+  const values = new Map<string, unknown>();
+  const storage = {
+    kv: {
+      get: <T>(key: string) => values.get(key) as T | undefined,
+      put: (key: string, value: unknown) => values.set(key, value),
+      delete: (key: string) => values.delete(key),
+    },
+    get: async (key: string) => values.get(key),
+    put: async (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+  };
+  const ws = { readyState: WebSocket.OPEN } as unknown as WebSocket;
+  const credential = 'test-credential';
+  const adapter = {};
+  const provider = {
+    adapter: () => adapter,
+    kind: () => 'cloudflare-containers' as const,
+    pin: () => ({ allocationName: 'sbx-test' }),
+    durable: () => false,
+  };
+  const owners = {
+    allocation: { read: async () => state },
+    provider,
+    wrapper: {
+      attachment: () => ({ credential }),
+      accepts: async () => 'accepted' as const,
+      bind: () => state.connectionId ?? 'conn-1',
+      send: () => true,
+      expireUnbound: () => {},
+    },
+    processes,
+    pending: { keepUploadsOn: () => {}, disconnect: () => {} },
+    snapshots: { fence: () => {} },
+    workspace: { idleTimeoutMs: () => 600_000 },
+  };
+  const platform = {
+    sandboxId: 'sbx-test',
+    env: () => ({}),
+    timers: () => ({
+      sandbox: { providerStopAttemptMs: 1_000 },
+      wrapper: { wrapperHelloMs: 30_000 },
+    }),
+    dispatch: async () => state,
+    reschedule: async () => {},
+    waitUntil: () => {},
+    enqueue: async <T>(task: () => Promise<T>): Promise<T> => await task(),
+  };
+  const frame = {
+    type: 'hello' as const,
+    wrapperId: 'wrapper-1',
+    allocationId: state.allocationId,
+    protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+    sandboxV1: true as const,
+    processes: inventory,
+  };
+  await finishWrapperHello(
+    platform as never,
+    storage as never,
+    db,
+    owners as never,
+    ws,
+    {
+      frame,
+      provider: adapter,
+      providerRef: state.providerRef,
+      connectionId: state.connectionId,
+      credential,
+      deadlineAt: undefined,
+    } as never,
+    { kind: 'bind' }
+  );
+}
+
+function exitFrame(processId: string, droppedBytes?: number) {
+  return {
+    type: 'sandbox.process.exit' as const,
+    processId,
+    exitCode: 0,
+    ...(droppedBytes === undefined ? {} : { droppedBytes }),
+  };
+}
+
+describe('WorkspaceProcesses.exec fault-injection resilience', () => {
+  beforeEach(() => {
+    // The wrapper stub is local and deterministic: only the wait deadline is faked, so a lost
+    // notification fails fast instead of waiting out timeoutMs + 5_000.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['heartbeat', 'lost'],
+    ['heartbeat', 'exited'],
+    ['hello', 'lost'],
+    ['hello', 'exited'],
+  ] as const)(
+    'settles a waiting exec when %s inventory reports it %s without an exit frame',
+    async (source, outcome) => {
+      const { db } = await sqliteFixture();
+      const h = createExecHarness({ db });
+      const processId = `p-${source}-${outcome}`;
+      const execution = observeExec(
+        h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+      );
+      await waitFor(
+        () =>
+          readSandboxProcess(db, processId)?.status === 'running' &&
+          creditFrames(h.sent).length === 1,
+        'exec did not start'
+      );
+
+      const inventory: ProcessInventory =
+        outcome === 'lost' ? [] : [{ processId, status: 'exited' }];
+      if (source === 'heartbeat') await deliverHeartbeat(db, h.processes, h.state, inventory);
+      else await deliverHello(db, h.processes, h.state, inventory);
+
+      await waitFor(
+        () => execution.isSettled(),
+        `${source} reconciliation left the exec waiter hanging`
+      );
+      const result = await execution.promise;
+      expect(result.processId).toBe(processId);
+      expect(result.ok).toBe(outcome === 'exited');
+      if (outcome === 'lost') {
+        expect(result.error).toMatchObject({ code: 'terminal_result_missing', retryable: true });
+      } else {
+        expect(result.exitCode).toBeNull();
+      }
+    }
+  );
+
+  it('settles a truncated output stream when heartbeat reconciliation marks the process lost', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const execution = observeExec(
+      h.processes.exec({ processId: 'p-truncated', argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-truncated')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    const partial = Buffer.from('partial output').toString('base64');
+    h.processes.acceptOutput(
+      {
+        type: 'sandbox.process.output',
+        processId: 'p-truncated',
+        seq: 0,
+        stream: 'stdout',
+        data: partial,
+      },
+      h.socket
+    );
+    expect(creditFrames(h.sent)).toHaveLength(2);
+
+    await deliverHeartbeat(db, h.processes, h.state, []);
+
+    await waitFor(() => execution.isSettled(), 'truncated stream left the exec waiter hanging');
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: false,
+      processId: 'p-truncated',
+      stdout: 'partial output',
+      error: { code: 'terminal_result_missing' },
+    });
+  });
+
+  it('settles a waiting exec only after stop or teardown abandonment commits', async () => {
+    const { db, storage } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const execution = observeExec(
+      h.processes.exec({ processId: 'p-abandoned', argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-abandoned')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    expect(() =>
+      storage.transactionSync(() => {
+        abandonSandboxProcesses(db);
+        throw new Error('injected rollback');
+      })
+    ).toThrow('injected rollback');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(readSandboxProcess(db, 'p-abandoned')?.status).toBe('running');
+    expect(execution.isSettled()).toBe(false);
+
+    const abandoned = storage.transactionSync(() => abandonSandboxProcesses(db));
+    expect(abandoned).toEqual(['p-abandoned']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(execution.isSettled()).toBe(false);
+
+    h.processes.settleProcesses(abandoned);
+    await waitFor(
+      () => execution.isSettled(),
+      'committed abandonment left the exec waiter hanging'
+    );
+    expect(await execution.promise).toMatchObject({
+      ok: false,
+      processId: 'p-abandoned',
+      error: { code: 'terminal_result_missing' },
+    });
+  });
+
+  it.each([
+    ['server-pid', 'client-alias'],
+    ['same-pid', 'same-pid'],
+  ] as const)(
+    'tracks the started process id for a replay from input %s to %s',
+    async (serverPid, inputPid) => {
+      const { db, addProcess } = await sqliteFixture();
+      addProcess({
+        pid: serverPid,
+        status: 'running',
+        allocationGeneration: 'alloc-1',
+        idempotencyKey: 'idem-replay',
+        requestSha256: 'sha-replay',
+        updatedAt: Date.now(),
+      });
+      const h = createExecHarness({ db });
+      const execution = observeExec(
+        h.processes.exec({
+          processId: inputPid,
+          argv: ['echo'],
+          idempotencyKey: 'idem-replay',
+          requestSha256: 'sha-replay',
+          timeoutMs: 60_000,
+        })
+      );
+      await waitFor(
+        () =>
+          creditFrames(h.sent).some(
+            frame => frame.type === 'sandbox.process.credit' && frame.processId === serverPid
+          ),
+        'replayed exec did not credit the started process'
+      );
+
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: serverPid,
+          seq: 0,
+          stream: 'stdout',
+          data: Buffer.from('replayed').toString('base64'),
+        },
+        h.socket
+      );
+      recordSandboxProcessExit(db, {
+        pid: serverPid,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        error: null,
+        endedAt: Date.now(),
+      });
+      h.processes.acceptExit(exitFrame(serverPid));
+
+      await waitFor(
+        () => execution.isSettled(),
+        'replayed exec did not settle from the started process id'
+      );
+      expect(await execution.promise).toMatchObject({
+        ok: true,
+        processId: serverPid,
+        exitCode: 0,
+        stdout: 'replayed',
+        truncated: true,
+      });
+      expect(h.startCalls).toHaveLength(0);
+    }
+  );
+
+  it('does not let a conflicting concurrent retry evict the first waiter', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const first = observeExec(
+      h.processes.exec({
+        processId: 'p-conflict',
+        argv: ['echo'],
+        idempotencyKey: 'idem-conflict',
+        requestSha256: 'sha-1',
+        timeoutMs: 60_000,
+      })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-conflict')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'first exec did not start'
+    );
+
+    const second = observeExec(
+      h.processes.exec({
+        processId: 'p-conflict',
+        argv: ['echo'],
+        idempotencyKey: 'idem-conflict',
+        requestSha256: 'sha-2',
+        timeoutMs: 60_000,
+      })
+    );
+    await waitFor(() => second.isSettled(), 'conflicting exec did not return');
+    expect(await second.promise).toMatchObject({
+      ok: false,
+      processId: 'p-conflict',
+      error: { code: 'idempotency_conflict' },
+    });
+
+    recordSandboxProcessExit(db, {
+      pid: 'p-conflict',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame('p-conflict'));
+
+    await waitFor(() => first.isSettled(), 'conflicting retry stranded the original exec waiter');
+    expect(await first.promise).toMatchObject({
+      ok: true,
+      processId: 'p-conflict',
+      exitCode: 0,
+    });
+  });
+
+  it('fans output to concurrent collectors with one credit per frame and independent limits', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const input = {
+      processId: 'p-multi',
+      argv: ['echo'],
+      idempotencyKey: 'idem-multi',
+      requestSha256: 'sha-multi',
+      timeoutMs: 60_000,
+    };
+    const first = observeExec(h.processes.exec(input));
+    await waitFor(
+      () =>
+        readSandboxProcess(db, 'p-multi')?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'first concurrent exec did not start'
+    );
+    const second = observeExec(h.processes.exec(input));
+    await waitFor(() => creditFrames(h.sent).length === 2, 'replayed exec did not start');
+    expect(creditFrames(h.sent).map(frame => frame.processId)).toEqual(['p-multi', 'p-multi']);
+    const startsSent = creditFrames(h.sent).length;
+
+    const chunkBytes = SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES;
+    const chunk = Buffer.alloc(chunkBytes, 'a').toString('base64');
+    const acceptedFrames = Math.floor((1024 * 1024) / chunkBytes);
+    for (let seq = 0; seq < acceptedFrames; seq += 1) {
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId: 'p-multi',
+          seq,
+          stream: 'stdout',
+          data: chunk,
+        },
+        h.socket
+      );
+      expect(creditFrames(h.sent).length).toBe(startsSent + seq + 1);
+    }
+
+    h.processes.acceptOutput(
+      {
+        type: 'sandbox.process.output',
+        processId: 'p-multi',
+        seq: acceptedFrames,
+        stream: 'stdout',
+        data: chunk,
+      },
+      h.socket
+    );
+    expect(creditFrames(h.sent).length).toBe(startsSent + acceptedFrames);
+
+    recordSandboxProcessExit(db, {
+      pid: 'p-multi',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame('p-multi', 7));
+
+    await waitFor(
+      () => first.isSettled() && second.isSettled(),
+      'concurrent collectors did not all settle'
+    );
+    const [firstResult, secondResult] = await Promise.all([first.promise, second.promise]);
+    for (const result of [firstResult, secondResult]) {
+      expect(result).toMatchObject({
+        ok: true,
+        processId: 'p-multi',
+        exitCode: 0,
+        truncated: true,
+        droppedBytes: 7,
+      });
+      expect(result.stdout.length).toBe(acceptedFrames * chunkBytes);
+    }
+  });
+
+  it('settles immediately when the process row is deleted before the waiter starts', async () => {
+    const { db, sqlite } = await sqliteFixture();
+    const h = createExecHarness({
+      db,
+      onAllocationRead: readIndex => {
+        if (readIndex === 2)
+          sqlite.prepare('DELETE FROM sandbox_processes WHERE pid = ?').run('p-vanished');
+      },
+    });
+    const execution = observeExec(
+      h.processes.exec({ processId: 'p-vanished', argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(() => execution.isSettled(), 'missing process row left the exec waiter hanging');
+    expect(await execution.promise).toMatchObject({
+      ok: false,
+      processId: 'p-vanished',
+      error: { code: 'terminal_result_missing' },
+    });
+  });
+
+  it.each([
+    ['429 rate limited', 'rate_limited', true],
+    ['502 bad gateway', 'bad_gateway', true],
+    ['start timeout', 'timeout', false],
+  ] as const)(
+    'propagates a seeded wrapper %s fault without leaking a collector',
+    async (label, code, wrapperReplied) => {
+      const { db } = await sqliteFixture();
+      const processId = `p-fault-${code}`;
+      const h = createExecHarness({
+        db,
+        start: async (_frame, onWrapperReply) => {
+          if (wrapperReplied) onWrapperReply?.();
+          return {
+            ok: false,
+            error: { code, message: `injected ${label}`, retryable: true },
+          };
+        },
+      });
+      const execution = observeExec(
+        h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+      );
+      await waitFor(() => execution.isSettled(), `${label} did not fail promptly`);
+      expect(await execution.promise).toMatchObject({
+        ok: false,
+        processId,
+        error: { code: wrapperReplied ? code : 'unavailable', retryable: true },
+      });
+
+      const credits = creditFrames(h.sent).length;
+      h.processes.acceptOutput(
+        {
+          type: 'sandbox.process.output',
+          processId,
+          seq: 0,
+          stream: 'stdout',
+          data: Buffer.from('stale').toString('base64'),
+        },
+        h.socket
+      );
+      expect(creditFrames(h.sent)).toHaveLength(credits);
+    }
+  );
 });

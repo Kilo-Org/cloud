@@ -27,7 +27,7 @@ vi.mock('./workspace-spec.js', async importOriginal => ({
 }));
 vi.mock('./sandbox-processes.js', async importOriginal => ({
   ...(await importOriginal<typeof SandboxProcessesModule>()),
-  abandonSandboxProcesses: vi.fn(),
+  abandonSandboxProcesses: vi.fn(() => []),
   countLiveSandboxProcesses: () => 0,
   hasLiveSandboxProcesses: () => false,
   liveSandboxProcesses: () => [],
@@ -348,6 +348,7 @@ describe('forceWorkspaceLeaseStop', () => {
       },
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
       snapshots: { abortCapture: vi.fn() },
+      processes: { settleProcesses: vi.fn() },
     };
     return {
       owners,
@@ -556,6 +557,7 @@ describe('startWorkspaceStop reconnect verification', () => {
       },
       snapshots: { abortCapture },
       workspace: { idleTimeoutMs: () => options.idleTimeoutMs ?? 600_000 },
+      processes: { settleProcesses: vi.fn() },
     };
     const platform = {
       sandboxId: 'sbx-test',

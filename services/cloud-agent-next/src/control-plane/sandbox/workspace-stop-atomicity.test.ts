@@ -266,6 +266,7 @@ async function fixture(
     provider,
     snapshots: { abortCapture: vi.fn(), capturing: () => false },
     workspace: { idleTimeoutMs: () => 600_000 },
+    processes: { settleProcesses: vi.fn() },
     prepare: { dispatching: () => false },
     launch: { busy: () => false },
     workspaceScm: { issueForConnected: vi.fn(async () => {}) },
@@ -314,6 +315,7 @@ async function fixture(
     await expect(stop.read()).resolves.toEqual({ epoch: 3, at: 100 });
     await expect(storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({ epoch: 3, at: 100 });
     expect(stop.reconnectRetry(expectedState)).toEqual(reconnectRetry);
+    expect(owners.processes.settleProcesses).not.toHaveBeenCalled();
   };
   const assertStoppedTransition = async () => {
     expect(readWorkspaceSpec(db)?.desiredState).toBe('stopped');
@@ -322,6 +324,7 @@ async function fixture(
     await expect(stop.read()).resolves.toEqual({ epoch: 4, at: NOW });
     await expect(storage.get(WORKSPACE_STOP_KEY)).resolves.toEqual({ epoch: 4, at: NOW });
     expect(stop.reconnectRetry(state)).toBeUndefined();
+    expect(owners.processes.settleProcesses).toHaveBeenCalledWith([PROCESS_ID]);
   };
   const finish = async () => {
     providerStop.resolve('terminal');

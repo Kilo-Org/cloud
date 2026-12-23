@@ -48,6 +48,7 @@ import {
   workspaceIdleTimeoutMs,
 } from './workspace-spec.js';
 import { FACTORY_EXPLICIT_STOP_PREFIX } from './workspace-stop.js';
+import type { WorkspaceProcesses } from './workspace-processes.js';
 import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
@@ -352,6 +353,8 @@ export type TeardownOwners = ControlOwners & {
   artifacts: WorkspaceArtifactIndex;
   /** Drops the cached worktree changes of a deleted worktree. */
   worktreeChanges: { purge(worktreeId: string): void };
+  /** Settles in-flight `exec` waiters after a committed teardown abandons live processes. */
+  processes: Pick<WorkspaceProcesses, 'settleProcesses'>;
 };
 
 /**
@@ -373,13 +376,16 @@ async function tombstoneWorkspace(
   // fails or is evicted anywhere after it, even before its provider journal, is retried.
   const retryAt = owners.teardown.nextRetryAt();
   await platform.armBy(retryAt);
+  let abandoned: string[] = [];
   storage.transactionSync(() => {
     owners.teardown.scheduleRetry(retryAt);
     markWorkspaceDeleted(db);
-    abandonSandboxProcesses(db);
+    abandoned = abandonSandboxProcesses(db);
     dropWorkspacePrepareGrants(db, workspace.workspaceId);
     dropWorkspaceScmGrant(platform, db, 'workspace_deleted');
   });
+  // Only after the tombstone transaction committed may in-flight `exec` waiters settle.
+  owners.processes.settleProcesses(abandoned);
   // The deletion owns the disk now, so a scheduled release stops tracking it.
   await cancelRetainedWorkspaceRelease(platform, owners, 'workspace_deleted');
   owners.teardown.forgetInteractive();

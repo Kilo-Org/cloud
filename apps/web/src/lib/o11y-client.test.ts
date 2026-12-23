@@ -23,7 +23,7 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
   vercelIdentity: jest.fn(() => mockIdentity),
 }));
 
-const mockTokenGet = jest.fn<Promise<string>, [unknown, unknown]>();
+const mockTokenGet = jest.fn<Promise<string>, [unknown, unknown, { signal?: AbortSignal }?]>();
 const mockCreateHttpServiceTokens = jest.fn((_options: { stsUrl: string }) => ({
   get: mockTokenGet,
 }));

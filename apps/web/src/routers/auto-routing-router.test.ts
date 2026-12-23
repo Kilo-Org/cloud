@@ -5,6 +5,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { auto_routing_custom_routers, type Organization, type User } from '@kilocode/db/schema';
 import {
+  getAutoRoutingClassifierModel,
   getAutoRoutingMode,
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
@@ -29,6 +30,7 @@ const mockedPlatform = jest.mocked(getPlatformMeasurements);
 const mockedPause = jest.mocked(pausePoolBenchmark);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client', () => ({
+  getAutoRoutingClassifierModel: jest.fn(),
   getAutoRoutingMode: jest.fn(),
   updateAutoRoutingMode: jest.fn(),
 }));
@@ -300,6 +302,37 @@ describe('autoRouting router', () => {
         name: 'Cross tenant',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('explains a blocked classifier to organization members only', async () => {
+    const organization = await createTestOrganization('Region Org', user.id, 0, {
+      data_region: 'eu',
+    });
+    jest.mocked(getAutoRoutingClassifierModel).mockResolvedValue({
+      status: 200,
+      body: {
+        model: 'vendor/classifier',
+        override: null,
+        benchmarkWinner: null,
+        defaultModel: 'vendor/classifier',
+      },
+    });
+    const input = { organizationId: organization.id };
+    await expect(callerFor(user).getClassifierBlock(input)).resolves.toEqual({
+      reason: 'inference_region',
+    });
+    const outsider = await insertTestUser();
+    await expect(callerFor(outsider).getClassifierBlock(input)).rejects.toMatchObject({
+      code: expect.stringMatching(/UNAUTHORIZED|FORBIDDEN|NOT_FOUND/),
+    });
+
+    jest.mocked(getAutoRoutingClassifierModel).mockResolvedValue({
+      status: 503,
+      body: { error: 'unavailable' },
+    });
+    await expect(callerFor(user).getClassifierBlock(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
   });
 
   test('exposes auto-routing mode and platform measurements', async () => {

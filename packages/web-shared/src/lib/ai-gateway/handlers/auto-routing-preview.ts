@@ -7,6 +7,7 @@ import * as z from 'zod';
 import {
   AutoRoutingPreviewPublicRequestSchema,
   AutoRoutingPreviewRequestSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   estimateRoutingTokens,
   type AutoRoutingPreviewPublicRequest,
   type AutoRoutingPreviewPublicResponse,
@@ -18,8 +19,9 @@ import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/clas
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import { classifierNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
-import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
+import { evaluateAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import {
   autoRoutingPolicyForCaller,
   candidateModelIdsFromTable,
@@ -311,7 +313,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
         apiKind: 'chat_completions',
         modelIds: [],
       }).then(callerPolicy =>
-        getAllowedClassifiers({
+        evaluateAllowedClassifiers({
           policy: callerPolicy,
           privacy: classifierProvider,
           openRouterDisabled: gatewaySettings.openRouterDisabled,
@@ -371,6 +373,11 @@ export async function prepareAutoRoutingPreview(request: Request) {
     });
     if (!result)
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+    if (result === CLASSIFIER_NOT_ALLOWED_ERROR) {
+      const response = classifierNotAllowedResponse();
+      response.headers.set('cache-control', 'no-store');
+      return { kind: 'error', response } as const;
+    }
 
     const {
       model,

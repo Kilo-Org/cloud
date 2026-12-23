@@ -1,4 +1,5 @@
 import {
+  AutoRoutingClassifierModelResponseSchema,
   AutoRoutingModeResponseSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterClientEntryIdSchema,
@@ -20,9 +21,11 @@ import {
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  getAutoRoutingClassifierModel,
   getAutoRoutingMode,
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { getOrganizationClassifierBlock } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   baseProcedure,
@@ -87,6 +90,11 @@ const GetPlatformMeasurementsInput = OrganizationIdInput.extend({
   router: AutoRouterInput,
 });
 const GetModeInput = OrganizationIdInput;
+const ClassifierBlockSchema = z.discriminatedUnion('reason', [
+  z.object({ reason: z.literal('inference_region') }),
+  z.object({ reason: z.literal('openrouter_disabled') }),
+  z.object({ reason: z.literal('model_access'), model: z.string() }),
+]);
 const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
 
 function parseContractInput<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -328,6 +336,24 @@ export const autoRoutingRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await resolveModeOwner(ctx, input.organizationId, 'read');
       return modeResult(await getAutoRoutingMode(owner));
+    }),
+
+  /** Why the organization's settings keep Auto from classifying requests, or null. */
+  getClassifierBlock: baseProcedure
+    .input(z.object({ organizationId: z.uuid().toLowerCase() }))
+    .output(ClassifierBlockSchema.nullable())
+    .query(async ({ ctx, input }) => {
+      const { ownerId } = await resolveModeOwner(ctx, input.organizationId, 'read');
+      const classifier = AutoRoutingClassifierModelResponseSchema.safeParse(
+        (await getAutoRoutingClassifierModel()).body
+      );
+      if (!classifier.success) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Auto-routing classifier is unavailable',
+        });
+      }
+      return await getOrganizationClassifierBlock(ownerId, classifier.data.model);
     }),
 
   setMode: baseProcedure

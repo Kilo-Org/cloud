@@ -1,6 +1,7 @@
 import {
   ClassifierOutputSchema,
   AutoRoutingPreviewRequestSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   benchmarkPairKey,
   isVirtualAutoModelId,
   MirrorPayloadSchema,
@@ -1276,6 +1277,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
       comparisonContext,
     });
   } catch (error) {
+    if (isPolicyDenial(error)) return c.json({ error: CLASSIFIER_NOT_ALLOWED_ERROR }, 403);
     console.warn('auto_routing_preview_failed', { reason: classifierErrorStatus(error) });
     return c.json({ error: 'Routing preview unavailable' }, 503);
   }

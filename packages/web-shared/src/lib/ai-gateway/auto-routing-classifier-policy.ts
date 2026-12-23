@@ -48,7 +48,7 @@ export async function getAllowedClassifiers(
   input: ClassifierPolicyInput
 ): Promise<AllowedClassifiers | undefined> {
   try {
-    return await evaluateClassifiers(input);
+    return await evaluateAllowedClassifiers(input);
   } catch (error) {
     warnExceptInTest('Auto routing classifier policy unavailable', {
       error: error instanceof Error ? error.message : String(error),
@@ -57,7 +57,8 @@ export async function getAllowedClassifiers(
   }
 }
 
-async function evaluateClassifiers({
+/** `getAllowedClassifiers` for callers that must tell a policy refusal from a failed evaluation. */
+export async function evaluateAllowedClassifiers({
   policy,
   privacy,
   openRouterDisabled,
@@ -67,6 +68,7 @@ async function evaluateClassifiers({
   const modelPolicy = policy && policyNeedsCandidateEvaluation(policy) ? policy : null;
   if (!modelPolicy && !isDataCollectionExplicitlyDisallowed(privacy)) return undefined;
   const modelIds = [...(await getOpenRouterSystemOneModelIdsFromDatabase())];
+  if (modelIds.length === 0) throw new Error('No System One models in the catalog');
   const targets = await Promise.all(modelIds.map(resolveOpenRouterModelAlias));
   const providerLookup = createBatchedProviderLookup([...new Set(targets)]);
   const allowed: AllowedClassifiers = {};
@@ -90,10 +92,10 @@ async function evaluateClassifiers({
   return allowed;
 }
 
-/** The policy the auto-routing Worker applies to custom router requests it receives directly. */
-export async function autoRoutingPolicyForMember(
-  request: AutoRoutingDeniedModelsRequest
-): Promise<AutoRoutingDeniedModelsResponse> {
+/** Reads the organization's settings beside the policy that applies to the caller. */
+async function loadClassifierPolicyInput(
+  request: AutoRoutingDeniedModelsRequest & { organizationBot?: boolean }
+) {
   const [policy, [organization]] = await Promise.all([
     autoRoutingPolicyForCaller(request),
     readDb
@@ -102,21 +104,55 @@ export async function autoRoutingPolicyForMember(
       .where(and(eq(organizations.id, request.organizationId), isNull(organizations.deleted_at)))
       .limit(1),
   ]);
-  const { openRouterDisabled } = getOrganizationGatewaySettings({
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings({
     id: organization?.id,
     plan: organization?.plan,
     settings: organization?.settings,
   });
-  const classifierProvider = policy?.dataCollection
+  const privacy: ClassifierProvider | undefined = policy?.dataCollection
     ? { data_collection: policy.dataCollection }
     : undefined;
+  return { policy, privacy, openRouterDisabled, dataRegion };
+}
+
+/** The policy the auto-routing Worker applies to custom router requests it receives directly. */
+export async function autoRoutingPolicyForMember(
+  request: AutoRoutingDeniedModelsRequest
+): Promise<AutoRoutingDeniedModelsResponse> {
+  const { policy, privacy, openRouterDisabled } = await loadClassifierPolicyInput(request);
   const [deniedModelIds, allowedClassifiers] = await Promise.all([
     deniedAutoRoutingModelIdsForMember(request, policy),
-    getAllowedClassifiers({ policy, privacy: classifierProvider, openRouterDisabled }),
+    getAllowedClassifiers({ policy, privacy, openRouterDisabled }),
   ]);
   return {
     deniedModelIds,
     allowedClassifiers: allowedClassifiers ?? null,
-    ...(classifierProvider && { classifierProvider }),
+    ...(privacy && { classifierProvider: privacy }),
   };
+}
+
+export type ClassifierBlock =
+  | { reason: 'inference_region' }
+  | { reason: 'openrouter_disabled' }
+  | { reason: 'model_access'; model: string };
+
+/**
+ * Why the organization's default access keeps Auto from classifying, or null when it does not.
+ * Group policies can widen this for their own members.
+ */
+export async function getOrganizationClassifierBlock(
+  organizationId: string,
+  classifierModel: string
+): Promise<ClassifierBlock | null> {
+  const { dataRegion, ...input } = await loadClassifierPolicyInput({
+    organizationId,
+    organizationBot: true,
+    userId: organizationId,
+    modelIds: [],
+  });
+  if (dataRegion) return { reason: 'inference_region' };
+  if (input.openRouterDisabled) return { reason: 'openrouter_disabled' };
+  const allowed = await evaluateAllowedClassifiers(input);
+  if (!allowed || Object.hasOwn(allowed, classifierModel)) return null;
+  return { reason: 'model_access', model: await resolveOpenRouterModelAlias(classifierModel) };
 }

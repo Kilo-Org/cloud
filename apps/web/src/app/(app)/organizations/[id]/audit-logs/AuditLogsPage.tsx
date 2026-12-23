@@ -27,7 +27,7 @@ type Props = {
 export function AuditLogsPage({ organizationId, role, organizationPlan }: Props) {
   const trpc = useTRPC();
   const pagination = useAuditLogsPagination();
-  const { filters, setFilter, clearFilters } = useAuditLogsFilters({
+  const { filters, debouncedFilters, setFilter, clearFilters } = useAuditLogsFilters({
     onFiltersChange: pagination.reset,
   });
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
@@ -41,11 +41,11 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
       organizationId,
       before: pagination.currentPage.before,
       after: pagination.currentPage.after,
-      action: filters.action,
-      actorEmail: filters.actorEmail,
-      fuzzySearch: filters.fuzzySearch,
-      startTime: filters.startTime?.toISOString(),
-      endTime: filters.endTime?.toISOString(),
+      action: debouncedFilters.action,
+      actorEmail: debouncedFilters.actorEmail,
+      fuzzySearch: debouncedFilters.fuzzySearch,
+      startTime: debouncedFilters.startTime?.toISOString(),
+      endTime: debouncedFilters.endTime?.toISOString(),
     }),
     enabled: canViewAuditLogs,
     staleTime: 30000, // 30 seconds

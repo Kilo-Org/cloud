@@ -379,6 +379,11 @@ describe('BitbucketAuthorizationService', () => {
     await expect(
       service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'not_connected' });
+
+    database.rows = [expiring, expiring, expiring, expiring, activeRow()];
+    await expect(
+      service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
   });
 
   it('fails closed before using a nullable OAuth authorizer', async () => {

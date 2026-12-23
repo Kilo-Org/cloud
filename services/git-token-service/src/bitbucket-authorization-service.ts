@@ -406,7 +406,7 @@ export class BitbucketAuthorizationService {
       } catch (error) {
         if (error instanceof BitbucketRefreshParentInvalidatedError) {
           const reloaded = await this.loadAuthorization(db, candidate.owner);
-          return reloaded.status === 'available' ? { status: 'reconnect_required' } : reloaded;
+          return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
         }
         throw error;
       }

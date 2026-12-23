@@ -400,6 +400,113 @@ export type BuildProfileConfigIndicatorStateInput = {
   hasRepoBindingError?: boolean;
 };
 
+export type ProfileSelectorOwnerType = 'organization' | 'user';
+
+/** One profile as the web and mobile selectors list it. */
+export type ProfileSelectorProfile = Readonly<{
+  id: string;
+  name: string;
+  varCount: number;
+  commandCount: number;
+  isDefault: boolean;
+  ownerType: ProfileSelectorOwnerType;
+}>;
+
+export type ProfileSelectorGroupKey = 'organization' | 'personal';
+
+export type ProfileSelectorGroupItem = Readonly<{
+  profile: ProfileSelectorProfile;
+  isEffectiveDefault: boolean;
+}>;
+
+export type ProfileSelectorGroup = Readonly<{
+  key: ProfileSelectorGroupKey;
+  items: readonly ProfileSelectorGroupItem[];
+}>;
+
+export type ProfileSelectorModel = Readonly<{
+  groups: ProfileSelectorGroup[];
+  selectedProfile: ProfileSelectorProfile | null;
+  selectedIsEffectiveDefault: boolean;
+  effectiveDefaultProfile: ProfileSelectorProfile | null;
+}>;
+
+export type BuildProfileSelectorModelInput = Readonly<{
+  /** The route's organization scope; `undefined` is a personal context. */
+  organizationId?: string;
+  /** Organization profiles; ignored in personal context. */
+  orgProfiles: readonly ProfileSelectorProfile[];
+  /** Personal profiles (the `list` result in personal context). */
+  personalProfiles: readonly ProfileSelectorProfile[];
+  /** `listCombined.effectiveDefaultId`, used in organization context. */
+  effectiveDefaultId: string | null;
+  /** The profile the form currently holds as an override, or null for none. */
+  selectedProfileId: string | null;
+}>;
+
+/**
+ * Whether a profile is the effective default in the selector's context. In
+ * organization context the server-computed `effectiveDefaultId` drives both
+ * groups; in personal context the profile's own `isDefault` flag does.
+ */
+export function isEffectiveProfileSelectorDefault(
+  profile: Pick<ProfileSelectorProfile, 'id' | 'isDefault'>,
+  organizationId: string | undefined,
+  effectiveDefaultId: string | null
+): boolean {
+  return organizationId !== undefined ? profile.id === effectiveDefaultId : profile.isDefault;
+}
+
+/**
+ * Shared selector model for web and mobile: organization then personal groups
+ * (empty groups omitted, organization profiles only in organization context),
+ * effective-default resolution, and selected-profile resolution.
+ */
+export function buildProfileSelectorModel({
+  organizationId,
+  orgProfiles,
+  personalProfiles,
+  effectiveDefaultId,
+  selectedProfileId,
+}: BuildProfileSelectorModelInput): ProfileSelectorModel {
+  const isOrganization = organizationId !== undefined;
+  const itemsFor = (profiles: readonly ProfileSelectorProfile[]): ProfileSelectorGroupItem[] =>
+    profiles.map(profile => ({
+      profile,
+      isEffectiveDefault: isEffectiveProfileSelectorDefault(
+        profile,
+        organizationId,
+        effectiveDefaultId
+      ),
+    }));
+
+  const groups: ProfileSelectorGroup[] = [];
+  if (isOrganization && orgProfiles.length > 0) {
+    groups.push({ key: 'organization', items: itemsFor(orgProfiles) });
+  }
+  if (personalProfiles.length > 0) {
+    groups.push({ key: 'personal', items: itemsFor(personalProfiles) });
+  }
+
+  // Personal context reads the personal list alone: organization profiles are
+  // not selectable there, even if a caller passed them.
+  const contextProfiles = isOrganization ? [...orgProfiles, ...personalProfiles] : personalProfiles;
+  const selectedProfile = contextProfiles.find(profile => profile.id === selectedProfileId) ?? null;
+  const effectiveDefaultProfile =
+    contextProfiles.find(profile =>
+      isEffectiveProfileSelectorDefault(profile, organizationId, effectiveDefaultId)
+    ) ?? null;
+
+  return {
+    groups,
+    selectedProfile,
+    selectedIsEffectiveDefault:
+      selectedProfile !== null &&
+      isEffectiveProfileSelectorDefault(selectedProfile, organizationId, effectiveDefaultId),
+    effectiveDefaultProfile,
+  };
+}
+
 export {
   MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_DESCRIPTION_LENGTH,

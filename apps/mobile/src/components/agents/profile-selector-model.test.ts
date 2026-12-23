@@ -90,7 +90,7 @@ describe('buildProfileSelectorState', () => {
       organizationId: undefined,
       orgProfiles: [ORG_PROFILE],
       personalProfiles: [PERSONAL_PROFILE, PERSONAL_DEFAULT],
-      effectiveDefaultId: 'user-2',
+      effectiveDefaultId: null,
       selectedProfileId: null,
     });
 
@@ -106,7 +106,7 @@ describe('buildProfileSelectorState', () => {
       organizationId: undefined,
       orgProfiles: [],
       personalProfiles: [PERSONAL_PROFILE, PERSONAL_DEFAULT],
-      effectiveDefaultId: 'user-2',
+      effectiveDefaultId: null,
       selectedProfileId: null,
     });
     const organization = buildProfileSelectorState({
@@ -137,7 +137,7 @@ describe('buildProfileSelectorState', () => {
       organizationId: undefined,
       orgProfiles: [],
       personalProfiles: [PERSONAL_PROFILE, PERSONAL_DEFAULT],
-      effectiveDefaultId: 'user-2',
+      effectiveDefaultId: null,
       selectedProfileId: 'user-2',
     });
 

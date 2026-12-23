@@ -1,7 +1,7 @@
 /** Dropdown to select an environment profile with default indicator. */
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { FolderCog, Star, Settings, AlertCircle, Loader2, Building, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,6 +14,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  buildProfileSelectorModel,
+  type ProfileSelectorProfile,
+} from '@kilocode/app-shared/agent-profile';
 import {
   useProfiles,
   useCombinedProfiles,
@@ -64,10 +68,18 @@ export function ProfileSelector({
       ? []
       : (combinedQuery.data?.personalProfiles ?? [])
     : (regularQuery.data ?? []).map(p => ({ ...p, ownerType: 'user' as const }));
-  const effectiveDefaultId = organizationId ? combinedQuery.data?.effectiveDefaultId : null;
+  const effectiveDefaultId = organizationId
+    ? (combinedQuery.data?.effectiveDefaultId ?? null)
+    : null;
   const allProfiles = [...orgProfiles, ...personalProfiles];
-
-  const selectedProfile = allProfiles.find(p => p.id === selectedProfileId);
+  const selectorOrganizationId = organizationId || undefined;
+  const { groups, selectedProfile, selectedIsEffectiveDefault } = buildProfileSelectorModel({
+    organizationId: selectorOrganizationId,
+    orgProfiles,
+    personalProfiles,
+    effectiveDefaultId,
+    selectedProfileId,
+  });
 
   const handleValueChange = (value: string) => {
     if (value === '__manage__') {
@@ -94,7 +106,7 @@ export function ProfileSelector({
     );
   }
 
-  const renderProfileItem = (profile: ProfileSummaryWithOwner, isEffectiveDefault: boolean) => (
+  const renderProfileItem = (profile: ProfileSelectorProfile, isEffectiveDefault: boolean) => (
     <SelectItem key={profile.id} value={profile.id}>
       <div className="flex items-center gap-2">
         {profile.ownerType === 'organization' ? (
@@ -138,7 +150,7 @@ export function ProfileSelector({
                     )}
                     <span className="flex items-center gap-1 truncate">
                       {selectedProfile.name}
-                      {selectedProfileId === effectiveDefaultId && (
+                      {selectedIsEffectiveDefault && (
                         <Star className="text-primary h-3 w-3 shrink-0 fill-current" />
                       )}
                     </span>
@@ -158,34 +170,21 @@ export function ProfileSelector({
             <span className="text-muted-foreground">No profile</span>
           </SelectItem>
 
-          {/* Org profiles section (only in org context) */}
-          {organizationId && orgProfiles.length > 0 && (
-            <>
+          {groups.map(group => (
+            <Fragment key={group.key}>
               <SelectSeparator />
               <SelectGroup>
-                <SelectLabel>Organization Profiles</SelectLabel>
-                {orgProfiles.map(profile =>
-                  renderProfileItem(profile, profile.id === effectiveDefaultId)
-                )}
+                <SelectLabel>
+                  {group.key === 'organization'
+                    ? 'Organization Profiles'
+                    : organizationId
+                      ? 'Personal Profiles'
+                      : 'Your Profiles'}
+                </SelectLabel>
+                {group.items.map(item => renderProfileItem(item.profile, item.isEffectiveDefault))}
               </SelectGroup>
-            </>
-          )}
-
-          {/* Personal profiles section */}
-          {personalProfiles.length > 0 && (
-            <>
-              <SelectSeparator />
-              <SelectGroup>
-                <SelectLabel>{organizationId ? 'Personal Profiles' : 'Your Profiles'}</SelectLabel>
-                {personalProfiles.map(profile =>
-                  renderProfileItem(
-                    profile,
-                    organizationId ? profile.id === effectiveDefaultId : profile.isDefault
-                  )
-                )}
-              </SelectGroup>
-            </>
-          )}
+            </Fragment>
+          ))}
 
           <SelectSeparator />
           <SelectItem value="__manage__">

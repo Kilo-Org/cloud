@@ -16,6 +16,22 @@ locals {
       name = "kilocode-ai-gateway-secure-proxy"
       id   = "prj_7DqM6zcZkUdAwNXLciEtmQBBYjVd"
     }
+    kilocode_landing = {
+      name = "kilocode-landing"
+      id   = "prj_Z7Vq949IRB5i3VG2moWvHC76yTff"
+    }
+    community_contributions_dashboard = {
+      name = "community-contributions-dashboard"
+      id   = "prj_j1M0yZxZAzrUrEH7cCK89ifvHmrm"
+    }
+    kilocode_legacy = {
+      name = "kilocode-legacy"
+      id   = "prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg"
+    }
+    kilocode_global_app = {
+      name = "kilocode-global-app"
+      id   = "prj_6fLUNUuIEpERH9Al1V4U17SdHAnK"
+    }
   }
 }
 
@@ -32,6 +48,6 @@ resource "vercel_project" "all" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [build_command, dev_command, framework, ignore_command, install_command, output_directory, root_directory, git_repository]
+    ignore_changes  = all
   }
 }

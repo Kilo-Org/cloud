@@ -1,6 +1,10 @@
 import { captureException } from '@sentry/nextjs';
 
-import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
+import {
+  collectReplicationHealth,
+  samplePrimaryWal,
+  type ReplicationHealthReport,
+} from '@/lib/replication-health';
 import type * as ReplicationHealth from '@/lib/replication-health';
 
 beforeEach(() => {
@@ -10,6 +14,7 @@ beforeEach(() => {
 jest.mock('@/lib/replication-health', () => ({
   ...jest.requireActual<typeof ReplicationHealth>('@/lib/replication-health'),
   collectReplicationHealth: jest.fn(),
+  samplePrimaryWal: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -19,6 +24,7 @@ jest.mock('@sentry/nextjs', () => ({
 import { GET } from './route';
 
 const mockCollect = jest.mocked(collectReplicationHealth);
+const mockSample = jest.mocked(samplePrimaryWal);
 const mockCaptureException = jest.mocked(captureException);
 
 function report(overrides: Partial<ReplicationHealthReport> = {}): ReplicationHealthReport {
@@ -47,6 +53,7 @@ describe('GET /api/cron/db-replication-health', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
     mockCollect.mockResolvedValue(report());
+    mockSample.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -58,6 +65,7 @@ describe('GET /api/cron/db-replication-health', () => {
 
     expect(response.status).toBe(401);
     expect(mockCollect).not.toHaveBeenCalled();
+    expect(mockSample).not.toHaveBeenCalled();
   });
 
   it('does not alert when replication is healthy', async () => {
@@ -91,6 +99,9 @@ describe('GET /api/cron/db-replication-health', () => {
   });
 
   it('alerts when a replica is lagging', async () => {
+    mockSample
+      .mockResolvedValueOnce({ sampled_at: '2026-07-30 09:39:05+00', flush_position_bytes: '120' })
+      .mockResolvedValueOnce({ sampled_at: '2026-07-30 09:39:07+00', flush_position_bytes: '150' });
     mockCollect.mockResolvedValue(
       report({
         healthy: false,
@@ -99,8 +110,11 @@ describe('GET /api/cron/db-replication-health', () => {
             name: 'us-west',
             status: 'lagging',
             in_recovery: true,
-            replay_lsn: '1EE6/65035140',
-            receive_lsn: '1EE6/65035140',
+            replica_sampled_at: '2026-07-30 09:39:06+00',
+            replay_position_bytes: '100',
+            receive_position_bytes: '100',
+            replay_lsn: '0/64',
+            receive_lsn: '0/64',
             receive_replay_gap_bytes: '0',
             last_xact_replay_timestamp: '2026-07-22 10:41:00+00',
             replay_delay_seconds: 691200,
@@ -116,9 +130,23 @@ describe('GET /api/cron/db-replication-health', () => {
     expect(body.healthy).toBe(false);
     expect(body.problems).toEqual([expect.stringContaining('replica us-west: lagging')]);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockSample.mock.invocationCallOrder[0]).toBeLessThan(
+      mockCollect.mock.invocationCallOrder[0]
+    );
+    expect(mockSample.mock.invocationCallOrder[1]).toBeGreaterThan(
+      mockCollect.mock.invocationCallOrder[0]
+    );
+    expect(JSON.parse(String(jest.mocked(console.log).mock.calls[0][0]))).toMatchObject({
+      type: 'db_replication_health',
+      name: 'us-west',
+      primary_flush_bytes_before: '120',
+      primary_flush_bytes_after: '150',
+      transport_lag_bytes_min: '20',
+      total_lag_bytes_max: '50',
+    });
   });
 
-  it('emits one walsender line per replica so lag can be split into transport vs replay', async () => {
+  it('distinguishes masked sender statistics from genuine zero lag without alerting', async () => {
     mockCollect.mockResolvedValue(
       report({
         walSenders: [
@@ -126,6 +154,7 @@ describe('GET /api/cron/db-replication-health', () => {
             application_name: 'main',
             client_addr: '54.153.89.218/32',
             state: 'streaming',
+            stats_visible: true,
             sync_state: 'async',
             sent_lag_bytes: '0',
             flush_lag_bytes: '690368',
@@ -133,6 +162,19 @@ describe('GET /api/cron/db-replication-health', () => {
             write_lag_seconds: 0.15,
             flush_lag_seconds: 0.15,
             replay_lag_seconds: 199,
+          },
+          {
+            application_name: 'main',
+            client_addr: null,
+            state: null,
+            stats_visible: false,
+            sync_state: null,
+            sent_lag_bytes: null,
+            flush_lag_bytes: null,
+            replay_lag_bytes: null,
+            write_lag_seconds: null,
+            flush_lag_seconds: null,
+            replay_lag_seconds: null,
           },
         ],
       })
@@ -148,11 +190,20 @@ describe('GET /api/cron/db-replication-health', () => {
     expect(logged).toEqual([
       expect.objectContaining({
         client_addr: '54.153.89.218/32',
+        stats_visible: true,
+        sent_lag_bytes: '0',
         flush_lag_seconds: 0.15,
         replay_lag_seconds: 199,
         timestamp: '2026-07-30T09:39:06.000Z',
       }),
+      expect.objectContaining({
+        stats_visible: false,
+        sent_lag_bytes: null,
+        flush_lag_bytes: null,
+        replay_lag_bytes: null,
+      }),
     ]);
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('alerts when a slot is at risk', async () => {

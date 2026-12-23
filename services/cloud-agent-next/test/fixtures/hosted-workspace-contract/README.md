@@ -10,6 +10,7 @@ consumes.
 | `getHostedWorkspace` | query | One workspace with its root sessions and passive PR summary |
 | `getHostedWorkspaceStatus` | query | Passive compute/activity/wake/billing/deletion projection |
 | `listHostedWorkspaceRepositories` | query | Eligible additional GitHub repositories for the current organization, primary and pinned integration |
+| `listHostedWorkspaceEnvironments` | query | Passive, display-safe saved environments compatible with the active owner scope and primary repository |
 | `createHostedWorkspace` | mutation | Create a workspace and its first root |
 | `createHostedWorkspaceSession` | mutation | Add a root session to an existing workspace |
 | `continueHostedWorkspace` | mutation | Continue imported sessions in a hosted workspace |
@@ -50,6 +51,15 @@ consumes.
   current Kilo session other than the one the operation recorded returns `CONFLICT`
   `workspace_identity_conflict` and tears nothing down. A request without the field keeps
   the v5 behavior for an unchanged root.
+- `v7.json` is a delta on `v6.json` in the same format. It adds the passive
+  `listHostedWorkspaceEnvironments` query returning
+  `hostedEnvironmentsVersion: 1`, and adds the optional explicit
+  `environment: { id, configurationRevision }` selector to
+  `createHostedWorkspace`. Environment summaries expose only `id`, `name`,
+  nullable `description` (currently `null`; environments store no description),
+  `configurationRevision` and repository summaries `{ platform, repoFullName }`.
+  Omission is explicit **None**. A saved environment and nonempty
+  `additionalRepositoryIds` are mutually exclusive.
 - The fixture test validates v1/v2/v3 examples with the historical workspace
   summary shape and verifies the additive v5 catalog and create contracts. It asserts that each
   released version stays an append-only subset of the registered router and
@@ -76,6 +86,30 @@ Pass the same organization, primary, and `repository.githubIntegrationId` to
 Do not change the operation key to retry an ambiguous response, and do not reuse
 the key for a different selection. The create response has the same shape as
 before, including the absence of a message ID for a promptless create.
+
+## Saved environment selection
+
+Probe the passive catalog with the active personal or organization scope and
+primary repository. Follow `nextPage` until omitted; a nonterminal page at the
+100-page cap fails with `hosted_workspace_environment_catalog_unavailable`
+instead of silently truncating. An absent route, a different capability version,
+or an error never falls back to a no-environment create. Listing is passive: it starts no compute and projects
+only display-safe fields, never variables, secrets, commands, egress rules,
+provider credentials or resolved runtime configuration.
+
+Pass the environment id and the listed `configurationRevision` to
+`createHostedWorkspace` alongside the primary repository and any independent
+profile. Cloud reauthorizes the environment and primary repository immediately
+before binding the create intent. Draft, foreign, revoked, stale, incompatible
+and unsupported selections fail with distinct typed errors
+(`hosted_workspace_environment_draft`, `_foreign`, `_revoked`, `_stale`,
+`_incompatible`, `_unsupported`); combining a saved environment with
+`additionalRepositoryIds` fails with
+`hosted_workspace_environment_repository_conflict`. Retrying the same operation
+key with the same selection replays; a changed environment selection fails with
+`session_create_intent_conflict`. The persisted session metadata carries the
+environment identity/revision and resolved repository manifest for first prompt,
+siblings and idle recovery.
 
 ## Workspace change and linked-PR authority
 

@@ -47,6 +47,7 @@ import {
   type EnvironmentCreateInput,
   type EnvironmentForSession,
   type EnvironmentOwner,
+  type EnvironmentPlatform,
   type EnvironmentReference,
   type EnvironmentRepositoryIdentity,
   type EnvironmentResponse,
@@ -1407,6 +1408,82 @@ export async function listEnvironmentsForOwner(
   return summarizeEnvironments(db, environments);
 }
 
+export type HostedEnvironmentRepositorySummary = {
+  platform: EnvironmentPlatform;
+  repoFullName: string;
+};
+
+export type HostedEnvironmentSummary = {
+  id: string;
+  name: string;
+  description: string | null;
+  configurationRevision: number;
+  repositories: HostedEnvironmentRepositorySummary[];
+};
+
+export type HostedEnvironmentCatalogPage = {
+  environments: HostedEnvironmentSummary[];
+  hasMore: boolean;
+};
+
+/**
+ * Passive, display-safe environment choices for a hosted workspace catalog.
+ * Reads only the owner's published environments containing the repository and
+ * never loads variables, secrets, commands, egress, allocation or credentials.
+ */
+export async function listHostedEnvironmentSummaries(
+  db: Pick<WorkerDb, 'select'>,
+  input: {
+    owner: EnvironmentOwner;
+    repository: EnvironmentRepositoryIdentity;
+    limit: number;
+    offset: number;
+  }
+): Promise<HostedEnvironmentCatalogPage> {
+  const rows = await db
+    .select({
+      id: cloud_agent_environments.id,
+      name: cloud_agent_environments.name,
+      configurationRevision: cloud_agent_environments.configuration_revision,
+      repositories: cloud_agent_environments.repositories,
+      platform: cloud_agent_environments.platform,
+      repo_full_name: cloud_agent_environments.repo_full_name,
+      gitlab_clone_url: cloud_agent_environments.gitlab_clone_url,
+      bitbucket_workspace_uuid: cloud_agent_environments.bitbucket_workspace_uuid,
+      bitbucket_repository_uuid: cloud_agent_environments.bitbucket_repository_uuid,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        buildEnvironmentOwnershipCondition(input.owner),
+        environmentContainsRepository(input.repository),
+        eq(cloud_agent_environments.is_draft, false),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id))
+    .limit(input.limit + 1)
+    .offset(input.offset);
+
+  return {
+    environments: rows.slice(0, input.limit).map(row => ({
+      id: row.id,
+      name: row.name,
+      description: null,
+      configurationRevision: row.configurationRevision,
+      repositories: sandboxRepositoriesOf(row).map(repository => ({
+        platform: repository.identity.platform,
+        repoFullName: repository.repoFullName,
+      })),
+    })),
+    hasMore: rows.length > input.limit,
+  };
+}
+
 /**
  * Split variable rows into plaintext values and parsed secret envelopes. A KMS envelope carries
  * its row AAD, derived from the environment owner and key, so the Worker can open it later. The
@@ -1674,6 +1751,67 @@ export async function loadEnvironmentForSandbox(
     environment: sessionEnvironmentOf(row.environment, row.vars),
     repositories: sandboxRepositoriesOf(row.environment),
   };
+}
+
+export type HostedEnvironmentResolution =
+  | { status: 'match'; environment: EnvironmentForSession }
+  | { status: 'draft' }
+  | { status: 'foreign' }
+  | { status: 'revoked' }
+  | { status: 'incompatible' };
+
+/**
+ * An explicit environment selected for a hosted workspace, resolved against the
+ * active owner and primary repository. Distinguishes draft, foreign ownership,
+ * revoked/deleted availability and incompatible repository membership.
+ */
+export async function loadHostedEnvironmentForSession(
+  db: WorkerDb,
+  input: {
+    owner: EnvironmentOwner;
+    repository: EnvironmentRepositoryIdentity;
+    environmentId: string;
+  }
+): Promise<HostedEnvironmentResolution> {
+  const [row] = await db
+    .select({
+      environment: cloud_agent_environments,
+      vars: environmentVariablesSql({ skipDraft: true }),
+      containsRepository: sql<boolean>`coalesce(${environmentContainsRepository(input.repository)}, false)`,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        eq(cloud_agent_environments.id, input.environmentId),
+        buildEnvironmentOwnershipCondition(input.owner),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
+  if (row) {
+    if (row.environment.is_draft) return { status: 'draft' };
+    if (!row.containsRepository) return { status: 'incompatible' };
+    return { status: 'match', environment: sessionEnvironmentOf(row.environment, row.vars) };
+  }
+
+  const [existing] = await db
+    .select({
+      ownedByUserId: cloud_agent_environments.owned_by_user_id,
+      ownedByOrganizationId: cloud_agent_environments.owned_by_organization_id,
+    })
+    .from(cloud_agent_environments)
+    .where(eq(cloud_agent_environments.id, input.environmentId))
+    .limit(1);
+  if (!existing) return { status: 'revoked' };
+  const sameOwner =
+    input.owner.type === 'user'
+      ? existing.ownedByUserId === input.owner.id
+      : existing.ownedByOrganizationId === input.owner.id;
+  return { status: sameOwner ? 'revoked' : 'foreign' };
 }
 
 /**

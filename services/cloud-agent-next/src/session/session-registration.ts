@@ -1411,6 +1411,14 @@ async function allocateNewSession(
           input,
           ctx.utsPrepareBearer !== undefined
         ),
+        ...(hasEnvironmentReplayIntentFingerprint(input)
+          ? {
+              [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]:
+                await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined, {
+                  clientDeclaredProfileOnly: true,
+                }),
+            }
+          : {}),
         ...(isSelectableSandboxAllocation(input.savedSandboxAllocation ?? undefined)
           ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: input.savedSandboxAllocation }
           : {}),
@@ -2424,6 +2432,15 @@ export async function startNewSession(
  * its own intent before replaying, takeover, reconciliation, or effect execution.
  */
 export const SESSION_CREATE_INTENT_FINGERPRINT_KEY = 'createIntentFingerprint';
+/**
+ * Client-intent fingerprint recorded alongside the main fingerprint for hosted
+ * environment selections. It excludes server-resolved profile fields so a
+ * stale-revision replay of a completed create does not conflict when an
+ * environment edit changed those fields; the resolved environment is unused
+ * by replay.
+ */
+export const SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY =
+  'createIntentEnvironmentReplayFingerprint';
 export const SESSION_CREATE_WORKTREE_ENABLED_KEY = 'worktreeEnabled';
 export const SESSION_CREATE_FINALIZATION_VERSION_KEY = 'finalizationVersion';
 /**
@@ -2577,6 +2594,37 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
  * `envVars`, `encryptedSecrets`, and MCP `environment`/`headers` are excluded, so
  * a rotated secret on the same profile is the same create intent.
  */
+type ProfileMcpServers = NonNullable<
+  NonNullable<SessionCreateRequest['profile']>['resolved']
+>['mcpServers'];
+
+function mcpServersCreateIntent(
+  mcpServers: ProfileMcpServers
+): Record<string, unknown> | undefined {
+  if (mcpServers === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([name, server]) => {
+      // Credential-only MCP `environment` (local) and `headers` (remote)
+      // blocks are excluded; the remaining keys describe create behavior.
+      const behavior: Record<string, unknown> =
+        server.type === 'local'
+          ? {
+              type: server.type,
+              command: server.command,
+              ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
+              ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
+            }
+          : {
+              type: server.type,
+              url: server.url,
+              ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
+              ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
+            };
+      return [name, behavior];
+    })
+  );
+}
+
 function profileCreateIntent(
   profile: SessionCreateRequest['profile']
 ): Record<string, unknown> | undefined {
@@ -2584,29 +2632,7 @@ function profileCreateIntent(
   if (!resolved) {
     return profile?.id ? { id: profile.id } : undefined;
   }
-  const mcpServers = resolved.mcpServers
-    ? Object.fromEntries(
-        Object.entries(resolved.mcpServers).map(([name, server]) => {
-          // Credential-only MCP `environment` (local) and `headers` (remote)
-          // blocks are excluded; the remaining keys describe create behavior.
-          const behavior: Record<string, unknown> =
-            server.type === 'local'
-              ? {
-                  type: server.type,
-                  command: server.command,
-                  ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
-                  ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
-                }
-              : {
-                  type: server.type,
-                  url: server.url,
-                  ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
-                  ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
-                };
-          return [name, behavior];
-        })
-      )
-    : undefined;
+  const mcpServers = mcpServersCreateIntent(resolved.mcpServers);
   return {
     ...(profile?.id ? { id: profile.id } : {}),
     setupCommands: resolved.setupCommands,
@@ -2626,6 +2652,21 @@ function profileCreateIntent(
   };
 }
 
+function clientProfileCreateIntent(
+  profile: SessionCreateRequest['profile']
+): Record<string, unknown> | undefined {
+  const overrides = profile?.overrides;
+  if (!overrides) return profile?.id ? { id: profile.id } : undefined;
+  const mcpServers = mcpServersCreateIntent(overrides.mcpServers);
+  return {
+    ...(profile.id ? { id: profile.id } : {}),
+    setupCommands: overrides.setupCommands,
+    ...(mcpServers ? { mcpServers } : {}),
+    runtimeSkills: overrides.runtimeSkills,
+    runtimeAgents: overrides.runtimeAgents,
+  };
+}
+
 /**
  * Stable fingerprint of the immutable create intent, compared before replay,
  * reconciliation, or effect execution on a same-key retry. It covers every
@@ -2635,7 +2676,8 @@ function profileCreateIntent(
  */
 export async function sessionCreateIntentFingerprint(
   input: SessionRegistrationInput,
-  utsRuntime = false
+  utsRuntime = false,
+  options?: { clientDeclaredProfileOnly?: boolean }
 ): Promise<string> {
   const initialTurn =
     input.initialTurn === undefined
@@ -2686,9 +2728,10 @@ export async function sessionCreateIntentFingerprint(
       requestedEnvironment: canonicalRequestedEnvironment(input.requestedEnvironment),
       requireEnvironmentChoice: input.requireEnvironmentChoice,
       finalization: input.finalization,
-      runtime:
-        input.runtime &&
-        (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
+      runtime: options?.clientDeclaredProfileOnly
+        ? undefined
+        : input.runtime &&
+            (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
           ? {
               ...(input.runtime.sandboxAllocation
                 ? { sandboxAllocation: input.runtime.sandboxAllocation }
@@ -2719,7 +2762,9 @@ export async function sessionCreateIntentFingerprint(
               : {}),
           }
         : undefined,
-      profile: profileCreateIntent(input.profile),
+      profile: options?.clientDeclaredProfileOnly
+        ? clientProfileCreateIntent(input.profile)
+        : profileCreateIntent(input.profile),
     })
   );
 }
@@ -2776,7 +2821,11 @@ async function assertCreateIntentUnchanged(
   input: SessionRegistrationInput,
   row: OperationLedgerRow,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string; freshAdmission?: boolean }
+  options?: {
+    billingOrigin?: string;
+    freshAdmission?: boolean;
+    environmentRevisionStale?: boolean;
+  }
 ): Promise<void> {
   const stored = row.canonical_result?.[SESSION_CREATE_INTENT_FINGERPRINT_KEY];
   if (input.hostedGitHubRepositories && (typeof stored !== 'string' || stored.length === 0)) {
@@ -2816,6 +2865,17 @@ async function assertCreateIntentUnchanged(
   }
   const current = await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined);
   if (current === stored) return;
+  if (options?.environmentRevisionStale) {
+    const replayStored = row.canonical_result?.[SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY];
+    if (typeof replayStored === 'string' && replayStored.length > 0) {
+      const replayCurrent = await sessionCreateIntentFingerprint(
+        input,
+        ctx.utsPrepareBearer !== undefined,
+        { clientDeclaredProfileOnly: true }
+      );
+      if (replayCurrent === replayStored) return;
+    }
+  }
   // Deployed scoped children used the forced origin's profile policy, without web defaults.
   const scopedChild =
     ctx.cloudAgentAuthority !== undefined &&
@@ -2850,6 +2910,64 @@ async function assertCreateIntentUnchanged(
   throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
 }
 
+function hasEnvironmentReplayIntentFingerprint(input: SessionRegistrationInput): boolean {
+  return (
+    input.requestedEnvironment?.configurationRevision !== undefined &&
+    input.environment !== undefined
+  );
+}
+
+function hostedEnvironmentRevisionStale(input: SessionRegistrationInput): boolean {
+  const requestedRevision = input.requestedEnvironment?.configurationRevision;
+  const resolvedRevision = input.environment?.configurationRevision;
+  return (
+    requestedRevision !== undefined &&
+    resolvedRevision !== undefined &&
+    requestedRevision !== resolvedRevision
+  );
+}
+
+function environmentRevisionStaleError(): TRPCError {
+  return new TRPCError({ code: 'CONFLICT', message: 'hosted_workspace_environment_stale' });
+}
+
+/**
+ * A stale environment revision may only replay a terminal completed create:
+ * `replaySettledCreate` returns the recorded session without using the resolved
+ * environment. Fresh creates and takeover/reconcile rows would execute with the
+ * newer environment revision and must reject the stale selection instead.
+ */
+function allowsStaleEnvironmentReplay(
+  row: OperationLedgerRow | undefined,
+  input: SessionRegistrationInput
+): boolean {
+  if (row === undefined) return false;
+  if (row.domain !== 'session' || row.intent !== 'create_cloud' || row.status !== 'completed') {
+    return false;
+  }
+  if (!sameOrganizationId(row.organization_id, input.options?.kilocodeOrganizationId)) return false;
+  return new Date(row.expires_at).getTime() >= Date.now();
+}
+
+async function discardFreshStaleEnvironmentAdmission(
+  db: WorkerDb,
+  row: OperationLedgerRow,
+  ctx: SessionRegistrationContext,
+  operationKey: string
+): Promise<void> {
+  await db
+    .delete(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.id, row.id),
+        eq(operation_ledgers.kilo_user_id, ctx.userId),
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.operation_key, operationKey),
+        eq(operation_ledgers.status, 'admitted')
+      )
+    );
+}
+
 /**
  * Creates a session under the operation ledger. Call only when the caller (the
  * prepare handler) has already gated on `operationKey` present AND effective
@@ -2869,6 +2987,13 @@ export async function createSessionWithLedger(
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
   const reportStore = createCloudAgentReportStore(db);
+  const environmentRevisionStale = hostedEnvironmentRevisionStale(rawInput);
+  if (environmentRevisionStale) {
+    const existing = await findOperationLedgerRow(db, ctx.userId, options.operationKey);
+    if (!allowsStaleEnvironmentReplay(existing, rawInput)) {
+      throw environmentRevisionStaleError();
+    }
+  }
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
@@ -2950,11 +3075,14 @@ export async function createSessionWithLedger(
     }
   }
   // A V2 environment that no allocation can serve fails before the ledger admits
-  // the create, so the client sees the reason and no row waits on a lease.
-  assertEnvironmentSupportsSandbox({
-    environment: input.environment,
-    allocation: requestedSandboxAllocation(input),
-  });
+  // the create, so the client sees the reason and no row waits on a lease. A
+  // stale completed replay never uses the resolved environment.
+  if (!environmentRevisionStale) {
+    assertEnvironmentSupportsSandbox({
+      environment: input.environment,
+      allocation: requestedSandboxAllocation(input),
+    });
+  }
   const initialWorktreeEnabled = isEligibleFirstWorktreeSession(input, ctx);
   const initialEffectiveInput = effectiveSessionRegistrationInput(input, initialWorktreeEnabled, 2);
   const savedSandboxAllocation = input.savedSandboxAllocation;
@@ -2975,6 +3103,16 @@ export async function createSessionWithLedger(
         initialEffectiveInput,
         ctx.utsPrepareBearer !== undefined
       ),
+      ...(hasEnvironmentReplayIntentFingerprint(initialEffectiveInput)
+        ? {
+            [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]:
+              await sessionCreateIntentFingerprint(
+                initialEffectiveInput,
+                ctx.utsPrepareBearer !== undefined,
+                { clientDeclaredProfileOnly: true }
+              ),
+          }
+        : {}),
       [SESSION_CREATE_WORKTREE_ENABLED_KEY]: initialWorktreeEnabled,
       [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
       // Match the replay comparison, which only considers explicit choices.
@@ -3004,6 +3142,12 @@ export async function createSessionWithLedger(
     organizationId: input.options?.kilocodeOrganizationId,
     resourceKey: null,
   });
+  if (environmentRevisionStale && admission.admission !== 'duplicate_settled') {
+    if (admission.admission === 'admitted') {
+      await discardFreshStaleEnvironmentAdmission(db, admission.row, ctx, options.operationKey);
+    }
+    throw environmentRevisionStaleError();
+  }
   const resolvedInput = await withLedgerSavedAllocation(
     input,
     ctx,
@@ -3020,6 +3164,7 @@ export async function createSessionWithLedger(
   await assertCreateIntentUnchanged(effectiveInput, admission.row, ctx, {
     ...options,
     freshAdmission: admission.admission === 'admitted',
+    ...(environmentRevisionStale ? { environmentRevisionStale: true } : {}),
   });
 
   switch (admission.admission) {
@@ -3034,7 +3179,10 @@ export async function createSessionWithLedger(
         'new'
       );
     case 'duplicate_settled':
-      return replaySettledCreate(db, admission.row, effectiveInput, ctx, options);
+      return replaySettledCreate(db, admission.row, effectiveInput, ctx, {
+        ...options,
+        ...(environmentRevisionStale ? { environmentRevisionStale: true } : {}),
+      });
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
       throw conflicts.creationInProgress();
@@ -3083,7 +3231,11 @@ async function replaySettledCreate(
   row: OperationLedgerRow,
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string; includeInitialMessage?: boolean }
+  options?: {
+    billingOrigin?: string;
+    includeInitialMessage?: boolean;
+    environmentRevisionStale?: boolean;
+  }
 ): Promise<LedgerSessionCreateResult> {
   // Only a `completed` settle may replay a successful create. Failed, no_op,
   // interrupted, and superseded terminal rows must surface the typed

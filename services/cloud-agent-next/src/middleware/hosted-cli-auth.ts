@@ -28,6 +28,7 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/getHostedWorkspace': 'read',
   'GET /trpc/getHostedWorkspaceStatus': 'read',
   'GET /trpc/listHostedWorkspaceRepositories': 'read',
+  'GET /trpc/listHostedWorkspaceEnvironments': 'read',
   'GET /trpc/getHostedWorkspaceChanges': 'read',
   'GET /trpc/getHostedWorkspaceChangeFile': 'read',
   'GET /trpc/getHostedWorkspacePullRequest': 'read',

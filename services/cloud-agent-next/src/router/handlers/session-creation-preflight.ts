@@ -12,7 +12,9 @@ import {
   hasModelContextLimits,
   isAgentWritableSetupRunStatus,
   loadEnvironmentForSession,
+  loadHostedEnvironmentForSession,
   loadSetupRunForSession,
+  mergeExplicitProfileConfiguration,
   mergeProfileConfiguration,
   mergeRequiredHosts,
   profileMcpServersToClientRecord,
@@ -58,6 +60,7 @@ import {
   validateModeForRuntimeAgents,
 } from '../../agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
+import { hostedEnvironmentError } from './hosted-workspace-environments.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
@@ -197,13 +200,43 @@ async function protectAwsSecretReferences(
   }
 }
 
+async function resolveHostedEnvironment(
+  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  input: SessionCreateRequest,
+  db: WorkerDb | undefined
+): Promise<EnvironmentForSession> {
+  const requested = input.requestedEnvironment;
+  if (requested === undefined) throw hostedEnvironmentError('unsupported');
+  const repository = launchRepositoryIdentity(input.repository);
+  if (!repository) throw hostedEnvironmentError('unsupported');
+  const database = db ?? getPgDb(ctx.env);
+  const owner = environmentOwnerForSession(ctx, input);
+  const resolution = await loadHostedEnvironmentForSession(database, {
+    owner,
+    repository,
+    environmentId: requested.id,
+  });
+  if (resolution.status !== 'match') throw hostedEnvironmentError(resolution.status);
+  const lookup: EnvironmentLookup = {
+    owner,
+    repository,
+    environmentId: requested.id,
+  };
+  await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
+  return resolution.environment;
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedSelection?: boolean
 ): Promise<EnvironmentForSession | null> {
+  if (hostedSelection === true) {
+    return resolveHostedEnvironment(ctx, input, db);
+  }
   if (
     policy.defaultProfileResolution !== 'include-web-defaults' &&
     input.requestedEnvironment === undefined &&
@@ -276,13 +309,18 @@ async function resolveProfileForSessionCreateRequest(
   ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   environment: EnvironmentSessionLayer | undefined,
+  policy: ProfileResolutionPolicy,
   db?: WorkerDb
 ): Promise<MergeProfileConfigurationResult> {
   const owner: ProfileOwner = environmentOwnerForSession(ctx, input);
   const userId = input.options?.kilocodeOrganizationId ? ctx.userId : undefined;
 
   try {
-    return await mergeProfileConfiguration(db ?? getPgDb(ctx.env), {
+    const merge =
+      policy.defaultProfileResolution === 'explicit-profile-only'
+        ? mergeExplicitProfileConfiguration
+        : mergeProfileConfiguration;
+    return await merge(db ?? getPgDb(ctx.env), {
       profileId: input.profile?.id,
       owner,
       userId,
@@ -464,9 +502,17 @@ export async function resolveEffectiveSessionConfiguration(
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedEnvironmentSelection?: boolean
 ): Promise<SessionCreateRequest> {
-  const environment = await resolveEnvironment(ctx, input, policy, db, binding);
+  const environment = await resolveEnvironment(
+    ctx,
+    input,
+    policy,
+    db,
+    binding,
+    hostedEnvironmentSelection
+  );
   // The binding is only valid for the environment it names: a run's draft that
   // did not resolve must never run as an unbound session.
   if (
@@ -483,7 +529,7 @@ export async function resolveEffectiveSessionConfiguration(
   const createdOnPlatform = input.options?.createdOnPlatform;
   const [resolved, userSettings] = await Promise.all([
     environment !== null || shouldResolveProfile(input, policy)
-      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
+      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, policy, db)
       : Promise.resolve(null),
     loadUserSettingsForSession(
       ctx,
@@ -678,6 +724,7 @@ export type SessionCreationPolicyOptions = {
   includeWebDefaults?: boolean;
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
+  hostedEnvironmentSelection?: boolean | undefined;
 };
 
 type SessionCreationContext = Pick<
@@ -904,7 +951,14 @@ export async function preflightSessionCreation(
     binding === undefined ? inheritSpawnConfiguration(request, inheritedConfiguration) : undefined;
   let resolvedRequest =
     inheritedRequest ??
-    (await resolveEffectiveSessionConfiguration(ctx, request, policy, db, binding));
+    (await resolveEffectiveSessionConfiguration(
+      ctx,
+      request,
+      policy,
+      db,
+      binding,
+      policyOptions?.hostedEnvironmentSelection
+    ));
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives

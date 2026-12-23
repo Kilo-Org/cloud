@@ -21,6 +21,7 @@ const {
   createCliSessionMock,
   deleteCliSessionMock,
   mergeProfileConfigurationMock,
+  mergeExplicitProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
   getCloudAgentUserSettingsMock,
   organizationMembershipLimitMock,
@@ -33,6 +34,7 @@ const {
   createCliSessionMock: vi.fn().mockResolvedValue({ created: true }),
   deleteCliSessionMock: vi.fn().mockResolvedValue({ deleted: true }),
   mergeProfileConfigurationMock: vi.fn(),
+  mergeExplicitProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
   getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
     builtinAgents: {},
@@ -52,6 +54,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
+    mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
     getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
@@ -312,6 +315,7 @@ describe('sandbox selection Worker API', () => {
     selectControlPlaneSandboxMock.mockReset();
     organizationMembershipLimitMock.mockResolvedValue([{ id: 'membership' }]);
     mergeProfileConfigurationMock.mockResolvedValue({});
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getCloudAgentUserSettingsMock.mockResolvedValue({
       builtinAgents: {},
@@ -850,7 +854,7 @@ describe('prepareSession endpoint', () => {
       setupCommands: ['pnpm install'],
     });
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+    expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         profileId,
@@ -858,6 +862,7 @@ describe('prepareSession endpoint', () => {
         setupCommands: ['pnpm install'],
       })
     );
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('registers full lazy-prep metadata in one DO call', async () => {

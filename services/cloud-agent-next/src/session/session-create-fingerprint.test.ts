@@ -65,6 +65,27 @@ describe('session create intent fingerprint and the environment selection', () =
     ).not.toBe(selected);
   });
 
+  it('hashes the selected environment revision', async () => {
+    const select = (configurationRevision?: number) =>
+      sessionCreateIntentFingerprint({
+        ...REQUEST,
+        requestedEnvironment: {
+          id: ENVIRONMENT_ID,
+          ...(configurationRevision === undefined ? {} : { configurationRevision }),
+        },
+      });
+    const revision4 = await select(4);
+    expect(revision4).not.toBe(await select(5));
+    expect(revision4).not.toBe(await select(undefined));
+    expect(await select(4)).toBe(revision4);
+    expect(await select(undefined)).toBe(
+      await sessionCreateIntentFingerprint({
+        ...REQUEST,
+        requestedEnvironment: { id: ENVIRONMENT_ID },
+      })
+    );
+  });
+
   it('hashes the branch requested for an additional repository', async () => {
     const withBranch = (branch: string | undefined) =>
       sessionCreateIntentFingerprint({

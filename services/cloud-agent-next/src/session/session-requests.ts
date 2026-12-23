@@ -113,6 +113,8 @@ export type SessionCreateRequest = {
    */
   requestedEnvironment?: {
     id: string;
+    /** Revision the client selected; present when the contract requires optimistic concurrency. */
+    configurationRevision?: number;
     repositories?: { repoFullName: string; branch?: string }[];
   };
   /**

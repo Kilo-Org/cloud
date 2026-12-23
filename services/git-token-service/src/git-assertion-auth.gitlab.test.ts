@@ -11,7 +11,9 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   readGitAssertionSigningKey,
+  readGitAssertionVerifyingKeys,
   signGitUserAssertion,
+  verifyGitUserAssertion,
 } from '@kilocode/worker-utils/git-token-assertion';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { admitGitAssertion, type GitAssertionEnv } from './git-assertion-auth';
@@ -247,6 +249,17 @@ describe('web assertion route-family binding', () => {
   it('admits a canonical assertion on the canonical route', async () => {
     const admission = await admitWeb(PATH, await webAssertion());
     expect(admission).toMatchObject({ kind: 'sts', actor: { kiloUserId: 'user-1' } });
+    expect(admission).not.toHaveProperty('enrollment');
+  });
+
+  it('verifies a canonical assertion without an enrollment field', async () => {
+    const keys = await readGitAssertionVerifyingKeys(JSON.stringify({ keys: [webPublicJwk] }));
+    const proof = await verifyGitUserAssertion(await webAssertion(), keys, {
+      route: PATH,
+      environment: 'development',
+    });
+    expect(proof).toMatchObject({ actor: { kiloUserId: 'user-1' } });
+    expect(proof).not.toHaveProperty('enrollment');
   });
 
   it('admits a signed enrollment assertion on the canonical route', async () => {
@@ -303,6 +316,10 @@ describe('web assertion route-family binding', () => {
       { route: path, environment: 'development', enrollment: true },
       new Uint8Array(new TextEncoder().encode(WEB_BODY))
     );
+    const keys = await readGitAssertionVerifyingKeys(JSON.stringify({ keys: [webPublicJwk] }));
+    await expect(
+      verifyGitUserAssertion(assertion, keys, { route: path, environment: 'development' })
+    ).rejects.toThrow('Invalid Git assertion binding');
     const token = await stsToken(path);
     const authorization = ['Bearer', token].join(' ');
     const request = new Request(`${ORIGIN}${path}`, {

@@ -157,7 +157,7 @@ export async function verifyGitUserAssertion(
   actor: GitAssertionActor;
   bodyDigest: string;
   expiresAt: number;
-  enrollment: boolean;
+  enrollment?: true;
 } | null> {
   if (token.length > 2048) throw new Error('Invalid Git assertion size');
   const { kid } = protectedHeader.parse(decodeProtectedHeader(token));
@@ -176,7 +176,8 @@ export async function verifyGitUserAssertion(
     parsed.iat > Math.floor(Date.now() / 1000) ||
     parsed.exp <= parsed.iat ||
     parsed.exp - parsed.iat > LIFETIME_SECONDS ||
-    (parsed.fallback !== undefined && parsed.enrollment !== undefined)
+    (parsed.fallback !== undefined && parsed.enrollment !== undefined) ||
+    (parsed.enrollment !== undefined && binding.route !== '/internal/gitlab/credentials')
   )
     throw new Error('Invalid Git assertion binding');
   // The route family is part of the signed proof: a fallback assertion cannot be replayed on a
@@ -186,6 +187,6 @@ export async function verifyGitUserAssertion(
     actor: { kiloUserId: parsed.sub, organizationId: parsed.org },
     bodyDigest: parsed.body_sha256,
     expiresAt: parsed.exp,
-    enrollment: parsed.enrollment === true,
+    ...(parsed.enrollment === true ? { enrollment: true as const } : {}),
   };
 }

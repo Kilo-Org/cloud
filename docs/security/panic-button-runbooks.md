@@ -64,6 +64,14 @@ live, the route removes the key from its signer object at once, writes the revoc
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
 
+Each signer `<nn>` holds two private key rings, each with its own `current` and `next` key:
+
+- `uts-token-<nn>-…` signs access tokens, and the ID and Logout Tokens of most OIDC clients;
+- `uts-oidc-<nn>-…` (`ES384`) signs the ID and Logout Tokens of clients that ask for `ES384`.
+
+The same route and admin page remove a key of either ring. Removing a key of one ring leaves the
+other ring unchanged.
+
 1. Open `/admin/signing-keys` in the admin console and submit the exposed `kid` with a short
    reason. The operator signs into `/admin` and completes the passkey step-up; the page calls the
    guarded Web `@admin` mutation `admin.signingKeys.revoke` on the signing-keys router, which
@@ -92,6 +100,9 @@ step-up and held only by a browser session of the admin console. No static secre
    the fresh replacement next `kid` is listed at
    `https://uts-feed.kiloapps.io/.well-known/jwks.json`; only then remove `current` (the second
    removal signs with the replacement created by the first). Never remove current first.
+   The exposed storage holds BOTH rings of that signer, so do this for `uts-token-<nn>-…` and for
+   `uts-oidc-<nn>-…`: four removals in total. The two rings are independent, so remove both `next`
+   keys first, wait once, then remove both `current` keys.
 
    ```sh
    # Direct UTS call; the guarded Web admin path from PR #14255 makes this call for you.
@@ -105,11 +116,15 @@ step-up and held only by a browser session of the admin console. No static secre
    ```
 
    A `200` names the `kid`, its signer and `revokeUntil` (epoch milliseconds). Repeat for the
-   second `kid` only after the feed lists the signer's new next `kid`.
+   `current` `kid` of a ring only after the feed lists that ring's new next `kid`.
 4. Verify: the `kid` is absent from `https://uts-feed.kiloapps.io/.well-known/jwks.json`, and in
    Axiom the `uts` stream carries the
-   `kid`-kind revocation entry. A token signed by the removed key is rejected within the feed's
-   head age (60 seconds in production).
+   `kid`-kind revocation entry. Kilo verifiers reject a token signed by the removed key within the
+   feed's head age (60 seconds in production).
+5. OIDC relying parties do not read the revocation feed. They drop a removed key, of either ring,
+   only when they next fetch the key set. The key set allows caching for 5 minutes, but a relying
+   party can keep its copy longer. Until then it accepts an ID or Logout Token forged with the
+   exposed key: tell the affected relying parties to refresh their key set.
 
 ### If a runbook step fails
 

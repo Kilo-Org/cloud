@@ -8,6 +8,7 @@ import {
   audienceOfScope,
   endpointScopesOfResource,
   isOidcScope,
+  isUnservedOidcWireScope,
   oidcScopeOfWire,
 } from '@kilocode/uts-contracts';
 import { readMediaBody } from '../request-body';
@@ -77,8 +78,10 @@ export function parseScopes(value: string, max: number): string[] | null {
  * the one internal OIDC scope they name together (`oidcScopeOfWire`). Preserves the client's
  * supplied order (placing the mapped OIDC scope where `openid` appeared) so `/token` mints
  * `issued_tokens[0]` / `access_token` in the requested order; `/authorize` sorts canonically for
- * storage. Null when a word repeats, an OIDC word set names no OIDC scope (`email` without
- * `openid`), another word is no UTS scope, or more than `max` remain.
+ * storage. Beside `openid`, a standard OIDC word UTS does not serve (`profile`, `offline_access`,
+ * `address`, `phone`) is ignored (OIDC Core 3.1.2.1); the token response names the scopes granted.
+ * Null when a word repeats, an OIDC word set names no OIDC scope (`email` without `openid`),
+ * another word is no UTS scope, or more than `max` remain.
  */
 export function parseRequestedScopes(value: string, max: number): string[] | null {
   const words = value.split(' ');
@@ -87,7 +90,7 @@ export function parseRequestedScopes(value: string, max: number): string[] | nul
   if (oidc === 'invalid') return null;
   const scopes: string[] = [];
   for (const word of words) {
-    if (word === 'email') continue;
+    if (word === 'email' || (oidc !== null && isUnservedOidcWireScope(word))) continue;
     if (word === 'openid') {
       if (oidc !== null) scopes.push(oidc);
       continue;

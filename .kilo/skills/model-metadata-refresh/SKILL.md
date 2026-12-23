@@ -15,6 +15,7 @@ Paths without a prefix are under `packages/web-shared/src/lib/ai-gateway/`.
 | Metadata | Location | Evidence |
 |---|---|---|
 | Display names, URLs, headquarters, data policy, favicon | `providers/direct-byok/*.ts` | Provider terms, privacy policy and imprint |
+| No-training and zero-retention claims | `training` and `retainsPrompts` in `providers/direct-byok/*.ts`, `BYTEPLUS_DATA_POLICY` in `apps/web/src/lib/coding-plans/pricing.ts`, `providers/nvidia.ts` | Provider policy for the exact product and plan |
 | Static model lists | `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs and usage |
 | Embedding models | `embeddings/kilo-embedding-models.ts` | OpenRouter list and a real request |
 | Fallback reasoning options | `providers/reasoning-options.ts` | `reasoning` in OpenRouter's `/models` and models.dev |
@@ -78,8 +79,22 @@ group by 1, 2, 3, 4, 5;
   the ultimate parent or operating country over a holding or shell company. The field is required:
   when sources conflict, use the country of the legal entity in the provider's terms. Never infer
   it from hosting regions.
-- **Data policy** covers the whole request path, including upstream providers. Change it only when
-  the current policy text contradicts it. When unclear, keep the stricter value.
+- **Data policy** covers the whole request path, including upstream providers. When unclear, keep
+  the stricter value.
+- **Every no-training or zero-retention claim** needs a comment next to it with the source URL and
+  the date it was last checked (`Checked YYYY-MM-DD: ...`). On each refresh:
+  - Reopen every linked page and read the current text; do not only check that the link works. Then
+    update the date, even when nothing changed. Never update a date without rereading the source.
+  - Check training and retention separately. A no-training promise says nothing about retention.
+  - Confirm that the text covers this product: API rather than chat app, and the right plan or tier.
+    Personal plans often allow training where team plans do not.
+  - Look for exceptions such as opt-ins, caching, safety filters and abuse logs. Name them in the
+    comment. If prompts are routinely stored, `retainsPrompts` is `true`.
+  - If no primary source supports a claim, set the flag to `true`. Report claims in user-facing text
+    that specs require, instead of rewording them.
+  - Search for new claims: `rg -i 'zero data retention|retainsPrompts: |training: (true|false)'`.
+- Direct BYOK providers with an `openrouter_inference_provider_id` show that provider's synced
+  policy, which can differ from the plan's own terms. Report differences.
 - **Reasoning options:** do not offer `none` when reasoning is mandatory, or efforts the model
   rejects. A missing optional effort matters less than an invalid one.
 - **Chat Completions-only providers** need `getAiSdkProvider: () => ({ aiSdkProvider: undefined })`

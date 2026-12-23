@@ -20,6 +20,8 @@ export default {
   provider_listing: providerListing({
     siteUrl: 'https://www.orcarouter.ai/',
     headquarters: 'SG',
+    // Checked 2026-12-23: https://www.orcarouter.ai/privacy.html rules out both for OrcaRouter itself, but
+    // the policy of the upstream it routes to applies too, and that can be any provider.
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://www.orcarouter.ai/terms.html',

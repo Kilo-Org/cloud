@@ -26,6 +26,8 @@ export default {
     siteUrl: 'https://www.edenai.co/',
     headquarters: 'FR',
     iconTreatment: 'mono',
+    // Checked 2026-12-23: Eden AI itself does neither by default, but some upstreams may:
+    // https://www.edenai.co/docs/v3/data-governance/provider-data-policies
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://www.edenai.co/terms',

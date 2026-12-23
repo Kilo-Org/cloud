@@ -22,6 +22,8 @@ export default {
   provider_listing: providerListing({
     siteUrl: 'https://ollama.com/',
     headquarters: 'US',
+    // Checked 2026-12-23: https://ollama.com/privacy says cloud content is never used for training and not
+    // stored beyond the request; https://ollama.com/cloud requires the same of hosting partners.
     training: false,
     retainsPrompts: false,
     termsOfServiceURL: 'https://ollama.com/terms',

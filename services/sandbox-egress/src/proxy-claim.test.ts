@@ -639,6 +639,132 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(f.writeSignalMarker).toHaveBeenCalledTimes(1);
   });
 
+  it('signal retries a transient FAILURE rejection and releases .10 once signaling succeeds', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: false,
+    });
+    vi.mocked(f.aws.signalResource)
+      .mockRejectedValueOnce(new AwsRequestError(503, 'ServiceUnavailable'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).rejects.toThrow(
+      'Proxy did not become ready'
+    );
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'FAILURE',
+      'FAILURE',
+    ]);
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10'
+    );
+    expect(f.removeLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.removeReadyMarker).toHaveBeenCalledTimes(1);
+  });
+
+  it('signal exhausts bounded FAILURE retries on persistent 503 and releases .10 for peer reclaim', async () => {
+    const f = createTwoEniFixture({
+      actor: 'old',
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: false,
+    });
+    vi.mocked(f.aws.signalResource).mockRejectedValue(
+      new AwsRequestError(503, 'ServiceUnavailable')
+    );
+
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).rejects.toThrow(
+      'Proxy did not become ready'
+    );
+    const failureCalls = vi
+      .mocked(f.aws.signalResource)
+      .mock.calls.filter(call => call[3] === 'FAILURE');
+    expect(failureCalls).toHaveLength(5);
+    expect(f.enis.old.privateIps).not.toContain('10.84.0.10');
+    expect(f.localAddresses.has('10.84.0.10')).toBe(false);
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+
+    // The released address is unassigned, so a healthy peer can reclaim it without reassignment.
+    await f.aws.assignPrivateIpAddress('eni-new', '10.84.0.10', false);
+    expect(f.enis.new.privateIps).toContain('10.84.0.10');
+  });
+
+  it('signal treats a transient 503 followed by 400 ValidationError as a completed stack', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: false,
+    });
+    vi.mocked(f.aws.signalResource)
+      .mockRejectedValueOnce(new AwsRequestError(503, 'ServiceUnavailable'))
+      .mockRejectedValueOnce(new AwsRequestError(400, 'ValidationError'));
+
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).resolves.toEqual({
+      signaled: 'skipped',
+    });
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'FAILURE',
+      'FAILURE',
+    ]);
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
+    expect(f.removeReadyMarker).not.toHaveBeenCalled();
+    expect(f.writeSignalMarker).toHaveBeenCalledTimes(1);
+  });
+
+  it('signal fails fast on a non-retryable FAILURE rejection and still releases .10', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: false,
+    });
+    vi.mocked(f.aws.signalResource).mockRejectedValue(new AwsRequestError(403, 'AccessDenied'));
+
+    await expect(proxyClaimSignal({ ...f.deps, signalTimeoutMs: 2_000 })).rejects.toThrow(
+      'Proxy did not become ready'
+    );
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['FAILURE']);
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10'
+    );
+    expect(f.removeLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.removeReadyMarker).toHaveBeenCalledTimes(1);
+  });
+
+  it('boot rollback retries a transient FAILURE signal rejection', async () => {
+    const f = createFixture();
+    vi.mocked(f.aws.associateAddress).mockRejectedValueOnce(new Error('AssociateAddress failed'));
+    vi.mocked(f.aws.signalResource).mockRejectedValueOnce(new AwsRequestError(502, 'BadGateway'));
+
+    await expect(proxyClaimBoot(f.deps)).rejects.toThrow('AssociateAddress failed');
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'FAILURE',
+      'FAILURE',
+    ]);
+    expect(f.aws.unassignPrivateIpAddress).toHaveBeenCalledWith(
+      'eni-0123456789abcdef0',
+      '10.84.0.10'
+    );
+  });
+
   it('reconcile makes zero AWS calls when healthy', async () => {
     const f = createFixture({
       initialState: {

@@ -1732,6 +1732,41 @@ describe('browser_fill_form', () => {
   });
 });
 
+const redirectFocusIntoShadow = ({
+  host,
+  inner,
+  shadow,
+  source,
+}: {
+  readonly host: HTMLElement;
+  readonly inner: HTMLElement;
+  readonly shadow: ShadowRoot;
+  readonly source: HTMLElement;
+}): (() => void) => {
+  const previousDocActive = Object.getOwnPropertyDescriptor(document, 'activeElement');
+  const previousShadowActive = Object.getOwnPropertyDescriptor(shadow, 'activeElement');
+
+  source.addEventListener('focus', () => {
+    inner.focus();
+    Object.defineProperty(document, 'activeElement', { configurable: true, value: host });
+    Object.defineProperty(shadow, 'activeElement', { configurable: true, value: inner });
+  });
+
+  return () => {
+    if (previousDocActive === undefined) {
+      Reflect.deleteProperty(document, 'activeElement');
+    } else {
+      Object.defineProperty(document, 'activeElement', previousDocActive);
+    }
+
+    if (previousShadowActive === undefined) {
+      Reflect.deleteProperty(shadow, 'activeElement');
+    } else {
+      Object.defineProperty(shadow, 'activeElement', previousShadowActive);
+    }
+  };
+};
+
 describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
   const createGuardedSession = ({
     nodes,
@@ -2005,5 +2040,112 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
           command.method === 'Input.dispatchKeyEvent' && command.params?.['key'] === 'Enter'
       )
     ).toBe(false);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus into a shadow-root password input', async () => {
+    const decoy = attachedField();
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const innerPassword = document.createElement('input');
+    innerPassword.type = 'password';
+    shadow.append(innerPassword);
+    document.body.append(host);
+    const restoreFocus = redirectFocusIntoShadow({
+      host,
+      inner: innerPassword,
+      shadow,
+      source: decoy,
+    });
+
+    try {
+      const { commands, session } = createGuardedSession({
+        nodes: { '10': decoy },
+      });
+
+      const typed = await runInteractBrowserTool(
+        'browser_type',
+        { submit: true, target: '#decoy', text: 'hunter2' },
+        session,
+        {
+          agentInteractGuard: {
+            mainFrameId: 'main',
+            verifiedTargets: new Map([
+              ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+            ]),
+          },
+        }
+      );
+
+      expect(typed.ok).toBe(false);
+      expect(
+        commands.some(command =>
+          ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+        )
+      ).toBe(false);
+    } finally {
+      restoreFocus();
+    }
+  });
+
+  it('blocks direct-fill browser_type when a date input mutates into a password field during focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+    const events: string[] = [];
+    dateInput.addEventListener('focus', () => {
+      dateInput.type = 'password';
+    });
+    dateInput.addEventListener('input', () => {
+      events.push('input');
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect([dateInput.value, events]).toEqual(['', []]);
+    expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+  });
+
+  it('commits direct-fill browser_type on a date input that remains plain after focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+
+    const { session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    expect(dateInput.value).toBe('2026-12-23');
   });
 });

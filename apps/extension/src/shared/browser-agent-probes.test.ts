@@ -370,6 +370,82 @@ describe('sensitive classification', () => {
     });
   });
 
+  it('descends open shadow roots to classify a focused password field inside a shadow host', async () => {
+    const dom = new JSDOM('<!doctype html><body><div id="host"></div></body>');
+    const host = queryElement<HTMLElement>(dom.window.document, '#host');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const inner = dom.window.document.createElement('input');
+
+    inner.type = 'password';
+    shadow.append(inner);
+    Object.defineProperty(dom.window.document, 'activeElement', {
+      configurable: true,
+      value: host,
+    });
+    Object.defineProperty(shadow, 'activeElement', {
+      configurable: true,
+      value: inner,
+    });
+    const { session } = createSession(evaluateDomHandlers(dom));
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: 'typing a password',
+    });
+  });
+
+  it('fails closed when the focused element hosts an unreadable closed shadow root', async () => {
+    const customDom = new JSDOM('<!doctype html><body><my-login id="host"></my-login></body>');
+    const customHost = queryElement<HTMLElement>(customDom.window.document, '#host');
+
+    customHost.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+    Object.defineProperty(customDom.window.document, 'activeElement', {
+      configurable: true,
+      value: customHost,
+    });
+    const customSession = createSession(evaluateDomHandlers(customDom)).session;
+
+    await expect(classifyFocusedElement(customSession, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+
+    const builtinDom = new JSDOM('<!doctype html><body><div id="host"></div></body>');
+    const builtinHost = queryElement<HTMLElement>(builtinDom.window.document, '#host');
+
+    builtinHost.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+    Object.defineProperty(builtinDom.window.document, 'activeElement', {
+      configurable: true,
+      value: builtinHost,
+    });
+    const builtinSession = createSession(evaluateDomHandlers(builtinDom)).session;
+
+    await expect(classifyFocusedElement(builtinSession, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+
+    const focusableHostDom = new JSDOM(
+      '<!doctype html><body><div id="host" tabindex="0"></div></body>'
+    );
+    const focusableHost = queryElement<HTMLElement>(focusableHostDom.window.document, '#host');
+
+    focusableHost.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+    Object.defineProperty(focusableHostDom.window.document, 'activeElement', {
+      configurable: true,
+      value: focusableHost,
+    });
+    const focusableClosedSession = createSession(
+      evaluateDomHandlers(focusableHostDom, {
+        'DOM.describeNode': () => ({
+          node: { nodeName: 'DIV', shadowRoots: [{ shadowRootType: 'closed' }] },
+        }),
+      })
+    ).session;
+
+    await expect(classifyFocusedElement(focusableClosedSession, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+  });
+
   it('walks into a same-origin focused frame to classify its focused field', async () => {
     const dom = new JSDOM('<!doctype html><body></body>');
     // eslint-disable-next-line react/iframe-missing-sandbox -- a same-origin fixture frame whose document the test writes directly

@@ -985,6 +985,9 @@ const __assertPlainFocused = (active) => {
   if (parsed.frameId !== undefined) {
     throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
   }
+  if (document.activeElement !== null && parsed.probe === undefined) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
   if (parsed.probe !== undefined) {
     const probe = parsed.probe;
     if (

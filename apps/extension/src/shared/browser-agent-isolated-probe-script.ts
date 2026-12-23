@@ -463,21 +463,48 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
+    const shadowHostableNames = new Set([
+      'article',
+      'aside',
+      'blockquote',
+      'div',
+      'footer',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'header',
+      'main',
+      'nav',
+      'p',
+      'section',
+      'span',
+    ]);
     let current: Document = document;
     let element: Element | null = current.activeElement;
+
+    const isUnreadableShadowHost = (el: Element, tagName: string): boolean => {
+      if (closedRootsReadable()) {
+        return false;
+      }
+
+      if (tagName.includes('-')) {
+        return true;
+      }
+
+      const editable =
+        (el instanceof HTMLElement && el.isContentEditable) ||
+        ['', 'true', 'plaintext-only'].includes(el.getAttribute('contenteditable') ?? '');
+
+      return shadowHostableNames.has(tagName) && !editable && !el.hasAttribute('tabindex');
+    };
 
     while (element !== null) {
       const name = htmlNameOf(element);
 
-      if (name !== 'iframe' && name !== 'frame') {
-        const inner = shadowRootOf(element)?.activeElement ?? null;
-
-        if (inner === null || inner === element) {
-          return JSON.stringify({ probe: classify(element) });
-        }
-
-        element = inner;
-      } else {
+      if (name === 'iframe' || name === 'frame') {
         let inner: Document | null = null;
 
         try {
@@ -493,6 +520,17 @@ export const runIsolatedAgentProbe = (
 
         current = inner;
         element = current.activeElement;
+      } else {
+        const shadow = shadowRootOf(element);
+        const shadowInner = shadow === null ? null : shadow.activeElement;
+
+        if (shadowInner !== null && shadowInner !== element) {
+          element = shadowInner;
+        } else if (shadow === null && isUnreadableShadowHost(element, name)) {
+          return JSON.stringify({});
+        } else {
+          return JSON.stringify({ probe: classify(element) });
+        }
       }
     }
 

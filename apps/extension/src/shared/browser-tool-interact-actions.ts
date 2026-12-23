@@ -748,7 +748,10 @@ const TYPING_REFUSAL_FUNCTION = `function (element) {
  * with `input` and `change`, and any other editable field is focused with its
  * whole content selected so the inserted text replaces it.
  */
-const FILL_PREPARE_FUNCTION = `function (value) {
+const DIRECT_FILL_SET_VALUE_TYPES =
+  "['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']";
+
+const FILL_PREPARE_FUNCTION = `function (value, deferDirectFill) {
   var element = (${RETARGET_TO_CONTROL_FUNCTION})(this);
   if (!element || !element.isConnected) { return { status: 'detached' }; }
   var refuse = function (message) { return { message: message, status: 'refused' }; };
@@ -757,7 +760,7 @@ const FILL_PREPARE_FUNCTION = `function (value) {
   var tag = element.nodeName.toLowerCase();
   if (tag === 'input') {
     var type = element.type.toLowerCase();
-    var setValueTypes = ['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'];
+    var setValueTypes = ${DIRECT_FILL_SET_VALUE_TYPES};
     var typeIntoTypes = ['', 'email', 'number', 'password', 'search', 'tel', 'text', 'url'];
     if (setValueTypes.indexOf(type) === -1 && typeIntoTypes.indexOf(type) === -1) {
       return refuse('Input of type "' + type + '" cannot be filled');
@@ -768,6 +771,9 @@ const FILL_PREPARE_FUNCTION = `function (value) {
     if (setValueTypes.indexOf(type) !== -1) {
       var direct = type === 'color' ? value.trim().toLowerCase() : value.trim();
       element.focus();
+      if (deferDirectFill === true) { return { status: 'direct-ready' }; }
+      if (!element.isConnected) { return { status: 'detached' }; }
+      if (element.type.toLowerCase() !== type) { return refuse('Input type changed during focus'); }
       element.value = direct;
       if (element.value !== direct) { return refuse('Malformed value'); }
       element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -813,7 +819,30 @@ const FOCUS_FOR_TYPING_FUNCTION = `function () {
   return { status: 'ready' };
 }`;
 
+const COMMIT_DIRECT_FILL_FUNCTION = `function (value) {
+  var element = (${RETARGET_TO_CONTROL_FUNCTION})(this);
+  if (!element || !element.isConnected) { return { status: 'detached' }; }
+  var refuse = function (message) { return { message: message, status: 'refused' }; };
+  var refusal = (${TYPING_REFUSAL_FUNCTION})(element);
+  if (refusal !== null) { return refuse(refusal); }
+  if (element.nodeName.toLowerCase() !== 'input') {
+    return refuse('Element is no longer a direct-fill input');
+  }
+  var type = element.type.toLowerCase();
+  var setValueTypes = ${DIRECT_FILL_SET_VALUE_TYPES};
+  if (setValueTypes.indexOf(type) === -1) {
+    return refuse('Input of type "' + type + '" cannot be filled directly');
+  }
+  var direct = type === 'color' ? value.trim().toLowerCase() : value.trim();
+  element.value = direct;
+  if (element.value !== direct) { return refuse('Malformed value'); }
+  element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  element.dispatchEvent(new Event('change', { bubbles: true }));
+  return { status: 'done' };
+}`;
+
 const typingPreparationSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('direct-ready') }),
   z.object({ status: z.literal('done') }),
   z.object({ status: z.literal('ready') }),
   z.object({ message: z.string(), status: z.literal('refused') }),
@@ -833,7 +862,7 @@ const callResolvedNodeFunction = async (
   target: BrowserToolUniqueTarget,
   pageFunction: {
     readonly declaration: string;
-    readonly values: readonly (string | readonly string[])[];
+    readonly values: readonly (string | boolean | readonly string[])[];
   }
 ): Promise<NodeCallResult> => {
   const resolved = await sendOrUndefined(session, 'DOM.resolveNode', nodeParams(target));
@@ -883,7 +912,7 @@ const prepareTyping = async (
   target: BrowserToolUniqueTarget,
   pageFunction: {
     readonly declaration: string;
-    readonly values: readonly (string | readonly string[])[];
+    readonly values: readonly (string | boolean | readonly string[])[];
   }
 ): Promise<TypingPreparation> => {
   const result = await callResolvedNodeFunction(session, target, pageFunction);
@@ -945,7 +974,10 @@ const handleType = async (
   }
 
   const { slowly, submit, text } = parsed.data;
-  const prepared =
+  const deferDirectFill =
+    options.agentInteractGuard !== undefined &&
+    !isSensitiveExempt(options.agentInteractGuard, parsed.data.target);
+  let prepared =
     slowly === true
       ? await prepareTyping(session, resolved.target, {
           declaration: FOCUS_FOR_TYPING_FUNCTION,
@@ -953,7 +985,7 @@ const handleType = async (
         })
       : await prepareTyping(session, resolved.target, {
           declaration: FILL_PREPARE_FUNCTION,
-          values: [text],
+          values: [text, deferDirectFill],
         });
 
   if (prepared.status === 'detached') {
@@ -968,7 +1000,7 @@ const handleType = async (
     return fail(prepared.message);
   }
 
-  if (prepared.status === 'ready') {
+  if (prepared.status === 'ready' || prepared.status === 'direct-ready') {
     const postFocusBlocked = await verifyTypingTargetAndFocus({
       guard: options.agentInteractGuard,
       session,
@@ -978,6 +1010,25 @@ const handleType = async (
 
     if (postFocusBlocked !== undefined) {
       return fail(postFocusBlocked);
+    }
+  }
+
+  if (prepared.status === 'direct-ready') {
+    prepared = await prepareTyping(session, resolved.target, {
+      declaration: COMMIT_DIRECT_FILL_FUNCTION,
+      values: [text],
+    });
+
+    if (prepared.status === 'detached') {
+      return fail(
+        resolved.target.kind === 'ref'
+          ? STALE_REF_ERROR
+          : `The element is no longer in the page. ${FRESH_SNAPSHOT_HINT}`
+      );
+    }
+
+    if (prepared.status === 'refused') {
+      return fail(prepared.message);
     }
   }
 

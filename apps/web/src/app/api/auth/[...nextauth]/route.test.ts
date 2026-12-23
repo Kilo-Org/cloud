@@ -26,6 +26,13 @@ jest.mock('@/lib/account-linking-session', () => ({
   peekAccountLinkingSession: () => mockPeekAccountLinkingSession(),
 }));
 
+const mockRevokeLocalWebSession = jest.fn<Promise<boolean>, [string, string]>();
+
+jest.mock('@/lib/auth/revoke-local-web-session', () => ({
+  revokeLocalWebSession: (...args: [string, string]) => mockRevokeLocalWebSession(...args),
+}));
+
+const mockRevokeWebSessions = jest.fn();
 const mockGetBrowserSessionState = jest.fn();
 const mockReadBrowserAuthority = jest.fn();
 
@@ -39,7 +46,14 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/web-session-revocation'),
+  revokeWebSessions: (...args: unknown[]) => mockRevokeWebSessions(...args),
+}));
+
 import { NextRequest } from 'next/server';
+import { encode } from 'next-auth/jwt';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import type { withLegacyBrowserAttempt as WithLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
 import {
   AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
@@ -69,6 +83,7 @@ beforeEach(() => {
   mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out' });
   mockReadBrowserAuthority.mockReset().mockResolvedValue({ kind: 'initial' });
   mockPeekAccountLinkingSession.mockReset().mockResolvedValue(null);
+  mockRevokeLocalWebSession.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -718,6 +733,224 @@ describe('GET /api/auth/[...nextauth]', () => {
     );
     expect(response.status).toBe(409);
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/signout legacy named webSessionId revocation', () => {
+  const secret = 'nextauth-proof-test-secret';
+  const expireCookie = (name = '__Secure-next-auth.session-token') =>
+    `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+
+  function signOutClearingResponse(setCookies: string[] = [expireCookie()]) {
+    const headers = new Headers({ location: 'https://app.kilo.ai/' });
+    for (const value of setCookies) headers.append('set-cookie', value);
+    return new Response(null, { status: 302, headers });
+  }
+
+  test.each([
+    [
+      'an unregistered preview deployment',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+    ],
+    [
+      'a serving deployment',
+      { VERCEL: undefined, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const,
+    ],
+  ])(
+    'revokes a named webSessionId server-side before clearing cookies on %s',
+    async (_case, env) => {
+      const replaced = jest.replaceProperty(process, 'env', { ...process.env, ...env });
+      try {
+        const token = await encode({
+          token: { kiloUserId: 'user-named-1', webSessionId: 'session-named-1' },
+          secret,
+        });
+        mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+
+        const response = await POST(
+          new NextRequest('https://app.kilo.ai/api/auth/signout', {
+            method: 'POST',
+            headers: {
+              cookie: `__Secure-next-auth.session-token=${token}`,
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+            body: 'csrfToken=valid',
+          }),
+          context(['signout'])
+        );
+
+        expect(response.status).toBe(302);
+        expect(response.headers.getSetCookie()).toEqual([expireCookie()]);
+        expect(mockRevokeLocalWebSession).toHaveBeenCalledTimes(1);
+        expect(mockRevokeLocalWebSession).toHaveBeenCalledWith('user-named-1', 'session-named-1');
+        expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+      } finally {
+        replaced.restore();
+      }
+    }
+  );
+
+  test('reassembles chunked NextAuth session cookies and revokes their named webSessionId', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-chunked', webSessionId: 'session-chunked' },
+      secret,
+    });
+    const midpoint = Math.floor(token.length / 2);
+    const part0 = token.slice(0, midpoint);
+    const part1 = token.slice(midpoint);
+    const clears = [
+      expireCookie('__Secure-next-auth.session-token.0'),
+      expireCookie('__Secure-next-auth.session-token.1'),
+    ];
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse(clears));
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token.1=${part1}; __Secure-next-auth.session-token.0=${part0}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie()).toEqual(clears);
+    expect(mockRevokeLocalWebSession).toHaveBeenCalledWith('user-chunked', 'session-chunked');
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  test('answers 503 without clearing cookies when server-side revocation fails', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-retry', webSessionId: 'session-retry' },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+    mockRevokeLocalWebSession.mockResolvedValueOnce(false);
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token=${token}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'revocation_unavailable', retryable: true });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(mockRevokeLocalWebSession).toHaveBeenCalledWith('user-retry', 'session-retry');
+  });
+
+  test('answers 503 with Retry-After without clearing cookies when the signer is unavailable', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-signer', webSessionId: 'session-signer' },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+    jest.mocked(readNextAuthSecret).mockRejectedValueOnce(new Error('STS unavailable'));
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token=${token}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(mockRevokeLocalWebSession).not.toHaveBeenCalled();
+  });
+
+  test('clears ID-less legacy NextAuth cookies cleanly without rotating global user pepper', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-idless', webSessionPepper: null },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token=${token}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie()).toEqual([expireCookie()]);
+    expect(mockRevokeLocalWebSession).not.toHaveBeenCalled();
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  test('does not revoke when NextAuth refuses CSRF and expires no session cookie', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-csrf', webSessionId: 'session-csrf' },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://app.kilo.ai/api/auth/signout?csrf=true' },
+      })
+    );
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie: `__Secure-next-auth.session-token=${token}` },
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.kilo.ai/api/auth/signout?csrf=true');
+    expect(mockRevokeLocalWebSession).not.toHaveBeenCalled();
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  test('ignores a scoped bridge JWT placed in a legacy NextAuth cookie', async () => {
+    const bridgeToken = await encode({
+      token: {
+        kiloUserId: 'user-bridge',
+        webSessionId: 'session-bridge',
+        webBridgeGeneration: '00351116-daae-4d18-82be-9f619180090e',
+      },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token=${bridgeToken}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(302);
+    expect(mockRevokeLocalWebSession).not.toHaveBeenCalled();
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
   });
 });
 

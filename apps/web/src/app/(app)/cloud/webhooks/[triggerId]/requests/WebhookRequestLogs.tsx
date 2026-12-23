@@ -33,7 +33,7 @@ export function WebhookRequestLogs({
   adminScope,
 }: WebhookRequestLogsProps) {
   const trpc = useTRPC();
-  const reconcileUntil = useRef(Date.now() + 30_000);
+  const reconciliation = useRef<{ key: string; until: number }>({ key: '', until: 0 });
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
   const { data, dataUpdatedAt, error, isLoading, isFetching, refetch } = useQuery({
@@ -52,11 +52,14 @@ export function WebhookRequestLogs({
     refetchInterval: query => {
       if (isAccessError(query.state.error)) return false;
       const status = query.state.data?.processStatus;
+      const key = `${triggerId}:${requestId}`;
       if (status === 'captured' || status === 'inprogress') {
-        reconcileUntil.current = Date.now() + 30_000;
+        reconciliation.current = { key, until: Date.now() + 30_000 };
         return 3000;
       }
-      return Date.now() < reconcileUntil.current ? 3000 : false;
+      return reconciliation.current.key === key && Date.now() < reconciliation.current.until
+        ? 3000
+        : false;
     },
     retry: (failureCount, queryError) => !isAccessError(queryError) && failureCount < 3,
   });
@@ -85,7 +88,6 @@ export function WebhookRequestLogs({
           size="sm"
           disabled={isFetching || isAccessError(error)}
           onClick={() => {
-            reconcileUntil.current = Date.now() + 30_000;
             void refetch();
           }}
         >

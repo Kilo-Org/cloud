@@ -488,7 +488,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         // SSO-required after the pre-check refuses there instead of settling.
         {
           forbidSsoRequiredDomain: true,
-          ...(expectedRecoveryBinding !== null ? { expectedRecoveryBinding } : {}),
+          expectedRecoveryBinding,
           ...(githubMailboxProof === null
             ? {}
             : { resolveEmailProof: async () => githubMailboxProof }),

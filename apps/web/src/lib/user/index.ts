@@ -428,10 +428,11 @@ export type CreateOrUpdateUserOptions = {
    * Rechecks the target account's browser-session pepper binding inside the
    * `FOR UPDATE` linking transaction, before inserting `user_auth_provider` or
    * advancing user authority version. Throws {@link RecoveryBindingMismatchError}
-   * when account recovery or sign-out-everywhere rotated the pepper, so no
-   * provider is durably attached to a recovered account.
+   * when account recovery or sign-out-everywhere rotated the pepper — or when
+   * `null` is passed to signal an unbound proof that must never auto-link onto
+   * an existing account — so no provider row is durably committed.
    */
-  expectedRecoveryBinding?: string;
+  expectedRecoveryBinding?: string | null;
 };
 
 /** A signup was refused because its primary domain became SSO-required inside the write. */
@@ -1427,11 +1428,12 @@ export async function createOrUpdateUser(
               .limit(1);
             if (!locked || refusesAccountSignIn(locked)) return false;
             if (
-              options.expectedRecoveryBinding !== undefined &&
-              !isBrowserSessionBindingCurrent(
-                options.expectedRecoveryBinding,
-                locked.web_session_pepper ?? null
-              )
+              options.expectedRecoveryBinding === null ||
+              (options.expectedRecoveryBinding !== undefined &&
+                !isBrowserSessionBindingCurrent(
+                  options.expectedRecoveryBinding,
+                  locked.web_session_pepper ?? null
+                ))
             ) {
               throw new RecoveryBindingMismatchError();
             }

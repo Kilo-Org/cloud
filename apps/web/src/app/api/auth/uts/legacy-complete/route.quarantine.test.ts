@@ -606,4 +606,44 @@ describe('POST /api/auth/uts/legacy-complete quarantine boundary', () => {
       await linkAttempt?.catch(() => undefined);
     }
   });
+
+  it('fails closed with 409 and commits zero provider rows when an unbound proof races with a newly created account', async () => {
+    const racedId = randomUUID();
+    const email = `${racedId}@gmail.com`;
+    const proof = proofFor(email);
+    jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+    // At preflight no account exists for `email`, so `expectedRecoveryBinding`
+    // is `null`. Right before settlement, another flow creates a Google account
+    // for `email`. The in-transaction `expectedRecoveryBinding: null` guard
+    // must reject before inserting `user_auth_provider`.
+    jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+      const created = await insertTestUser({ id: racedId, google_user_email: email });
+      createdUserIds.push(created.id);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: created.id,
+        provider: 'google',
+        provider_account_id: `google-${racedId}`,
+        email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      return proof;
+    });
+
+    const response = await POST(
+      new NextRequest(`${origin}/api/auth/uts/legacy-complete?attempt=${attempt}`, {
+        method: 'POST',
+        headers: { origin, cookie },
+      })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+    // The link transaction aborted before INSERT, so Apple was never committed.
+    expect(await providersOf(racedId)).toEqual(['google']);
+  });
 });

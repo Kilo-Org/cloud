@@ -1,11 +1,9 @@
-import { createHash } from 'node:crypto';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
 import { inArray } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
-import type { BrowserSecretCrudWriteTarget } from '@kilocode/uts-contracts';
 import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
@@ -109,7 +107,6 @@ async function call(
   options?: {
     approval?: boolean;
     confirmationCode?: string;
-    secretCrudWrite?: BrowserSecretCrudWriteTarget;
     timeoutMs?: number;
     credentials?: StaffCredentials;
   }
@@ -324,16 +321,9 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
     .input(SecretCrudExecuteWriteRequestSchema.extend({ value: NonBlankSecretValueSchema }))
     .mutation(async ({ input, ctx }) => {
-      // Bind the minted staff token to this exact request and secret value digest in memory;
-      // neither the secret value nor its digest is logged or persisted.
-      const valueSha256 = createHash('sha256').update(input.value, 'utf8').digest('hex');
       // STS bounds the whole execute-write route (including settlement) inside this allowance.
       const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input, {
         timeoutMs: 25_000,
-        secretCrudWrite: {
-          request_id: input.requestId,
-          value_sha256: valueSha256,
-        },
       });
       const request = required(result.request);
       await recordAdminAction(ctx, {

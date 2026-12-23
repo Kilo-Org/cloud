@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { admin_action_audit_logs } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq } from 'drizzle-orm';
@@ -103,15 +102,12 @@ describe('adminSecretsRouter', () => {
     });
     expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
       timeoutMs: 25_000,
-      secretCrudWrite: {
-        request_id: requestId,
-        value_sha256: createHash('sha256').update('blind-value', 'utf8').digest('hex'),
-      },
       ctx: {
         user: { id: admin.id },
         utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },
       },
     });
+    expect(mockCall.mock.calls[0]?.[2]).not.toHaveProperty('secretCrudWrite');
   });
 
   it('maps decision_binding_mismatch refusals on executeWrite to FORBIDDEN', async () => {

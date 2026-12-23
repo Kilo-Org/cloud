@@ -1,3 +1,5 @@
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+
 /**
  * Observe-only contract for privileged platform access.
  *
@@ -210,8 +212,8 @@ export function createAdminAssurance(params: {
 export const STEP_UP_ERROR_CODES = [
   'MFA_REQUIRED',
   'MFA_EXPIRED',
-  'NOT_ENROLLED',
-  'SESSION_UNBOUND',
+  PASSKEY_STEP_UP_ERROR_CODES.notEnrolled,
+  PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound,
   'BEARER_NOT_ALLOWED',
   'REAUTH_REQUIRED',
   'STEP_UP_UNAVAILABLE',

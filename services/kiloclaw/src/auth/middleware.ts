@@ -11,6 +11,7 @@ import {
   inspectBearerScope,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
@@ -298,6 +299,7 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
     }
   }
 
+  observeUserAuth('kiloclaw', 'user', 'legacy');
   c.set('userId', result.userId);
   c.set('authToken', result.token);
 

@@ -15,6 +15,10 @@ import {
   NOTIFICATIONS_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
+import {
   FIXTURE_REVOKED_SESSION,
   FIXTURE_REVOKED_SUBJECT,
   FIXTURE_SESSION,
@@ -698,5 +702,55 @@ describe('UTS bearer on the chat routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
     expect(downstreamCalls).toBe(0);
+  });
+
+  it('observes verified UTS and legacy user bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const invalidLegacy = await signToken({
+        audience: KILO_CHAT_AUDIENCE,
+        env: 'development',
+        secret: 'wrong-secret-that-must-fail-verification',
+      });
+      expect((await utsRequest(invalidLegacy)).response.status).toBe(401);
+      expect(observed()).toEqual([]);
+
+      expect((await utsRequest(await mint())).response.status).toBe(200);
+      const legacy = await signToken({ audience: KILO_CHAT_AUDIENCE, env: 'development' });
+      expect((await utsRequest(legacy)).response.status).toBe(200);
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kilo-chat',
+          route: 'chat.use',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kilo-chat',
+          route: 'chat.use',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

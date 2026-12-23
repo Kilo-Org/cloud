@@ -14,6 +14,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
 import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
@@ -564,6 +565,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         if (!grant.success) return rejectCliWebsocket('invalid-token');
         c.set('cliRelayGrant', grant.data);
       }
+      observeUserAuth('session-ingest', route ?? 'unknown', 'uts');
       return next();
     }
     // A selected mutation arm accepts only the scoped UTS user bearer; a legacy user
@@ -759,5 +761,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.
   c.set('internalAssertion', claims.tokenPurpose === 'internal-service');
+  if (
+    !deletionAudience &&
+    claims.apiTokenPepper !== undefined &&
+    claims.tokenPurpose !== 'internal-service'
+  ) {
+    observeUserAuth('session-ingest', route ?? 'generic', 'legacy');
+  }
   return next();
 });

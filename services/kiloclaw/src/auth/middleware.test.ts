@@ -7,6 +7,10 @@ import { KILO_TOKEN_VERSION, KILOCLAW_AUTH_COOKIE } from '../config';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type * as DeviceSessionAuth from '@kilocode/worker-utils/device-session-auth';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { findPepperByUserId, getWorkerDb } from '../db';
 
 let downstreamExecutions = 0;
@@ -562,5 +566,70 @@ describe('authMiddleware device context', () => {
     expect(response.status).toBe(401);
     expect(findActiveDeviceSession).not.toHaveBeenCalled();
     expect(downstreamExecutions).toBe(0);
+  });
+
+  it('observes verified legacy user bearers and emits nothing for invalid bearers', async () => {
+    const app = createTestApp();
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const invalid = await signToken(
+        {
+          kiloUserId: 'user_123',
+          apiTokenPepper: pepperFor('user_123'),
+          version: KILO_TOKEN_VERSION,
+        },
+        'wrong-secret'
+      );
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${invalid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const valid = await signToken({
+        kiloUserId: 'user_123',
+        apiTokenPepper: pepperFor('user_123'),
+        version: KILO_TOKEN_VERSION,
+      });
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${valid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(200);
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kiloclaw',
+          route: 'user',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

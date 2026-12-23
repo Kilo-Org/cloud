@@ -23,6 +23,7 @@ import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import {
   INTERNAL_RESOURCE_METADATA_PATH,
@@ -1077,6 +1078,9 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
   }
   if (authResult.cloudAgentAuthority)
     return c.text('Cloud Agent authority only permits preparation', 403);
+  if (authResult.tokenPurpose !== 'internal-service' && authResult.internalApiUse !== true) {
+    observeUserAuth('cloud-agent-next', 'hosted_cli', 'legacy');
+  }
   // A legacy control token that signed an organization keeps that tenant in
   // the facade: dropping it would let the token read personal sessions. A
   // genuinely unbound legacy credential stays unbound (no tenant header).

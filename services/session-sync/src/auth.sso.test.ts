@@ -14,6 +14,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
 }));
 
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
@@ -219,5 +225,100 @@ describe('the UTS exchange organization SSO policy', () => {
         tokenOrganizationId: ORGANIZATION,
       }
     );
+  });
+
+  it('observes verified UTS and legacy exchanges and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      mockAdmitsInteractiveOrganizationCredentialFromRow.mockResolvedValue(true);
+      mockAccountRow({ ...accountRow, pepper: 'synthetic-pepper' });
+      const { feed } = await fixture;
+
+      const invalidLegacy = (
+        await signModernKiloToken({
+          userId: USER,
+          pepper: 'stale-pepper',
+          secret: NEXTAUTH_SECRET,
+          env: 'development',
+          audience: KILO_API_AUDIENCE,
+          tokenPurpose: 'human-api',
+          credentialExchange: true,
+          expiresInSeconds: 3600,
+        })
+      ).token;
+      const refused = await exchange(
+        new Request('https://session-sync.test/v1/auth/exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${invalidLegacy}` },
+          body: JSON.stringify({ version: 1 }),
+        }),
+        env(feed),
+        undefined,
+        gate
+      );
+      expect(refused.status).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const utsResponse = await exchangeOrganizationToken({ amr: ['sso'] });
+      expect(utsResponse.status).toBe(200);
+
+      const validLegacy = (
+        await signModernKiloToken({
+          userId: USER,
+          pepper: 'synthetic-pepper',
+          secret: NEXTAUTH_SECRET,
+          env: 'development',
+          audience: KILO_API_AUDIENCE,
+          tokenPurpose: 'human-api',
+          credentialExchange: true,
+          expiresInSeconds: 3600,
+        })
+      ).token;
+      const legacyResponse = await exchange(
+        new Request('https://session-sync.test/v1/auth/exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validLegacy}` },
+          body: JSON.stringify({ version: 1 }),
+        }),
+        env(feed),
+        undefined,
+        gate
+      );
+      expect(legacyResponse.status).toBe(200);
+
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'session-sync',
+          route: 'grants.exchange',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'session-sync',
+          route: 'grants.exchange',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

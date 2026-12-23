@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { EVENT_SERVICE_AUDIENCE, signKiloToken } from '@kilocode/worker-utils';
 import { type KiloUserPepperResult } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
@@ -465,6 +469,64 @@ describe('authenticateBearer', () => {
     );
     expect(result.outcome === 'refused' && result.response.status).toBe(503);
     expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe('5');
+  });
+
+  it('observes verified UTS and legacy bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const { token: stale } = await signEventServiceToken({
+        pepper: 'pepper-stale',
+        env: 'production',
+      });
+      await expect(authenticate(stale)).resolves.toEqual({ outcome: 'unauthorized' });
+      expect(observed()).toEqual([]);
+
+      await expect(authenticate(await mint({ sid: FIXTURE_SESSION }))).resolves.toMatchObject({
+        outcome: 'user',
+        userId: 'user-uts-1',
+      });
+      const { token: legacy } = await signEventServiceToken({
+        pepper: 'pepper-current',
+        env: 'production',
+      });
+      await expect(authenticate(legacy)).resolves.toEqual({
+        outcome: 'user',
+        userId: 'user-xyz-789',
+      });
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'event-service',
+          route: 'events.subscribe',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'event-service',
+          route: 'events.subscribe',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });
 

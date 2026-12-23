@@ -14,6 +14,7 @@ import {
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   logSecretUnavailable,
@@ -145,7 +146,7 @@ export async function authenticateToken(
   }
   const customLookup =
     options.getUserPepper !== undefined || options.getActiveDeviceSession !== undefined;
-  return verifyKiloBearerAgainstCurrentPepper({
+  const auth = await verifyKiloBearerAgainstCurrentPepper({
     token,
     nextAuthSecret: secret,
     workerEnv: env.WORKER_ENV,
@@ -186,6 +187,8 @@ export async function authenticateToken(
       }
     },
   });
+  if (auth) observeUserAuth('event-service', 'events.subscribe', 'legacy');
+  return auth;
 }
 
 export type BearerAuthEnv = AuthEnv & {
@@ -262,7 +265,10 @@ export async function authenticateBearer(
       ),
     };
   }
-  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  if (!account || account.blocked || decision.claims.exp * 1000 <= Date.now()) {
+    return { outcome: 'unauthorized' };
+  }
+  observeUserAuth('event-service', 'events.subscribe', 'uts');
   return {
     outcome: 'user',
     userId,

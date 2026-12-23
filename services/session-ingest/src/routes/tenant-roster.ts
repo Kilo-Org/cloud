@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
 import { getTenantConnection, ROSTER_GRANT_HEADER } from '../dos/TenantConnectionDO';
 import type { Env } from '../env';
@@ -63,6 +64,7 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
     if (admission.kind === 'expired') return c.json({ error: 'Unauthorized' }, 401);
     if (admission.kind === 'sso_required') return c.json({ error: 'sso_required' }, 403);
     if (admission.kind !== 'admitted') return c.json({ error: 'Unauthorized' }, 403);
+    observeUserAuth('session-ingest', 'live-register', 'uts');
     return getTenantConnection(c.env, caller.userId, organizationId).fetch(
       'https://tenant-roster.internal/connect',
       {

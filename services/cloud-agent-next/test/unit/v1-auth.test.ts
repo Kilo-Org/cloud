@@ -949,6 +949,115 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
+  'still coalesces concurrent non-fresh %s organization SSO lookups one millisecond before TTL expiry',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let signalSecondLookup!: () => void;
+    const secondLookupReached = new Promise<void>(resolve => {
+      signalSecondLookup = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'not_member';
+    });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS - 1);
+      const secondPrincipal = {
+        ...auth.principal,
+        get orgId() {
+          signalSecondLookup();
+          return auth.principal.orgId;
+        },
+      };
+      const second = revalidatePreviewCredential(
+        env,
+        secondPrincipal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await secondLookupReached;
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      release();
+      await expect(first).rejects.toMatchObject({ status: 403 });
+      await expect(second).rejects.toMatchObject({ status: 403 });
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+    } finally {
+      release();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let a newer in-flight %s org admission repopulate the cache after an earlier-started denial finishes first',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let releaseDenial!: () => void;
+    let releaseAdmission!: () => void;
+    const denialGate = new Promise<void>(resolve => {
+      releaseDenial = resolve;
+    });
+    const admissionGate = new Promise<void>(resolve => {
+      releaseAdmission = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await denialGate;
+      return 'not_member';
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await admissionGate;
+      return 'admitted';
+    });
+    try {
+      const denial = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+      const admission = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2));
+
+      releaseDenial();
+      await expect(denial).rejects.toMatchObject({ status: 403 });
+      releaseAdmission();
+      expect(await admission).toBe(true);
+
+      mocks.access.mockResolvedValueOnce('admitted');
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+    } finally {
+      releaseDenial();
+      releaseAdmission();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'does not share concurrent non-fresh %s organization SSO lookups across execution contexts',
   async kind => {
     const input = await organizationCredential(kind);

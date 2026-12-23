@@ -2,7 +2,9 @@
 -- cannot repair roles it already assigned. This migration applies the narrowed
 -- personal GitHub connection role rules to every database and clears the
 -- workflow role from a candidate that the original 0363 could have promoted
--- when it no longer satisfies them.
+-- when it no longer satisfies them. Rows with completion history or a healthy
+-- organization agent-only peer keep the role because the connect paths assign
+-- it directly, not through the earlier backfill.
 --
 -- A roleless personal association is promoted only when it is an unambiguous,
 -- healthy, exclusive connection:
@@ -80,11 +82,40 @@ WITH candidate AS (
       )
     ) AS eligible,
     (
-      NOT (COALESCE(pi.metadata, '{}'::jsonb) ? 'github_dedup')
+      NOT (
+        COALESCE(pi.metadata, '{}'::jsonb)
+          ?| ARRAY['github_dedup', 'pending_approval', 'completed_installation']
+      )
       AND pi.integration_status = 'active'
       AND pi.suspended_at IS NULL
       AND pi.auth_invalid_at IS NULL
       AND pi.github_disconnected_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform_integrations peer
+        JOIN organizations peer_organization
+          ON peer_organization.id = peer.owned_by_organization_id
+        WHERE peer.id <> pi.id
+          AND peer.platform = 'github'
+          AND peer.owned_by_organization_id IS NOT NULL
+          AND peer.github_connection_role = 'agent_only'
+          AND peer.integration_status = 'active'
+          AND peer.suspended_at IS NULL
+          AND peer.auth_invalid_at IS NULL
+          AND peer.github_disconnected_at IS NULL
+          AND peer_organization.deleted_at IS NULL
+          AND (
+            (
+              peer.platform_installation_id = pi.platform_installation_id
+              AND COALESCE(peer.github_app_type, 'standard') =
+                COALESCE(pi.github_app_type, 'standard')
+            )
+            OR (
+              pi.github_installation_id IS NOT NULL
+              AND peer.github_installation_id = pi.github_installation_id
+            )
+          )
+      )
       AND (
         EXISTS (
           SELECT 1

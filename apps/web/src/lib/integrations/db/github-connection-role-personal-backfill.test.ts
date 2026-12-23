@@ -436,4 +436,68 @@ describe('personal GitHub installation role backfill', () => {
       expect(await readRole(row.id)).toBeNull();
     }
   );
+
+  test.each([
+    ['completed_installation metadata', { metadata: { completed_installation: {} } }],
+    [
+      'pending_approval metadata',
+      { metadata: { pending_approval: { status: 'awaiting_installation' } } },
+    ],
+  ])(
+    'keeps an already assigned workflow role on a personal installation with %s',
+    async (_label, overrides) => {
+      const [row] = await db
+        .insert(platform_integrations)
+        .values(
+          personalIntegration('890017', {
+            github_connection_role: 'workflow',
+            ...overrides,
+          })
+        )
+        .returning();
+
+      await applyConnectionRoleBackfill();
+
+      expect(await readRole(row.id)).toBe('workflow');
+    }
+  );
+
+  test('keeps an already assigned workflow role alongside a healthy agent_only organization peer', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890018'))
+      .returning();
+    const organization = await createTestOrganization(
+      'Role backfill agent-only peer',
+      otherUserId,
+      0
+    );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890018',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      github_installation_id: canonical.id,
+      github_connection_role: 'agent_only',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890018', {
+          github_installation_id: canonical.id,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
+  });
 });

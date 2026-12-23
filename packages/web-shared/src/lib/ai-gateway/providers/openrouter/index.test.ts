@@ -61,6 +61,11 @@ import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gat
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: jest.fn(async () => ({ vercelOptOutModels: new Set() })),
+}));
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
@@ -468,6 +473,84 @@ describe('auto models', () => {
       'google-ai-studio',
     ]);
   });
+
+  it('publishes the default Vercel route’s limits for a mapped model and its latest alias', async () => {
+    const target = buildModel({
+      id: 'qwen/current',
+      top_provider: { is_moderated: true, context_length: 32000, max_completion_tokens: 4096 },
+    });
+    const alias = buildModel({ id: '~qwen/latest' });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({ jsonData: cataloguePayload([alias, target]) })
+    ) as typeof fetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+      [alias.id]: {
+        id: alias.id,
+        name: alias.name,
+        endpoints: [],
+        alias_target: { slug: target.id },
+      },
+      [target.id]: { id: target.id, name: target.name, endpoints: [] },
+    });
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'alibaba/current': {
+        id: 'alibaba/current',
+        name: target.name,
+        type: 'language',
+        endpoints: [],
+        context_window: 1048576,
+        max_tokens: 262144,
+      },
+    });
+
+    const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+    for (const model of [target, alias]) {
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: 1048576,
+        top_provider: {
+          is_moderated: model.top_provider.is_moderated,
+          context_length: 1048576,
+          max_completion_tokens: 262144,
+        },
+      });
+    }
+    expect(
+      (await getRawOpenRouterModels()).data.find(entry => entry.id === target.id)
+    ).toMatchObject(target);
+  });
+
+  it.each([
+    { context_window: 16000, max_tokens: undefined, optOut: false, context: 16000, output: 4096 },
+    { context_window: undefined, max_tokens: 8192, optOut: false, context: 32000, output: 8192 },
+    { context_window: 16000, max_tokens: 8192, optOut: true, context: 32000, output: 4096 },
+  ])(
+    'uses independent limits from the default gateway: %j',
+    async ({ context_window, max_tokens, optOut, context, output }) => {
+      const model = buildModel({
+        top_provider: { is_moderated: false, context_length: 32000, max_completion_tokens: 4096 },
+      });
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      const stored = { id: model.id, name: model.name, endpoints: [] };
+      jest
+        .mocked(getOpenRouterModelsMetadataFromDatabase)
+        .mockResolvedValueOnce({ [model.id]: stored });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: { ...stored, type: 'language', context_window, max_tokens },
+      });
+      if (optOut) {
+        jest
+          .mocked(getRuntimeGatewayRoutingConfig)
+          .mockResolvedValueOnce({ vercelOptOutModels: new Set([model.id]) });
+      }
+      const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: context,
+        top_provider: { context_length: context, max_completion_tokens: output },
+      });
+    }
+  );
 
   it.each([
     { source: 'model', provider: 'missing', prompt: '0.000002', completion: '0.000008' },

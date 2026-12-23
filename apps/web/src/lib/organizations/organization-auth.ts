@@ -69,7 +69,7 @@ type MembershipSso =
   | { status: 'not_required' | 'misconfigured' }
   | { status: 'required'; workosOrganizationId: string };
 
-type AuthorizedOrgData = {
+export type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;

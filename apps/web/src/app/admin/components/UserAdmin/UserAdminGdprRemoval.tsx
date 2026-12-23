@@ -47,6 +47,41 @@ type DeletionStep = {
 
 type Busy = { kind: 'load' } | { kind: 'start' } | { kind: 'refresh' };
 
+export const GDPR_POLL_INITIAL_DELAY_MS = 5_000;
+export const GDPR_POLL_MAX_DELAY_MS = 60_000;
+const GDPR_POLL_BACKOFF_MAX_EXPONENT = 4;
+
+export function isHidden(): boolean {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  return document.visibilityState === 'hidden' || document.hidden === true;
+}
+
+export function getNextGdprPollDelayMs(consecutiveUnchangedPolls: number): number {
+  const exponent = Math.max(0, Math.min(consecutiveUnchangedPolls, GDPR_POLL_BACKOFF_MAX_EXPONENT));
+  return Math.min(GDPR_POLL_INITIAL_DELAY_MS * 2 ** exponent, GDPR_POLL_MAX_DELAY_MS);
+}
+
+function getGdprPollSignature(
+  request: DeletionRequest | null,
+  steps: DeletionStep[]
+): string | null {
+  if (!request) {
+    return null;
+  }
+  return JSON.stringify({
+    requestId: request.id,
+    requestStatus: request.status,
+    steps: steps.map(step => ({
+      id: step.id,
+      stepKey: step.step_key,
+      status: step.status,
+      error: step.last_error_code,
+    })),
+  });
+}
+
 export function UserAdminGdprRemoval(user: UserDetailProps) {
   const router = useRouter();
   const [busy, setBusy] = useState<Busy | null>({ kind: 'load' });
@@ -122,17 +157,114 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     };
   }, [applyGetResult, fetchStatus]);
 
+  const pollRequestId = request && !isTerminalRequestStatus(request.status) ? request.id : null;
+  const pollSignature = getGdprPollSignature(request, steps);
+
   useEffect(() => {
-    if (!request || isTerminalRequestStatus(request.status)) {
+    if (!pollRequestId || !pollSignature) {
       return;
     }
-    const timer = window.setInterval(() => {
-      void fetchStatus()
-        .then(applyGetResult)
-        .catch(() => undefined);
-    }, 5_000);
-    return () => window.clearInterval(timer);
-  }, [applyGetResult, fetchStatus, request]);
+
+    let cancelled = false;
+    let timer: number | null = null;
+    let inFlight = false;
+    let unchangedCount = 0;
+    let pendingVisibleRefresh = false;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled || isHidden()) {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll(false);
+      }, getNextGdprPollDelayMs(unchangedCount));
+    };
+
+    const poll = async (isVisibilityRefresh: boolean) => {
+      if (cancelled || inFlight || isHidden()) {
+        return;
+      }
+      inFlight = true;
+      clearTimer();
+      let shouldSchedule = true;
+      try {
+        const result = await fetchStatus(pollRequestId);
+        if (cancelled) {
+          return;
+        }
+        const nextSignature = getGdprPollSignature(result.request, result.steps);
+        applyGetResult(result);
+        if (!result.request || isTerminalRequestStatus(result.request.status)) {
+          shouldSchedule = false;
+          pendingVisibleRefresh = false;
+          return;
+        }
+        if (isVisibilityRefresh || nextSignature !== pollSignature) {
+          unchangedCount = 0;
+        } else {
+          unchangedCount += 1;
+        }
+      } catch {
+        if (cancelled) {
+          return;
+        }
+        if (isVisibilityRefresh) {
+          unchangedCount = 0;
+        } else {
+          unchangedCount += 1;
+        }
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          if (pendingVisibleRefresh && !isHidden()) {
+            pendingVisibleRefresh = false;
+            clearTimer();
+            void poll(true);
+          } else if (shouldSchedule) {
+            scheduleNext();
+          }
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) {
+        return;
+      }
+      if (isHidden()) {
+        pendingVisibleRefresh = false;
+        clearTimer();
+        return;
+      }
+      unchangedCount = 0;
+      if (inFlight) {
+        pendingVisibleRefresh = true;
+        clearTimer();
+        return;
+      }
+      pendingVisibleRefresh = false;
+      clearTimer();
+      void poll(true);
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      pendingVisibleRefresh = false;
+      clearTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [applyGetResult, fetchStatus, pollRequestId, pollSignature]);
 
   const handleRefreshStatus = async () => {
     setBusy({ kind: 'refresh' });

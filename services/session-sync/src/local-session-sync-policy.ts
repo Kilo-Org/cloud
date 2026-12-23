@@ -1,8 +1,9 @@
-import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { WorkerDb } from '@kilocode/db/client';
 import { organization_local_session_sync_policy as projection } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 
 import type { AuthEnv } from './auth';
+import { getSessionSyncDb } from './postgres';
 
 export function localSessionSyncPolicyQuery(db: WorkerDb, organizationID: string) {
   return db
@@ -16,7 +17,7 @@ export async function readLocalSessionSyncPolicy(
   organizationID: string
 ) {
   const [row] = await localSessionSyncPolicyQuery(
-    getWorkerDb(env.HYPERDRIVE.connectionString),
+    getSessionSyncDb(env.HYPERDRIVE.connectionString),
     organizationID
   );
   return row?.policy;

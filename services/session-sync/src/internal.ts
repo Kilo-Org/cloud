@@ -1,8 +1,6 @@
-import { getWorkerDb } from '@kilocode/db/client';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { InternalRouteContract } from '@kilocode/worker-utils/internal-service-receiver';
-import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
   hostedDeleteRequestSchema,
   hostedLeaseAdvanceRequestSchema,
@@ -38,6 +36,9 @@ import {
 import { getSessionSyncDOStub } from './dos/SessionSyncDO';
 import { getTenantStub } from './dos/SessionSyncTenantDO';
 import type { Env } from './env';
+import { liveOrganizationAccess } from './postgres';
+
+export { liveOrganizationAccess };
 
 /** The stable route template a refusal records; never the raw path, IDs or payload. */
 type InternalRouteLabel =
@@ -59,18 +60,6 @@ export type OrganizationAccessCheck = (
   env: Pick<Env, 'HYPERDRIVE'>,
   input: { userID: string; organizationID: string }
 ) => Promise<boolean>;
-
-export async function liveOrganizationAccess(
-  env: Pick<Env, 'HYPERDRIVE'>,
-  input: { userID: string; organizationID: string }
-): Promise<boolean> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  const rows = await organizationAccessQuery(db, {
-    kiloUserId: input.userID,
-    organizationId: input.organizationID,
-  });
-  return rows.length > 0;
-}
 
 function failure(error: SyncError): Response {
   const response = jsonResponse(errorBody(error), {

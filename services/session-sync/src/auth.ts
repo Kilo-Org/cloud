@@ -1,4 +1,4 @@
-import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
@@ -56,6 +56,7 @@ import {
   localSessionSyncPolicyQuery,
   readLocalSessionSyncPolicy,
 } from './local-session-sync-policy';
+import { getSessionSyncDb } from './postgres';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 
 export type { Principal };
@@ -526,7 +527,7 @@ export async function authorizeUtsAccount(
   const organizationID = principal.tenant.type === 'organization' ? principal.tenant.id : undefined;
   try {
     const account = await checkAccount(
-      getWorkerDb(env.HYPERDRIVE.connectionString),
+      getSessionSyncDb(env.HYPERDRIVE.connectionString),
       { kind: 'uts', userID: principal.userID, ...identity },
       organizationID,
       undefined,
@@ -713,7 +714,7 @@ async function exchangeRequest(
 
     const account = await timed(request, 'sqlMs', () =>
       checkAccount(
-        getWorkerDb(env.HYPERDRIVE.connectionString),
+        getSessionSyncDb(env.HYPERDRIVE.connectionString),
         credential,
         body.organizationID,
         denial,

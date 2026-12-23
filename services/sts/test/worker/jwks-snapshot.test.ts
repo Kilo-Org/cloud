@@ -17,6 +17,7 @@ import {
   JWKS_SNAPSHOT_PATH,
   JWKS_SNAPSHOT_TYPE,
   parseJwksSnapshotPins,
+  signJwksSnapshot,
   verifyJwksSnapshot,
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
@@ -751,6 +752,173 @@ describe('signed key-set snapshot', () => {
     expect(await verify(basePayload)).toBe(true);
     expect(await verify({ ...basePayload, issuer: 'https://other.example' })).toBe(false);
     expect(await verify({ ...basePayload, key_version: 'snapshot-other' })).toBe(false);
+  });
+
+  it('rejects snapshots with empty, unpinned, mismatched, or unsupported algorithm pins', async () => {
+    const nowMs = 1_800_000_000_000;
+    const expected = { issuer: config.issuer, nowMs, clockSkewMs: 0 };
+    const signSnapshot = async (signingKey: CryptoKey, keyVersion: string): Promise<string> => {
+      const jws = await signJwksSnapshot({
+        issuer: config.issuer,
+        keyVersion,
+        issuedAt: nowMs,
+        keys: [],
+        signingKey,
+      });
+      expect(jws).not.toBeNull();
+      return jws ?? '';
+    };
+    const edJws = await signSnapshot(signing.privateKey, KEY_VERSION);
+    const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqJwk = await exportJWK(pqPair.privateKey);
+    const pqPub = 'pub' in pqJwk && typeof pqJwk.pub === 'string' ? pqJwk.pub : '';
+    const pqJws = await signSnapshot(pqPair.privateKey, 'snapshot-pq');
+
+    const otherEdPair = await generateKeyPair('EdDSA', { extractable: true });
+    const otherEdX = (await exportJWK(otherEdPair.publicKey)).x ?? '';
+    const secondEdPair = await generateKeyPair('EdDSA', { extractable: true });
+    const secondEdX = (await exportJWK(secondEdPair.publicKey)).x ?? '';
+    const otherPqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const otherPqJwk = await exportJWK(otherPqPair.privateKey);
+    const otherPqPub =
+      'pub' in otherPqJwk && typeof otherPqJwk.pub === 'string' ? otherPqJwk.pub : '';
+    const nextPqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const nextPqJwk = await exportJWK(nextPqPair.privateKey);
+    const nextPqPub = 'pub' in nextPqJwk && typeof nextPqJwk.pub === 'string' ? nextPqJwk.pub : '';
+
+    const edPin = parseJwksSnapshotPins(signing.x);
+    const edUnpinned = parseJwksSnapshotPins(otherEdX);
+    const edDualUnpinned = parseJwksSnapshotPins(otherEdX, secondEdX);
+    const pqPin = parseJwksSnapshotPins(pqPub);
+    const pqUnpinned = parseJwksSnapshotPins(otherPqPub);
+    const pqDualUnpinned = parseJwksSnapshotPins(otherPqPub, nextPqPub);
+    const edDualMatches = parseJwksSnapshotPins(signing.x, otherEdX);
+    for (const pins of [
+      edPin,
+      edUnpinned,
+      edDualUnpinned,
+      pqPin,
+      pqUnpinned,
+      pqDualUnpinned,
+      edDualMatches,
+    ]) {
+      expect(pins).not.toBeNull();
+    }
+
+    // Baseline: matching pins accept both algorithms.
+    expect((await verifyJwksSnapshot(edJws, edPin!, expected)).ok).toBe(true);
+    expect((await verifyJwksSnapshot(edJws, edDualMatches!, expected)).ok).toBe(true);
+    expect((await verifyJwksSnapshot(pqJws, pqPin!, expected)).ok).toBe(true);
+
+    // Empty pin sets never verify a valid snapshot.
+    for (const jws of [edJws, pqJws]) {
+      expect((await verifyJwksSnapshot(jws, [], expected)).ok).toBe(false);
+    }
+
+    // Keys absent from single-pin and dual-pin sets are rejected for both algorithms.
+    expect((await verifyJwksSnapshot(edJws, edUnpinned!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(edJws, edDualUnpinned!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(pqJws, pqUnpinned!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(pqJws, pqDualUnpinned!, expected)).ok).toBe(false);
+
+    // A snapshot algorithm with no matching pin is rejected in either direction.
+    expect((await verifyJwksSnapshot(edJws, pqPin!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(edJws, pqDualUnpinned!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(pqJws, edPin!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(pqJws, edDualUnpinned!, expected)).ok).toBe(false);
+
+    // Unsupported JWS algorithms are rejected even with a valid pin for another algorithm.
+    const esPair = await generateKeyPair('ES256', { extractable: true });
+    const esJws = await new CompactSign(
+      new TextEncoder().encode(
+        JSON.stringify({
+          issuer: config.issuer,
+          key_version: KEY_VERSION,
+          issued_at: nowMs,
+          expires_at: nowMs + JWKS_SNAPSHOT_LIFETIME_MS,
+          jwks: { keys: [] },
+        })
+      )
+    )
+      .setProtectedHeader({ alg: 'ES256', typ: JWKS_SNAPSHOT_TYPE, kid: KEY_VERSION })
+      .sign(esPair.privateKey);
+    expect((await verifyJwksSnapshot(esJws, edPin!, expected)).ok).toBe(false);
+    expect((await verifyJwksSnapshot(esJws, edDualMatches!, expected)).ok).toBe(false);
+  });
+
+  it('rejects snapshots with tampered payloads, signatures, headers, or malformed JWS', async () => {
+    const nowMs = 1_800_000_000_000;
+    const expected = { issuer: config.issuer, nowMs, clockSkewMs: 0 };
+    const edJws = await signJwksSnapshot({
+      issuer: config.issuer,
+      keyVersion: KEY_VERSION,
+      issuedAt: nowMs,
+      keys: [],
+      signingKey: signing.privateKey,
+    });
+    const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqJwk = await exportJWK(pqPair.privateKey);
+    const pqPub = 'pub' in pqJwk && typeof pqJwk.pub === 'string' ? pqJwk.pub : '';
+    const pqJws = await signJwksSnapshot({
+      issuer: config.issuer,
+      keyVersion: 'snapshot-pq',
+      issuedAt: nowMs,
+      keys: [],
+      signingKey: pqPair.privateKey,
+    });
+    expect(edJws).not.toBeNull();
+    expect(pqJws).not.toBeNull();
+    const edPin = parseJwksSnapshotPins(signing.x);
+    const pqPin = parseJwksSnapshotPins(pqPub);
+    expect(edPin).not.toBeNull();
+    expect(pqPin).not.toBeNull();
+
+    // Baseline: untampered snapshots verify.
+    expect((await verifyJwksSnapshot(edJws!, edPin!, expected)).ok).toBe(true);
+    expect((await verifyJwksSnapshot(pqJws!, pqPin!, expected)).ok).toBe(true);
+
+    for (const [jws, alg, kid, pins] of [
+      [edJws!, 'EdDSA', KEY_VERSION, edPin!],
+      [pqJws!, 'ML-DSA-87', 'snapshot-pq', pqPin!],
+    ] as const) {
+      const [header, payload, signature] = jws.split('.');
+      const tamperedPayload = bytesToBase64url(
+        new TextEncoder().encode(
+          JSON.stringify({
+            issuer: config.issuer,
+            key_version: kid,
+            issued_at: nowMs - 1_000,
+            expires_at: nowMs - 1_000 + JWKS_SNAPSHOT_LIFETIME_MS,
+            jwks: { keys: [] },
+          })
+        )
+      );
+      const tamperedSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+      const tamperedHeader = bytesToBase64url(
+        new TextEncoder().encode(
+          JSON.stringify({ alg, typ: JWKS_SNAPSHOT_TYPE, kid, extra: 'tampered' })
+        )
+      );
+      const tampered = [
+        `${header}.${tamperedPayload}.${signature}`,
+        `${header}.${payload}.${tamperedSignature}`,
+        `${tamperedHeader}.${payload}.${signature}`,
+      ];
+      for (const candidate of tampered) {
+        expect((await verifyJwksSnapshot(candidate, pins, expected)).ok).toBe(false);
+      }
+
+      const malformed = [
+        '',
+        'not-a-jws',
+        `${jws}.extra`,
+        `${header}.${payload}`,
+        `${header}..${signature}`,
+      ];
+      for (const candidate of malformed) {
+        expect((await verifyJwksSnapshot(candidate, pins, expected)).ok).toBe(false);
+      }
+    }
   });
 });
 

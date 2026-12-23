@@ -136,37 +136,56 @@ function AddRepositoryPicker({
   children,
 }: RepositoriesProps & { children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const choices = useEnvironmentRepositoryChoices(organizationId);
-  const selected = new Set(repositories.map(repositoryKey));
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="end">
-        <Command>
-          <CommandInput placeholder="Search repositories..." />
-          <CommandEmpty>No repositories match your search</CommandEmpty>
-          <CommandList className="max-h-64 overflow-auto">
-            {choices
-              .filter(choice => !selected.has(repositoryKey(choice.repository)))
-              .map(choice => (
-                <CommandItem
-                  key={`${choice.platform}:${choice.label}`}
-                  value={`${choice.platform}:${choice.label}`}
-                  onSelect={() => {
-                    onChange(addRepository(repositories, choice.repository));
-                    setOpen(false);
-                  }}
-                >
-                  <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
-                  <span className="flex-1 truncate" title={choice.label}>
-                    {choice.label}
-                  </span>
-                </CommandItem>
-              ))}
-          </CommandList>
-        </Command>
+        {open && (
+          <AddRepositoryPickerContent
+            organizationId={organizationId}
+            repositories={repositories}
+            onChange={onChange}
+            onClose={() => setOpen(false)}
+          />
+        )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+function AddRepositoryPickerContent({
+  organizationId,
+  repositories,
+  onChange,
+  onClose,
+}: RepositoriesProps & { onClose: () => void }) {
+  const choices = useEnvironmentRepositoryChoices(organizationId);
+  const selected = new Set(repositories.map(repositoryKey));
+
+  return (
+    <Command>
+      <CommandInput placeholder="Search repositories..." />
+      <CommandEmpty>No repositories match your search</CommandEmpty>
+      <CommandList className="max-h-64 overflow-auto">
+        {choices
+          .filter(choice => !selected.has(repositoryKey(choice.repository)))
+          .map(choice => (
+            <CommandItem
+              key={`${choice.platform}:${choice.label}`}
+              value={`${choice.platform}:${choice.label}`}
+              onSelect={() => {
+                onChange(addRepository(repositories, choice.repository));
+                onClose();
+              }}
+            >
+              <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
+              <span className="flex-1 truncate" title={choice.label}>
+                {choice.label}
+              </span>
+            </CommandItem>
+          ))}
+      </CommandList>
+    </Command>
   );
 }

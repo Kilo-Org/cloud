@@ -16,6 +16,9 @@ let nextCreatedId = 'env-created';
 let mockEnvironments: EnvironmentSummary[] = [];
 let mockDetails: Record<string, EnvironmentResponse | undefined> = {};
 let mockRepoChoices: EnvironmentRepositoryChoice[] = [];
+const mockRepoChoiceHook = jest.fn<(organizationId?: string) => EnvironmentRepositoryChoice[]>(
+  () => mockRepoChoices
+);
 let mockDetailErrorId: string | null = null;
 let mockListHasData = true;
 let mockListLoading = false;
@@ -184,7 +187,7 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
-  useEnvironmentRepositoryChoices: () => mockRepoChoices,
+  useEnvironmentRepositoryChoices: (organizationId?: string) => mockRepoChoiceHook(organizationId),
 }));
 
 jest.mock('@/hooks/useEnvironmentProfiles', () => ({
@@ -202,9 +205,42 @@ jest.mock('sonner', () => ({
 
 jest.mock('@/components/ui/popover', () => {
   const react = jest.requireActual<typeof React>('react');
-  const content = ({ children }: { children?: ReactNode }) =>
-    react.createElement(react.Fragment, null, children);
-  return { Popover: content, PopoverTrigger: content, PopoverContent: content };
+  const PopoverContext = react.createContext<{
+    open: boolean;
+    setOpen: (open: boolean) => void;
+  }>({ open: false, setOpen: () => undefined });
+  const Popover = ({
+    children,
+    open: controlledOpen,
+    onOpenChange,
+  }: {
+    children?: ReactNode;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = react.useState(false);
+    const open = controlledOpen ?? uncontrolledOpen;
+    const setOpen = (next: boolean) => {
+      if (onOpenChange) onOpenChange(next);
+      else setUncontrolledOpen(next);
+    };
+    return react.createElement(PopoverContext.Provider, { value: { open, setOpen } }, children);
+  };
+  const PopoverTrigger = ({ children }: { children?: ReactNode }) => {
+    const { open, setOpen } = react.useContext(PopoverContext);
+    return react.createElement(
+      react.Fragment,
+      null,
+      react.cloneElement(children as React.ReactElement<{ onClick?: () => void }>, {
+        onClick: () => setOpen(!open),
+      })
+    );
+  };
+  const PopoverContent = ({ children }: { children?: ReactNode }) => {
+    const { open } = react.useContext(PopoverContext);
+    return open ? react.createElement(react.Fragment, null, children) : null;
+  };
+  return { Popover, PopoverTrigger, PopoverContent };
 });
 
 jest.mock('@/components/ui/command', () => {
@@ -349,6 +385,7 @@ beforeEach(() => {
   mockDelete.mockClear();
   mockRefetchList.mockClear();
   mockRefetchDetail.mockClear();
+  mockRepoChoiceHook.mockClear();
 });
 
 type LinkedomModule = {
@@ -589,6 +626,11 @@ function renderSection(canManage: boolean): React.ReactElement {
   return React.createElement(EnvironmentsSection, { canManage });
 }
 
+function chooseNewEnvironmentRepository(container: ParentNode, label = 'Kilo-Org/new-repo'): void {
+  if (!findButton(container, label)) clickButton(container, 'Add environment');
+  clickButton(container, label);
+}
+
 describe('EnvironmentsSection inline detail pane', () => {
   test('shows only the name and repository without fetching snapshot status for list rows', () => {
     const mounted = mount(renderSection(true));
@@ -704,7 +746,7 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(mounted.container.textContent).toContain('No environments');
 
       mockConfirm.mockReturnValue(false);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
 
       expect(mockConfirm).not.toHaveBeenCalled();
       expect(mounted.container.textContent).toContain('New environment');
@@ -722,7 +764,7 @@ describe('EnvironmentsSection inline detail pane', () => {
       await activateTab(mounted.container, 'Variables');
       expect(mounted.container.querySelector('textarea')).not.toBeNull();
 
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       expect(mounted.container.textContent).toContain('New environment');
       await activateTab(mounted.container, 'Variables');
       expect(mounted.container.querySelector('textarea')).not.toBeNull();
@@ -809,6 +851,62 @@ describe('EnvironmentsSection inline detail pane', () => {
     try {
       expect(mockListOptions).toMatchObject({ enabled: false });
       expect(mockBuildStatus).not.toHaveBeenCalled();
+      expect(mockRepoChoiceHook).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('does not load repository choices for read-only viewers', () => {
+    const mounted = mount(renderSection(false));
+    try {
+      expect(mockRepoChoiceHook).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('loads repository choices only while the active manager has the picker open', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, {
+        organizationId: 'org-1',
+        canManage: true,
+        active: true,
+      })
+    );
+    try {
+      expect(mockRepoChoiceHook).not.toHaveBeenCalled();
+
+      clickButton(mounted.container, 'Add environment');
+      expect(mockRepoChoiceHook).toHaveBeenLastCalledWith('org-1');
+      expect(mounted.container.textContent).toContain('Kilo-Org/new-repo');
+
+      const callsWhileOpen = mockRepoChoiceHook.mock.calls.length;
+      mounted.rerender(
+        React.createElement(EnvironmentsSection, {
+          organizationId: 'org-1',
+          canManage: true,
+          active: false,
+        })
+      );
+      expect(mockRepoChoiceHook).toHaveBeenCalledTimes(callsWhileOpen);
+      expect(findButton(mounted.container, 'Kilo-Org/new-repo')).toBeUndefined();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  test('closes the picker and opens the draft editor when a manager selects a repository', () => {
+    const mounted = mount(
+      React.createElement(EnvironmentsSection, {
+        organizationId: 'org-1',
+        canManage: true,
+      })
+    );
+    try {
+      chooseNewEnvironmentRepository(mounted.container);
+      expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/new-repo');
+      expect(findButton(mounted.container, 'Kilo-Org/new-repo')).toBeUndefined();
     } finally {
       mounted.cleanup();
     }
@@ -817,7 +915,7 @@ describe('EnvironmentsSection inline detail pane', () => {
   test('creates an environment inline and selects the created environment', async () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       expect(mounted.container.textContent).toContain('New environment');
       expect(findButton(mounted.container, 'Cancel')).toBeDefined();
 
@@ -909,19 +1007,19 @@ describe('EnvironmentsSection inline detail pane', () => {
   test('remounts the create form when the same repository is chosen after discarding edits', () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       const input = mounted.container.querySelector<HTMLInputElement>('#environment-name');
       if (!input) throw new Error('environment name input not found');
       setInputValue(input, 'Edited new environment');
 
       mockConfirm.mockReturnValue(false);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
         'Edited new environment'
       );
 
       mockConfirm.mockReturnValue(true);
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
         ''
       );
@@ -941,6 +1039,7 @@ describe('EnvironmentsSection inline detail pane', () => {
     );
     const mounted = mount(renderSection(true));
     try {
+      clickButton(mounted.container, 'Add environment');
       const saveButton = findButton(mounted.container, 'Save environment');
       if (!saveButton) throw new Error('save button not found');
       await act(async () => {
@@ -1032,7 +1131,7 @@ describe('EnvironmentsSection new environment draft row', () => {
     const mounted = mount(renderSection(true));
     try {
       expect(draftRow(mounted.container)).toBeNull();
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
 
       const row = draftRow(mounted.container);
       expect(row?.textContent).toContain('New environment');
@@ -1054,7 +1153,7 @@ describe('EnvironmentsSection new environment draft row', () => {
     const mounted = mount(renderSection(true));
     try {
       expect(mounted.container.textContent).toContain('No environments yet.');
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       expect(draftRow(mounted.container)?.textContent).toContain('Kilo-Org/new-repo');
       expect(mounted.container.textContent).not.toContain('No environments yet.');
     } finally {
@@ -1073,7 +1172,10 @@ describe('EnvironmentsSection new environment draft row', () => {
     ];
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
+      const callsWhileClosed = mockRepoChoiceHook.mock.calls.length;
+      clickButton(mounted.container, 'Add repository');
+      expect(mockRepoChoiceHook.mock.calls.length).toBeGreaterThan(callsWhileClosed);
       const addInForm = Array.from(mounted.container.querySelectorAll('button')).filter(button =>
         button.textContent?.includes('Kilo-Org/second-repo')
       );
@@ -1097,7 +1199,7 @@ describe('EnvironmentsSection with agent setup', () => {
       React.createElement(EnvironmentsSection, { canManage: true, onSetupStarted })
     );
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
 
       expect(mounted.container.textContent).toContain('What should this environment run?');
       expect(mounted.container.querySelector('#environment-name')).toBeNull();
@@ -1130,7 +1232,7 @@ describe('EnvironmentsSection with agent setup', () => {
     mockStartSetup.mockImplementationOnce(() => started.promise);
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       await submitWith(mounted.container, 'Start setup');
       expect(findButton(mounted.container, 'Add environment')?.disabled).toBe(true);
       expect(findButton(mounted.container, 'Discard')?.disabled).toBe(true);
@@ -1151,7 +1253,7 @@ describe('EnvironmentsSection with agent setup', () => {
   test('Configure manually switches the draft to the manual form', async () => {
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'Kilo-Org/new-repo');
+      chooseNewEnvironmentRepository(mounted.container);
       clickButton(mounted.container, 'Configure manually');
 
       expect(mounted.container.textContent).not.toContain('What should this environment run?');
@@ -1177,7 +1279,7 @@ describe('EnvironmentsSection with agent setup', () => {
     ];
     const mounted = mount(renderSection(true));
     try {
-      clickButton(mounted.container, 'group/project');
+      chooseNewEnvironmentRepository(mounted.container, 'group/project');
       expect(mounted.container.textContent).not.toContain('What should this environment run?');
       expect(mounted.container.querySelector('#environment-name')).not.toBeNull();
     } finally {
@@ -1193,6 +1295,7 @@ describe('EnvironmentsSection with agent setup', () => {
       expect(mounted.container.querySelector('input[type="radio"]')).toBeNull();
       expect(findButton(mounted.container, 'Save environment')).toBeDefined();
 
+      clickButton(mounted.container, 'Update with agent');
       const request = mounted.container.querySelector<HTMLTextAreaElement>(
         'textarea[placeholder^="For example: add Playwright"]'
       );
@@ -1214,6 +1317,7 @@ describe('EnvironmentsSection with agent setup', () => {
   test('unsaved edits block an agent update until they are saved', () => {
     const mounted = mount(renderSection(true));
     try {
+      clickButton(mounted.container, 'Update with agent');
       expect(findButton(mounted.container, 'Start update')?.disabled).toBe(false);
       const input = mounted.container.querySelector<HTMLInputElement>('#environment-name');
       if (!input) throw new Error('environment name input not found');

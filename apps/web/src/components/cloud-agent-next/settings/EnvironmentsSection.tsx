@@ -53,7 +53,6 @@ export function EnvironmentsSection({
   onSetupStarted,
 }: EnvironmentsSectionProps) {
   const query = useCloudAgentEnvironmentsForOwner({ organizationId, enabled: active });
-  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
   const environments = query.data ?? [];
   const listLoading = query.isLoading && !query.data;
   const listError = query.isError && !query.data;
@@ -216,42 +215,12 @@ export function EnvironmentsSection({
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="start">
-                <Command>
-                  <CommandInput placeholder="Search repositories..." />
-                  <CommandEmpty>No repositories match your search</CommandEmpty>
-                  <CommandList className="max-h-64 overflow-auto">
-                    {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
-                      const choices = repoChoices.filter(choice => choice.platform === platform);
-                      if (choices.length === 0) return null;
-                      return (
-                        <CommandGroup
-                          key={platform}
-                          heading={
-                            platform === 'github'
-                              ? 'GitHub'
-                              : platform === 'gitlab'
-                                ? 'GitLab'
-                                : 'Bitbucket'
-                          }
-                        >
-                          {choices.map(choice => (
-                            <CommandItem
-                              key={`${platform}:${choice.label}`}
-                              value={`${platform}:${choice.label}`}
-                              onSelect={() => openDraft(choice)}
-                              className="flex items-center gap-2"
-                            >
-                              <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
-                              <span className="flex-1 truncate" title={choice.label}>
-                                {choice.label}
-                              </span>
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      );
-                    })}
-                  </CommandList>
-                </Command>
+                {pickerOpen && active && (
+                  <AddEnvironmentPickerContent
+                    organizationId={organizationId}
+                    onSelect={openDraft}
+                  />
+                )}
               </PopoverContent>
             </Popover>
           </div>
@@ -318,6 +287,50 @@ export function EnvironmentsSection({
         )}
       </div>
     </div>
+  );
+}
+
+function AddEnvironmentPickerContent({
+  organizationId,
+  onSelect,
+}: {
+  organizationId?: string;
+  onSelect: (choice: EnvironmentRepositoryChoice) => void;
+}) {
+  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
+  return (
+    <Command>
+      <CommandInput placeholder="Search repositories..." />
+      <CommandEmpty>No repositories match your search</CommandEmpty>
+      <CommandList className="max-h-64 overflow-auto">
+        {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
+          const choices = repoChoices.filter(choice => choice.platform === platform);
+          if (choices.length === 0) return null;
+          return (
+            <CommandGroup
+              key={platform}
+              heading={
+                platform === 'github' ? 'GitHub' : platform === 'gitlab' ? 'GitLab' : 'Bitbucket'
+              }
+            >
+              {choices.map(choice => (
+                <CommandItem
+                  key={`${platform}:${choice.label}`}
+                  value={`${platform}:${choice.label}`}
+                  onSelect={() => onSelect(choice)}
+                  className="flex items-center gap-2"
+                >
+                  <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
+                  <span className="flex-1 truncate" title={choice.label}>
+                    {choice.label}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          );
+        })}
+      </CommandList>
+    </Command>
   );
 }
 

@@ -73,6 +73,21 @@ describe('POST /api/auth/account-verification', () => {
     expect(mockGetStytchStatus).not.toHaveBeenCalled();
   });
 
+  it('refuses blocked accounts with 403 and never calls Stytch or signup promotion', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { ...USER, blocked_at: '2026-01-01T00:00:00.000Z' } as User,
+      authFailedResponse: null,
+    } as never);
+
+    const response = await POST(makeRequest({ telemetryId: 'telemetry-1' }));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'ACCOUNT_BLOCKED' });
+    expect(mockGetStytchStatus).not.toHaveBeenCalled();
+    expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for missing/invalid telemetryId and never calls Stytch', async () => {
     expect((await POST(makeRequest({}))).status).toBe(400);
     expect((await POST(makeRequest({ telemetryId: '' }))).status).toBe(400);

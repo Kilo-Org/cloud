@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { completeAccountVerification } from '@/lib/account-verification';
@@ -40,6 +41,9 @@ export async function POST(request: NextRequest) {
   if (!auth.user) {
     auth.authFailedResponse.headers.set('Cache-Control', 'no-store');
     return auth.authFailedResponse;
+  }
+  if (isBlockedAccount(auth.user)) {
+    return jsonNoStore({ error: 'ACCOUNT_BLOCKED' }, 403);
   }
 
   const body: unknown = await request.json().catch(() => undefined);

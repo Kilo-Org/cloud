@@ -9,16 +9,53 @@ import {
   type useCombinedProfileMutations,
 } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileOwnerType } from '@kilocode/cloud-agent-profile';
-import { OverviewTab } from './OverviewTab';
-import { VarsTab } from './VarsTab';
-import { CommandsTab } from './CommandsTab';
-import { McpServersTab } from './McpServersTab';
-import { SkillsTab } from './SkillsTab';
-import { ProfileAgentsTab } from './ProfileAgentsTab';
-import { KiloCommandsTab } from './KiloCommandsTab';
-import { InstructionsTab } from './InstructionsTab';
-import { ImportConfigTab } from './ImportConfigTab';
+import dynamic from 'next/dynamic';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
+
+function TabLoadingFallback() {
+  return (
+    <div
+      role="status"
+      className="text-muted-foreground flex items-center justify-center gap-2 p-6 text-sm"
+    >
+      <Loader2 className="h-4 w-4 animate-spin" />
+      Loading…
+    </div>
+  );
+}
+
+const tabLoading = { loading: TabLoadingFallback };
+
+const OverviewTab = dynamic(
+  () => import('./OverviewTab').then(module => module.OverviewTab),
+  tabLoading
+);
+const VarsTab = dynamic(() => import('./VarsTab').then(module => module.VarsTab), tabLoading);
+const CommandsTab = dynamic(
+  () => import('./CommandsTab').then(module => module.CommandsTab),
+  tabLoading
+);
+const McpServersTab = dynamic(
+  () => import('./McpServersTab').then(module => module.McpServersTab),
+  tabLoading
+);
+const SkillsTab = dynamic(() => import('./SkillsTab').then(module => module.SkillsTab), tabLoading);
+const ProfileAgentsTab = dynamic(
+  () => import('./ProfileAgentsTab').then(module => module.ProfileAgentsTab),
+  tabLoading
+);
+const KiloCommandsTab = dynamic(
+  () => import('./KiloCommandsTab').then(module => module.KiloCommandsTab),
+  tabLoading
+);
+const InstructionsTab = dynamic(
+  () => import('./InstructionsTab').then(module => module.InstructionsTab),
+  tabLoading
+);
+const ImportConfigTab = dynamic(
+  () => import('./ImportConfigTab').then(module => module.ImportConfigTab),
+  tabLoading
+);
 
 type ProfileDetailPaneProps = {
   profileId: string;

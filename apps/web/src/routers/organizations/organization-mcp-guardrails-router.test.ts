@@ -12,9 +12,14 @@ import {
   type NewOrganizationMcpConnectEvent,
   type User,
 } from '@kilocode/db/schema';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { computeDatabaseUrl } from '@kilocode/db';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
+import {
+  MAX_ORGANIZATION_GUARDRAILS,
+  organizationGuardrailLockKey,
+} from './organization-mcp-guardrails-router';
 
 const mockBrowse = jest.fn();
 const mockResolve = jest.fn();
@@ -548,6 +553,124 @@ describe('organization guardrails router', () => {
         code: 'BAD_GATEWAY',
         message: 'The registry couldn’t be reached. Try again.',
       });
+    });
+
+    it('serializes additions per organization with an advisory lock', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const lockKey = organizationGuardrailLockKey(organizationId);
+      const blocker = new Client({ connectionString: computeDatabaseUrl() });
+      const monitor = new Client({ connectionString: computeDatabaseUrl() });
+      let pending: Promise<unknown> | undefined;
+      try {
+        await blocker.connect();
+        await monitor.connect();
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+
+        let settled = false;
+        pending = caller.organizations.mcpGuardrails
+          .add({
+            organizationId,
+            type: 'mcp',
+            source: 'custom',
+            target: { kind: 'package', ecosystem: 'npm', identifier: 'serialized-pkg' },
+          })
+          .then(() => {
+            settled = true;
+          });
+
+        const deadline = Date.now() + 5_000;
+        let waitingOnAdvisoryLock = false;
+        while (Date.now() < deadline && !settled && !waitingOnAdvisoryLock) {
+          const { rows } = await monitor.query<{ blocked: number }>(
+            `SELECT count(*)::int AS blocked
+               FROM pg_locks
+              WHERE NOT granted
+                AND locktype = 'advisory'
+                AND classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295)
+                AND objid::bigint = (hashtextextended($1, 0) & 4294967295)`,
+            [lockKey]
+          );
+          waitingOnAdvisoryLock = (rows[0]?.blocked ?? 0) > 0;
+          if (!waitingOnAdvisoryLock) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+        }
+
+        expect(settled).toBe(false);
+        expect(waitingOnAdvisoryLock).toBe(true);
+
+        await blocker.query('COMMIT');
+        await pending;
+
+        const rows = await db
+          .select({ id: organization_guardrails.id })
+          .from(organization_guardrails)
+          .where(eq(organization_guardrails.organization_id, organizationId));
+        expect(rows).toHaveLength(1);
+      } finally {
+        await blocker.query('ROLLBACK').catch(() => undefined);
+        await blocker.end().catch(() => undefined);
+        await monitor.end().catch(() => undefined);
+        if (pending) await pending.catch(() => undefined);
+      }
+    });
+
+    it('does not exceed the guardrail limit when additions run concurrently', async () => {
+      await db.insert(organization_guardrails).values(
+        Array.from({ length: MAX_ORGANIZATION_GUARDRAILS - 1 }, (_, index) => ({
+          organization_id: organizationId,
+          type: 'mcp' as const,
+          identity_key: `npm:existing-${index}`,
+          name: `existing-${index}`,
+          description: null,
+          config: {
+            kind: 'package' as const,
+            ecosystem: 'npm' as const,
+            identifier: `existing-${index}`,
+            version_spec: null,
+            min_version: null,
+          },
+          source: { registry: 'custom' as const, id: null },
+          created_by_kilo_user_id: owner.id,
+        }))
+      );
+      const caller = await createCallerForUser(owner.id);
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, index) =>
+          caller.organizations.mcpGuardrails.add({
+            organizationId,
+            type: 'mcp',
+            source: 'custom',
+            target: {
+              kind: 'package',
+              ecosystem: 'npm',
+              identifier: `concurrent-${index}`,
+            },
+          })
+        )
+      );
+
+      let fulfilled = 0;
+      const failures: unknown[] = [];
+      for (const outcome of outcomes) {
+        if (outcome.status === 'fulfilled') fulfilled += 1;
+        else failures.push(outcome.reason);
+      }
+      expect(fulfilled).toBe(1);
+      expect(failures).toHaveLength(5);
+      for (const reason of failures) {
+        expect(reason).toMatchObject({
+          code: 'BAD_REQUEST',
+          message: `An organization can have at most ${MAX_ORGANIZATION_GUARDRAILS} guardrails.`,
+        });
+      }
+
+      const rows = await db
+        .select({ id: organization_guardrails.id })
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.organization_id, organizationId));
+      expect(rows).toHaveLength(MAX_ORGANIZATION_GUARDRAILS);
     });
   });
 

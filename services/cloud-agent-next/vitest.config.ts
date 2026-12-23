@@ -49,7 +49,39 @@ const webAppAliases = [
   find,
   replacement: fileURLToPath(new URL(relative, import.meta.url).href),
 }));
-const webSharedSrc = fileURLToPath(new URL('../../packages/web-shared/src/', import.meta.url).href);
+// Map only the specific @kilocode/web-shared modules imported by the
+// active-sessions-list graph above (avoiding a directory-wide alias into
+// packages/web-shared/src that causes scripts/affected-workspaces.mjs to trigger
+// all 9 cloud-agent-next CI shards on every unrelated web-shared or db change).
+const webSharedAliases = [
+  ['@kilocode/web-shared/lib/config.server', '../../packages/web-shared/src/lib/config.server.ts'],
+  ['@kilocode/web-shared/lib/dotenvx', '../../packages/web-shared/src/lib/dotenvx.ts'],
+  ['@kilocode/web-shared/lib/drizzle', '../../packages/web-shared/src/lib/drizzle.ts'],
+  [
+    '@kilocode/web-shared/lib/observability/answer-budget-error',
+    '../../packages/web-shared/src/lib/observability/answer-budget-error.ts',
+  ],
+  [
+    '@kilocode/web-shared/lib/service-credential-failure',
+    '../../packages/web-shared/src/lib/service-credential-failure.ts',
+  ],
+  [
+    '@kilocode/web-shared/lib/service-fetch-timeout',
+    '../../packages/web-shared/src/lib/service-fetch-timeout.ts',
+  ],
+  [
+    '@kilocode/web-shared/lib/service-sender-auth',
+    '../../packages/web-shared/src/lib/service-sender-auth.ts',
+  ],
+  ['@kilocode/web-shared/lib/tokens', '../../packages/web-shared/src/lib/tokens.ts'],
+  [
+    '@kilocode/web-shared/lib/worker-connect-retry',
+    '../../packages/web-shared/src/lib/worker-connect-retry.ts',
+  ],
+].map(([find, relative]) => ({
+  find,
+  replacement: fileURLToPath(new URL(relative, import.meta.url).href),
+}));
 const durableObjectsStub = fileURLToPath(
   new URL('./test/stubs/cloudflare-durable-objects.ts', import.meta.url).href
 );
@@ -104,7 +136,7 @@ export default defineConfig({
     alias: [
       { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },
       ...webAppAliases,
-      { find: /^@kilocode\/web-shared\//, replacement: webSharedSrc },
+      ...webSharedAliases,
     ],
   },
   test: {

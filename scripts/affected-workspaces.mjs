@@ -387,7 +387,11 @@ export function isModuleSpecifier(text, index) {
 
 // [file, repository path, read as a path] for every quoted relative path in
 // workspace sources. The last item is false for a module specifier.
-const IGNORE_CONFIG_KEYS = new Set(['testPathIgnorePatterns', 'modulePathIgnorePatterns']);
+const IGNORE_CONFIG_KEYS = new Set([
+  'testPathIgnorePatterns',
+  'modulePathIgnorePatterns',
+  'dependencies',
+]);
 
 function ignoredTestConfigRanges(text) {
   const ranges = [];
@@ -440,7 +444,9 @@ function ignoredTestConfigRanges(text) {
       let j = skipWsAndComments(i);
       if (text[j] !== ':') continue;
       j = skipWsAndComments(j + 1);
-      if (text[j] !== '[') continue;
+      const openChar = ident === 'dependencies' ? '{' : '[';
+      const closeChar = ident === 'dependencies' ? '}' : ']';
+      if (text[j] !== openChar) continue;
       const open = j;
       let depth = 0;
       let quote = null;
@@ -466,8 +472,8 @@ function ignoredTestConfigRanges(text) {
           j++;
           continue;
         }
-        if (ch === '[') depth++;
-        else if (ch === ']') {
+        if (ch === openChar) depth++;
+        else if (ch === closeChar) {
           depth--;
           if (depth === 0) {
             ranges.push([open, j]);

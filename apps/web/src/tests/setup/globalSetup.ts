@@ -1,7 +1,8 @@
 import 'tsconfig-paths/register';
 
 import { config as loadEnvFile } from 'dotenv';
-import { rmSync, existsSync } from 'fs';
+import { rmSync, existsSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { prepareTemplateDatabase } from './template-db';
 
@@ -16,12 +17,15 @@ export default async function globalSetup() {
   // Not in tracked .env.test; each environment sets its own value.
   process.env.EMAIL_SIGNUPS_ENABLED ??= 'true';
 
-  // Clean up any existing worker setup flags from previous test runs
-  const tmpDir = join(cwd, '.tmp');
+  // Store worker setup flags under os.tmpdir() instead of apps/web/.tmp so test
+  // execution never mutates the apps/web workspace directory (which causes
+  // @useblacksmith/jest to record `changed: apps/web` and invalidate every test).
+  const runTmpDir = mkdtempSync(join(tmpdir(), 'kilo-web-jest-'));
+  process.env.KILO_JEST_SETUP_TMP_DIR = runTmpDir;
 
-  if (existsSync(tmpDir)) {
-    console.log('Cleaning up previous test run flag files...');
-    rmSync(tmpDir, { recursive: true, force: true });
+  const legacyTmpDir = join(cwd, '.tmp');
+  if (existsSync(legacyTmpDir)) {
+    rmSync(legacyTmpDir, { recursive: true, force: true });
   }
 
   if (process.env.POSTGRES_URL) {

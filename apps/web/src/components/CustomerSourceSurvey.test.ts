@@ -15,7 +15,7 @@ describe('shouldShowCustomerSourceSurvey', () => {
     expect(
       shouldShowCustomerSourceSurvey(
         null,
-        '/organizations/2dce8b38-32dc-4b71-b0ec-0e3d646cbdc4/welcome'
+        '/organizations/00000000-0000-0000-0000-000000000000/welcome'
       )
     ).toBe(false);
   });
@@ -36,7 +36,7 @@ describe('shouldShowCustomerSourceSurvey', () => {
     expect(
       shouldShowCustomerSourceSurvey(
         null,
-        '/organizations/2dce8b38-32dc-4b71-b0ec-0e3d646cbdc4/byok'
+        '/organizations/00000000-0000-0000-0000-000000000000/byok'
       )
     ).toBe(false);
   });
@@ -46,11 +46,29 @@ describe('shouldShowCustomerSourceSurvey', () => {
     expect(shouldShowCustomerSourceSurvey(null, '/organizations/')).toBe(false);
   });
 
-  it('shows on routes adjacent to product setup flows', () => {
+  it('does not cover the Code Reviewer settings and onboarding surfaces', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/code-reviews')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/code-reviews/')).toBe(false);
     expect(
       shouldShowCustomerSourceSurvey(
         null,
-        '/organizations/2dce8b38-32dc-4b71-b0ec-0e3d646cbdc4/welcome-back'
+        '/organizations/00000000-0000-0000-0000-000000000000/code-reviews'
+      )
+    ).toBe(false);
+    expect(
+      shouldShowCustomerSourceSurvey(
+        null,
+        '/organizations/00000000-0000-0000-0000-000000000000/code-reviews/review-md'
+      )
+    ).toBe(false);
+  });
+
+  it('shows on routes adjacent to product setup flows', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/code-reviews-extra')).toBe(true);
+    expect(
+      shouldShowCustomerSourceSurvey(
+        null,
+        '/organizations/00000000-0000-0000-0000-000000000000/welcome-back'
       )
     ).toBe(true);
   });

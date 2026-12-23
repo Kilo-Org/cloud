@@ -206,6 +206,7 @@ export type ReviewCoverageState =
   | 'disconnected'
   | 'loading'
   | 'error'
+  | 'partial'
   | 'off'
   | 'empty-selection'
   | 'active';
@@ -214,6 +215,7 @@ export type ReviewCoverageStateInput = {
   isEnabled: boolean;
   integrationConnected: boolean | undefined;
   repositoriesIntegrationInstalled: boolean | undefined;
+  repositoriesPartial?: boolean;
   repositoriesLoading: boolean;
   repositoriesError: boolean;
   localCodeReviewDevelopmentEnabled: boolean;
@@ -225,8 +227,8 @@ export type ReviewCoverageStateInput = {
 /**
  * Resolves the one coverage state the settings UI may present. Precedence is strict so cached
  * repository data can never make settings claim automatic reviews are running while the
- * integration is disconnected, repositories are loading or errored, or the saved scope covers
- * zero accessible repositories.
+ * integration is disconnected, repositories are loading, errored, or only partially listed, or
+ * the saved scope covers zero accessible repositories.
  */
 export function resolveReviewCoverageState(input: ReviewCoverageStateInput): ReviewCoverageState {
   const explicitlyDisconnected =
@@ -241,6 +243,7 @@ export function resolveReviewCoverageState(input: ReviewCoverageStateInput): Rev
     input.integrationConnected === true ||
     input.repositoriesIntegrationInstalled === true;
   if (!connected) return 'disconnected';
+  if (input.repositoriesPartial) return 'partial';
   if (!input.isEnabled) return 'off';
   if (input.selectionMode === 'selected') {
     const accessibleIds = new Set(input.accessibleRepositoryIds);
@@ -275,6 +278,7 @@ export function ReviewConfigForm({
   const reviewMdGuideHref = organizationId
     ? `/organizations/${organizationId}/code-reviews/review-md`
     : '/code-reviews/review-md';
+  const hydrationContextKey = `${organizationId ?? 'personal'}:${platform}`;
 
   const organizationConfigQuery = useQuery({
     ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
@@ -437,11 +441,13 @@ export function ReviewConfigForm({
   const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
   const preserveDraftOnNextHydrationRef = useRef(false);
   const hasUnsavedChangesRef = useRef(false);
+  const hydratedContextKeyRef = useRef<string | null>(null);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const [hydratedContextKey, setHydratedContextKey] = useState<string | null>(null);
 
   const webhookUrl =
     typeof window !== 'undefined'
@@ -472,6 +478,16 @@ export function ReviewConfigForm({
       ),
     [configData?.selectedRepositoryIds]
   );
+  // GitLab admission treats saved manual entries as selected alongside selected_repository_ids.
+  const savedCoverageSelectedRepositoryIds = useMemo(() => {
+    const ids = new Set<number>(savedSelectedRepositoryIds);
+    if (isGitLab) {
+      for (const repository of configData?.manuallyAddedRepositories ?? []) {
+        if (typeof repository.id === 'number') ids.add(repository.id);
+      }
+    }
+    return Array.from(ids);
+  }, [configData?.manuallyAddedRepositories, isGitLab, savedSelectedRepositoryIds]);
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
   // entries, which are unverified client input) so this list stays in sync with the server route's
@@ -775,84 +791,98 @@ export function ReviewConfigForm({
     ]
   );
 
+  const isDraftHydrated = Boolean(configData) && hydratedContextKey === hydrationContextKey;
   const hasUnsavedChanges =
-    savedConfigSnapshot !== null && currentConfigSnapshot !== savedConfigSnapshot;
+    isDraftHydrated &&
+    savedConfigSnapshot !== null &&
+    currentConfigSnapshot !== savedConfigSnapshot;
+
+  // Runs before the ref sync below so it sees whether the previous render had unsaved edits.
+  useEffect(() => {
+    if (!configData) return;
+    const isNewHydrationContext = hydratedContextKeyRef.current !== hydrationContextKey;
+    const hadUnsavedChanges = hasUnsavedChangesRef.current;
+    hydratedContextKeyRef.current = hydrationContextKey;
+    setHydratedContextKey(hydrationContextKey);
+    setIsEnabled(configData.isEnabled);
+    if (preserveDraftOnNextHydrationRef.current) {
+      preserveDraftOnNextHydrationRef.current = false;
+      return;
+    }
+    // Keep local draft edits when a same-context refetch arrives with a new config
+    // object (for example window focus). Initial/context hydration still runs below,
+    // and a refetch matching the saved draft can still hydrate.
+    if (!isNewHydrationContext && hadUnsavedChanges && hasUnsavedChanges) {
+      return;
+    }
+    setReviewStyle(configData.reviewStyle);
+    setFocusAreas(configData.focusAreas);
+    setCustomInstructions(configData.customInstructions || '');
+    if (configData.customInstructions?.trim()) {
+      setShowCustomInstructions(true);
+    }
+    setSelectedModel(configData.modelSlug);
+    setThinkingEffort(configData.thinkingEffort ?? null);
+    setGateThreshold(configData.gateThreshold ?? 'off');
+    // For GitLab, default to 'selected' mode since 'all' is not supported
+    const repoMode = configData.repositorySelectionMode || 'all';
+    setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
+    setSelectedRepositoryIds(
+      configData.selectedRepositoryIds.filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      )
+    );
+    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
+    for (const override of configData.repositoryModelOverrides ?? []) {
+      if (typeof override.repositoryId === 'number') {
+        overridesMap.set(override.repositoryId, {
+          repoFullName: override.repoFullName,
+          modelSlug: override.modelSlug,
+          thinkingEffort: override.thinkingEffort ?? null,
+        });
+      }
+    }
+    setRepositoryModelOverrides(overridesMap);
+    setDraftRepositories(new Map());
+    setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
+    setRepositoryExcludedBaseBranches(
+      (configData.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
+        typeof entry.repositoryId === 'number'
+          ? [
+              {
+                repositoryId: entry.repositoryId,
+                repoFullName: entry.repoFullName,
+                branches: entry.branches,
+              },
+            ]
+          : []
+      )
+    );
+    const loadedCouncil = configData.council ?? null;
+    setCouncilAggregation(
+      loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
+    );
+    setCouncilSelections(
+      loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
+    );
+    setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
+    setCouncilEnabledRepositoryIds(
+      new Set(
+        (configData.councilEnabledRepositoryIds ?? []).filter(
+          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+        )
+      )
+    );
+    setUseReviewMd(!(configData.disableReviewMd ?? false));
+    setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
+    setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
+    setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
+    setSandboxAllocation(configData.sandboxAllocation ?? null);
+  }, [capabilities, configData, hydrationContextKey]);
+
   useEffect(() => {
     hasUnsavedChangesRef.current = hasUnsavedChanges;
   }, [hasUnsavedChanges]);
-
-  useEffect(() => {
-    if (configData) {
-      setIsEnabled(configData.isEnabled);
-      if (preserveDraftOnNextHydrationRef.current) {
-        preserveDraftOnNextHydrationRef.current = false;
-        return;
-      }
-      setReviewStyle(configData.reviewStyle);
-      setFocusAreas(configData.focusAreas);
-      setCustomInstructions(configData.customInstructions || '');
-      if (configData.customInstructions?.trim()) {
-        setShowCustomInstructions(true);
-      }
-      setSelectedModel(configData.modelSlug);
-      setThinkingEffort(configData.thinkingEffort ?? null);
-      setGateThreshold(configData.gateThreshold ?? 'off');
-      // For GitLab, default to 'selected' mode since 'all' is not supported
-      const repoMode = configData.repositorySelectionMode || 'all';
-      setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
-      setSelectedRepositoryIds(
-        configData.selectedRepositoryIds.filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      );
-      const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-      for (const override of configData.repositoryModelOverrides ?? []) {
-        if (typeof override.repositoryId === 'number') {
-          overridesMap.set(override.repositoryId, {
-            repoFullName: override.repoFullName,
-            modelSlug: override.modelSlug,
-            thinkingEffort: override.thinkingEffort ?? null,
-          });
-        }
-      }
-      setRepositoryModelOverrides(overridesMap);
-      setDraftRepositories(new Map());
-      setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
-      setRepositoryExcludedBaseBranches(
-        (configData.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
-          typeof entry.repositoryId === 'number'
-            ? [
-                {
-                  repositoryId: entry.repositoryId,
-                  repoFullName: entry.repoFullName,
-                  branches: entry.branches,
-                },
-              ]
-            : []
-        )
-      );
-      const loadedCouncil = configData.council ?? null;
-      setCouncilAggregation(
-        loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
-      );
-      setCouncilSelections(
-        loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
-      );
-      setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
-      setCouncilEnabledRepositoryIds(
-        new Set(
-          (configData.councilEnabledRepositoryIds ?? []).filter(
-            (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-          )
-        )
-      );
-      setUseReviewMd(!(configData.disableReviewMd ?? false));
-      setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
-      setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
-      setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
-      setSandboxAllocation(configData.sandboxAllocation ?? null);
-    }
-  }, [capabilities, configData]);
 
   const reconcileSkippedRepositoriesAfterSave = (
     refreshed:
@@ -1491,34 +1521,70 @@ export function ReviewConfigForm({
   const savedRepositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
     ? (configData?.repositorySelectionMode ?? 'all')
     : 'selected';
+  const effectiveIsEnabled = isDraftHydrated ? isEnabled : (configData?.isEnabled ?? false);
+  const effectiveRepositorySelectionMode: 'all' | 'selected' = isDraftHydrated
+    ? repositorySelectionMode
+    : savedRepositorySelectionMode;
+  const effectiveSelectedRepositoryIds = isDraftHydrated
+    ? selectedRepositoryIds
+    : savedSelectedRepositoryIds;
+  const repositoriesPartial = Boolean(
+    repositoriesData && 'partial' in repositoriesData && repositoriesData.partial
+  );
+  const retryableRepositoriesError = isRetryableQueryError(repositoriesError);
   const coverageState = resolveReviewCoverageState({
-    isEnabled,
+    isEnabled: effectiveIsEnabled,
     integrationConnected,
     repositoriesIntegrationInstalled: repositoriesData?.integrationInstalled,
+    repositoriesPartial,
     repositoriesLoading: isLoadingRepositories,
     repositoriesError: Boolean(repositoriesError),
     localCodeReviewDevelopmentEnabled,
     selectionMode: savedRepositorySelectionMode,
-    selectedRepositoryIds: savedSelectedRepositoryIds,
+    selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
     accessibleRepositoryIds,
   });
   const accessibleRepositoryIdSet = new Set(accessibleRepositoryIds);
-  const savedSelectedAccessibleCount = savedSelectedRepositoryIds.filter(id =>
-    accessibleRepositoryIdSet.has(id)
-  ).length;
-  const draftSelectedAccessibleCount = selectedRepositoryIds.filter(id =>
+  const savedSelectedAccessibleCount = savedCoverageSelectedRepositoryIds.filter(id =>
     accessibleRepositoryIdSet.has(id)
   ).length;
   const hasUnsavedScopeChanges =
+    isDraftHydrated &&
     Boolean(configData) &&
     ((capabilities.selectionModePicker &&
       repositorySelectionMode !== savedRepositorySelectionMode) ||
       repositorySelectionChanged(selectedRepositoryIds, savedSelectedRepositoryIds));
+  // GitLab manual projects stay selected in the draft scope even when the user
+  // deselects every synced project in the picker.
+  const draftCoverageSelectedRepositoryIds = useMemo(() => {
+    const ids = new Set<number>(
+      isDraftHydrated && hasUnsavedScopeChanges
+        ? selectedRepositoryIds
+        : savedCoverageSelectedRepositoryIds
+    );
+    if (isGitLab) {
+      for (const repository of configData?.manuallyAddedRepositories ?? []) {
+        if (typeof repository.id === 'number') ids.add(repository.id);
+      }
+    }
+    return Array.from(ids);
+  }, [
+    configData?.manuallyAddedRepositories,
+    hasUnsavedScopeChanges,
+    isDraftHydrated,
+    isGitLab,
+    savedCoverageSelectedRepositoryIds,
+    selectedRepositoryIds,
+  ]);
+  const draftSelectedAccessibleCount = draftCoverageSelectedRepositoryIds.filter(id =>
+    accessibleRepositoryIdSet.has(id)
+  ).length;
   const showEmptySelectionWarning =
     coverageState !== 'disconnected' &&
     coverageState !== 'loading' &&
     coverageState !== 'error' &&
-    repositorySelectionMode === 'selected' &&
+    coverageState !== 'partial' &&
+    effectiveRepositorySelectionMode === 'selected' &&
     draftSelectedAccessibleCount === 0;
   const coverageCopy: {
     badgeVariant: 'secondary' | 'warning' | 'destructive' | 'new';
@@ -1551,10 +1617,23 @@ export function ReviewConfigForm({
         return {
           badgeVariant: 'destructive',
           badgeLabel: 'Coverage unavailable',
-          badgeDetail: `Could not load ${platformLabel} repositories. Retry to confirm review coverage.`,
+          badgeDetail: retryableRepositoriesError
+            ? `Could not load ${platformLabel} repositories. Retry to confirm review coverage.`
+            : `Could not load ${platformLabel} repositories, so review coverage cannot be confirmed.`,
           enableDescription: `Could not check ${platformLabel} repositories, so automatic review coverage cannot be confirmed yet.`,
-          scopeDescription: `Retry loading repositories to confirm which repositories are reviewed automatically.`,
+          scopeDescription: retryableRepositoriesError
+            ? `Retry loading repositories to confirm which repositories are reviewed automatically.`
+            : `Repository coverage cannot be confirmed until ${platformLabel} repositories can be listed.`,
           repositoriesDescription: `Automatic review coverage is unavailable until the repository list loads.`,
+        };
+      case 'partial':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'Coverage incomplete',
+          badgeDetail: `Some ${platformLabel} repositories could not be loaded. Refresh to confirm which ${prLabel} are reviewed automatically.`,
+          enableDescription: `Some ${platformLabel} repositories could not be loaded, so automatic review coverage cannot be confirmed yet.`,
+          scopeDescription: `Some ${platformLabel} repositories could not be loaded. Saved scope is shown, but review coverage is incomplete until the full list loads.`,
+          repositoriesDescription: `Some repositories could not be loaded. Available repositories are shown below; refresh to confirm full review coverage.`,
         };
       case 'off':
         return {
@@ -1574,8 +1653,15 @@ export function ReviewConfigForm({
           badgeLabel: 'No repositories selected',
           badgeDetail: `No ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`,
           enableDescription: `Code Reviewer is on, but no accessible repositories are selected. No ${prLabel} will be reviewed automatically until you select at least one.`,
-          scopeDescription: `Only selected repositories is configured, but none are selected. No ${prLabel} will be reviewed automatically until at least one repository is selected and saved.`,
-          repositoriesDescription: `No repositories are selected for automatic reviews. Select at least one accessible repository below to start reviewing ${prLabel}.`,
+          scopeDescription: capabilities.selectionModePicker
+            ? `Only selected repositories is configured, but none are selected. No ${prLabel} will be reviewed automatically until at least one repository is selected and saved.`
+            : `No repositories are selected in the saved scope. No ${prLabel} will be reviewed automatically until at least one accessible repository is selected and saved.`,
+          repositoriesDescription:
+            effectiveRepositorySelectionMode === 'all'
+              ? `No repositories are selected in the saved scope. Save the All repositories scope to start reviewing ${prLabel}.`
+              : selectableRepositories.length > 0
+                ? `No repositories are selected for automatic reviews. Select at least one accessible repository below to start reviewing ${prLabel}.`
+                : `No repositories are selected for automatic reviews. No accessible repositories are available yet; check the ${platformLabel} integration's access.`,
         };
       case 'active':
       default:
@@ -1598,6 +1684,8 @@ export function ReviewConfigForm({
         };
     }
   })();
+  const showGitLabWebhookConfiguration =
+    isGitLab && Boolean(repositoriesData?.integrationInstalled) && coverageState !== 'disconnected';
 
   return (
     <Card>
@@ -1657,7 +1745,7 @@ export function ReviewConfigForm({
               </label>
               <Switch
                 id="enable-agent"
-                checked={isEnabled}
+                checked={effectiveIsEnabled}
                 onCheckedChange={handleToggle}
                 disabled={isMutationPending || !canManage}
                 aria-describedby="enable-agent-description"
@@ -1751,7 +1839,7 @@ export function ReviewConfigForm({
 
               {capabilities.selectionModePicker && (
                 <RadioGroup
-                  value={repositorySelectionMode}
+                  value={effectiveRepositorySelectionMode}
                   onValueChange={value => setRepositorySelectionMode(value as 'all' | 'selected')}
                   disabled={!canManage}
                   className="gap-3"
@@ -1810,8 +1898,12 @@ export function ReviewConfigForm({
                   <AlertTitle className="line-clamp-none">No repositories selected</AlertTitle>
                   <AlertDescription>
                     {hasUnsavedScopeChanges
-                      ? `You chose Only selected repositories with no accessible repositories selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
-                      : `No repositories are chosen under Only selected repositories, so no ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`}
+                      ? capabilities.selectionModePicker
+                        ? `You chose Only selected repositories with no accessible repositories selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
+                        : `No accessible repositories are selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
+                      : capabilities.selectionModePicker
+                        ? `No repositories are chosen under Only selected repositories, so no ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`
+                        : `No accessible repositories are selected, so no ${prLabel} will be reviewed automatically until at least one repository is selected.`}
                   </AlertDescription>
                 </Alert>
               )}
@@ -1854,6 +1946,44 @@ export function ReviewConfigForm({
                   )}
                 </div>
 
+                {coverageState === 'partial' && (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">
+                      Some repositories could not be loaded
+                    </AlertTitle>
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        Showing the repositories {platformLabel} could access. Refresh to confirm
+                        the full list and review coverage.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                        disabled={isRefreshingRepos || isFetchingRepositories}
+                        aria-busy={isRefreshingRepos || isFetchingRepositories || undefined}
+                        onClick={() =>
+                          void (canManage ? refreshRepositories() : refetchRepositories())
+                        }
+                      >
+                        <RefreshCw
+                          className={cn(
+                            'h-4 w-4',
+                            (isRefreshingRepos || isFetchingRepositories) &&
+                              'animate-spin motion-reduce:animate-none'
+                          )}
+                          aria-hidden="true"
+                        />
+                        {isRefreshingRepos || isFetchingRepositories
+                          ? 'Refreshing...'
+                          : 'Try again'}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
                 {coverageState === 'disconnected' ? (
                   <Alert variant="warning">
                     <AlertCircle className="h-4 w-4" aria-hidden="true" />
@@ -1861,8 +1991,7 @@ export function ReviewConfigForm({
                       {platformLabel} integration is not connected
                     </AlertTitle>
                     <AlertDescription>
-                      {repositoriesData?.errorMessage ||
-                        `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
+                      {`Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
                     </AlertDescription>
                   </Alert>
                 ) : coverageState === 'loading' ? (
@@ -1882,7 +2011,7 @@ export function ReviewConfigForm({
                     <AlertTitle className="line-clamp-none">Could not load repositories</AlertTitle>
                     <AlertDescription className="space-y-3">
                       <p>
-                        {isRetryableQueryError(repositoriesError)
+                        {retryableRepositoriesError
                           ? queryErrorMessage(
                               repositoriesError,
                               `Failed to load ${platformLabel} repositories.`
@@ -1892,7 +2021,7 @@ export function ReviewConfigForm({
                               'You do not have access to this repository list. Check your permissions or ask an organization administrator.'
                             )}
                       </p>
-                      {isRetryableQueryError(repositoriesError) ? (
+                      {retryableRepositoriesError ? (
                         <Button
                           type="button"
                           variant="outline"
@@ -1928,10 +2057,10 @@ export function ReviewConfigForm({
                       access to your repositories.
                     </AlertDescription>
                   </Alert>
-                ) : repositorySelectionMode === 'selected' ? (
+                ) : effectiveRepositorySelectionMode === 'selected' ? (
                   <RepositoryMultiSelect
                     repositories={selectableRepositories}
-                    selectedIds={selectedRepositoryIds}
+                    selectedIds={effectiveSelectedRepositoryIds}
                     onSelectionChange={setSelectedRepositoryIds}
                     disabled={!canManage}
                   />
@@ -1939,7 +2068,7 @@ export function ReviewConfigForm({
               </div>
 
               {/* GitLab Webhook Configuration */}
-              {isGitLab && repositoriesData?.integrationInstalled && (
+              {showGitLabWebhookConfiguration && (
                 <div className="space-y-4 border-t border-border pt-6">
                   <div className="flex items-center gap-2">
                     <Webhook className="text-muted-foreground h-4 w-4" />

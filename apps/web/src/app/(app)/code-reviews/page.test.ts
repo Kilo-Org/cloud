@@ -11,7 +11,16 @@ const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
 const mockListGitLabRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
+const mockSelectorListQueryOptions = jest.fn((_input: unknown) => ({
+  queryKey: ['models'],
+  queryFn: () => Promise.resolve({ data: [] }),
+}));
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
+  models: {
+    selectorList: {
+      queryOptions: mockSelectorListQueryOptions,
+    },
+  },
   personalReviewAgent: {
     getGitHubStatus: {
       queryOptions: () => ({
@@ -110,7 +119,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status and config with the full signed-organization context and skips repositories', async () => {
+  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
@@ -130,9 +139,14 @@ describe('PersonalReviewAgentPage prefetch', () => {
     );
     expect(mockListGitHubRepositoriesQueryOptions).not.toHaveBeenCalled();
     expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockSelectorListQueryOptions).toHaveBeenCalledWith({
+      organizationId: undefined,
+      audience: 'shared_services',
+    });
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
   });
 
   it('renders the page without hydration when the prefetch context fails', async () => {
@@ -198,6 +212,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
       expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['models'])).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }

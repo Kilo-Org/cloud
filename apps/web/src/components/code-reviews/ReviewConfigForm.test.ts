@@ -734,6 +734,7 @@ describe('ReviewConfigForm', () => {
       'This GitHub installation has more repositories than Kilo can list.'
     );
     expect(container.textContent).not.toContain('You do not have access to this repository list');
+    expect(container.textContent).not.toContain('Retry');
     expect(
       Array.from(container.querySelectorAll('button')).some(
         button => button.textContent?.trim() === 'Try again'
@@ -759,6 +760,26 @@ describe('ReviewConfigForm', () => {
     });
     await flush();
     expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows actionable connection guidance instead of raw backend error text when disconnected', async () => {
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: false,
+        errorMessage: 'No GitHub integration found for this user',
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.textContent).toContain('GitHub integration is not connected');
+    expect(container.textContent).toContain(
+      'Please connect GitHub in the Integrations page to configure repository selection.'
+    );
+    expect(container.textContent).not.toContain('No GitHub integration found for this user');
   });
 
   it('wraps repository status alert titles instead of clipping them on narrow screens', async () => {
@@ -1196,12 +1217,282 @@ describe('ReviewConfigForm', () => {
 
     expect(coverageStatus().textContent).toBe('No repositories selected');
     expect(repositoriesHelperText()).toBe(
-      'No repositories are selected for automatic reviews. Select at least one accessible repository below to start reviewing pull requests.'
+      'No repositories are selected in the saved scope. Save the All repositories scope to start reviewing pull requests.'
     );
+    expect(repositoriesHelperText()).not.toContain('below');
     expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
     expect(container.textContent).not.toContain(
       'You chose Only selected repositories with no accessible repositories selected.'
     );
+  });
+
+  it('preserves unsaved scope edits when config data refetches with a new object reference', async () => {
+    const savedConfig = {
+      ...organizationConfig,
+      isEnabled: true,
+      repositorySelectionMode: 'selected' as const,
+      selectedRepositoryIds: [1],
+    };
+    queryStates.config = { data: savedConfig, isLoading: false, error: null };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#review-scope-all')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
+
+    queryStates.config = { data: { ...savedConfig }, isLoading: false, error: null };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
+    expect(container.querySelector('#review-scope-all')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('#review-scope-selected')?.getAttribute('aria-checked')).toBe(
+      'false'
+    );
+  });
+
+  it('keeps GitLab manually added projects counted while drafting a deselection', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+        manuallyAddedRepositories: [
+          { id: 9, name: 'manual', full_name: 'group/manual', private: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+    expect(container.textContent).toContain(
+      'Automatic reviews are active for 2 selected repositories.'
+    );
+
+    await act(async () => {
+      buttonByText('Deselect All').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('No repositories selected');
+    expect(container.textContent).not.toContain(
+      'After you save, no merge requests will be reviewed automatically'
+    );
+  });
+
+  it('treats partial repository listings as incomplete coverage instead of empty selection', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [2],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        partial: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    expect(coverageStatus().textContent).toBe('Coverage incomplete');
+    expect(coverageStatus().getAttribute('data-variant')).toBe('warning');
+    expect(repositoriesHelperText()).toBe(
+      'Some repositories could not be loaded. Available repositories are shown below; refresh to confirm full review coverage.'
+    );
+    expect(container.textContent).toContain('Some repositories could not be loaded');
+    expect(container.querySelector('#repo-1')).not.toBeNull();
+    expect(container.textContent).not.toContain('No repositories selected');
+  });
+
+  it('treats repository listing access as connected when the integration status is unavailable', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(coverageStatus().textContent).toBe('Reviews active');
+    expect(container.textContent).not.toContain('GitHub integration is not connected');
+  });
+
+  it('counts saved GitLab manually added projects in coverage', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+        manuallyAddedRepositories: [
+          { id: 9, name: 'manual', full_name: 'group/manual', private: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+
+    expect(coverageStatus().textContent).toBe('Reviews active');
+    expect(container.textContent).toContain(
+      'Automatic reviews are active for 2 selected repositories.'
+    );
+    expect(container.textContent).not.toContain('No repositories selected');
+  });
+
+  it('hides GitLab webhook controls while the connection status is disconnected', async () => {
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnected: false });
+
+    expect(container.textContent).toContain('GitLab integration is not connected');
+    expect(container.textContent).not.toContain('Webhook Configuration');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Set up webhooks'
+      )
+    ).toBe(false);
+  });
+
+  it('uses platform-neutral warning copy for an empty GitLab selection', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+
+    expect(coverageStatus().textContent).toBe('No repositories selected');
+    expect(container.textContent).not.toContain('Only selected repositories');
+    expect(container.textContent).toContain(
+      'No accessible repositories are selected, so no merge requests will be reviewed automatically until at least one repository is selected.'
+    );
+  });
+
+  it('renders saved coverage without unsaved-scope copy before draft hydration runs', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const html = renderToStaticMarkup(
+      createElement(ReviewConfigForm, {
+        organizationId: 'org-1',
+        platform: 'github',
+        integrationConnected: true,
+      })
+    );
+
+    expect(html).toContain('Reviews active');
+    expect(html).not.toContain('Unsaved scope changes');
+    expect(html).not.toContain('No repositories selected');
   });
 });
 
@@ -1210,6 +1501,7 @@ describe('resolveReviewCoverageState', () => {
     isEnabled: true,
     integrationConnected: true,
     repositoriesIntegrationInstalled: true,
+    repositoriesPartial: false,
     repositoriesLoading: false,
     repositoriesError: false,
     localCodeReviewDevelopmentEnabled: false,
@@ -1218,7 +1510,7 @@ describe('resolveReviewCoverageState', () => {
     accessibleRepositoryIds: [1, 2],
   };
 
-  it('applies disconnected > loading > error > off > empty-selection > active precedence', () => {
+  it('applies disconnected > loading > error > partial > off > empty-selection > active precedence', () => {
     expect(
       resolveCoverageState({
         ...base,
@@ -1254,6 +1546,28 @@ describe('resolveReviewCoverageState', () => {
         isEnabled: false,
       })
     ).toBe('error');
+    expect(
+      resolveCoverageState({
+        ...base,
+        repositoriesPartial: true,
+        repositoriesError: true,
+      })
+    ).toBe('error');
+    expect(
+      resolveCoverageState({
+        ...base,
+        repositoriesPartial: true,
+        selectionMode: 'selected',
+        selectedRepositoryIds: [],
+      })
+    ).toBe('partial');
+    expect(
+      resolveCoverageState({
+        ...base,
+        repositoriesPartial: true,
+        isEnabled: false,
+      })
+    ).toBe('partial');
     expect(
       resolveCoverageState({
         ...base,

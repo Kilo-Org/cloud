@@ -343,13 +343,15 @@ export function ReviewAgentPageClient({
             </TabsList>
 
             <TabsContent value="config" className="mt-6 space-y-4">
+              {/* Org GitHub status reflects workflow connections only; delegated
+                  organizations report access through the repository listing. */}
               <ReviewConfigForm
                 organizationId={organizationId}
                 platform="github"
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
                 canManage={canManageGitLab}
-                integrationConnected={githubStatusData?.connected}
+                integrationConnected={githubStatusData?.connected === true ? true : undefined}
                 localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>

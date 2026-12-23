@@ -48,6 +48,12 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
         queryClient.query(trpc.personalReviewAgent.getGitHubStatus.queryOptions()),
         queryClient.query(trpc.personalReviewAgent.getGitLabStatus.queryOptions()),
         queryClient.query(trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform })),
+        queryClient.query(
+          trpc.models.selectorList.queryOptions({
+            organizationId: undefined,
+            audience: 'shared_services',
+          })
+        ),
       ]);
       for (const result of results) {
         if (result.status === 'rejected') Sentry.captureException(result.reason);

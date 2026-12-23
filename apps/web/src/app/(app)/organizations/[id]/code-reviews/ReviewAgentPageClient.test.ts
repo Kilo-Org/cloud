@@ -309,13 +309,15 @@ describe('ReviewAgentPageClient URL tab state', () => {
   );
 
   it.each([
-    { platform: 'github', connected: true },
-    { platform: 'github', connected: false },
-    { platform: 'gitlab', connected: true },
-    { platform: 'gitlab', connected: false },
+    { platform: 'github', connected: true, forwarded: true },
+    // Org GitHub status only reflects workflow connections; delegated agent-only
+    // organizations rely on the repository listing to report their connection.
+    { platform: 'github', connected: false, forwarded: undefined },
+    { platform: 'gitlab', connected: true, forwarded: true },
+    { platform: 'gitlab', connected: false, forwarded: false },
   ] as const)(
-    'forwards the $platform connection status to ReviewConfigForm',
-    async ({ platform, connected }) => {
+    'forwards the $platform connection status ($connected) to ReviewConfigForm',
+    async ({ platform, connected, forwarded }) => {
       if (platform === 'github') {
         mockQueryData.getGitHubStatus = { connected };
       } else {
@@ -326,7 +328,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
 
       const form = container.querySelector('[data-testid="review-config"]');
       expect(form?.getAttribute('data-platform')).toBe(platform);
-      expect(form?.getAttribute('data-integration-connected')).toBe(String(connected));
+      expect(form?.getAttribute('data-integration-connected')).toBe(String(forwarded));
     }
   );
 

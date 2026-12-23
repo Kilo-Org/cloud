@@ -42,7 +42,18 @@ import {
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_API_AUDIENCE,
+  KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_NATIVE_LOOPBACK_CALLBACK_PATH,
+  KILO_WEB_CALLBACK_PATH,
+  KILO_WEB_CLIENT_ID,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
@@ -66,11 +77,14 @@ const PORT = z.coerce
   .parse(process.env.UTS_E2E_PORT ?? '9200');
 const base = `http://127.0.0.1:${PORT}`;
 const issuer = UTS_ENDPOINTS.development.issuer;
-const WEB_REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
-const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
-const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
-const DEVICE_SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
-const BOOTSTRAP = 'uts:browser-session.read';
+const webOrigin = resourceOriginOf('development', KILO_API_AUDIENCE);
+if (webOrigin === null) throw new Error('the development web origin is not registered');
+const WEB_REDIRECT = `${webOrigin}${KILO_WEB_CALLBACK_PATH}`;
+const CLI_HOST = '127.0.0.1';
+const CLI_REDIRECT = `http://${CLI_HOST}:4100${KILO_NATIVE_LOOPBACK_CALLBACK_PATH}`;
+const MOBILE_REDIRECT = KILO_MOBILE_REDIRECT_URI;
+const DEVICE_SCOPES = `${SESSION_SYNC_GRANTS_EXCHANGE_SCOPE} ${EVENT_SERVICE_SUBSCRIBE_SCOPE}`;
+const BOOTSTRAP = UTS_BROWSER_SESSION_READ_SCOPE;
 
 /** Every credential and address the run handles; none may appear in an audit row. */
 const secrets: string[] = [];
@@ -225,7 +239,7 @@ function webAuthorization(extra: Record<string, string> = {}): WebAuthorization 
   const verifier = keep(randomBytes(32).toString('base64url'));
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({
-    client_id: 'kilo-web',
+    client_id: KILO_WEB_CLIENT_ID,
     redirect_uri: WEB_REDIRECT,
     response_type: 'code',
     scope: BOOTSTRAP,
@@ -283,10 +297,12 @@ type DeviceGrant = {
   proof: () => Promise<string>;
 };
 
-async function deviceGrant(clientId: 'kilo-cli' | 'kilo-mobile'): Promise<DeviceGrant> {
+async function deviceGrant(
+  clientId: typeof KILO_CLI_CLIENT_ID | typeof KILO_MOBILE_CLIENT_ID
+): Promise<DeviceGrant> {
   const verifier = keep(randomBytes(32).toString('base64url'));
   const key = await dpopKey({ issuer, alg: 'ES256' });
-  const redirect = clientId === 'kilo-cli' ? CLI_REDIRECT : MOBILE_REDIRECT;
+  const redirect = clientId === KILO_CLI_CLIENT_ID ? CLI_REDIRECT : MOBILE_REDIRECT;
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({
     client_id: clientId,
@@ -342,7 +358,7 @@ async function refreshStatus(grant: DeviceGrant): Promise<number> {
       grant_type: 'refresh_token',
       refresh_token: grant.refreshToken,
       client_id: grant.clientId,
-      scope: 'event-service:events.subscribe',
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     }),
   });
   const body: unknown = await response.json();
@@ -372,9 +388,9 @@ async function run(admin: pg.Client) {
   // so six sign-ins in one run never hit it.
   const timingEmail = keep(`bff-timing-${randomBytes(3).toString('hex')}@example.com`);
   await emailSignIn(email);
-  const cliKept = await deviceGrant('kilo-cli');
-  const cliRevoked = await deviceGrant('kilo-cli');
-  const mobile = await deviceGrant('kilo-mobile');
+  const cliKept = await deviceGrant(KILO_CLI_CLIENT_ID);
+  const cliRevoked = await deviceGrant(KILO_CLI_CLIENT_ID);
+  const mobile = await deviceGrant(KILO_MOBILE_CLIENT_ID);
   const account = await admin.query<{ id: string }>(
     'SELECT id FROM uts.accounts WHERE primary_email = $1',
     [email]
@@ -420,7 +436,7 @@ async function run(admin: pg.Client) {
     claims.sid === grant.session_id && claims.sub === accountId && grant.subject === accountId,
     'sid is the session id, sub the subject'
   );
-  check(claims.client_id === 'kilo-web' && claims.aud === 'uts', 'kilo-web uts token');
+  check(claims.client_id === KILO_WEB_CLIENT_ID && claims.aud === 'uts', 'kilo-web uts token');
   const retryJti = `jti-${randomUUID()}`;
   const retry = await exchange(code, first.verifier, retryJti);
   const retried = BrowserSessionGrantSchema.parse(retry.body);

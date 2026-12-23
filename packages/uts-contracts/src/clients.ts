@@ -119,6 +119,12 @@ export function isKiloExtensionReleaseRedirect(uri: string): boolean {
   return KILO_EXTENSION_RELEASE_REDIRECT_URIS.includes(uri);
 }
 
+/** The loopback callback path of first-party desktop clients. */
+export const KILO_NATIVE_LOOPBACK_CALLBACK_PATH = '/callback';
+
+/** The mobile app's RFC 8252 private-use-scheme redirect URI. */
+export const KILO_MOBILE_REDIRECT_URI = 'com.kilocode.kiloapp:/oauth/callback';
+
 /** Where the web BFF receives the authorization code, on its own origin. */
 export const KILO_WEB_CALLBACK_PATH = '/api/auth/uts/callback';
 
@@ -170,7 +176,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_CLI_CLIENT_ID,
     name: 'Kilo CLI',
     clientClass: 'desktop',
-    redirect: { kind: 'loopback', path: '/callback' },
+    redirect: { kind: 'loopback', path: KILO_NATIVE_LOOPBACK_CALLBACK_PATH },
     deviceGrant: true,
     attestation: 'none',
   },
@@ -179,7 +185,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_PI_CLIENT_ID,
     name: 'Kilo Pi',
     clientClass: 'desktop',
-    redirect: { kind: 'loopback', path: '/callback' },
+    redirect: { kind: 'loopback', path: KILO_NATIVE_LOOPBACK_CALLBACK_PATH },
     deviceGrant: true,
     attestation: 'none',
   },
@@ -198,7 +204,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_MOBILE_CLIENT_ID,
     name: 'Kilo mobile app',
     clientClass: 'mobile',
-    redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+    redirect: { kind: 'private_use_scheme', uri: KILO_MOBILE_REDIRECT_URI },
     deviceGrant: false,
     attestation: 'required',
   },

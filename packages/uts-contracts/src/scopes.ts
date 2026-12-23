@@ -222,6 +222,10 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/** Shared between the CLI, mobile app and development web overrides for grant exchange. */
+export const SESSION_SYNC_GRANTS_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
+/** The mobile app's notification badge read scope. */
+export const NOTIFICATIONS_BADGES_READ_SCOPE = 'notifications:badges.read';
 /**
  * OpenID Connect sign-in (OIDC Core 1.0): an `id_token` and `/userinfo` naming the account. The
  * wire scope `openid` maps here; its claims are the account id (`sub`) alone.
@@ -1314,13 +1318,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     orgRoles: ['owner', 'member'],
     browserSessionMint: true,
   }),
-  'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
+  [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]: firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
   }),
   'session-sync-live:connect': firstPartyScope('session-sync-live', [CLI, MOBILE], {
     requiresSession: true,
   }),
-  'notifications:badges.read': firstPartyScope('notifications', [MOBILE], {
+  [NOTIFICATIONS_BADGES_READ_SCOPE]: firstPartyScope('notifications', [MOBILE], {
     requiresSession: true,
   }),
   'notifications:badges.write': firstPartyScope('notifications', [MOBILE], {
@@ -1773,7 +1777,7 @@ export function utsVerifierScopeRegistry(
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
  */
 export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  'session-sync:grants.exchange': [BFF],
+  [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]: [BFF],
 };
 
 export const SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE = 'session-ingest:dev-connections.manage';

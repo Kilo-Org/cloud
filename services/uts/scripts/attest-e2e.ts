@@ -42,7 +42,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  DEV_ACCOUNT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  NOTIFICATIONS_BADGES_READ_SCOPE,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { type DpopKey, dpopKey } from './dpop';
 import type pg from 'pg';
@@ -68,9 +74,9 @@ const MINT = `http://127.0.0.1:${PORT}`;
 const REFUSING = `http://127.0.0.1:${PORT + 2}`;
 const GOOGLE = `http://127.0.0.1:${PORT + 4}`;
 const { issuer } = UTS_ENDPOINTS.development;
-const ACCOUNT = 'dev:uts-local';
-const REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
-const SCOPE = 'notifications:badges.read';
+const ACCOUNT = DEV_ACCOUNT_ID;
+const REDIRECT = KILO_MOBILE_REDIRECT_URI;
+const SCOPE = NOTIFICATIONS_BADGES_READ_SCOPE;
 const TEAM_ID = 'ABCDE12345';
 const BUNDLE_ID = 'com.example.kilo';
 const APP_ID = `${TEAM_ID}.${BUNDLE_ID}`;
@@ -286,7 +292,7 @@ async function authorize(base: string): Promise<Authorization | { status: number
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-mobile',
+    client_id: KILO_MOBILE_CLIENT_ID,
     redirect_uri: REDIRECT,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
@@ -333,7 +339,7 @@ async function exchange(
       grant_type: 'authorization_code',
       code: authorization.code,
       redirect_uri: REDIRECT,
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       code_verifier: authorization.verifier,
       device_platform: 'e2e',
       ...attestation,

@@ -5,6 +5,7 @@ import {
   KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
@@ -45,8 +46,6 @@ import type {
   IntrospectResult,
 } from './store';
 
-const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
-
 /**
  * The narrow scopes `kilo-cli` can mint silently for an organization using its primary
  * account-scoped DPoP refresh grant:
@@ -64,7 +63,7 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
   KILO_API_PROFILE_READ_SCOPE,
-  SESSION_SYNC_EXCHANGE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 ];
 
@@ -285,7 +284,9 @@ export async function refreshFirstParty(
     const allowedSilentScopes = [
       KILO_API_UTS_SCOPES.permissionPolicyRead,
       KILO_API_PROFILE_READ_SCOPE,
-      ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
+      ...(grant.scopes.includes(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE)
+        ? [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]
+        : []),
       ...(grant.scopes.includes(KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
         ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
         : []),

@@ -42,6 +42,7 @@ import { evaluateContainerAllocations, queryContainerAllocations } from './conta
 import { evaluateQueueBacklogAlert } from './queue-backlog-evaluate';
 import { queryQueueBacklog } from './queue-backlog-query';
 import { queryUsageQueueBacklog } from './usage-queue-backlog-query';
+import { publishUsageHealth } from './usage-ingest-observation';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
 import { queryDeadLetterQueue } from './dead-letter-queue-query';
 import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
@@ -1092,7 +1093,16 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     (async () => {
       try {
         await withIoSlot(ioLimiter, () =>
-          evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx))
+          evaluateQueueBacklogAlert(env, async e => {
+            const metrics = await queryUsageQueueBacklog(e, ctx).catch(error => {
+              publishUsageHealth(env, ctx, null);
+              throw error;
+            });
+            // Independent of cooldowns and Slack delivery. Never await the writer
+            // query or the snapshot write on the alert path.
+            publishUsageHealth(env, ctx, metrics.backlogCount);
+            return metrics;
+          })
         );
       } catch (err) {
         return new Error('usage_queue_backlog evaluation', { cause: err });

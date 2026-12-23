@@ -191,6 +191,10 @@ changes. Do not use v2 as a read fallback.
   v2 leaf end the current run. A replica disabled for reads still receives WAL, so
   `replica_disabled` also ends the run. The cron rechecks every minute and resumes
   automatically when safe. Replicas supply health signals only.
+- The [live ingestion guard](../../services/usage-ingest/README.md#historical-usage-backfill-guard)
+  also ends a run on critical or sustained queue backlog, sustained writer
+  pressure or missing health. Recovery requires two minutes below 5,000 pending
+  with a healthy writer. It never changes the operator's pause or pace.
 - Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
   WAL and vacuum progress, an admin can adjust batch size and minimum start
   interval in **Usage backfill**. A change ends the current run after any

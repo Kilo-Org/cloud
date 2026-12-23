@@ -113,6 +113,7 @@ type FetchO11yJsonParams<T> = {
   method?: O11yAlertingMethod;
   body?: unknown;
   searchParams?: URLSearchParams;
+  signal?: AbortSignal;
   errorMessage: string;
   parseErrorMessage: string;
 };
@@ -123,12 +124,15 @@ export async function fetchO11yJson<T>({
   method = 'GET',
   body,
   searchParams,
+  signal,
   errorMessage,
   parseErrorMessage,
 }: FetchO11yJsonParams<T>): Promise<T> {
   const url = getO11yUrl(path, searchParams);
   const response = await fetch(url, {
     method,
+    signal,
+    cache: 'no-store',
     headers: {
       ...(await credentialHeaders(method)),
       ...(body ? { 'Content-Type': 'application/json' } : {}),

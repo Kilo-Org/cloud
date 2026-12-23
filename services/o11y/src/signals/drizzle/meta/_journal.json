@@ -15,6 +15,13 @@
       "when": 1797958816288,
       "tag": "0001_silky_kulan_gath",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798031046092,
+      "tag": "0002_usage_ingest_health",
+      "breakpoints": true
     }
   ]
 }

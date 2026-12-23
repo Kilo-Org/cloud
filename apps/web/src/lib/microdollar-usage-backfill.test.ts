@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import type { UsageIngestHealth } from '@kilocode/app-shared/observability';
 import { eq, sql } from 'drizzle-orm';
 import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import {
@@ -21,17 +22,29 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas';
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { fetchO11yJson } from '@/lib/o11y-client';
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
+jest.mock('@/lib/o11y-client', () => ({ fetchO11yJson: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
   grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
 }));
 
 const start = '2025-03-01T00:00:00Z';
 const end = '2025-03-02T00:00:00Z';
+function healthyIngest(): UsageIngestHealth {
+  return {
+    observedAtMs: Date.now(),
+    backlog: 0,
+    writer: { rejected: 0, failed: 0, recentSuccesses: 1 },
+    hold: null,
+    healthySinceMs: Date.now() - 120_000,
+    recovered: false,
+  };
+}
 const measures = {
   cost: 4_000_000_001,
   input_tokens: 101,
@@ -52,6 +65,7 @@ async function runFinalBatch(scanned: number, inserted = scanned) {
 
 describe('backfillUsageBatch', () => {
   beforeEach(async () => {
+    jest.mocked(fetchO11yJson).mockReset().mockResolvedValue(healthyIngest());
     await cleanupDbForTest();
     await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
   });
@@ -570,6 +584,84 @@ describe('backfillUsageBatch', () => {
       })),
     };
   }
+
+  test('fails closed on unavailable, stale or future health and retries at the saved pace', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.insert(microdollar_usage).values(usage());
+    const recovered = { ...healthyIngest(), recovered: true };
+    jest
+      .mocked(fetchO11yJson)
+      .mockRejectedValueOnce(new Error('upstream unavailable'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...recovered, observedAtMs: Date.now() - 90_000 })
+      .mockResolvedValueOnce({ ...recovered, observedAtMs: Date.now() + 60_000 })
+      .mockResolvedValueOnce({ ...recovered, hold: 'ingest_recovering', recovered: false })
+      .mockResolvedValueOnce(recovered);
+    for (const stop of [
+      'ingest_unavailable',
+      'ingest_unavailable',
+      'ingest_stale',
+      'ingest_stale',
+      'ingest_recovering',
+    ]) {
+      expect(await runUsageBackfill(db)).toMatchObject({ status: 'unsafe', stop, batches: 0 });
+    }
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { paused: false, scanned: 0, batch_rows: 500, interval_ms: 5000 },
+    ]);
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      status: 'complete',
+      inserted: 1,
+    });
+    expect(events).toHaveBeenCalledWith(
+      'ingest',
+      expect.objectContaining({ recovered: true, stop: null })
+    );
+  });
+
+  test('ends an active run at the first critical probe and recovery never undoes an operator pause', async () => {
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET interval_ms = 500`);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 501) n
+    `);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const telemetry = createBackfillTelemetry();
+      jest.spyOn(telemetry, 'log').mockImplementation(event => {
+        if (event === 'batch') clock.mockReturnValue(now + 1_000);
+      });
+      jest
+        .mocked(fetchO11yJson)
+        .mockResolvedValueOnce({ ...healthyIngest(), observedAtMs: now - 89_000 })
+        .mockResolvedValueOnce({
+          ...healthyIngest(),
+          backlog: 25_000,
+          hold: 'queue_backlog_critical',
+        });
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'queue_backlog_critical',
+        batches: 1,
+        inserted: 500,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+      { paused: false, scanned: 500, interval_ms: 500 },
+    ]);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
+    expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    expect(fetchO11yJson).toHaveBeenCalledTimes(2);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+    expect(await runUsageBackfill(db)).toMatchObject({ status: 'complete', inserted: 1 });
+  });
 
   test('logs replication, vacuum and batch progress on the first healthy tick', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());

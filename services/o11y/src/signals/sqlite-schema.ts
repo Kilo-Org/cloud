@@ -1,5 +1,11 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
+/** One bounded snapshot, independent of the product signal lease and alert cooldowns. */
+export const usageIngestHealth = sqliteTable('usage_ingest_health', {
+  id: integer('id').primaryKey(),
+  state: text('state').notNull(),
+});
+
 /** One row per signal fingerprint: its episode state and the finding a close payload reuses. */
 export const signalEpisodes = sqliteTable('signal_episodes', {
   fingerprint: text('fingerprint').primaryKey(),

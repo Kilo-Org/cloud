@@ -663,6 +663,55 @@ writer admission/latency, then inspect the [dead-letter alert](#dead-letter-aler
 Coordinate incident ownership before changing controls or replaying messages.
 A falling count alone does not establish accounting reconciliation.
 
+### Historical usage backfill guard
+
+The temporary `microdollar_usage_v2` copier yields to live LLM ingestion. The
+o11y cron reuses the native EU queue reading above, independent of Slack success,
+alert thresholds and cooldowns. A background task stores the current and previous
+minute's health in `SignalStateDO`. Only o11y advances this state. The web cron
+reads it via `GET /alerting/usage-ingest-health` (existing `o11y:alerting.read`
+scope) before copying and at the existing 20-second safety probes, or sooner if
+the reading expires. It ends the run on the first unsafe probe; a committed or
+in-flight page isn't reversed. No billing request or queue consumer calls the guard.
+
+- `queue_backlog_critical`: **≥25,000** messages once. Publish immediately,
+  without waiting for writer logs. `queue_backlog_sustained`: **≥10,000** in
+  two consecutive UTC minute buckets.
+- A writer pressure minute has **≥10** LLM queue admission rejections
+  (`usage_writer_admission`) or **≥1** failed persistence attempt
+  (`usage_record_completion` outcome `error` or `not_recorded`, including
+  failures returned over HTTP 200). Two adjacent pressure minutes, even with
+  different causes, hold the copier. The latest cause is `writer_overloaded` or
+  `writer_persistence_errors`. These are attempt counts, including redelivery,
+  not distinct usage IDs. Both negative outcomes are unsampled. A few isolated
+  admission retries are allowed; a persistence failure breaks recovery immediately.
+- One bounded Axiom aggregate per normal tick covers the 60 seconds ending 30
+  seconds before the observation minute starts, allowing for log delivery. It
+  selects the production web writer route and queue caller, excluding tagged
+  writers and regional handoffs. A partial/failed query or no `recorded` or
+  `duplicate` completion in the last 15 seconds of the window holds as
+  `writer_unavailable`. Low traffic, log loss or lower success sampling can
+  therefore delay copying. Late logs can miss a window; this is a pressure
+  signal, not proof of accounting completeness.
+- A failed native read holds as `queue_unavailable`. Cold start, missing minutes
+  or a gap of 90 seconds restart recovery. Retries in one bucket can worsen the
+  decision but never refresh it or count twice. Web also ends the run on an
+  unavailable/invalid snapshot (`ingest_unavailable`) or a future or ≥90-second-old
+  reading (`ingest_stale`). It retries the read next run.
+- After a hold, `ingest_recovering` requires **two elapsed minutes** of adjacent
+  observations below **5,000** with a healthy writer (positive completion signal,
+  fewer than ten rejections, zero persistence failures). This needs at least three
+  readings. Recovery permits the next eligible run only at the saved pace. The
+  operator's Enable/pause switch, replication and vacuum gates still apply.
+
+Rollout: the normal o11y deployment applies an additive SQLite migration on first
+access. Verify `usage_ingest_health` transitions and the web
+`microdollar_usage_backfill` `ingest` and `summary` events (`stop`, `ageMs`,
+`backlog`, `writer`, `healthySinceMs`, `recovered`). Web can deploy first: it
+holds until o11y supplies fresh healthy evidence. If o11y rolls back, web holds
+again. Before reverting the web guard, manually pause the backfill if protection
+is still needed. Remove the observation and route with the temporary copier.
+
 ## Dead-letter alert
 
 The alert covers every usage kind: LLM, Enkrypt and Exa on the shared queue, and

@@ -1,4 +1,6 @@
 import type { Hono } from 'hono';
+import { USAGE_INGEST_HEALTH_PATH } from '@kilocode/app-shared/observability';
+import { getSignalStateDOStub } from '../signals/SignalStateDO';
 import { zodJsonValidator } from '@kilocode/worker-utils';
 import { requireAdmin } from '../admin-middleware';
 import {
@@ -27,6 +29,11 @@ function queryModelParam(c: { req: { query(name: string): string | undefined } }
 }
 
 export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.get(USAGE_INGEST_HEALTH_PATH, requireAdmin('alertingRead'), async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await getSignalStateDOStub(c.env).readUsageHealth());
+  });
+
   app.get('/alerting/config', requireAdmin('alertingRead'), async c => {
     const configs = await listAlertingConfigs(c.env);
     return c.json({ success: true, configs });

@@ -17,12 +17,18 @@ import migrations from './drizzle/migrations';
 import { FLAP_WINDOW_MS } from './episode-machine';
 import { StoredSignalEpisodeSchema, type StoredSignalEpisode } from './runner';
 import {
+  observeUsageHealth,
+  UsageHealthStateSchema,
+  type UsageObservation,
+} from './usage-ingest-health';
+import {
   signalBaseline,
   signalDeployments,
   signalEpisodes,
   signalRefusalKeys,
   signalRunLease,
   signalServedRoutes,
+  usageIngestHealth,
 } from './sqlite-schema';
 import {
   EXTRA_REFUSAL_SOURCE_IDS,
@@ -111,7 +117,7 @@ export class SignalStateDO extends DurableObject<Env> {
   static {
     // A pure read: it selects rows and writes nothing, so a replay returns the same snapshot.
     // The lease and commit methods stay unmarked: each replay would act on the lease again.
-    retryable(this.prototype.loadSignalState);
+    retryable(this.prototype.loadSignalState, this.prototype.readUsageHealth);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -123,6 +129,30 @@ export class SignalStateDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(() => {
       return migrate(this.db, migrations);
     });
+  }
+
+  private usageHealthState() {
+    const row = this.db.select().from(usageIngestHealth).get();
+    return row ? UsageHealthStateSchema.parse(JSON.parse(row.state)) : null;
+  }
+
+  readUsageHealth() {
+    return this.usageHealthState()?.latest ?? null;
+  }
+
+  recordUsageHealth(sample: UsageObservation) {
+    const current = this.usageHealthState();
+    const next = observeUsageHealth(current, sample, Date.now());
+    if (!next || next === current) return;
+    const state = JSON.stringify(UsageHealthStateSchema.parse(next));
+    this.db
+      .insert(usageIngestHealth)
+      .values({ id: 1, state })
+      .onConflictDoUpdate({ target: usageIngestHealth.id, set: { state } })
+      .run();
+    if (next.latest.hold !== current?.latest.hold) {
+      console.info({ event: 'usage_ingest_health', ...next.latest });
+    }
   }
 
   /** Take the run lease, unless another run holds an unexpired one. */

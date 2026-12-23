@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import {
+  USAGE_HEALTH_MAX_AGE_MS,
+  USAGE_INGEST_HEALTH_PATH,
+  UsageIngestHealthSchema,
+} from '@kilocode/app-shared/observability';
+import {
   backfillUsageV2CTEs,
   tryUsageBackfillLock,
   usageMetadataReturning,
@@ -8,6 +13,7 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
+import { fetchO11yJson } from '@/lib/o11y-client';
 import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
@@ -128,6 +134,25 @@ export async function backfillUsageBatch(
   });
 }
 
+async function ingestSafety(telemetry: BackfillTelemetry) {
+  telemetry.context.phase = 'ingest';
+  const health = await fetchO11yJson({
+    path: USAGE_INGEST_HEALTH_PATH,
+    schema: UsageIngestHealthSchema.nullable(),
+    signal: AbortSignal.timeout(3_000),
+    errorMessage: 'Cannot read usage ingest health',
+    parseErrorMessage: 'Invalid usage ingest health',
+  }).catch(() => null);
+  if (!health) {
+    telemetry.log('ingest', { stop: 'ingest_unavailable' });
+    return { stop: 'ingest_unavailable' } as const;
+  }
+  const ageMs = Date.now() - health.observedAtMs;
+  const stop = ageMs < 0 || ageMs >= USAGE_HEALTH_MAX_AGE_MS ? 'ingest_stale' : health.hold;
+  telemetry.log('ingest', { ...health, recovered: !stop && health.recovered, ageMs, stop });
+  return { stop, expiresAt: health.observedAtMs + USAGE_HEALTH_MAX_AGE_MS };
+}
+
 async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {
   telemetry.context.phase = 'replication';
   const health = await collectReplicationHealth();
@@ -221,11 +246,14 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
   };
   while (progress.batches < maxBatches && Date.now() < deadline) {
     if (Date.now() >= nextProbe) {
+      const ingest = await ingestSafety(telemetry);
+      if (ingest.stop !== null) return { status: 'unsafe', stop: ingest.stop, ...progress };
       const stop = await safeToCopy(db, telemetry);
       // Only operators change paused. End this run and probe again next minute.
       if (stop) return { status: 'unsafe', stop, ...progress };
-      nextProbe = Date.now() + 20_000;
+      nextProbe = Math.min(Date.now() + 20_000, ingest.expiresAt);
       if (Date.now() >= deadline) break;
+      if (Date.now() >= nextProbe) continue;
     }
     const started = Date.now();
     context.phase = 'copy';

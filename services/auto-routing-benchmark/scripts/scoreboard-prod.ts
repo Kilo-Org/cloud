@@ -8,6 +8,7 @@ import {
   DEFAULT_DECISION_LOG_SAMPLE_RATE,
 } from '../../auto-routing/src/classifier-config';
 import {
+  DistSchema,
   ProdMetricsSchema,
   ShadowOutcomesSchema,
   type Dist,
@@ -30,12 +31,6 @@ const phases = DECISION_TIMING_PHASES;
 const percentiles =
   '| summarize n=count(), p50=percentile(value, 50), p90=percentile(value, 90), p99=percentile(value, 99)';
 const nullableNumber = z.number().finite().nullable();
-const distributionSchema = z.object({
-  n: z.number().int().nonnegative(),
-  p50: nullableNumber,
-  p90: nullableNumber,
-  p99: nullableNumber,
-});
 const tabularSchema = z.object({
   status: z.object({ isPartial: z.boolean() }),
   tables: z.array(
@@ -67,7 +62,7 @@ function warn(source: string, error: unknown): void {
 function distribution(rows: Record<string, unknown>[]): Dist | null {
   if (rows.length === 0) return null;
   if (rows.length !== 1) throw new CollectionError('unexpected aggregate row count');
-  const result = distributionSchema.parse(rows[0]);
+  const result = DistSchema.parse(rows[0]);
   return result.n === 0 ? null : result;
 }
 

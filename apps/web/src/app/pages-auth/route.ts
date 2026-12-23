@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   renderUtsHtmlPage,
@@ -7,12 +8,76 @@ import {
   getUserFromSessionForCredentialIssuance,
   userOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
-import { isPagesAuthAudience, pagesAuthCallbackUrl } from '@/lib/pages-auth/pages-auth-clients';
+import { isPagesAuthAudience, pagesAuthCallbackAction } from '@/lib/pages-auth/pages-auth-clients';
 import {
   createPagesAuthCode,
   PAGES_AUTH_CHALLENGE_PATTERN,
   PAGES_AUTH_STATE_PATTERN,
 } from '@/lib/pages-auth/pages-auth-code';
+
+const AUTO_SUBMIT_SCRIPT = "document.getElementById('pages-auth-form')?.submit();";
+const AUTO_SUBMIT_SCRIPT_HASH = createHash('sha256').update(AUTO_SUBMIT_SCRIPT).digest('base64');
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function renderFormPostPage(params: { action: string; code: string; state: string }): string {
+  const action = escapeHtmlAttr(params.action);
+  const code = escapeHtmlAttr(params.code);
+  const state = escapeHtmlAttr(params.state);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signing in to Pages</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+main{max-width:360px;text-align:center}
+p{margin:0 0 16px;font-size:15px}
+button{padding:10px 18px;font:inherit;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+<p>Completing sign-in to Pages&hellip;</p>
+<form id="pages-auth-form" method="POST" action="${action}">
+<input type="hidden" name="code" value="${code}">
+<input type="hidden" name="state" value="${state}">
+<button type="submit">Continue</button>
+</form>
+</main>
+<script>${AUTO_SUBMIT_SCRIPT}</script>
+</body>
+</html>`;
+}
+
+function formPostHeaders(callbackOrigin: string): HeadersInit {
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    // strict-origin keeps the Origin header intact on cross-origin form POST
+    // (no-referrer causes browsers to send Origin: null, which Pages rejects).
+    'Referrer-Policy': 'strict-origin',
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': [
+      "default-src 'none'",
+      `script-src 'sha256-${AUTO_SUBMIT_SCRIPT_HASH}'`,
+      "style-src 'unsafe-inline'",
+      `form-action ${callbackOrigin}`,
+      "base-uri 'none'",
+      "frame-ancestors 'none'",
+    ].join('; '),
+  };
+}
 
 /** The one value of a query parameter, or null when it is absent or repeated. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -90,10 +155,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
   });
-  const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
-  if (!callbackUrl) return invalidLink();
-  const response = NextResponse.redirect(callbackUrl, 303);
-  response.headers.set('Cache-Control', 'no-store');
-  response.headers.set('Referrer-Policy', 'no-referrer');
-  return response;
+  const callbackAction = pagesAuthCallbackAction(audience);
+  if (!callbackAction) return invalidLink();
+  const callbackOrigin = new URL(callbackAction).origin;
+  return new NextResponse(renderFormPostPage({ action: callbackAction, code, state }), {
+    status: 200,
+    headers: formPostHeaders(callbackOrigin),
+  });
 }

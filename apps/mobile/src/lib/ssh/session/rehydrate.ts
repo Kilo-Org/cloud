@@ -146,13 +146,27 @@ async function adoptRegistrySessions(
     return null;
   }
 
+  // Snapshot native ids already attached before `readRegistry()` so a healthy
+  // session that finishes connecting while the read is in flight is not swept
+  // as stale against an empty pre-connect snapshot.
+  const preReadNativeIds = new Map<string, string>();
+  for (const entry of live.values()) {
+    if (entry.nativeSessionId !== null) {
+      preReadNativeIds.set(entry.id, entry.nativeSessionId);
+    }
+  }
+
   const registry = await readRegistry();
   if (registry === null || !isRehydrationCurrent(authEpoch)) {
     return null;
   }
 
   if (registry.sessions.length === 0 && registry.forwards.length === 0) {
-    const stale = planStale([...live.values()], new Set<string>());
+    const staleCandidates = [...live.values()].filter(
+      entry =>
+        entry.nativeSessionId !== null && preReadNativeIds.get(entry.id) === entry.nativeSessionId
+    );
+    const stale = planStale(staleCandidates, new Set<string>());
     for (const id of stale) {
       closeStale(id);
     }
@@ -301,10 +315,6 @@ async function adoptRegistrySessions(
       nativeSessionId: item.native.sessionId,
       pendingCommand: null,
     });
-    adoptedTargets.set(item.native.sessionId, {
-      sessionId: id,
-      forwards: listForwardsForHost(db, item.host.id),
-    });
   }
 
   if (plan.adopt.length > 0 && ownerUserId !== null) {
@@ -316,7 +326,7 @@ async function adoptRegistrySessions(
   }
 
   for (const entry of live.values()) {
-    if (entry.nativeSessionId !== null && !adoptedTargets.has(entry.nativeSessionId)) {
+    if (entry.nativeSessionId !== null) {
       adoptedTargets.set(entry.nativeSessionId, {
         sessionId: entry.id,
         forwards: listForwardsForHost(db, entry.host.id),

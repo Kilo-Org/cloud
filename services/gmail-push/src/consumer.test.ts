@@ -114,6 +114,14 @@ function mockKiloclawResponses(
   });
 }
 
+/** Order recorded requests by route path so concurrent lookups are asserted deterministically. */
+function sortCallsByPath(calls: [Request][], pathOrder: readonly string[]): [Request][] {
+  return calls.sort(
+    ([a], [b]) =>
+      pathOrder.indexOf(new URL(a.url).pathname) - pathOrder.indexOf(new URL(b.url).pathname)
+  );
+}
+
 describe('handleQueue', () => {
   let originalFetch: typeof globalThis.fetch;
 
@@ -1156,7 +1164,12 @@ describe('handleQueue', () => {
       await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
       await Promise.all((ctx.waitUntil.mock.calls as Array<[Promise<void>]>).map(([task]) => task));
 
-      const calls = kiloclawFetch.mock.calls as unknown as [Request][];
+      // The status and gateway-token lookups run concurrently and may settle in either order.
+      const calls = sortCallsByPath(kiloclawFetch.mock.calls as unknown as [Request][], [
+        '/api/platform/status',
+        '/api/platform/gateway-token',
+        '/api/platform/gmail-history-id',
+      ]);
       expect(calls.map(([req]) => new URL(req.url).pathname)).toEqual([
         '/api/platform/status',
         '/api/platform/gateway-token',
@@ -1290,10 +1303,17 @@ describe('handleQueue', () => {
         await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
 
         expect(kiloclawFetch).toHaveBeenCalledTimes(2);
-        expect(kiloclawFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+        // Both lookups run concurrently, so order them by route before asserting.
+        const calls = sortCallsByPath(kiloclawFetch.mock.calls as unknown as [Request][], [
+          '/api/platform/status',
+          '/api/platform/gateway-token',
+        ]);
+        expect(calls[0][0].headers.get('authorization')).toBe(
           'Bearer minted-kiloclaw:platform.status.read'
         );
-        expect(kiloclawFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
+        for (const [req] of calls) {
+          expect(req.headers.get('x-internal-api-key')).toBeNull();
+        }
         expect(queueSend).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
           { delaySeconds: 60 }
@@ -1327,7 +1347,11 @@ describe('handleQueue', () => {
 
       await handleQueue(createBatch([msg]), env);
 
-      const calls = kiloclawFetch.mock.calls as unknown as [Request][];
+      // The two lookups run concurrently and may settle in either order.
+      const calls = sortCallsByPath(kiloclawFetch.mock.calls as unknown as [Request][], [
+        '/api/platform/status',
+        '/api/platform/gateway-token',
+      ]);
       expect(calls.map(([req]) => req.headers.get('authorization'))).toEqual([
         'Bearer minted-kiloclaw:platform.status.read',
         'Bearer minted-kiloclaw:platform.gateway-token.read',

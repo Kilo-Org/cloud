@@ -350,7 +350,7 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -465,12 +465,15 @@ jobs:
   # alongside path detection, except on a main push whose tree already passed
   # the merge queue. It installs nothing, and the required `test` job needs it,
   # so a drift still blocks the merge.
-  plugin-contract:
+  # Consolidated dependency-free repository guard checks (plugin contracts,
+  # firewall rule inventory, browser ACL privileges, and PQC crypto guard).
+  # Running all 8-13s no-install guards in one 2 vCPU job avoids paying the
+  # 1-minute per-job billing minimum three separate times on every PR/merge_group.
+  repo-guards:
     needs: changes
     if: needs.changes.outputs.main_reused != 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
-    # Allow for a cold checkout and inventory scan.
-    timeout-minutes: 10
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
     steps:
       # The checks read product files at this commit only.
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -495,6 +498,12 @@ jobs:
       - name: Vercel Firewall rule inventory
         run: node --test scripts/firewall-rule-inventory.test.mjs scripts/vercel-firewall-rules.test.mjs
 
+      - name: Check browser table privileges
+        run: bash services/sts/sql/browser-acl/check-browser-acl.sh
+
+      - name: Run PQC crypto regression guard
+        run: node --test scripts/pqc-crypto-guard.test.mjs
+
   # Live Vercel Firewall check on canonical PRs, merge_group, and main: verifies
   # every manifest rule exists and is active in Vercel Firewall before merge.
   # Pinned to @main so PR branches can never modify the OIDC-holding verifier.
@@ -517,40 +526,6 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       environment: vercel-firewall-read
       policy_id: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID }}
-
-  # Check actual browser table privileges after all shared migrations.
-  browser-acl:
-    needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
-    timeout-minutes: 15
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Check browser table privileges
-        run: bash services/sts/sql/browser-acl/check-browser-acl.sh
-
-  # Dependency-free NSA PP-26-4956 crypto regression guard: runs on every PR and
-  # merge-group, and on a main push unless the merge queue already proved the tree.
-  pqc-crypto-guard:
-    needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 5
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      - name: Run PQC crypto regression guard
-        run: node --test scripts/pqc-crypto-guard.test.mjs
 
   # Both trpc checks (typecheck and lint) read the same built declarations, so
   # they share one 8 vCPU job: one checkout, one install, one declaration build,
@@ -910,7 +885,7 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1014,7 +989,7 @@ jobs:
     if: >-
       needs.changes.outputs.main_reused != 'true' &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1046,7 +1021,7 @@ jobs:
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1306,7 +1281,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#web:dependency-cycle-check'))
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
@@ -1342,14 +1317,12 @@ jobs:
     needs:
       - changes
       - ci-wiring
-      - plugin-contract
+      - repo-guards
       - vercel-firewall-rules
-      - browser-acl
       - web-test
       - test-scripts
       - test-scripts-db
       - dependency-cycle-check
-      - pqc-crypto-guard
       - workspace-tests
       - drizzle-check
       - harness-sdk
@@ -1371,12 +1344,10 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           MAIN_REUSED: ${{ needs.changes.outputs.main_reused }}
-          BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
-          PQC_CRYPTO_GUARD_RESULT: ${{ needs.pqc-crypto-guard.result }}
+          REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
         run: |
           echo "$RESULTS"
-          [[ "$BROWSER_ACL_RESULT" == success || ( "$MAIN_REUSED" == true && "$BROWSER_ACL_RESULT" == skipped ) ]] &&
-            [[ "$PQC_CRYPTO_GUARD_RESULT" == success || ( "$MAIN_REUSED" == true && "$PQC_CRYPTO_GUARD_RESULT" == skipped ) ]] &&
+          [[ "$REPO_GUARDS_RESULT" == success || ( "$MAIN_REUSED" == true && "$REPO_GUARDS_RESULT" == skipped ) ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:

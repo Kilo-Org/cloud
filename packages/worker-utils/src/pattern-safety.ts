@@ -685,12 +685,25 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     }
     return cur;
   };
-  const merge = (leftIndex: number, rightIndex: number) => {
-    const leftRoot = findRoot(leftIndex);
-    const rightRoot = findRoot(rightIndex);
-    if (leftRoot !== rightRoot) {
+  for (const [index, item] of items.entries()) {
+    const factor = repeatFactor(item);
+    const itemAmbiguous = hasInternalAmbiguity(item) && factor > 1;
+    root.push(index);
+    componentFactor.push(itemAmbiguous ? factor : 0);
+    const itemAll = allChars(item);
+    const itemFirst = firstSet(item);
+    let bestOne = factor > 1 ? factor : 0;
+    let bestTwo = 0;
+    let afterPrevFirst: CharSet = itemFirst;
+    let skippedNonEmpty = false;
+    let mergedPreExisting = 0;
+    const merge = (leftIndex: number) => {
+      const leftRoot = findRoot(leftIndex);
+      const rightRoot = findRoot(index);
+      if (leftRoot === rightRoot) return;
       const leftVal = componentFactor[leftRoot] ?? 0;
       const rightVal = componentFactor[rightRoot] ?? 0;
+      if (leftVal > 1) mergedPreExisting++;
       root[rightRoot] = leftRoot;
       if (leftVal > 1 && rightVal > 1) {
         const merged = product(leftVal, rightVal);
@@ -699,23 +712,14 @@ function concatenatedRepeatFactor(node: PatternNode): number {
       } else {
         componentFactor[leftRoot] = Math.max(leftVal, rightVal);
       }
-    }
-  };
-  for (const [index, item] of items.entries()) {
-    const factor = repeatFactor(item);
-    root.push(index);
-    componentFactor.push(hasInternalAmbiguity(item) && factor > 1 ? factor : 0);
-    const itemAll = allChars(item);
-    const itemFirst = firstSet(item);
-    let bestOne = factor > 1 ? factor : 0;
-    let bestTwo = 0;
-    let afterPrevFirst: CharSet = itemFirst;
-    let skippedNonEmpty = false;
+    };
     for (let left = index - 1; left >= 0; left--) {
       const previous = items[left];
       if (previous === undefined) continue;
       const connected =
-        (consumesChars(previous) && hasBranchingLookaround(item)) ||
+        (consumesChars(previous) &&
+          hasBranchingLookaround(item) &&
+          overlaps(allChars(previous), itemAll)) ||
         (!skippedNonEmpty && overlaps(lastSet(previous), itemFirst)) ||
         (overlaps(firstSet(previous), afterPrevFirst) && overlaps(lastSet(previous), itemAll));
       if (connected) {
@@ -723,12 +727,12 @@ function concatenatedRepeatFactor(node: PatternNode): number {
         const beforeOne = one[left] ?? 0;
         if (beforeTwo > 0) {
           bestTwo = Math.max(bestTwo, product(beforeTwo, factor));
-          merge(left, index);
+          merge(left);
         }
         if (beforeOne > 0) {
           if (factor > 1) bestTwo = Math.max(bestTwo, product(beforeOne, factor));
           else bestOne = Math.max(bestOne, beforeOne);
-          merge(left, index);
+          merge(left);
         }
       }
       if (canBeEmpty(previous)) {
@@ -745,6 +749,11 @@ function concatenatedRepeatFactor(node: PatternNode): number {
     one.push(bestOne);
     two.push(bestTwo);
     const itemRoot = findRoot(index);
+    if (!itemAmbiguous && factor > 1 && mergedPreExisting >= 2) {
+      const withBridge = product(componentFactor[itemRoot] ?? 1, factor);
+      componentFactor[itemRoot] = Math.max(componentFactor[itemRoot] ?? 0, withBridge);
+      combined = Math.max(combined, withBridge);
+    }
     componentFactor[itemRoot] = Math.max(componentFactor[itemRoot] ?? 0, bestTwo);
     combined = Math.max(combined, bestTwo);
   }

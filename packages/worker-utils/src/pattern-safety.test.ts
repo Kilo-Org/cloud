@@ -45,6 +45,8 @@ describe('pattern safety', () => {
     '^(?=.*[a-z])(?=.*[0-9])[a-z0-9]{8,64}$',
     '^[a-z]+(?:(?=x)[0-9]+)$',
     '^(?:(?=a)[a-z]+)[0-9]+$',
+    '^[a-z]+(?=[0-9]+)$',
+    '^[a-z]+(?![0-9]+)$',
   ])('accepts %s', pattern => {
     expect(patternSafetyIssue(pattern)).toBeNull();
   });
@@ -92,6 +94,7 @@ describe('pattern safety', () => {
     ['a?a?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
     ['a{1,2}a{1,2}x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
     ['(?:abc)?a(?:bca)?x'.repeat(30) + 'z', PATTERN_ISSUE_MESSAGES.nested],
+    ['(?:ab|ab)?(?:aa|aa)?(?:ab){1,5}', PATTERN_ISSUE_MESSAGES.nested],
     [
       Array.from({ length: 26 }, (_, i) => {
         const ch = String.fromCharCode(97 + i);

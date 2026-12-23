@@ -11,8 +11,8 @@ import { sshDatabase } from '../store';
 import { forgetIdleNotify } from './idle-notify';
 import { live } from './live';
 import { ensureSshEvents } from './manager';
-import { disconnectNativeSessions, waitForSshClear } from './native-teardown';
-import { clearSshSessionOwner, readSshSessionOwner } from './owner';
+import { disconnectNativeSessions, enqueueSshClear, waitForSshClear } from './native-teardown';
+import { clearSshSessionOwner, readPreRuntimeSshSessionOwner } from './owner';
 import {
   type ForwardTarget,
   nativeTarget,
@@ -148,23 +148,53 @@ async function adoptRegistrySessions(
     return NOTHING;
   }
 
-  if (registry.sessions.length > 0 || registry.forwards.length > 0) {
-    const storedOwner = await readSshSessionOwner();
+  const currentEpochNativeIds = new Set<string>();
+  const currentEpochAppIds = new Set<string>();
+  let hasCurrentEpochLive = false;
+  for (const entry of live.values()) {
+    if (entry.authEpoch === authEpoch) {
+      hasCurrentEpochLive = true;
+      currentEpochAppIds.add(entry.id);
+      if (entry.nativeSessionId !== null) {
+        currentEpochNativeIds.add(entry.nativeSessionId);
+      }
+      for (const hopId of entry.jumpSessionIds) {
+        currentEpochNativeIds.add(hopId);
+      }
+    }
+  }
+  const untrackedSessions = registry.sessions.filter(
+    session =>
+      !currentEpochNativeIds.has(session.sessionId) &&
+      (session.appSessionId === '' || !currentEpochAppIds.has(session.appSessionId))
+  );
+  const untrackedForwards = registry.forwards.filter(
+    forward => !currentEpochNativeIds.has(forward.sessionId)
+  );
+
+  if (untrackedSessions.length > 0 || untrackedForwards.length > 0) {
+    const storedOwner = await readPreRuntimeSshSessionOwner();
     if (!isRehydrationCurrent(authEpoch)) {
       return NOTHING;
     }
     if (ownerUserId === null || storedOwner !== ownerUserId) {
       // Fail closed: surviving native sessions belong to a different account or
-      // to a signed-out session. Disconnect all of them rather than adopting.
-      const clearOwner = clearSshSessionOwner();
-      const foreignIds = new Set(registry.sessions.map(session => session.sessionId));
-      try {
-        const ssh = await sshPackage();
-        await disconnectNativeSessions(registry.sessions, registry.forwards, ssh);
-      } catch {
-        // Build without native SSH module: nothing native exists to disconnect.
+      // to a signed-out session. Serialize disconnection onto the shared clear
+      // barrier so new attempts and subsequent rehydration passes wait for it.
+      const foreignIds = new Set(untrackedSessions.map(session => session.sessionId));
+      const clearOwner = hasCurrentEpochLive ? Promise.resolve() : clearSshSessionOwner();
+      await enqueueSshClear(async () => {
+        try {
+          const ssh = await sshPackage();
+          await disconnectNativeSessions(untrackedSessions, untrackedForwards, ssh);
+        } catch {
+          // Build without native SSH module: nothing native exists to disconnect.
+        }
+        await clearOwner;
+      });
+      if (!isRehydrationCurrent(authEpoch)) {
+        return NOTHING;
       }
-      await clearOwner;
       for (const entry of live.values()) {
         if (
           entry.authEpoch !== authEpoch ||
@@ -175,8 +205,8 @@ async function adoptRegistrySessions(
       }
       return {
         adopted: 0,
-        closed: registry.sessions.length,
-        orphans: registry.forwards.length,
+        closed: untrackedSessions.length,
+        orphans: untrackedForwards.length,
         unmatched: 0,
       };
     }

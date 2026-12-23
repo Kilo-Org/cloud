@@ -97,7 +97,9 @@ import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
   ALARM_PENDING_COMMAND_PAGE_LIMIT,
   ALARM_READY_PUSH_BATCH_LIMIT,
+  ALLOWED_VIEWER_COMMANDS,
   CLI_ABSENCE_ATTENTION_RESET_MS,
+  CONNECTION_SCOPED_VIEWER_COMMANDS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
   PENDING_COMMAND_PAGE_SIZE,
@@ -4634,7 +4636,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-conn',
-        command: 'send_message',
+        command: 'list_models',
         connectionId: 'cli-1',
       });
       webWs.send.mockClear();
@@ -4662,7 +4664,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-fallback',
-        command: 'send_message',
+        command: 'list_models',
       });
       webWs.send.mockClear();
 
@@ -5651,7 +5653,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-1',
-        command: 'send_message',
+        command: 'list_models',
         connectionId: 'cli-2',
       });
 
@@ -5710,7 +5712,7 @@ describe('UserConnectionDO', () => {
       sendHeartbeat(doInstance, cliWs, []);
       cliWs.send.mockClear();
 
-      await sendCommand(doInstance, webWs, { id: 'cmd-1', command: 'send_message' });
+      await sendCommand(doInstance, webWs, { id: 'cmd-1', command: 'list_models' });
       expect(cliWs.send).toHaveBeenCalledTimes(1);
     });
   });
@@ -13589,6 +13591,316 @@ describe('UserConnectionDO', () => {
         command: 'send_message',
         sessionId: 's1',
       });
+    });
+
+    it('enforces session access when envelope sessionId is omitted and data.sessionID targets an inaccessible session', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        connectionId: 'cli-1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'data.sessionId', data: { sessionId: 's1' } },
+      { label: 'data.session_id', data: { session_id: 's1' } },
+      { label: 'nested payload sessionID', data: { payload: { sessionID: 's1' } } },
+    ])(
+      'enforces session access when envelope sessionId is omitted and $label targets an inaccessible session',
+      async ({ data }) => {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+        await sendCommand(doInstance, webWs, {
+          id: 'cmd-1',
+          command: 'send_message',
+          connectionId: 'cli-1',
+          data,
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+          expect.anything(),
+          { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+        );
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: 'cmd-1',
+          error: {
+            source: 'relay',
+            code: 'SESSION_ACCESS_DENIED',
+            message: 'You no longer have access to this session',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    );
+
+    it('forwards an authorized command whose session ID is supplied only in data.sessionID with normalized envelope sessionId', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce({
+        kiloSessionId: 's1',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(cliWs.send).toHaveBeenCalledTimes(1);
+      expect(parseSent(cliWs)).toMatchObject({
+        type: 'command',
+        command: 'send_message',
+        sessionId: 's1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+    });
+
+    it('rejects a command immediately when envelope sessionId disagrees with data.sessionID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+        connectionId: 'cli-1',
+        data: { sessionID: 's2', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'INVALID_COMMAND',
+          message: 'Invalid command',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('rejects a command immediately when multiple payload session ID fields disagree or are malformed', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+
+      const badPayloads: Array<{ sessionId?: string; data?: unknown }> = [
+        { data: { sessionID: 's1', sessionId: 's2' } },
+        { sessionId: '', data: { sessionID: 's1' } },
+        { sessionId: 's1', data: { sessionID: '' } },
+        { sessionId: 's1', data: { sessionID: 123 } },
+        { sessionId: 's1', data: { nested: { sessionID: 's2' } } },
+      ];
+
+      for (const [index, payload] of badPayloads.entries()) {
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-bad-${index}`,
+          command: 'send_message',
+          ...payload,
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: `cmd-bad-${index}`,
+          error: {
+            source: 'relay',
+            code: 'INVALID_COMMAND',
+            message: 'Invalid command',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it('forwards a valid authorized command when envelope sessionId matches data.sessionID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce({
+        kiloSessionId: 's1',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+        connectionId: 'cli-1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(cliWs.send).toHaveBeenCalledTimes(1);
+      expect(parseSent(cliWs)).toMatchObject({
+        type: 'command',
+        command: 'send_message',
+        sessionId: 's1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+    });
+
+    it('rejects every session-scoped command when both envelope and payload omit a session ID', async () => {
+      const sessionScopedCommands = [...ALLOWED_VIEWER_COMMANDS].filter(
+        command => !CONNECTION_SCOPED_VIEWER_COMMANDS.has(command)
+      );
+      expect(sessionScopedCommands.length).toBeGreaterThan(0);
+
+      for (const command of sessionScopedCommands) {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-${command}`,
+          command,
+          connectionId: 'cli-1',
+          data: command === 'exit_cli' ? { protocolVersion: 1 } : {},
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: `cmd-${command}`,
+          error: {
+            source: 'relay',
+            code: 'INVALID_COMMAND',
+            message: 'Invalid command',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it('still enforces session access on connection-scoped commands when payload data references a session ID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'list_models',
+        connectionId: 'cli-1',
+        data: { protocolVersion: 1, sessionID: 's1' },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('allows genuinely sessionless connection-scoped commands without running session access check', async () => {
+      for (const command of CONNECTION_SCOPED_VIEWER_COMMANDS) {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, []);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-${command}`,
+          command,
+          connectionId: 'cli-1',
+          data: { protocolVersion: 1 },
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(cliWs.send).toHaveBeenCalledTimes(1);
+        expect(parseSent(cliWs)).toMatchObject({
+          type: 'command',
+          command,
+          data: { protocolVersion: 1 },
+        });
+      }
     });
 
     it('does not tell the CLI to forward events when a subscribe loses org access', async () => {

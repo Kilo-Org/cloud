@@ -477,6 +477,17 @@ export const ALLOWED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
   'exit_cli',
 ]);
 
+// Commands that can run against a CLI connection without targeting a session.
+// Every other allowlisted viewer command is session-scoped and must resolve an
+// accessible session before routing or forwarding.
+export const CONNECTION_SCOPED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
+  'list_models',
+  'list_commands',
+  'list_directories',
+  'list_agents',
+  'create_session',
+]);
+
 // In-flight dedupe and 512 KiB response cap apply to these catalog-style reads.
 const CATALOG_DEDUPE_COMMANDS: ReadonlySet<string> = new Set(['list_models', 'list_commands']);
 
@@ -579,6 +590,92 @@ function readCreateSessionOrgClaim(msg: {
   const orgId: unknown = Reflect.get(data, 'orgId');
   if (typeof orgId !== 'string') return { kind: 'invalid' };
   return { kind: 'organization', organizationId: orgId };
+}
+
+const PAYLOAD_SESSION_ID_KEYS: Record<string, true> = {
+  sessionID: true,
+  sessionId: true,
+  session_id: true,
+};
+const MAX_COMMAND_DATA_SCAN_NODES = 4096;
+
+type WebCommandSessionResolution =
+  | { kind: 'none' }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'invalid' };
+
+/**
+ * Resolve the single target session ID referenced by a web command across both
+ * the envelope (`msg.sessionId`) and any payload fields (`data.sessionID`,
+ * `data.sessionId`, `data.session_id`, including nested objects).
+ *
+ * Fails closed: rejects empty/non-string session IDs, rejects any disagreement
+ * between envelope and payload (or between payload fields), and rejects
+ * session-scoped commands that omit a target session ID.
+ */
+function resolveWebCommandSessionId(msg: {
+  command: string;
+  sessionId?: string;
+  data?: unknown;
+}): WebCommandSessionResolution {
+  let resolvedSessionId: string | undefined;
+
+  if (msg.sessionId !== undefined) {
+    if (msg.sessionId.trim().length === 0) return { kind: 'invalid' };
+    resolvedSessionId = msg.sessionId;
+  }
+
+  if (typeof msg.data === 'object' && msg.data !== null) {
+    const stack: unknown[] = [msg.data];
+    let scannedNodes = 0;
+
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (typeof current !== 'object' || current === null) continue;
+
+      scannedNodes += 1;
+      if (scannedNodes > MAX_COMMAND_DATA_SCAN_NODES) {
+        return { kind: 'invalid' };
+      }
+
+      if (Array.isArray(current)) {
+        for (let i = 0; i < current.length; i += 1) {
+          const item: unknown = current[i];
+          if (typeof item === 'object' && item !== null) {
+            stack.push(item);
+          }
+        }
+        continue;
+      }
+
+      for (const key of Object.keys(current)) {
+        const value: unknown = Reflect.get(current, key);
+        if (Object.hasOwn(PAYLOAD_SESSION_ID_KEYS, key)) {
+          if (typeof value !== 'string' || value.trim().length === 0) {
+            return { kind: 'invalid' };
+          }
+          if (resolvedSessionId !== undefined && resolvedSessionId !== value) {
+            return { kind: 'invalid' };
+          }
+          resolvedSessionId = value;
+          continue;
+        }
+        if (typeof value === 'object' && value !== null) {
+          stack.push(value);
+        }
+      }
+    }
+  }
+
+  if (resolvedSessionId !== undefined) {
+    return { kind: 'session', sessionId: resolvedSessionId };
+  }
+
+  if (!CONNECTION_SCOPED_VIEWER_COMMANDS.has(msg.command)) {
+    return { kind: 'invalid' };
+  }
+
+  return { kind: 'none' };
 }
 
 type ReadyPushEntry = {
@@ -2692,11 +2789,28 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
 
+    const sessionResolution = resolveWebCommandSessionId(msg);
+    if (sessionResolution.kind === 'invalid') {
+      this.sendToWeb(ws, {
+        type: 'response',
+        id: msg.id,
+        error: INVALID_COMMAND_ERROR,
+      });
+      return;
+    }
+
+    const targetSessionId =
+      sessionResolution.kind === 'session' ? sessionResolution.sessionId : undefined;
+    const resolvedMsg =
+      targetSessionId !== undefined && msg.sessionId !== targetSessionId
+        ? { ...msg, sessionId: targetSessionId }
+        : msg;
+
     // Command-time access recheck: a removed member must not forward a command
-    // to a session they no longer have access to. Catalog commands without a
-    // sessionId skip this check.
+    // to a session they no longer have access to. Only connection-scoped
+    // commands without any envelope or payload session ID skip this check.
     let accessibleSession: AccessibleKiloSession | null = null;
-    if (msg.sessionId) {
+    if (targetSessionId !== undefined) {
       const kiloUserId = attachment.kiloUserId;
       if (!kiloUserId) {
         this.sendToWeb(ws, {
@@ -2708,7 +2822,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       accessibleSession = await resolveAccessibleKiloSession(this.env, {
         kiloUserId,
-        kiloSessionId: msg.sessionId,
+        kiloSessionId: targetSessionId,
       });
       if (!accessibleSession) {
         this.sendToWeb(ws, {
@@ -2747,9 +2861,9 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     let targetCli: WebSocket | undefined;
 
-    if (msg.sessionId && msg.connectionId) {
-      const sessionId = msg.sessionId;
-      const connectionId = msg.connectionId;
+    if (resolvedMsg.sessionId && resolvedMsg.connectionId) {
+      const sessionId = resolvedMsg.sessionId;
+      const connectionId = resolvedMsg.connectionId;
       // Viewers send both fields, so a shed row arrives here with no owner at
       // all. Wait for the heartbeat that restores it before reporting a change;
       // a different owner is still rejected at once.
@@ -2765,12 +2879,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
         return;
       }
-    } else if (msg.connectionId) {
-      targetCli = this.findCliByConnectionId(msg.connectionId);
-    } else if (msg.sessionId) {
-      targetCli = this.findCliForSession(msg.sessionId);
+    } else if (resolvedMsg.connectionId) {
+      targetCli = this.findCliByConnectionId(resolvedMsg.connectionId);
+    } else if (resolvedMsg.sessionId) {
+      targetCli = this.findCliForSession(resolvedMsg.sessionId);
       if (!targetCli) {
-        const sessionId = msg.sessionId;
+        const sessionId = resolvedMsg.sessionId;
         if (await this.waitForTrimmedOwner(sessionId)) {
           targetCli = this.findCliForSession(sessionId);
         }
@@ -2800,7 +2914,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
     const expectedOwnerConnectionId =
-      msg.sessionId && msg.connectionId ? msg.connectionId : undefined;
+      resolvedMsg.sessionId && resolvedMsg.connectionId ? resolvedMsg.connectionId : undefined;
     const targetConnectionId = targetAttachment.connectionId;
 
     const webAttachment = this.readAttachment(ws);
@@ -2816,7 +2930,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         entry =>
           entry.ws === ws &&
           entry.command === msg.command &&
-          entry.sessionId === msg.sessionId &&
+          entry.sessionId === resolvedMsg.sessionId &&
           entry.targetConnectionId === targetConnectionId
       )
     ) {
@@ -2884,7 +2998,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               }
               await this.dispatchDurableWebCommand(
                 ws,
-                msg,
+                resolvedMsg,
                 capturedTargetCli,
                 targetConnectionId,
                 expectedOwnerConnectionId,
@@ -2942,7 +3056,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     this.dispatchWebCommandSync(
       ws,
-      msg,
+      resolvedMsg,
       targetCli,
       targetConnectionId,
       expectedOwnerConnectionId,

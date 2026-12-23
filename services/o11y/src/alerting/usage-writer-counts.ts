@@ -1,9 +1,5 @@
 import { UsageWriterCountsSchema } from '@kilocode/app-shared/observability';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readO11ySecret } from '../secrets';
-import { createAxiomClient, type AxiomClient } from '../signals/axiom';
-import { getSignalStateDOStub } from '../signals/SignalStateDO';
-import { CRITICAL_BACKLOG } from '../signals/usage-ingest-health';
+import type { AxiomClient } from '../signals/axiom';
 
 export async function readUsageWriterCounts(client: AxiomClient, observedAtMs: number) {
   // Leave 30s for log delivery. Retries in the same UTC minute query exactly
@@ -25,23 +21,4 @@ export async function readUsageWriterCounts(client: AxiomClient, observedAtMs: n
 | summarize rejected = countif(admission and outcome == 'rejected'), failed = countif(completion and outcome in ('error', 'not_recorded')), recentSuccesses = countif(completion and outcome in ('recorded', 'duplicate') and _time >= datetime(${new Date(endMs - 15_000).toISOString()}))`,
   });
   return result.status === 'ok' ? (result.rows[0] ?? null) : null;
-}
-
-export async function publishUsageHealth(
-  env: Env,
-  ctx: SecretsExecutionContext,
-  backlog: number | null,
-  observedAtMs: number
-) {
-  let writer = null;
-  // Neither a critical stop nor a failed native observation waits for logs.
-  if (backlog !== null && backlog < CRITICAL_BACKLOG) {
-    try {
-      const token = await readO11ySecret(env, 'O11Y_AXIOM_QUERY_TOKEN', ctx);
-      writer = await readUsageWriterCounts(createAxiomClient(fetch, token), observedAtMs);
-    } catch {
-      // Missing writer telemetry is an explicit hold, never a zero error count.
-    }
-  }
-  await getSignalStateDOStub(env).recordUsageHealth({ observedAtMs, backlog, writer });
 }

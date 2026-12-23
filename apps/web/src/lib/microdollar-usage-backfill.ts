@@ -1,11 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import {
-  USAGE_HEALTH_MAX_AGE_MS,
-  USAGE_INGEST_HEALTH_PATH,
-  UsageIngestHealthSchema,
-} from '@kilocode/app-shared/observability';
-import {
   backfillUsageV2CTEs,
   tryUsageBackfillLock,
   usageMetadataReturning,
@@ -13,7 +8,7 @@ import {
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { KNOWN_READ_REPLICA_COUNT } from '@kilocode/web-shared/lib/read-replicas';
 import { collectReplicationHealth } from '@/lib/replication-health';
-import { fetchO11yJson } from '@/lib/o11y-client';
+import { ingestSafety } from '@/lib/usage-backfill-ingest';
 import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
@@ -132,25 +127,6 @@ export async function backfillUsageBatch(
     } = await tx.execute<CopyResult>(copyPage(state, batchRows));
     return { status: page.complete ? 'complete' : 'copied', ...page };
   });
-}
-
-async function ingestSafety(telemetry: BackfillTelemetry) {
-  telemetry.context.phase = 'ingest';
-  const health = await fetchO11yJson({
-    path: USAGE_INGEST_HEALTH_PATH,
-    schema: UsageIngestHealthSchema.nullable(),
-    signal: AbortSignal.timeout(3_000),
-    errorMessage: 'Cannot read usage ingest health',
-    parseErrorMessage: 'Invalid usage ingest health',
-  }).catch(() => null);
-  if (!health) {
-    telemetry.log('ingest', { stop: 'ingest_unavailable' });
-    return { stop: 'ingest_unavailable' } as const;
-  }
-  const ageMs = Date.now() - health.observedAtMs;
-  const stop = ageMs < 0 || ageMs >= USAGE_HEALTH_MAX_AGE_MS ? 'ingest_stale' : health.hold;
-  telemetry.log('ingest', { ...health, recovered: !stop && health.recovered, ageMs, stop });
-  return { stop, expiresAt: health.observedAtMs + USAGE_HEALTH_MAX_AGE_MS };
 }
 
 async function safeToCopy(db: DrizzleDatabase, telemetry: BackfillTelemetry) {

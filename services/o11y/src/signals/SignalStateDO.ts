@@ -17,11 +17,6 @@ import migrations from './drizzle/migrations';
 import { FLAP_WINDOW_MS } from './episode-machine';
 import { StoredSignalEpisodeSchema, type StoredSignalEpisode } from './runner';
 import {
-  observeUsageHealth,
-  UsageHealthStateSchema,
-  type UsageObservation,
-} from './usage-ingest-health';
-import {
   signalBaseline,
   signalDeployments,
   signalEpisodes,
@@ -65,7 +60,6 @@ export {
 export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
 const BASELINE_ROW_ID = 1;
 const LEASE_ROW_ID = 1;
-const USAGE_HEALTH_KEY = 'usage-ingest-health';
 
 export type SignalRunLease =
   | { status: 'acquired'; runId: string; expiresAtMs: number }
@@ -117,7 +111,7 @@ export class SignalStateDO extends DurableObject<Env> {
   static {
     // A pure read: it selects rows and writes nothing, so a replay returns the same snapshot.
     // The lease and commit methods stay unmarked: each replay would act on the lease again.
-    retryable(this.prototype.loadSignalState, this.prototype.readUsageHealth);
+    retryable(this.prototype.loadSignalState);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -129,25 +123,6 @@ export class SignalStateDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(() => {
       return migrate(this.db, migrations);
     });
-  }
-
-  private usageHealthState() {
-    const snapshot = this.ctx.storage.kv.get(USAGE_HEALTH_KEY);
-    return snapshot === undefined ? null : UsageHealthStateSchema.parse(snapshot);
-  }
-
-  readUsageHealth() {
-    return this.usageHealthState()?.latest ?? null;
-  }
-
-  recordUsageHealth(sample: UsageObservation) {
-    const current = this.usageHealthState();
-    const next = observeUsageHealth(current, sample, Date.now());
-    if (!next || next === current) return;
-    this.ctx.storage.kv.put(USAGE_HEALTH_KEY, UsageHealthStateSchema.parse(next));
-    if (next.latest.hold !== current?.latest.hold) {
-      console.info({ event: 'usage_ingest_health', ...next.latest });
-    }
   }
 
   /** Take the run lease, unless another run holds an unexpired one. */

@@ -306,6 +306,86 @@ describe('backfillUsageBatch', () => {
     ]);
   });
 
+  test('resets the UUID cursor on a partial final batch before the window is extended', async () => {
+    const checkpoint = eq(microdollar_usage_v2_backfill.singleton, true);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 502) n
+    `);
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'copied',
+      scanned: 500,
+      inserted: 500,
+    });
+    const afterFullBatch = await db.execute(sql`
+      SELECT cursor_id IS NOT NULL AS has_cursor FROM microdollar_usage_v2_backfill
+    `);
+    expect(afterFullBatch.rows).toEqual([{ has_cursor: true }]);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(2);
+    const afterCompletion = await db.execute(sql`
+      SELECT cursor_id IS NULL AS reset, cursor_at = end_at AS finished
+      FROM microdollar_usage_v2_backfill
+    `);
+    expect(afterCompletion.rows).toEqual([{ reset: true, finished: true }]);
+    await db.insert(microdollar_usage).values({
+      ...usage(),
+      id: '00000000-0000-0000-0000-000000000000',
+      created_at: end,
+    });
+    await db
+      .update(microdollar_usage_v2_backfill)
+      .set({ end_at: '2025-03-03T00:00:00Z', last_started_at: null })
+      .where(checkpoint);
+    await runFinalBatch(1);
+    const boundary = await db.execute(sql`
+      SELECT count(*)::int AS copied FROM microdollar_usage_v2
+      WHERE id = '00000000-0000-0000-0000-000000000000' AND created_at = ${end}::timestamptz
+    `);
+    expect(boundary.rows).toEqual([{ copied: 1 }]);
+  });
+
+  test('resets the UUID cursor on an empty final batch before the window is extended', async () => {
+    const checkpoint = eq(microdollar_usage_v2_backfill.singleton, true);
+    await db.execute(sql`
+      INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
+                                    cache_write_tokens, cache_hit_tokens)
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 500) n
+    `);
+    expect(await backfillUsageBatch(db)).toMatchObject({
+      status: 'copied',
+      scanned: 500,
+      inserted: 500,
+    });
+    const afterFullBatch = await db.execute(sql`
+      SELECT cursor_id IS NOT NULL AS has_cursor FROM microdollar_usage_v2_backfill
+    `);
+    expect(afterFullBatch.rows).toEqual([{ has_cursor: true }]);
+    await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
+    await runFinalBatch(0, 0);
+    const afterCompletion = await db.execute(sql`
+      SELECT cursor_id IS NULL AS reset, cursor_at = end_at AS finished
+      FROM microdollar_usage_v2_backfill
+    `);
+    expect(afterCompletion.rows).toEqual([{ reset: true, finished: true }]);
+    await db.insert(microdollar_usage).values({
+      ...usage(),
+      id: '00000000-0000-0000-0000-000000000000',
+      created_at: end,
+    });
+    await db
+      .update(microdollar_usage_v2_backfill)
+      .set({ end_at: '2025-03-03T00:00:00Z', last_started_at: null })
+      .where(checkpoint);
+    await runFinalBatch(1);
+    const boundary = await db.execute(sql`
+      SELECT count(*)::int AS copied FROM microdollar_usage_v2
+      WHERE id = '00000000-0000-0000-0000-000000000000' AND created_at = ${end}::timestamptz
+    `);
+    expect(boundary.rows).toEqual([{ copied: 1 }]);
+  });
+
   test('preserves overlapping dual writes and fills a delayed legacy row on replay', async () => {
     const user = await insertTestUser();
     const existing = { ...usage(), kilo_user_id: user.id, model: 'shared' };

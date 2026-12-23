@@ -5,6 +5,7 @@ import {
   BUILTIN_AGENT_MODES,
   BUILTIN_COMMAND_NAMES,
   buildProfileConfigIndicatorState,
+  buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
   dedupeCustomModeOptions,
@@ -44,6 +45,7 @@ import {
   SKILL_NAME_PATTERN,
   skillCompanionFileSegments,
   type PermissionTool,
+  type ProfileSelectorProfile,
 } from './agent-profile';
 
 describe('reserved environment keys', () => {
@@ -425,5 +427,85 @@ describe('skill frontmatter and companion contract', () => {
     for (const path of ['./SKILL.md', 'a/./b.md', 'a/../b.md', 'x/', '/x']) {
       expect(skillCompanionFileSegments(path)).toBeNull();
     }
+  });
+});
+
+function selectorProfile(
+  overrides: Partial<ProfileSelectorProfile> & { id: string; name: string }
+): ProfileSelectorProfile {
+  return {
+    varCount: 0,
+    commandCount: 0,
+    isDefault: false,
+    ownerType: 'user',
+    ...overrides,
+  };
+}
+
+describe('buildProfileSelectorModel', () => {
+  const orgProfile = selectorProfile({
+    id: 'org-1',
+    name: 'Org Backend',
+    ownerType: 'organization',
+    isDefault: true,
+  });
+  const personalProfile = selectorProfile({ id: 'user-1', name: 'My Setup' });
+  const personalDefault = selectorProfile({
+    id: 'user-2',
+    name: 'My Default',
+    isDefault: true,
+  });
+
+  it('groups organization then personal profiles in organization context', () => {
+    const model = buildProfileSelectorModel({
+      organizationId: 'org-1',
+      orgProfiles: [orgProfile],
+      personalProfiles: [personalProfile, personalDefault],
+      effectiveDefaultId: 'user-2',
+      selectedProfileId: null,
+    });
+
+    expect(model.groups.map(group => group.key)).toEqual(['organization', 'personal']);
+    expect(model.groups[0]?.items.map(item => item.profile.id)).toEqual(['org-1']);
+    expect(model.groups[1]?.items.map(item => item.profile.id)).toEqual(['user-1', 'user-2']);
+    // Organization context resolves the default from effectiveDefaultId for both groups.
+    expect(model.groups[0]?.items[0]?.isEffectiveDefault).toBe(false);
+    expect(model.groups[1]?.items[0]?.isEffectiveDefault).toBe(false);
+    expect(model.groups[1]?.items[1]?.isEffectiveDefault).toBe(true);
+    expect(model.effectiveDefaultProfile?.id).toBe('user-2');
+  });
+
+  it('uses profile.isDefault in personal context and ignores organization profiles', () => {
+    const model = buildProfileSelectorModel({
+      organizationId: undefined,
+      orgProfiles: [orgProfile],
+      personalProfiles: [personalProfile, personalDefault],
+      // Even when effectiveDefaultId names another profile, personal context
+      // must resolve the default from profile.isDefault.
+      effectiveDefaultId: 'user-1',
+      selectedProfileId: 'org-1',
+    });
+
+    expect(model.groups.map(group => group.key)).toEqual(['personal']);
+    expect(model.groups[0]?.items.map(item => item.profile.id)).toEqual(['user-1', 'user-2']);
+    expect(model.groups[0]?.items[0]?.isEffectiveDefault).toBe(false);
+    expect(model.groups[0]?.items[1]?.isEffectiveDefault).toBe(true);
+    expect(model.effectiveDefaultProfile?.id).toBe('user-2');
+    // Organization profiles are not selectable in personal context.
+    expect(model.selectedProfile).toBeNull();
+    expect(model.selectedIsEffectiveDefault).toBe(false);
+  });
+
+  it('resolves a selected personal default without an effectiveDefaultId', () => {
+    const model = buildProfileSelectorModel({
+      organizationId: undefined,
+      orgProfiles: [],
+      personalProfiles: [personalProfile, personalDefault],
+      effectiveDefaultId: null,
+      selectedProfileId: 'user-2',
+    });
+
+    expect(model.selectedProfile?.id).toBe('user-2');
+    expect(model.selectedIsEffectiveDefault).toBe(true);
   });
 });

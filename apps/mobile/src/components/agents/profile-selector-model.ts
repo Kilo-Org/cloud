@@ -1,19 +1,28 @@
 /**
  * Pure option model for the advanced-config profile selector.
  *
- * Ports the web `ProfileSelector` option list (`apps/web/src/components/
- * cloud-agent/ProfileSelector.tsx:84-102,173-222`) to the mobile selector
- * sheet: the no-override row, an Organization Profiles group and a Personal
- * Profiles group (owner icons, effective-default star), then the
- * `Manage profiles...` and `Default profiles for repos` entries. The
- * no-override row drops the override and the effective default still applies,
- * so it is labeled `Default profile` whenever the context has one and only
- * says `No profile` when nothing applies at all.
+ * Shared grouping, effective-default resolution, and selected-profile
+ * resolution live in `@kilocode/app-shared/agent-profile`; this module maps
+ * them to the mobile selector's translated rows: the no-override row, an
+ * Organization Profiles group and a Personal Profiles group (owner icons,
+ * effective-default star), then the `Manage profiles...` and
+ * `Default profiles for repos` entries. The no-override row drops the override
+ * and the effective default still applies, so it is labeled `Default profile`
+ * whenever the context has one and only says `No profile` when nothing applies
+ * at all.
  *
  * No React and no React Native imports: every function here is unit-tested
  * directly in `profile-selector-model.test.ts`. The row owns rendering; this
  * module owns the row list and the selected-row resolution.
  */
+
+import {
+  buildProfileSelectorModel,
+  type ProfileSelectorOwnerType,
+  type ProfileSelectorProfile,
+} from '@kilocode/app-shared/agent-profile';
+
+export type { ProfileSelectorOwnerType, ProfileSelectorProfile };
 
 export const PROFILE_SELECTOR_KEYS = {
   /**
@@ -29,18 +38,6 @@ export const PROFILE_SELECTOR_KEYS = {
   personalProfiles: 'agentChat.newSession.personalProfiles',
   yourProfiles: 'agentChat.newSession.yourProfiles',
 } as const;
-
-export type ProfileSelectorOwnerType = 'organization' | 'user';
-
-/** One profile as the selector lists it. */
-export type ProfileSelectorProfile = Readonly<{
-  id: string;
-  name: string;
-  varCount: number;
-  commandCount: number;
-  isDefault: boolean;
-  ownerType: ProfileSelectorOwnerType;
-}>;
 
 /**
  * One row of the selector sheet, in render order. A `header` row opens a
@@ -106,50 +103,44 @@ export function buildProfileSelectorState({
   includeRepoDefaults = true,
 }: BuildProfileSelectorStateInput): ProfileSelectorState {
   const isOrganization = organizationId !== undefined;
-  const allProfiles = [...orgProfiles, ...personalProfiles];
-  const selectedProfile = allProfiles.find(profile => profile.id === selectedProfileId) ?? null;
-  const isEffectiveDefault = (profile: ProfileSelectorProfile): boolean =>
-    isOrganization ? profile.id === effectiveDefaultId : profile.isDefault;
+  const model = buildProfileSelectorModel({
+    organizationId,
+    orgProfiles,
+    personalProfiles,
+    effectiveDefaultId,
+    selectedProfileId,
+  });
   // The no-override row hands the session to the effective default, so it only
-  // claims `No profile` when the context resolves none. Personal context reads
-  // the personal list, the same one the star and the selection use.
-  const contextProfiles = isOrganization ? allProfiles : personalProfiles;
-  const noOverrideLabelKey = contextProfiles.some(profile => isEffectiveDefault(profile))
-    ? PROFILE_SELECTOR_KEYS.noOverrideWithDefault
-    : PROFILE_SELECTOR_KEYS.noProfile;
+  // claims `No profile` when the context resolves none.
+  const noOverrideLabelKey =
+    model.effectiveDefaultProfile !== null
+      ? PROFILE_SELECTOR_KEYS.noOverrideWithDefault
+      : PROFILE_SELECTOR_KEYS.noProfile;
 
   const rows: ProfileSelectorRow[] = [{ kind: 'none', key: 'none', labelKey: noOverrideLabelKey }];
 
-  if (isOrganization && orgProfiles.length > 0) {
-    rows.push({
-      kind: 'header',
-      key: 'organization',
-      labelKey: PROFILE_SELECTOR_KEYS.organizationProfiles,
-    });
-    for (const profile of orgProfiles) {
+  for (const group of model.groups) {
+    if (group.key === 'organization') {
       rows.push({
-        kind: 'profile',
-        key: profile.id,
-        profile,
-        isEffectiveDefault: isEffectiveDefault(profile),
+        kind: 'header',
+        key: 'organization',
+        labelKey: PROFILE_SELECTOR_KEYS.organizationProfiles,
+      });
+    } else {
+      rows.push({
+        kind: 'header',
+        key: 'personal',
+        labelKey: isOrganization
+          ? PROFILE_SELECTOR_KEYS.personalProfiles
+          : PROFILE_SELECTOR_KEYS.yourProfiles,
       });
     }
-  }
-
-  if (personalProfiles.length > 0) {
-    rows.push({
-      kind: 'header',
-      key: 'personal',
-      labelKey: isOrganization
-        ? PROFILE_SELECTOR_KEYS.personalProfiles
-        : PROFILE_SELECTOR_KEYS.yourProfiles,
-    });
-    for (const profile of personalProfiles) {
+    for (const item of group.items) {
       rows.push({
         kind: 'profile',
-        key: profile.id,
-        profile,
-        isEffectiveDefault: isEffectiveDefault(profile),
+        key: item.profile.id,
+        profile: item.profile,
+        isEffectiveDefault: item.isEffectiveDefault,
       });
     }
   }
@@ -165,8 +156,8 @@ export function buildProfileSelectorState({
 
   return {
     rows,
-    selectedProfile,
-    selectedIsEffectiveDefault: selectedProfile !== null && isEffectiveDefault(selectedProfile),
+    selectedProfile: model.selectedProfile,
+    selectedIsEffectiveDefault: model.selectedIsEffectiveDefault,
     noOverrideLabelKey,
   };
 }

@@ -1,6 +1,8 @@
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-
-export const DEFAULT_CODE_REVIEW_MODEL = PRIMARY_DEFAULT_MODEL;
+// Fallback model for reviews whose config carries no model_slug. This is
+// intentionally not PRIMARY_DEFAULT_MODEL: new configs already default to
+// PRIMARY_DEFAULT_MODEL via createDefaultCodeReviewConfig, while existing
+// configs without a model must keep resolving to Claude Sonnet.
+export const DEFAULT_CODE_REVIEW_MODEL = 'anthropic/claude-sonnet-4.6';
 
 export const DEFAULT_CODE_REVIEW_MODE = 'code' as const;
 

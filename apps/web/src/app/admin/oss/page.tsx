@@ -4,7 +4,7 @@ import { useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { MAX_OSS_MONTHLY_CREDITS_DOLLARS } from '@/lib/oss-sponsorship/constants';
+import { extractRepoName, parseCsv, type CsvRow, type SkippedRow } from './csv';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -43,156 +43,12 @@ import {
   X,
 } from 'lucide-react';
 
-type CsvRow = {
-  githubUrl: string;
-  email: string;
-  creditsDollars: number;
-  tier: 1 | 2 | 3;
-};
-
-type SkippedRow = {
-  lineNumber: number;
-  rawLine: string;
-  reason: string;
-};
-
 type ImportResult = {
   email: string;
   orgId: string | null;
   success: boolean;
   error?: string;
 };
-
-/**
- * Extract repository name from a GitHub URL.
- * Examples:
- * - https://github.com/owner/repo -> repo
- * - https://github.com/owner/repo.git -> repo
- * - github.com/owner/repo -> repo
- */
-function extractRepoName(githubUrl: string): string | null {
-  try {
-    let url = githubUrl.trim();
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://' + url;
-    }
-    const parsed = new URL(url);
-    if (!['github.com', 'www.github.com'].includes(parsed.hostname.toLowerCase())) {
-      return null;
-    }
-    const pathParts = parsed.pathname.split('/').filter(Boolean);
-    if (pathParts.length < 2) {
-      return null;
-    }
-    const repoName = pathParts[1].replace(/\.git$/, '');
-    return repoName || null;
-  } catch {
-    return null;
-  }
-}
-
-function parseCsv(text: string): { rows: CsvRow[]; skippedRows: SkippedRow[] } {
-  const lines = text.trim().split('\n');
-  const rows: CsvRow[] = [];
-  const skippedRows: SkippedRow[] = [];
-  const seenRepos = new Set<string>();
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-
-    if (
-      i === 0 &&
-      (line.toLowerCase().includes('github') || line.toLowerCase().includes('email'))
-    ) {
-      continue;
-    }
-
-    const parts = line.split(',').map(p => p.trim());
-
-    if (parts.length !== 4) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Expected 4 columns (github, email, credits, tier), got ${parts.length}`,
-      });
-      continue;
-    }
-
-    const [githubUrl, email, creditsStr, tierStr] = parts;
-
-    if (!githubUrl) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: 'Missing GitHub URL',
-      });
-      continue;
-    }
-
-    const repoName = extractRepoName(githubUrl);
-    if (!repoName) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid GitHub URL "${githubUrl}"`,
-      });
-      continue;
-    }
-
-    const repoNameLower = repoName.toLowerCase();
-    if (seenRepos.has(repoNameLower)) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Duplicate repository "${repoName}" in this upload`,
-      });
-      continue;
-    }
-    seenRepos.add(repoNameLower);
-
-    if (!email || !email.includes('@')) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid email "${email}"`,
-      });
-      continue;
-    }
-
-    const creditsDollars = parseFloat(creditsStr);
-    if (isNaN(creditsDollars) || creditsDollars < 0) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Invalid credits value "${creditsStr}"`,
-      });
-      continue;
-    }
-    if (creditsDollars > MAX_OSS_MONTHLY_CREDITS_DOLLARS) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Credits must be at most $${MAX_OSS_MONTHLY_CREDITS_DOLLARS.toLocaleString('en-US')}, got "${creditsStr}"`,
-      });
-      continue;
-    }
-
-    const tier = parseInt(tierStr, 10);
-    if (![1, 2, 3].includes(tier)) {
-      skippedRows.push({
-        lineNumber: i + 1,
-        rawLine: line,
-        reason: `Tier must be 1, 2, or 3, got "${tierStr}"`,
-      });
-      continue;
-    }
-
-    rows.push({ githubUrl, email, creditsDollars, tier: tier as 1 | 2 | 3 });
-  }
-
-  return { rows, skippedRows };
-}
 
 function generateSkippedRowsCsv(skippedRows: SkippedRow[]): string {
   const header = 'Line Number,Raw Line,Reason';

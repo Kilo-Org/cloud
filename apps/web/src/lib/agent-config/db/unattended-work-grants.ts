@@ -26,7 +26,7 @@ import {
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   WorkGrantRootRevokeSchema,
-  type WorkflowGrantRequest,
+  utsWorkGrantScopesForPurpose,
 } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -56,16 +56,6 @@ const {
 const WORK_GRANT_REVOKE_CONCURRENCY = 4;
 
 type Purpose = 'security-auto-analysis' | 'code-review';
-const workScopes = {
-  'security-auto-analysis': [
-    'cloud-agent-next:security-analysis.control',
-    'kilo-gateway:security-analysis.inference',
-  ],
-  'code-review': [
-    'cloud-agent-next:review-session.start',
-    'cloud-agent-next:review-session.resume',
-  ],
-} satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
 export type WorkGrantTarget = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
 export type EnrolledWorkGrant = { id: string; authorizer: string };
@@ -323,7 +313,7 @@ export function workGrantEnrollment(
     }
     const result = await setup.client.createWorkflowGrant(credential.handle, {
       purpose,
-      scopes: workScopes[purpose],
+      scopes: utsWorkGrantScopesForPurpose(purpose),
       ...(orgId === undefined ? {} : { org: orgId }),
       target,
     });

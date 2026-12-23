@@ -159,7 +159,7 @@ describe('new authentication', () => {
       endpoints: WORKOS_ENDPOINTS,
     };
     const url = (reauthenticate: boolean) =>
-      workosAuthorizationUrl(sso, REDIRECT, 'state-value', 'conn_1', { reauthenticate });
+      workosAuthorizationUrl(sso, REDIRECT, FLOW, 'conn_1', { reauthenticate });
     expect(url(true).searchParams.get('prompt')).toBe('login');
     expect(url(false).searchParams.has('prompt')).toBe(false);
   });
@@ -1945,7 +1945,9 @@ describe('WorkOS profile', () => {
     );
     if (sso.status !== 'on') throw new Error('expected SSO on');
     const redirect = 'http://localhost:8800/signin/sso/callback';
-    const url = workosAuthorizationUrl(sso, redirect, FLOW, 'conn_1', 'person@corp.example');
+    const url = workosAuthorizationUrl(sso, redirect, FLOW, 'conn_1', {
+      loginHint: 'person@corp.example',
+    });
     expect(url.origin + url.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       response_type: 'code',

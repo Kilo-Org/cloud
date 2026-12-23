@@ -8,7 +8,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 const migrationTags = ['0187_modern_colonel_america', '0547_admin_factory_access'];
 
 describe('admin permissions migration', () => {
-  it('backfills only eligible Superadmins and validates default-off Factory access alongside writes', async () => {
+  it('backfills only eligible Superadmins and validates default-off KFactory access alongside writes', async () => {
     const baseUrl = new URL(process.env.POSTGRES_URL ?? '');
     if (!['localhost', '127.0.0.1'].includes(baseUrl.hostname)) {
       throw new Error('Migration test requires the local Docker PostgreSQL instance');

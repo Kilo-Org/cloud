@@ -105,6 +105,16 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   });
 
+  test.each([GET, POST])('answers 404 to the retired Factory approval auth path', async method => {
+    const request = new NextRequest('https://app.kilo.ai/api/auth/factory/workflow-approval', {
+      method: method === GET ? 'GET' : 'POST',
+    });
+    const response = await method(request, context(['factory', 'workflow-approval']));
+
+    expect(response.status).toBe(404);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
   test.each([
     [
       'on a preview deployment',

@@ -37,8 +37,8 @@ describe('shouldDisablePostHog', () => {
     '/device-auth%2Fcodes%2Fabc',
     '/passkey-approval',
     '/passkey-approval/request',
-    '/factory-workflow-approval',
-    '/factory-workflow-approval/run',
+    '/kfactory-workflow-approval',
+    '/kfactory-workflow-approval/run',
   ])('disables PostHog on restricted route %s', pathname => {
     expect(shouldDisablePostHog(pathname)).toBe(true);
   });

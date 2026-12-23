@@ -18,7 +18,7 @@ const FOOTER_MENU_ROUTES = [
   '/account/sessions',
   '/connected-accounts',
   '/data-exports',
-  '/factory',
+  '/kfactory',
   '/profile',
 ];
 
@@ -30,9 +30,9 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { factoryAvailable?: boolean };
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { kfactoryAvailable?: boolean };
 
-export default function AppSidebar({ factoryAvailable = false, ...props }: AppSidebarProps) {
+export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppSidebarProps) {
   const trpc = useTRPC();
   const currentOrgId = useUrlOrganizationId();
   const { data: user } = useUser();
@@ -93,7 +93,7 @@ export default function AppSidebar({ factoryAvailable = false, ...props }: AppSi
     return (
       <OrganizationAppSidebar
         organizationId={currentOrgId}
-        factoryAvailable={factoryAvailable}
+        kfactoryAvailable={kfactoryAvailable}
         {...props}
       />
     );
@@ -107,7 +107,7 @@ export default function AppSidebar({ factoryAvailable = false, ...props }: AppSi
       return (
         <OrganizationAppSidebar
           organizationId={defaultOrganizationId}
-          factoryAvailable={factoryAvailable}
+          kfactoryAvailable={kfactoryAvailable}
           {...props}
         />
       );
@@ -121,5 +121,5 @@ export default function AppSidebar({ factoryAvailable = false, ...props }: AppSi
   }
 
   // Otherwise render personal sidebar
-  return <PersonalAppSidebar factoryAvailable={factoryAvailable} {...props} />;
+  return <PersonalAppSidebar kfactoryAvailable={kfactoryAvailable} {...props} />;
 }

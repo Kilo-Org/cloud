@@ -3,7 +3,7 @@ import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { toClientUser } from './client-user';
 
 describe('toClientUser', () => {
-  it('drops credentials, internal identifiers and Factory authorization state', () => {
+  it('drops credentials, internal identifiers and KFactory authorization state', () => {
     const user = defineTestUser({
       api_token_pepper: 'api-pepper',
       web_session_pepper: 'web-pepper',

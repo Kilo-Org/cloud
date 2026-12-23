@@ -84,7 +84,7 @@ build record.
 ## Isolated repository preflight
 
 Separately running Node.js development controllers holding a Factory workflow bearer should use
-the [authenticated development connection](../../docs/factory-workflow-rollout.md#authenticated-development-connection)
+the [authenticated development connection](../../docs/kfactory-workflow-rollout.md#authenticated-development-connection)
 from `@kilocode/sandbox/development`, not a `KILO_SANDBOX_URL` override or a readiness response
 as proof of Sandbox service identity. The local launcher verifies transport only: with containers
 disabled it cannot admit real isolated-repository preflight. This connection is opt-in; it does not
@@ -96,5 +96,5 @@ organization for `client.sandboxes.create()` only after verifying that preflight
 policy, managed provider, organization and repository. Use the returned `model` for chat requests.
 Preflight does not allocate or reserve compute. When stopping a sandbox with this policy, pass
 the same `idempotencyKey` to `sandbox.stop()` until it confirms the targeted allocation stopped.
-See the [Sandbox v1 qualification contract](../../docs/factory-workflow-rollout.md#isolated-repository-sandboxes)
+See the [Sandbox v1 qualification contract](../../docs/kfactory-workflow-rollout.md#isolated-repository-sandboxes)
 for supported Git operations, runtime prerequisites and fail-closed behavior.

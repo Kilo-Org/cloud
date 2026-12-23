@@ -44,6 +44,12 @@ export class SecretReadError extends Error {
   }
 }
 
+interface SecretFlight {
+  promise: Promise<string>;
+  controller: AbortController;
+  waiters: number;
+}
+
 const identitySchema = z.object({
   accountId: awsEc2AccountIdSchema,
   region: awsRegionSchema,
@@ -211,6 +217,7 @@ export function createProxyAws(input: {
 }) {
   const now = input.now ?? Date.now;
   const secrets = new Map<string, { value: string; expiresAt: number }>();
+  const secretFlights = new Map<string, SecretFlight>();
   const { region, accountId } = input.identity;
   const bucket = awsBucketSchema.parse(input.bucket);
   const client = async (service: string) =>
@@ -242,6 +249,77 @@ export function createProxyAws(input: {
       signal,
     });
     return JSON.parse(await readAwsResponse(response, 65_536)) as unknown;
+  }
+
+  async function fetchSecret(name: string, signal: AbortSignal): Promise<string> {
+    const answer = await ssm('GetParameter', { Name: name, WithDecryption: true }, signal).catch(
+      (error: unknown) => {
+        throw new SecretReadError(
+          !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
+        );
+      }
+    );
+    const parsed = z
+      .object({ Parameter: z.object({ Value: z.string().min(1).max(8192) }) })
+      .safeParse(answer);
+    if (!parsed.success) throw new SecretReadError(false);
+    for (const [key, entry] of secrets) if (entry.expiresAt <= now()) secrets.delete(key);
+    if (secrets.size >= SECRET_CACHE_ENTRIES) secrets.delete(secrets.keys().next().value ?? '');
+    const value = parsed.data.Parameter.Value;
+    secrets.set(name, { value, expiresAt: now() + SECRET_CACHE_MS });
+    return value;
+  }
+
+  function startSecretFlight(name: string): SecretFlight {
+    const controller = new AbortController();
+    const promise = fetchSecret(name, controller.signal);
+    const flight: SecretFlight = { promise, controller, waiters: 0 };
+    const clear = () => {
+      if (secretFlights.get(name) === flight) secretFlights.delete(name);
+    };
+    // A flight whose waiters all abort has no consumer; keep its settlement silent.
+    void promise.then(clear, clear);
+    return flight;
+  }
+
+  function awaitSecretFlight(
+    name: string,
+    flight: SecretFlight,
+    signal: AbortSignal
+  ): Promise<string> {
+    if (signal.aborted) return Promise.reject(new SecretReadError(true));
+    return new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        flight.waiters -= 1;
+        if (flight.waiters === 0) {
+          if (secretFlights.get(name) === flight) secretFlights.delete(name);
+          flight.controller.abort();
+        }
+        reject(new SecretReadError(true));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      flight.waiters += 1;
+      flight.promise.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          flight.waiters -= 1;
+          resolve(value);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          flight.waiters -= 1;
+          reject(error);
+        }
+      );
+    });
   }
 
   return {
@@ -283,23 +361,14 @@ export function createProxyAws(input: {
       const name = `${ref.parameter}:${ref.version}`;
       const cached = secrets.get(name);
       if (cached && cached.expiresAt > now()) return cached.value;
+      if (signal.aborted) throw new SecretReadError(true);
       secrets.delete(name);
-      const answer = await ssm('GetParameter', { Name: name, WithDecryption: true }, signal).catch(
-        (error: unknown) => {
-          throw new SecretReadError(
-            !(error instanceof AwsRequestError && FINAL_SECRET_ERRORS.has(error.code))
-          );
-        }
-      );
-      const parsed = z
-        .object({ Parameter: z.object({ Value: z.string().min(1).max(8192) }) })
-        .safeParse(answer);
-      if (!parsed.success) throw new SecretReadError(false);
-      for (const [key, entry] of secrets) if (entry.expiresAt <= now()) secrets.delete(key);
-      if (secrets.size >= SECRET_CACHE_ENTRIES) secrets.delete(secrets.keys().next().value ?? '');
-      const value = parsed.data.Parameter.Value;
-      secrets.set(name, { value, expiresAt: now() + SECRET_CACHE_MS });
-      return value;
+      const existing = secretFlights.get(name);
+      if (existing) return awaitSecretFlight(name, existing, signal);
+      if (secretFlights.size >= SECRET_CACHE_ENTRIES) return fetchSecret(name, signal);
+      const flight = startSecretFlight(name);
+      secretFlights.set(name, flight);
+      return awaitSecretFlight(name, flight, signal);
     },
     async readParameter(name: string): Promise<string | undefined> {
       try {

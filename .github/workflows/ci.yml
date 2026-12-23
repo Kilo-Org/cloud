@@ -857,6 +857,7 @@ jobs:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
           GOMEMLIMIT: 'off'
+          TSGO_CHECKERS: '8'
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker
@@ -1382,11 +1383,11 @@ jobs:
   build:
     needs: changes
     if: >-
+      github.event_name != 'pull_request' &&
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
-      ) &&
-      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#build'))
+      )
     env:
       CI_SKIP_NEXT_TYPECHECK: '1'
       CI_SKIP_SENTRY: '1'

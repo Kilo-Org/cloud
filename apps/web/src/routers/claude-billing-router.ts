@@ -96,17 +96,18 @@ async function resolveOwner(
   canManage: boolean;
 }> {
   if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
-  assertSignedOrganizationScope(ctx, organizationId);
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   const userId = ctx.user.id;
   const userEmail = ctx.user.google_user_email;
-  if (!organizationId) {
+  if (!canonicalOrganizationId) {
     return { userId, userEmail, owner: { kind: 'personal', kiloUserId: userId }, canManage: true };
   }
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
   return {
     userId,
     userEmail,
-    owner: { kind: 'organization', organizationId },
+    owner: { kind: 'organization', organizationId: canonicalOrganizationId },
     canManage: canManageOrganization(role),
   };
 }

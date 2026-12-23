@@ -668,4 +668,26 @@ describe('claudeBillingRouter signed organization scope', () => {
 
     expect(status).toMatchObject({ state: 'connected', canManage: true });
   });
+
+  it('allows an uppercase organization target for a matching signed organization', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude uppercase org', user.id, 0);
+    const payer = await seedConnectedOrganization(org.id, user.id);
+    await db.insert(claude_billing_connection_grants).values({
+      payer_connection_id: payer.id,
+      kilo_user_id: null,
+      organization_id: org.id,
+      created_by: user.id,
+    });
+    const caller = await callerFor(user.id, { signedOrganizationId: org.id.toUpperCase() });
+
+    const status = await caller.status({ organizationId: org.id.toUpperCase() });
+
+    expect(status).toMatchObject({
+      state: 'connected',
+      canManage: true,
+      shareableLinks: [],
+      sharedWith: [],
+    });
+  });
 });

@@ -153,3 +153,12 @@ test('serves /.well-known/atproto-did as text/plain', async () => {
   const contentType = rule.headers.find(header => header.key.toLowerCase() === 'content-type');
   assert.equal(contentType?.value, 'text/plain; charset=utf-8');
 });
+
+test('redirects /organizations/:id/usage to /organizations/:id/usage-details', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.redirects();
+  const rule = rules.find(entry => entry.source === '/organizations/:id/usage');
+  assert.ok(rule, 'missing redirect rule for /organizations/:id/usage');
+  assert.equal(rule.destination, '/organizations/:id/usage-details');
+  assert.equal(rule.permanent, true);
+});

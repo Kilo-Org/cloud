@@ -37,11 +37,12 @@ function makeEnv(kv: KVNamespace = makeKv()): PagesHealthEnv {
   };
 }
 
-const TARGET = PAGES_HEALTH_TARGETS[0];
+const TARGET = PAGES_HEALTH_TARGETS[1];
 
 describe('PAGES_HEALTH_TARGETS', () => {
-  it('starts with pages-dev at ticket severity', () => {
+  it('monitors prod pages at page severity and pages-dev at ticket severity', () => {
     expect(PAGES_HEALTH_TARGETS).toEqual([
+      { name: 'pages', url: 'https://pages.kiloapps.io/health', severity: 'page' },
       { name: 'pages-dev', url: 'https://pages-dev.kiloapps.io/health', severity: 'ticket' },
     ]);
   });
@@ -146,6 +147,7 @@ describe('evaluatePagesHealth', () => {
     try {
       const fetchFn = vi.fn(async () => Response.json({ ok: true }, { status: 200 }));
       await evaluatePagesHealth(makeEnv(kv), {
+        targets: [TARGET],
         fetchFn: fetchFn as unknown as typeof fetch,
         notifyFn,
         nowMs: () => 1_700_000_000_000,
@@ -217,12 +219,22 @@ describe('evaluatePagesHealth', () => {
       Response.json({ ok: true }, { status: 200 })) as unknown as typeof fetch;
 
     // Tick 1: 1st failure (debounced)
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(0);
 
     // Tick 2 (+1m): 2nd consecutive failure -> down alert
     now += 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(1);
     expect(notifications[0]).toMatchObject({
       alertType: 'pages_health',
@@ -237,12 +249,22 @@ describe('evaluatePagesHealth', () => {
 
     // Tick 3 (+10m): inside 30m cooldown -> suppressed
     now += 10 * 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(1);
 
     // Tick 4 (+20m, total 30m since first alert): cooldown elapsed -> repeat down alert
     now += PAGES_HEALTH_ALERT_COOLDOWN_MS - 10 * 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(2);
     expect(notifications[1]).toMatchObject({
       state: 'down',
@@ -253,7 +275,12 @@ describe('evaluatePagesHealth', () => {
 
     // Tick 5 (+2m): healthy -> recovery alert and state cleared
     now += 2 * 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: okFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: okFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(3);
     expect(notifications[2]).toMatchObject({
       alertType: 'pages_health',
@@ -274,14 +301,29 @@ describe('evaluatePagesHealth', () => {
 
     // Tick 6 (+1m): still healthy -> no duplicate recovery alert
     now += 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: okFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: okFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(3);
 
     // Flapping right after recovery respects the 30m cooldown
     now += 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     now += 60_000;
-    await evaluatePagesHealth(makeEnv(kv), { fetchFn: failFetch, notifyFn, nowMs: () => now });
+    await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
+      fetchFn: failFetch,
+      notifyFn,
+      nowMs: () => now,
+    });
     expect(notifications).toHaveLength(3);
   });
 
@@ -300,11 +342,13 @@ describe('evaluatePagesHealth', () => {
       new Response('down', { status: 503 })) as unknown as typeof fetch;
 
     await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
       fetchFn: failFetch,
       notifyFn,
       nowMs: () => 1_700_000_000_000,
     });
     await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
       fetchFn: failFetch,
       notifyFn,
       nowMs: () => 1_700_000_060_000,
@@ -312,6 +356,7 @@ describe('evaluatePagesHealth', () => {
     expect(notifications).toHaveLength(0);
 
     await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
       fetchFn: failFetch,
       notifyFn,
       nowMs: () => 1_700_000_120_000,
@@ -331,11 +376,13 @@ describe('evaluatePagesHealth', () => {
     }) as unknown as typeof fetch;
 
     await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
       fetchFn: timeoutFetch,
       notifyFn,
       nowMs: () => 1_700_000_000_000,
     });
     await evaluatePagesHealth(makeEnv(kv), {
+      targets: [TARGET],
       fetchFn: timeoutFetch,
       notifyFn,
       nowMs: () => 1_700_000_060_000,
@@ -348,6 +395,45 @@ describe('evaluatePagesHealth', () => {
       code: 'timeout',
       consecutiveFailures: 2,
     });
+  });
+
+  it('evaluates prod pages at page severity independently of healthy pages-dev', async () => {
+    const kv = makeKv();
+    const notifications: PagesHealthAlertPayload[] = [];
+    const notifyFn = vi.fn(async (alert: PagesHealthAlertPayload) => {
+      notifications.push(alert);
+    });
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('pages.kiloapps.io')) {
+        return Response.json({ code: 'server_misconfigured' }, { status: 500 });
+      }
+      return Response.json({ ok: true }, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await evaluatePagesHealth(makeEnv(kv), {
+      fetchFn,
+      notifyFn,
+      nowMs: () => 1_700_000_000_000,
+    });
+    await evaluatePagesHealth(makeEnv(kv), {
+      fetchFn,
+      notifyFn,
+      nowMs: () => 1_700_000_060_000,
+    });
+
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({
+      alertType: 'pages_health',
+      state: 'down',
+      severity: 'page',
+      name: 'pages',
+      url: 'https://pages.kiloapps.io/health',
+      status: 500,
+      code: 'server_misconfigured',
+      consecutiveFailures: 2,
+    });
+    expect(kv.store.has(pagesHealthStateKey('pages-dev'))).toBe(false);
   });
 });
 

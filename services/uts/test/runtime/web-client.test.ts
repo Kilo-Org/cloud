@@ -211,6 +211,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
     read: recorded('read', implementation.read),
     issueTicket: recorded('issueTicket', implementation.issueTicket),
     openMethodAdd: recorded('openMethodAdd', implementation.openMethodAdd),
+    prepareMint: recorded('prepareMint', implementation.prepareMint),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
@@ -2407,11 +2408,19 @@ describe('secret-crud approve mint', () => {
   async function mintApprove(fields: Record<string, string>) {
     if (!resource) throw new Error('test environment needs an STS resource');
     const sessions = fakeSessions({
-      mint: async () => ({
+      prepareMint: async () => ({
+        outcome: 'prepared',
+        ...minted([scope], { amr: ['passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: binding,
+      }),
+      mint: async input => ({
         outcome: 'issued',
         ...minted([scope], { amr: ['passkey'] }),
         sessionId: SESSION_ID,
         sessionDeadline: new Date(Date.now() + 300_000),
+        tokenIds: [input.tokenId ?? crypto.randomUUID()],
         decisionBinding: binding,
       }),
     });
@@ -2439,6 +2448,7 @@ describe('secret-crud approve mint', () => {
       aud: 'sts',
       decision_binding: binding,
     });
+    expect(calls.map(entry => entry.method)).toEqual(['prepareMint', 'mint']);
     const input = calls[0].input as { confirmationCodeHash?: Uint8Array };
     expect(input.confirmationCodeHash).toBeInstanceOf(Uint8Array);
     expect(input.confirmationCodeHash).not.toEqual(new TextEncoder().encode(code));

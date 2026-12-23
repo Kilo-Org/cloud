@@ -4,11 +4,12 @@
  *
  * `trufflehog git file://.` clones the entire local repository (including
  * Blacksmith's ~2.5 GB git-mirror alternates) into /tmp before walking a few
- * commits (~78s overhead per job). Instead, this script extracts every commit's
- * per-file diff (and raw blob bytes for binary files) across `base..head` into
- * a temporary directory preserving exact repository-relative paths so anchored
- * `^...$` patterns in `.github/trufflehog-exclude-paths.txt` match identically,
- * then runs `trufflehog filesystem .` (~1-3s total).
+ * commits (~78s overhead per job). Instead, this script extracts added lines
+ * (stripping leading `+` diff prefixes and ignoring `-` deletions, matching
+ * TruffleHog's `pkg/gitparse`), binary blobs, and commit metadata across
+ * `base..head` into a temp directory preserving exact repository-relative paths
+ * so anchored `^...$` patterns in `.github/trufflehog-exclude-paths.txt` match
+ * identically, then runs `trufflehog filesystem .` (~1-3s total).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -74,6 +75,33 @@ function runTrufflehogFilesystem(scanDir, args) {
 }
 
 /**
+ * Extracts only added hunk lines from unified diff output, stripping the
+ * leading `+` marker and ignoring diff headers and removed (`-`) lines so
+ * multi-line detectors (PEM private keys, GCP service-account JSON) match
+ * identically to `trufflehog git` and secret removals do not false-positive.
+ */
+export function extractAddedDiffLines(unifiedDiff) {
+  const lines = unifiedDiff.split('\n');
+  const added = [];
+  let inHunk = false;
+  for (const line of lines) {
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith('+')) {
+      added.push(line.slice(1));
+    }
+  }
+  return added.length > 0 ? `${added.join('\n')}\n` : '';
+}
+
+/**
  * Returns true if creating a file at `targetPath` under `scanDir` would collide
  * with an existing directory at `targetPath` or an existing non-directory along
  * any ancestor segment (e.g., when one commit had file `foo` and another had
@@ -92,7 +120,30 @@ function hasPathCollision(scanDir, relPath) {
 }
 
 /**
- * Parses `git diff-tree --no-commit-id --numstat -r -z -m --first-parent <commit>`
+ * Checks whether `commit:relPath` exists as a blob in git. Returns true if it
+ * exists, false if the path was deleted in `commit`, and throws on unexpected
+ * git/spawn errors so scanning fails closed.
+ */
+function blobExistsAtCommit(repoDir, commit, relPath) {
+  const probe = spawnSync('git', ['-C', repoDir, 'cat-file', '-t', `${commit}:${relPath}`], {
+    encoding: 'utf8',
+  });
+  if (probe.error) throw probe.error;
+  if (probe.signal) {
+    throw new Error(`git cat-file terminated by signal ${probe.signal} for ${commit}:${relPath}`);
+  }
+  if (probe.status === 0) {
+    return probe.stdout.trim() === 'blob';
+  }
+  const stderr = (probe.stderr ?? '').trim();
+  if (/does not exist|Not a valid object name|path .* exists on disk/i.test(stderr)) {
+    return false;
+  }
+  throw new Error(`git cat-file failed (exit ${probe.status}) for ${commit}:${relPath}: ${stderr}`);
+}
+
+/**
+ * Parses `git diff-tree --root --no-commit-id --numstat -r -z -m --first-parent <commit>`
  * output into `{ path, binary }` records.
  */
 export function parseNumstatZ(raw) {
@@ -116,6 +167,8 @@ export function parseNumstatZ(raw) {
   return entries;
 }
 
+const COMMIT_METADATA_FILE = '.trufflehog-commit-metadata.txt';
+
 export function scanCommitRange(args) {
   const baseSha = git(args.repoDir, ['rev-parse', args.base]).trim();
   const headSha = git(args.repoDir, ['rev-parse', args.head]).trim();
@@ -138,12 +191,14 @@ export function scanCommitRange(args) {
   let scanDir = join(workRoot, 'batch-0');
   let batchIndex = 0;
   let stagedCount = 0;
+  const binaryPathsInBatch = new Set();
 
   const flushBatch = () => {
     if (stagedCount === 0) return 0;
     const status = runTrufflehogFilesystem(scanDir, args);
     rmSync(scanDir, { recursive: true, force: true });
     stagedCount = 0;
+    binaryPathsInBatch.clear();
     batchIndex++;
     scanDir = join(workRoot, `batch-${batchIndex}`);
     return status;
@@ -152,8 +207,22 @@ export function scanCommitRange(args) {
   try {
     mkdirSync(scanDir, { recursive: true });
     for (const commit of commits) {
+      // Stage commit author, committer, message, and notes so secrets in
+      // commit metadata (including `--allow-empty` commits) are scanned.
+      const metadata = git(args.repoDir, [
+        'show',
+        '-s',
+        '--format=%an <%ae>%n%cn <%ce>%n%B%n%N',
+        commit,
+      ]);
+      if (metadata.trim().length > 0) {
+        appendFileSync(join(scanDir, COMMIT_METADATA_FILE), `${metadata}\n`);
+        stagedCount++;
+      }
+
       const raw = git(args.repoDir, [
         'diff-tree',
+        '--root',
         '--no-commit-id',
         '--numstat',
         '-r',
@@ -164,25 +233,22 @@ export function scanCommitRange(args) {
       ]);
       const files = parseNumstatZ(raw);
       for (const { path: relPath, binary } of files) {
-        if (hasPathCollision(scanDir, relPath)) {
+        let target = join(scanDir, relPath);
+        const needsFlush =
+          hasPathCollision(scanDir, relPath) ||
+          (existsSync(target) && (binary || binaryPathsInBatch.has(relPath)));
+        if (needsFlush) {
           const status = flushBatch();
           if (status !== 0) return status;
           mkdirSync(scanDir, { recursive: true });
+          target = join(scanDir, relPath);
         }
-        const target = join(scanDir, relPath);
         mkdirSync(dirname(target), { recursive: true });
         if (binary) {
-          // For binary files, extract the blob at `commit` if it exists (not deleted).
-          const blob = spawnSync('git', [
-            '-C',
-            args.repoDir,
-            'cat-file',
-            '-e',
-            `${commit}:${relPath}`,
-          ]);
-          if (blob.status === 0) {
+          if (blobExistsAtCommit(args.repoDir, commit, relPath)) {
             const bytes = git(args.repoDir, ['show', `${commit}:${relPath}`], null);
             writeFileSync(target, bytes);
+            binaryPathsInBatch.add(relPath);
             stagedCount++;
           }
         } else {
@@ -196,8 +262,9 @@ export function scanCommitRange(args) {
             '--',
             relPath,
           ]);
-          if (patch.length > 0) {
-            appendFileSync(target, `${patch}\n`);
+          const addedText = extractAddedDiffLines(patch);
+          if (addedText.length > 0) {
+            appendFileSync(target, addedText);
             stagedCount++;
           }
         }
@@ -209,7 +276,7 @@ export function scanCommitRange(args) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const args = parseArgs(process.argv.slice(2));
   process.exit(scanCommitRange(args));
 }

@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseNumstatZ, scanCommitRange } from './scan-commit-range-trufflehog.mjs';
+import {
+  extractAddedDiffLines,
+  parseNumstatZ,
+  scanCommitRange,
+} from './scan-commit-range-trufflehog.mjs';
 
 function makeRepo(t) {
   const root = mkdtempSync(join(tmpdir(), 'th-scan-test-'));
@@ -24,12 +29,32 @@ function commitFile(repo, relPath, content, message) {
   return execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 }
 
+function findRealTrufflehog() {
+  if (spawnSync('trufflehog', ['--version']).status === 0) return 'trufflehog';
+  if (spawnSync('/tmp/trufflehog', ['--version']).status === 0) return '/tmp/trufflehog';
+  return null;
+}
+
 test('parseNumstatZ parses text and binary entries', () => {
   const raw = '3\t1\tsrc/app.ts\0-\t-\tassets/blob.bin\0';
   assert.deepEqual(parseNumstatZ(raw), [
     { path: 'src/app.ts', binary: false },
     { path: 'assets/blob.bin', binary: true },
   ]);
+});
+
+test('extractAddedDiffLines strips leading + and omits diff headers and - removals', () => {
+  const diff = [
+    'diff --git a/key.pem b/key.pem',
+    'index 111..222 100644',
+    '--- a/key.pem',
+    '+++ b/key.pem',
+    '@@ -1,2 +1,3 @@',
+    '-removed-secret-line',
+    '+first-added-line',
+    '+second-added-line',
+  ].join('\n');
+  assert.equal(extractAddedDiffLines(diff), 'first-added-line\nsecond-added-line\n');
 });
 
 test('scanCommitRange exits 0 without invoking trufflehog when base equals head', t => {
@@ -47,16 +72,15 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
   assert.equal(rc, 0);
 });
 
-test('scanCommitRange handles file-to-directory collisions across commits by flushing batches', t => {
+test('scanCommitRange flushes batches on file/dir collisions and repeat binary overwrites', t => {
   const repo = makeRepo(t);
   const base = commitFile(repo, 'src/init.ts', 'export const x = 1;\n', 'init');
-  // Commit 1 creates file `pkg/item`
   commitFile(repo, 'pkg/item', 'hello\n', 'add file');
-  // Commit 2 removes file `pkg/item` and creates directory `pkg/item/child.ts`
   rmSync(join(repo, 'pkg/item'));
-  const head = commitFile(repo, 'pkg/item/child.ts', 'world\n', 'replace with dir');
+  commitFile(repo, 'pkg/item/child.ts', 'world\n', 'replace with dir');
+  commitFile(repo, 'bin/data.bin', Buffer.from([0, 1, 2, 3, 4]), 'binary v1');
+  const head = commitFile(repo, 'bin/data.bin', Buffer.from([0, 5, 6, 7, 8]), 'binary v2');
 
-  // Fake trufflehog binary that records how many batches were scanned and checks paths.
   const binDir = mkdtempSync(join(tmpdir(), 'th-fake-bin-'));
   t.after(() => rmSync(binDir, { recursive: true, force: true }));
   const logFile = join(binDir, 'calls.log');
@@ -95,64 +119,107 @@ process.exit(0);
     .trim()
     .split('\n')
     .map(line => JSON.parse(line));
-  assert.equal(batches.length, 2, 'must flush into 2 batches on file/dir collision');
-  assert.deepEqual(batches[0], ['pkg/item']);
-  assert.deepEqual(batches[1], ['pkg/item/child.ts']);
+  assert.equal(batches.length, 3, 'must flush on file/dir collision and repeat binary overwrite');
+  assert.ok(batches[0].includes('pkg/item'));
+  assert.ok(batches[1].includes('pkg/item/child.ts'));
+  assert.ok(batches[1].includes('bin/data.bin'));
+  assert.ok(batches[2].includes('bin/data.bin'));
 });
 
-test('scanCommitRange achieves detection and anchored exclude-paths parity with real trufflehog when installed', t => {
-  const probe = spawnSync('trufflehog', ['--version']);
-  const thBin =
-    probe.status === 0
-      ? 'trufflehog'
-      : spawnSync('/tmp/trufflehog', ['--version']).status === 0
-        ? '/tmp/trufflehog'
-        : null;
+test('scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)', t => {
+  const thBin = findRealTrufflehog();
   if (!thBin) {
     t.skip('trufflehog binary not installed in this environment');
     return;
   }
 
   const repo = makeRepo(t);
-  const base = commitFile(repo, 'src/a.ts', 'export const a = 1;\n', 'init');
-  // Construct synthetic credential dynamically so this test file contains no literal URI.
   const proto = ['post', 'gres'].join('');
   const creds = ['admin', ':', 'S3cr3tP4ssw0rd99'].join('');
   const host = 'prod-db.example.com:5432/app';
-  const syntheticLine = `export const url = "${proto}://${creds}@${host}";\n`;
-
-  // Commit 1 adds synthetic secret in both an unscoped file and an excluded fixture path.
-  writeFileSync(join(repo, 'exclude.txt'), '^packages/db/src/fixture\\.test\\.ts$\n');
-  mkdirSync(join(repo, 'packages/db/src'), { recursive: true });
-  writeFileSync(join(repo, 'packages/db/src/fixture.test.ts'), syntheticLine);
-  commitFile(repo, 'src/leak.ts', syntheticLine, 'add secret');
-  // Commit 2 removes secret from src/leak.ts (branch history must still be caught).
-  const head = commitFile(repo, 'src/leak.ts', 'export const url = "";\n', 'remove secret');
-
-  const rcFound = scanCommitRange({
-    repoDir: repo,
-    base,
-    head,
-    excludePaths: 'exclude.txt',
-    results: 'verified,unknown',
-    noVerification: true,
-    trufflehogBin: thBin,
+  const syntheticUri = `${proto}://${creds}@${host}`;
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
-  assert.equal(rcFound, 183, 'must catch secret added in commit 1 and deleted in commit 2');
 
-  // Now exclude src/leak.ts too and confirm anchored exclude-paths exits 0.
-  writeFileSync(
-    join(repo, 'exclude.txt'),
-    '^packages/db/src/fixture\\.test\\.ts$\n^src/leak\\.ts$\n'
+  // Pre-existing secret in base commit that PR will DELETE (must NOT false-positive on removal).
+  const base = commitFile(repo, 'src/old.ts', `export const old = "${syntheticUri}";\n`, 'init');
+
+  // 1. PR removing pre-existing secret must exit 0.
+  const cleanHead = commitFile(repo, 'src/old.ts', 'export const old = "";\n', 'remove old secret');
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head: cleanHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'deleting a pre-existing secret must not false-positive'
   );
-  const rcExcluded = scanCommitRange({
-    repoDir: repo,
-    base,
-    head,
-    excludePaths: 'exclude.txt',
-    results: 'verified,unknown',
-    noVerification: true,
-    trufflehogBin: thBin,
-  });
-  assert.equal(rcExcluded, 0, 'anchored exclude-paths must exclude matching paths');
+
+  // 2. Multi-line PEM private key added in commit 1 and deleted in commit 2 MUST exit 183.
+  commitFile(repo, 'src/leak.pem', privateKey, 'add pem');
+  const pemHead = commitFile(repo, 'src/leak.pem', '', 'remove pem');
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: cleanHead,
+      head: pemHead,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    183,
+    'must catch multi-line PEM private key added and then deleted in branch history'
+  );
+
+  // 3. Anchored exclude-paths excludes src/leak.pem cleanly.
+  writeFileSync(join(repo, 'exclude.txt'), '^src/leak\\.pem$\n');
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: cleanHead,
+      head: pemHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    0,
+    'anchored exclude-paths must exclude matching paths'
+  );
+
+  // 4. Secret in commit message of an `--allow-empty` commit MUST exit 183.
+  execFileSync('git', [
+    '-C',
+    repo,
+    'commit',
+    '--allow-empty',
+    '-q',
+    '-m',
+    `leaked ${syntheticUri}`,
+  ]);
+  const msgHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base: pemHead,
+      head: msgHead,
+      excludePaths: 'exclude.txt',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: thBin,
+    }),
+    183,
+    'must catch secrets in commit messages including empty commits'
+  );
 });

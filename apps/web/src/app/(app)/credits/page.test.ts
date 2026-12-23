@@ -297,6 +297,7 @@ function mountCreditsPage(search: string, client: QueryClient, state: Dehydrated
     cleanup: () => {
       if (entry.root) act(() => entry.root?.unmount());
       dom.cleanup();
+      client.clear();
     },
   };
   mounted = entry;

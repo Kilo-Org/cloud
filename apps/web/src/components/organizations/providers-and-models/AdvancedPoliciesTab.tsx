@@ -90,6 +90,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
         <CardContent className="space-y-6 pt-6">
           <PolicyRow
             id={`${id}-new-models`}
+            disabled={!canEdit || newModelsMutation.isPending}
             label="Enable new models by default"
             help={
               newModelsEnabled
@@ -109,6 +110,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
           </PolicyRow>
           <PolicyRow
             id={`${id}-data-collection`}
+            disabled={!canEdit || isReadOnly}
             label="Data collection"
             help="We recommend Kilo default. To control data use, select specific models and providers instead."
           >
@@ -143,15 +145,20 @@ function PolicyRow({
   id,
   label,
   help,
+  disabled,
   children,
 }: {
   id: string;
   label: ReactNode;
   help: string;
+  disabled: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-8">
+    <div
+      data-disabled={disabled}
+      className="group flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-8"
+    >
       <div className="max-w-2xl space-y-1">
         <Label htmlFor={id}>{label}</Label>
         <p id={`${id}-help`} className="text-muted-foreground text-sm">
@@ -195,6 +202,7 @@ function GatewayPoliciesCard({
       <CardContent className="space-y-6 pt-2">
         <PolicyRow
           id={`${id}-region`}
+          disabled={disabled}
           label="Inference region"
           help="Keeps model inference in the selected region. Requests run only through the Vercel AI Gateway, in that region. A model that is not available there returns an error instead of running elsewhere."
         >
@@ -230,6 +238,7 @@ function GatewayPoliciesCard({
 
         <PolicyRow
           id={`${id}-openrouter`}
+          disabled={disabled || !!regionName}
           label={
             <>
               Allow OpenRouter

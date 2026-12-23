@@ -59,6 +59,10 @@ function copyPage({ cursor_at, cursor_id, end_at }: Cursor, batchRows: number) {
       CROSS JOIN LATERAL (
         SELECT ${usageMetadataReturning} FROM microdollar_usage_metadata WHERE id = u.id LIMIT 1
       ) fallback
+      -- Both tables have unique IDs and the two branches are disjoint. Expose
+      -- that page bound so PostgreSQL doesn't overestimate the join and hash
+      -- all of kilocode_users for each large batch.
+      LIMIT ${batchRows}
     ), ${backfillUsageV2CTEs},
     counts AS (
       SELECT (SELECT count(*)::int FROM page) AS scanned,

@@ -311,6 +311,11 @@ describe('backfillUsageBatch', () => {
                                     cache_write_tokens, cache_hit_tokens)
       SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 5251) n
     `);
+    // Fill the entire page with a mix of nearby metadata and ID-only matches.
+    await db.execute(sql`
+      INSERT INTO microdollar_usage_metadata (id, created_at, client_request_id)
+      SELECT id, CASE WHEN cost % 2 = 0 THEN created_at END, id::text FROM microdollar_usage
+    `);
     await db.execute(
       sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 250, interval_ms = 10000`
     );
@@ -336,6 +341,10 @@ describe('backfillUsageBatch', () => {
     expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
       { scanned: 5251, inserted: 5251, cursor_id: null },
     ]);
+    const mismatches = await db.execute(sql`
+      SELECT FROM microdollar_usage_v2 WHERE client_request_id IS DISTINCT FROM id::text
+    `);
+    expect(mismatches.rowCount).toBe(0);
   });
 
   test('resets the UUID cursor on a partial final batch before the window is extended', async () => {

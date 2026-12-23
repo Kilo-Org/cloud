@@ -62,16 +62,12 @@ export function isPagesAuthAudience(audience: string): boolean {
 }
 
 /**
- * The address on the Pages deployment `audience` names that finishes a sign-in,
+ * The parameter-free callback address on the Pages deployment `audience` names
+ * that receives the `form_post` handoff (`code` and `state` in the POST body),
  * or null when `audience` is not a live deployment.
  */
-export function pagesAuthCallbackUrl(
-  audience: string,
-  params: { code: string; state: string }
-): string | null {
+export function pagesAuthCallbackAction(audience: string): string | null {
   const deployment = pagesAuthDeployment(audience);
   if (!deployment) return null;
-  const url = new URL(PAGES_AUTH_CALLBACK_PATH, deployment.baseUrl);
-  url.search = new URLSearchParams(params).toString();
-  return url.toString();
+  return new URL(PAGES_AUTH_CALLBACK_PATH, deployment.baseUrl).toString();
 }

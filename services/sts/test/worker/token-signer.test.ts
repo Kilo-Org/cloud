@@ -68,10 +68,13 @@ function entries(count: number): MintRequest['tokens'] {
   }));
 }
 
-function signRequest(overrides: Partial<TokenSignRequest> = {}): TokenSignRequest {
+type PolicyTokenSignRequest = Extract<TokenSignRequest, { policyIdentityDigest: string }>;
+
+function signRequest(overrides: Partial<PolicyTokenSignRequest> = {}): PolicyTokenSignRequest {
   return {
     environment: config.environment,
     workload: 'probe',
+    policyIdentityDigest: workerBindingDigest,
     identity: 'worker-binding',
     attestationExp: null,
     request: { tokens: entries(1) },
@@ -217,12 +220,21 @@ describe('token signer', () => {
     });
   });
 
-  it('accepts omitted and matching policy identity digests but refuses a mismatch', async () => {
+  it('requires a matching policy identity digest and refuses omitted or mismatched digests', async () => {
+    const withoutDigest = {
+      environment: config.environment,
+      workload: 'probe',
+      identity: 'worker-binding',
+      attestationExp: null,
+      request: { tokens: entries(1) },
+    };
+    expect(await signer().mint(withoutDigest as unknown as TokenSignRequest)).toEqual({
+      status: 'unavailable',
+    });
     expect(await signer().mint(signRequest({ policyIdentityDigest: 'A'.repeat(43) }))).toEqual({
       status: 'unavailable',
     });
     expect(await auditEvents()).toEqual([]);
-    expect(await signer().mint(signRequest())).toMatchObject({ status: 'signed' });
     expect(
       await signer().mint(signRequest({ policyIdentityDigest: workerBindingDigest }))
     ).toMatchObject({ status: 'signed' });

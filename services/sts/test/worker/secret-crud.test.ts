@@ -5639,12 +5639,12 @@ describe('secret-crud serve flow', () => {
         const now = Date.now();
         await expect(
           Reflect.apply(instance.target, instance, [{ requestId, now }])
-        ).resolves.toBeNull();
+        ).resolves.toEqual({ reason: 'not_staff' });
         await expect(
           Reflect.apply(instance.markExecuted, instance, [
             { requestId, now, infisicalVersion: null },
           ])
-        ).resolves.toEqual({ ok: false, reason: 'not_staff' });
+        ).resolves.toEqual({ ok: false, reason: 'not_requester' });
       });
       return { status: 'fresh', referenced: false, imported: false, hidden: 1 };
     };
@@ -5728,8 +5728,8 @@ describe('secret-crud serve flow', () => {
             mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : 'infisical_unavailable',
         })
       );
-      expect(subjectlessTarget).toBeNull();
-      expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_staff' });
+      expect(subjectlessTarget).toEqual({ reason: 'not_staff' });
+      expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_requester' });
     }
   );
 
@@ -5774,7 +5774,7 @@ describe('secret-crud serve flow', () => {
   );
 
   it.each(['releaseDeleteClaim', 'releaseExecution'] as const)(
-    'settlement recovery: %s supports a pre-update claim after rollback',
+    'settlement recovery: %s releases the claim, audits it, and rejects omitted-subject settlement',
     async method => {
       const d = deps([]);
       const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
@@ -5799,7 +5799,7 @@ describe('secret-crud serve flow', () => {
         status: 'approved_awaiting_write',
       });
       await runInDurableObject(stub, async (instance, state) => {
-        // A rolled-back DO updates claim state without touching the newer marker column.
+        // Even a row without `settlement_auth_attempt_id` rejects omitted-subject settlement.
         state.storage.sql.exec(
           `UPDATE secret_change_requests SET status = 'executing', claim_attempt_id = ?, updated_at = ? WHERE id = ?`,
           'legacy-attempt',
@@ -5807,103 +5807,16 @@ describe('secret-crud serve flow', () => {
           requestId
         );
         await expect(
+          Reflect.apply(instance.target, instance, [{ requestId, now }])
+        ).resolves.toEqual({ reason: 'not_staff' });
+        await expect(
           Reflect.apply(instance.markExecuted, instance, [
             { requestId, now, infisicalVersion: null },
           ])
-        ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
+        ).resolves.toEqual({ ok: false, reason: 'not_requester' });
       });
     }
   );
-
-  it('settlement rollover: a rolled-back DO can release and re-claim without changing the prior attempt marker', async () => {
-    const requestId = await approvedDelete(deps([]), '/workloads/fly-app', 'CLAIM_KEY');
-    const stub = getSecretCrudStub(env, config);
-    const now = Date.now();
-    await expect(
-      stub.claimDelete({
-        requestId,
-        requesterSub: 'requester-delete',
-        attemptId: 'v2',
-        deadlineMs: now + 10_000,
-        now,
-        protocolVersion: 2,
-      })
-    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
-    await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec(
-        `UPDATE secret_change_requests SET status = 'approved_awaiting_write', claim_attempt_id = NULL WHERE id = ?`,
-        requestId
-      );
-      state.storage.sql.exec(
-        `UPDATE secret_change_requests SET status = 'executing', claim_attempt_id = 'legacy' WHERE id = ?`,
-        requestId
-      );
-      await expect(
-        Reflect.apply(instance.target, instance, [{ requestId, now }])
-      ).resolves.toMatchObject({ status: 'executing', claimAttemptId: 'legacy' });
-      await expect(
-        Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: null }])
-      ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
-    });
-  });
-
-  it('settlement rollover: subjectless readback expires 60 seconds after execution', async () => {
-    const requestId = await approvedDelete(deps([]), '/workloads/fly-app', 'CLAIM_KEY');
-    const stub = getSecretCrudStub(env, config);
-    const now = Date.now();
-    await expect(
-      stub.claimDelete({
-        requestId,
-        requesterSub: 'requester-delete',
-        attemptId: 'legacy',
-        deadlineMs: now + 10_000,
-        now,
-      })
-    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
-    await runInDurableObject(stub, async (instance, state) => {
-      const readback = () => Reflect.apply(instance.target, instance, [{ requestId, now }]);
-      await expect(
-        Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: null }])
-      ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
-      await expect(readback()).resolves.toMatchObject({ status: 'executed' });
-      state.storage.sql.exec(
-        'UPDATE secret_change_requests SET updated_at = ? WHERE id = ?',
-        now - 60_001,
-        requestId
-      );
-      await expect(readback()).resolves.toBeNull();
-    });
-  });
-
-  it('settlement recovery: legacy lost-reply readback requires current requester authorization', async () => {
-    const d = deps([]);
-    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
-    const stub = getSecretCrudStub(env, config);
-    const now = Date.now();
-    await expect(
-      stub.claimDelete({
-        requestId,
-        requesterSub: 'requester-delete',
-        attemptId: 'legacy',
-        deadlineMs: now + 10_000,
-        now,
-      })
-    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
-    await runInDurableObject(stub, async (instance, state) => {
-      await Reflect.apply(instance.markExecuted, instance, [
-        { requestId, now, infisicalVersion: null },
-      ]);
-      await expect(
-        Reflect.apply(instance.target, instance, [{ requestId, now }])
-      ).resolves.toMatchObject({ status: 'executed' });
-      for (const override of [{ SECRET_CRUD_STAFF: '' }, { CRUD_MANAGER_IDENTITY_ID: '' }]) {
-        const ledger = new SecretCrudDO(state, { ...env, ...override });
-        await expect(
-          Reflect.apply(ledger.target, ledger, [{ requestId, now }])
-        ).resolves.toBeNull();
-      }
-    });
-  });
 
   it.each(['delete', 'update'] as const)(
     'claim protocol: a new Worker %s claim requires its requester on every settlement RPC',
@@ -5969,7 +5882,9 @@ describe('secret-crud serve flow', () => {
           infisicalVersion: null,
           failureCode: 'execution_error',
         };
-        await expect(Reflect.apply(instance.target, instance, [params])).resolves.toBeNull();
+        await expect(Reflect.apply(instance.target, instance, [params])).resolves.toEqual({
+          reason: 'not_staff',
+        });
         await expect(
           instance.target({ requestId, now, staffSub: 'admin-1' })
         ).resolves.toMatchObject({
@@ -5977,7 +5892,11 @@ describe('secret-crud serve flow', () => {
           claimAttemptId: null,
           slotTokenHash: null,
         });
-        for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
+        await expect(Reflect.apply(instance.markExecuted, instance, [params])).resolves.toEqual({
+          ok: false,
+          reason: 'not_requester',
+        });
+        for (const method of ['markFailed', 'releaseExecution'] as const) {
           await expect(Reflect.apply(instance[method], instance, [params])).resolves.toEqual({
             ok: false,
             reason: 'not_staff',
@@ -5992,64 +5911,6 @@ describe('secret-crud serve flow', () => {
           request: { status: 'executed' },
         });
       });
-    }
-  );
-
-  it.each([
-    { name: 'active', configOverride: {}, refusal: null },
-    {
-      name: 'removed',
-      configOverride: { SECRET_CRUD_STAFF: 'requester-serve' },
-      refusal: 'not_staff',
-    },
-    { name: 'frozen', configOverride: { CRUD_MANAGER_IDENTITY_ID: '' }, refusal: 'not_configured' },
-  ] as const)(
-    'claim protocol: a pre-update delete drains only for $name staff',
-    async ({ configOverride, refusal }) => {
-      const d = deps([]);
-      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
-      const stub = getSecretCrudStub(env, config);
-      const now = Date.now();
-      const attemptId = 'legacy-attempt';
-      const requesterSub = 'requester-delete';
-      const claim = () =>
-        stub.claimDelete({ requestId, requesterSub, attemptId, deadlineMs: now + 10_000, now });
-      await expect(claim()).resolves.toMatchObject({ ok: true });
-      await runInDurableObject(stub, async (_instance, state) => {
-        const ledger = new SecretCrudDO(state, { ...env, ...configOverride });
-        const target = await Reflect.apply(ledger.target, ledger, [{ requestId, now }]);
-        if (refusal === null) expect(target).toMatchObject({ status: 'executing', requesterSub });
-        else expect(target).toBeNull();
-        const params = {
-          requestId,
-          now,
-          attemptId,
-          infisicalVersion: null,
-          failureCode: 'execution_error',
-        };
-        await Reflect.apply(ledger.releaseDeleteClaim, ledger, [params]);
-        if (refusal !== null) {
-          for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
-            await expect(Reflect.apply(ledger[method], ledger, [params])).resolves.toEqual({
-              ok: false,
-              reason: refusal,
-            });
-          }
-        }
-      });
-      await expect(stub.target({ requestId, now, staffSub: requesterSub })).resolves.toMatchObject({
-        status: refusal === null ? 'approved_awaiting_write' : 'executing',
-      });
-      if (refusal === null) {
-        await expect(claim()).resolves.toMatchObject({ ok: true });
-        await runInDurableObject(stub, async instance => {
-          await expect(
-            Reflect.apply(instance.markExecuted, instance, [
-              { requestId, now, infisicalVersion: null },
-            ])
-          ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
-        });
-      }
     }
   );
 
@@ -6109,37 +5970,6 @@ describe('secret-crud serve flow', () => {
       ).rejects.toThrow('invalid Worker secret-crud audit record');
     });
   });
-
-  it.each([
-    { method: 'releaseExecution', status: 'approved_awaiting_write' },
-    { method: 'markExecuted', status: 'executed' },
-    { method: 'markFailed', status: 'failed' },
-  ] as const)(
-    'review regression: $method drains only an already executing legacy claim',
-    async ({ method, status }) => {
-      const d = deps([]);
-      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
-      const now = Date.now();
-      const stub = getSecretCrudStub(env, config);
-      const settle = () =>
-        runInDurableObject(stub, instance =>
-          Reflect.apply(instance[method], instance, [
-            { requestId, now, infisicalVersion: null, failureCode: 'execution_error' },
-          ])
-        );
-      await expect(settle()).resolves.toMatchObject({ ok: false });
-      await expect(
-        stub.claimDelete({
-          requestId,
-          requesterSub: 'requester-delete',
-          attemptId: 'legacy-attempt',
-          deadlineMs: now + 10_000,
-          now,
-        })
-      ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
-      await expect(settle()).resolves.toMatchObject({ ok: true, request: { status } });
-    }
-  );
 
   it('stale config: a request list from a pre-update Worker cannot return success', async () => {
     const stub = getSecretCrudStub(env, config);

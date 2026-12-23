@@ -33,7 +33,14 @@ import { claudeBillingRouter } from './claude-billing-router';
 
 const createCaller = createCallerFactory(claudeBillingRouter);
 
-async function callerFor(userId: string) {
+async function callerFor(
+  userId: string,
+  scope?: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  }
+) {
   const user = await findUserById(userId);
   if (!user) throw new Error('Missing user fixture');
   return createCaller({
@@ -43,6 +50,7 @@ async function callerFor(userId: string) {
     webSessionId: 'router-test-session',
     webSessionPepper: user.web_session_pepper,
     headersList: new Headers(),
+    ...scope,
   });
 }
 
@@ -576,5 +584,88 @@ describe('claudeBillingRouter.status linking availability', () => {
     const status = await (await callerFor(user.id)).status({});
 
     expect(status.linkingAvailable).toBe(false);
+  });
+});
+
+describe('claudeBillingRouter signed organization scope', () => {
+  it.each([
+    ['signedOrganizationId', 'signedOrganizationId'],
+    ['utsSignedOrganizationId', 'utsSignedOrganizationId'],
+  ] as const)('rejects %s credentials on personal status and remove', async (_label, field) => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude scope bound', user.id, 0);
+    const payer = await seedConnectedPersonal(user.id);
+    const caller = await callerFor(user.id, { [field]: org.id });
+
+    await expect(caller.status({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.remove({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
+    ).toMatchObject({ status: 'connected', user_profile_id: payer.user_profile_id });
+  });
+
+  it('rejects organization-bound credentials on mismatched organization targets', async () => {
+    const user = await insertTestUser();
+    const signedOrg = await createTestOrganization('Claude signed org', user.id, 0);
+    const otherOrg = await createTestOrganization('Claude other org', user.id, 0);
+    const caller = await callerFor(user.id, { signedOrganizationId: signedOrg.id });
+
+    await expect(caller.status({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.remove({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.share({
+        source: { organizationId: signedOrg.id },
+        target: { organizationId: otherOrg.id },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.sharePersonal({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('rejects sharing to personal scope from an organization-bound credential', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude share bound', user.id, 0);
+    await seedConnectedOrganization(org.id, user.id);
+    const caller = await callerFor(user.id, { signedOrganizationId: org.id });
+
+    await expect(
+      caller.share({ source: { organizationId: org.id }, target: {} })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.sharePersonal({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('allows personal scope and rejects organizations for a personal-scope-only credential', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude personal only', user.id, 0);
+    const caller = await callerFor(user.id, { utsPersonalScopeOnly: true });
+
+    await expect(caller.status({})).resolves.toMatchObject({ state: 'not_connected' });
+    await expect(caller.status({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.sharePersonal({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('allows a matching signed organization case-insensitively', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude matching org', user.id, 0);
+    await seedConnectedOrganization(org.id, user.id);
+    const caller = await callerFor(user.id, { signedOrganizationId: org.id.toUpperCase() });
+
+    const status = await caller.status({ organizationId: org.id });
+
+    expect(status).toMatchObject({ state: 'connected', canManage: true });
   });
 });

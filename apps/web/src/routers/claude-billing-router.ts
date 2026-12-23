@@ -24,7 +24,10 @@ import {
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { isClaudeBillingLinkingConfigured } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
   claudeBillingConnectionState,
@@ -93,6 +96,7 @@ async function resolveOwner(
   canManage: boolean;
 }> {
   if (!ctx.user) throw new TRPCError({ code: 'UNAUTHORIZED', message: 'User not authenticated' });
+  assertSignedOrganizationScope(ctx, organizationId);
   const userId = ctx.user.id;
   const userEmail = ctx.user.google_user_email;
   if (!organizationId) {
@@ -229,6 +233,7 @@ export const claudeBillingRouter = createTRPCRouter({
     .output(ClaudeBillingStatusSchema)
     .mutation(async ({ ctx, input }): Promise<ClaudeBillingStatus> => {
       if (!input.organizationId) {
+        assertSignedOrganizationScope(ctx, input.organizationId);
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Select an organization scope to share your personal Claude link.',

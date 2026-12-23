@@ -351,15 +351,38 @@ export type GrantsAccess = <Result>(
   work: (grants: GrantStore) => Promise<Result>
 ) => Promise<Result>;
 
+/** The database operations the grant statements need from their store connection. */
+export type GrantStoreConnection = Pick<IdentityStore, 'drizzle' | 'transaction'>;
+
+/**
+ * Whether evaluating this binding reaches an outbound Web/WorkOS authority port. A personal grant
+ * reads SSO only when it carries a connection or primary email, and a requested organization adds
+ * an authority read to a personal refresh.
+ */
+function bindingReachesAuthority(
+  binding: OrgBinding | null,
+  requestedOrgId: string | null = null
+): boolean {
+  return (
+    binding !== null &&
+    (binding.orgId != null ||
+      requestedOrgId !== null ||
+      binding.ssoConnectionId != null ||
+      binding.primaryEmail != null)
+  );
+}
+
 /**
  * Every grant statement over one identity-store connection. Each organization-bound statement
  * reads the account's live authority before it opens its transaction; no transaction waits on
- * Web and no statement reads a membership mirror.
+ * Web and no statement reads a membership mirror. `release` closes any held identity-store client
+ * before outbound authority lookups so a primary connection never waits on external HTTP.
  */
 export function identityStoreGrants(
-  store: IdentityStore,
+  store: GrantStoreConnection,
   ports: AuthorityPorts,
-  options: GrantStoreOptions = {}
+  options: GrantStoreOptions = {},
+  release?: () => void
 ): GrantStore {
   const mode = options.personalDomainSsoMode ?? 'observe';
   const authorityOf = (binding: OrgBinding | null) =>
@@ -383,23 +406,30 @@ export function identityStoreGrants(
   return {
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
+      // Read the approving browser session before any outbound lookup: its connection authority
+      // is only resolved after the database client has completed and been released.
+      const browserSession =
+        browserSessionId === null
+          ? null
+          : await store.drizzle(db => browserSessionConnectionById(db, browserSessionId));
+      const sessionSsoConnection =
+        browserSession === null ||
+        browserSession.connection == null ||
+        browserSession.organization === null
+          ? null
+          : browserSession.connection;
       // A scope that carries the selected organization's proof asks Web for that authority even
       // where the policy is optional, so the code stores a proof the exchange re-checks. The
       // approving browser session's WorkOS connection is resolved alongside it for every
       // organization-bound code, so an optional-SSO org still records the original connection.
+      if (orgId !== null || sessionSsoConnection !== null) release?.();
       const [authority, sessionSso, serviceAccount] = await Promise.all([
         resolveOrgAuthorityOrNull(ports, accountId, orgId, {
           requireSsoAuthority: requiresSelectedOrgProof(scopes),
         }),
-        browserSessionId === null
+        sessionSsoConnection === null
           ? Promise.resolve<OrgAuthority | null>(null)
-          : store
-              .drizzle(db => browserSessionConnectionById(db, browserSessionId))
-              .then(session =>
-                session?.connection == null || session.organization === null
-                  ? null
-                  : ssoAuthorityForConnection(ports.sso, session.connection)
-              ),
+          : ssoAuthorityForConnection(ports.sso, sessionSsoConnection),
         delegatedServiceAccountMembership(ports.orgs, {
           orgId,
           serviceAccountId: input.serviceAccountId,
@@ -410,6 +440,7 @@ export function identityStoreGrants(
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
       if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
+      if (bindingReachesAuthority(binding)) release?.();
       const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
@@ -423,6 +454,7 @@ export function identityStoreGrants(
     async refreshFirstParty(input) {
       const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      if (bindingReachesAuthority(binding, requestedOrgId)) release?.();
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
       const [authority, personal, sessionSso] = await Promise.all([
@@ -441,6 +473,7 @@ export function identityStoreGrants(
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
+      if (bindingReachesAuthority(binding)) release?.();
       const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
@@ -455,6 +488,7 @@ export function identityStoreGrants(
 
     async introspect(input) {
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      if (bindingReachesAuthority(binding)) release?.();
       const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
@@ -474,6 +508,7 @@ export function identityStoreGrants(
           ? thirdPartyFamilyBinding(db, input.grantId)
           : grantBinding(db, input.grantId)
       );
+      if (bindingReachesAuthority(binding)) release?.();
       const personal = await personalSsoOf(binding);
       const [authority, sessionSso] = await Promise.all([
         authorityOf(binding),
@@ -488,6 +523,7 @@ export function identityStoreGrants(
 
     async exchangeHomeWidget(input) {
       const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
+      if (bindingReachesAuthority(parent, input.orgId)) release?.();
       const [authority, personal, sessionSso] = await Promise.all([
         parent === null
           ? Promise.resolve<OrgAuthorityAnswer | null>(null)

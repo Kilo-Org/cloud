@@ -1,11 +1,17 @@
 import {
-  type IdentityStoreRun,
+  createIdentityStoreSession,
   type IdentityStoreSession,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
   type WaitUntil,
-  withIdentityStore,
 } from '../db/client';
 import type { AuthorityPorts } from '../sso-authority/ports';
-import { type GrantStoreOptions, type GrantsAccess, identityStoreGrants } from './store';
+import {
+  type GrantStoreConnection,
+  type GrantStoreOptions,
+  type GrantsAccess,
+  identityStoreGrants,
+} from './store';
 
 /**
  * The identity store as the mint Worker sees it. An environment binds `IDENTITY_STORE` (the primary
@@ -41,8 +47,10 @@ export function operatorStoreBinding(env: {
 }
 
 /**
- * Each call opens one identity-store connection for its work and closes it in the background,
- * unless the request session is in a reuse scope, where sequential operations share its client.
+ * Each call scopes its work through an identity-store session, reusing the request session when
+ * one is passed, and releases the held client before outbound authority lookups. Sequential
+ * database statements without an intervening lookup share one client under a fresh deadline per
+ * phase.
  */
 export function grantsAccess(
   connectionString: string,
@@ -51,9 +59,18 @@ export function grantsAccess(
   options: GrantStoreOptions = {},
   session?: IdentityStoreSession
 ): GrantsAccess {
-  const run: IdentityStoreRun =
-    session === undefined
-      ? work => withIdentityStore(connectionString, context, work)
-      : session.access;
-  return work => run(store => work(identityStoreGrants(store, ports, options)));
+  return work => {
+    const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
+    const store: GrantStoreConnection = {
+      drizzle: <Result>(run: (db: UtsDb) => PromiseLike<Result>) =>
+        scopedSession.access(inner => inner.drizzle(run)),
+      transaction: <Result>(
+        run: (tx: UtsDb) => PromiseLike<Result>,
+        transactionOptions?: IdentityStoreTransactionOptions
+      ) => scopedSession.access(inner => inner.transaction(run, transactionOptions)),
+    };
+    return scopedSession.scope(() =>
+      work(identityStoreGrants(store, ports, options, () => scopedSession.release()))
+    );
+  };
 }

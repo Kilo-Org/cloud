@@ -67,6 +67,7 @@ function authorities(overrides: Partial<AutomationAuthorities> = {}): Automation
     org: member('owner'),
     principal: member('member'),
     root: null,
+    rootSso: null,
     sessionSso: null,
     ...overrides,
   };

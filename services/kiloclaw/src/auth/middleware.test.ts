@@ -58,6 +58,7 @@ function createTestApp() {
   // Internal API route
   app.use('/internal/*', internalApiMiddleware);
   app.get('/internal/status', c => {
+    downstreamExecutions += 1;
     return c.json({ ok: true });
   });
 
@@ -457,58 +458,27 @@ describe('internalApiMiddleware', () => {
     app = createTestApp();
   });
 
-  it('rejects when no INTERNAL_API_SECRET configured', async () => {
+  it('rejects unmapped routes without credentials', async () => {
     const res = await app.request('/internal/status', {}, {
       WORKER_ENV: 'development',
-    } as never);
-    expect(res.status).toBe(500);
-  });
-
-  it('rejects when no api key header provided', async () => {
-    const res = await app.request('/internal/status', {}, {
-      WORKER_ENV: 'development',
-      INTERNAL_API_SECRET: 'secret-123',
     } as never);
     expect(res.status).toBe(401);
   });
 
-  it('rejects wrong api key', async () => {
-    const res = await app.request(
-      '/internal/status',
-      { headers: { 'x-internal-api-key': 'wrong-key' } },
-      {
-        WORKER_ENV: 'development',
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
-    );
-    expect(res.status).toBe(401);
-  });
-
-  it('allows correct api key in development', async () => {
+  it.each([
+    {},
+    { WORKER_ENV: 'development' },
+    { WORKER_ENV: 'staging' },
+    { WORKER_ENV: 'production' },
+  ])('refuses x-internal-api-key on unmapped routes in every environment (%o)', async workerEnv => {
     const res = await app.request(
       '/internal/status',
       { headers: { 'x-internal-api-key': 'claw-secret' } },
-      {
-        WORKER_ENV: 'development',
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
+      { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
     );
-    expect(res.status).toBe(200);
-    const body = await jsonBody(res);
-    expect(body.ok).toBe(true);
+    expect(res.status).toBe(401);
+    expect(downstreamExecutions).toBe(0);
   });
-
-  it.each([{}, { WORKER_ENV: 'staging' }])(
-    'refuses the correct api key unless WORKER_ENV is development (%o)',
-    async workerEnv => {
-      const res = await app.request(
-        '/internal/status',
-        { headers: { 'x-internal-api-key': 'claw-secret' } },
-        { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
-      );
-      expect(res.status).toBe(401);
-    }
-  );
 });
 
 describe('authMiddleware device context', () => {

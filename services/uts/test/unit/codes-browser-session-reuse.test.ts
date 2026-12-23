@@ -221,6 +221,7 @@ function browserRow(overrides: Record<string, unknown> = {}): Record<string, unk
   return {
     id: BROWSER_ID,
     authTimeMatches: true,
+    provenAuthTime: AUTH_TIME.toISOString(),
     amr: ['passkey', 'sso'],
     ssoConnectionId: CONNECTION,
     ssoOrganizationId: WORKOS_ORG,
@@ -239,6 +240,7 @@ function codeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
   return {
     accountId: ACCOUNT_ID,
     authTime: AUTH_TIME.toISOString(),
+    provenAuthTime: AUTH_TIME.toISOString(),
     orgId: ORG_ID,
     status: 'issued',
     redirectUri: REDIRECT_URI,

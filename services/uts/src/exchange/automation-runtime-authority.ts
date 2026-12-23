@@ -31,6 +31,7 @@ export type AutomationAuthorities = {
   org: OrgAuthorityAnswer | null;
   principal: OrgAuthorityAnswer | null;
   root: OrgAuthorityAnswer | null;
+  rootSso: OrgAuthority | null;
   sessionSso: OrgAuthority | null;
 };
 
@@ -72,8 +73,7 @@ export async function automationRuntimePurpose(
     !(await lockLiveWorkSourceRoot(
       tx,
       { environment, grantId: root, actor, rule },
-      authorities.root,
-      undefined
+      { answer: authorities.root, sessionSso: authorities.rootSso }
     ))
   ) {
     return null;

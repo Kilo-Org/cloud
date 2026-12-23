@@ -914,7 +914,7 @@ describe('axiom delete gate', () => {
         `| mv-expand Logs`,
         `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
         `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
-        `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+        `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost', 'audit_relay.dead_letter_archived', 'audit_relay.dead_letter_backup_held') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
       ].join(' ')
     );
   });
@@ -1050,7 +1050,11 @@ describe('axiom delete gate', () => {
       );
     };
 
-  it('fails closed when the relay logs a terminal batch_delivery_lost event', async () => {
+  it.each([
+    'audit_relay.batch_delivery_lost',
+    'audit_relay.dead_letter_archived',
+    'audit_relay.dead_letter_backup_held',
+  ])('fails closed when the relay logs %s', async event => {
     const clean = fetcherFor(0, NOW - 60_000);
     await expect(
       checkAxiomZeroReads({
@@ -1065,9 +1069,7 @@ describe('axiom delete gate', () => {
             typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
           if (apl.includes('summarize signals')) {
             // Mirror Axiom countif: only count the emitted terminal event name.
-            return new Response(
-              tabular('signals', apl.includes(`'audit_relay.batch_delivery_lost'`) ? 1 : 0)
-            );
+            return new Response(tabular('signals', apl.includes(`'${event}'`) ? 1 : 0));
           }
           return clean('', init);
         },

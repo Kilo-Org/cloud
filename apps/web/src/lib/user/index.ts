@@ -1,4 +1,5 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { PENDING_LINK_FAILURES, SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
@@ -37,7 +38,11 @@ import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
-import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  addSsoUserToOrganization,
+  lockOrganizationMembershipMutation,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
@@ -104,6 +109,7 @@ import {
   code_indexing_search,
   code_indexing_manifest,
   referral_codes,
+  organizations,
   organization_memberships,
   organization_groups,
   organization_group_memberships,
@@ -718,7 +724,7 @@ async function recordSignupImpactTracking(args: {
     } catch (error) {
       console.error('[user] failed to persist affiliate attribution during signup', {
         userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeDbErrorLog(error),
       });
     }
   }
@@ -740,7 +746,7 @@ async function recordSignupImpactTracking(args: {
     } catch (error) {
       console.error('[user] failed to record affiliate touch during signup', {
         userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeDbErrorLog(error),
       });
     }
   }
@@ -763,7 +769,7 @@ async function recordSignupImpactTracking(args: {
     } catch (error) {
       console.error('[user] failed to record referral touch during signup', {
         userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeDbErrorLog(error),
       });
     }
 
@@ -783,7 +789,7 @@ async function recordSignupImpactTracking(args: {
     } catch (error) {
       console.error('[user] failed to enqueue Impact Advocate registration during signup', {
         userId: user.id,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeDbErrorLog(error),
       });
     }
   }
@@ -1717,20 +1723,33 @@ export async function createOrUpdateUser(
   let verifiedSignupSsoAuthority: SsoDomainAuthority | undefined;
   try {
     const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
-      // WorkOS settlement rechecks its domain authority under the domain lock
-      // inside this transaction, mirroring the existing-account settle path.
-      if (args.provider === 'workos' && args.organization_id) {
-        const domain = getLowerDomainFromEmail(args.google_user_email);
-        if (!domain) return failureResult('SYSTEM_ERROR');
-        await lockSsoDomainAuthorities(tx, [domain]);
-        const authority = await resolveSsoAuthorityForDomain(domain, tx);
+      const sso = options.ssoSignup;
+      const workosDomain =
+        args.provider === 'workos' && args.organization_id
+          ? getLowerDomainFromEmail(args.google_user_email)
+          : undefined;
+      if (workosDomain === null) return failureResult('SYSTEM_ERROR');
+      if (sso) {
+        // Match the existing WorkOS settlement's order before the membership insert takes locks.
+        await lockOrganizationMembershipMutation(tx, sso.organizationId, newUserId);
+        await lockOrganizationGroupPolicy(tx, sso.organizationId);
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, sso.organizationId))
+          .for('key share');
+      }
+      if (sso || workosDomain !== undefined) {
+        await lockSsoDomainAuthorities(tx, [sso?.domain, workosDomain]);
+      }
+      if (workosDomain !== undefined) {
+        const authority = await resolveSsoAuthorityForDomain(workosDomain, tx);
         if (
           authority.status !== 'required' ||
           authority.workosOrganizationId !== args.organization_id
         )
           return failureResult('SYSTEM_ERROR');
       }
-      const sso = options.ssoSignup;
       if (sso) {
         const authority = await resolveSsoAuthorityForDomain(sso.domain, tx);
         if (

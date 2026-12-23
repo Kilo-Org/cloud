@@ -41,9 +41,8 @@ dynamic:
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
-    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
-    # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay,
+    # the manual single-Worker dispatch, and the pinned-version path (o11y inherits its Pipelines
+    # bindings via scripts/ci/inherit-secret-bindings.mjs). sts, uts, uts-feed, audit-relay,
     # internal-read-proxy and cloud-agent-next deploy through their own workflows and policies (ci-deploy-sts.yaml,
     # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
     # ci-deploy-internal-read-proxy.yaml, ci-deploy-cloud-agent-next.yaml) so
@@ -66,7 +65,6 @@ dynamic:
       - kilo-chat
       - kilo-code-review-worker
       - kilo-mcp
-      - kilo-ops
       - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
       - kiloclaw-billing
       - kiloclaw-inbound-email
@@ -76,6 +74,7 @@ dynamic:
       - web-health-check
       - notifications
       - nteract-pages-outputs
+      - o11y
       - pages-dev
       - security-auto-analysis
       - session-ingest
@@ -102,7 +101,6 @@ dynamic:
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
       kilo-mcp: 'd29b6d8ba9dd4798b935305683b55e25'
-      kilo-ops: '250e65a6c58340a4b6cbae806cc9b31d'
       kiloclaw: '9889c4fa567048e3801f182a4f0f8972'
       kiloclaw-billing: '1d33a6700dce437da1d2babe7d53f739'
       kiloclaw-inbound-email: '5d290745bebf41d387336b573956aa97'
@@ -111,6 +109,7 @@ dynamic:
       models-health-check: '4154bc6c9b014dbca6d75be9df574849'
       notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
       nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
+      o11y: 'fa9a63ef34fa44b0b1864607e03bcb56'
       pages-dev: '7ea4c926712940f7b876f0696958075e'
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'
@@ -118,13 +117,157 @@ dynamic:
       usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
       user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
       web-health-check: 'e4bb9d4283c04cc081136dda49232229'
+    # Each script keeps only the groups and zones its production wrangler.jsonc needs.
+    permissionGroupsByScript:
+      auto-routing:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      auto-routing-benchmark:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - bdbcd690c763475a985e8641dddc09f7
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+        - 09b2857d1c31407795e75e3fed8617a1
+      cloudflare-gmail-push:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      cloudflare-scim-sync: [e086da7e2179491d91ee5f35b3ca210a]
+      cloudflare-security-sync:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      cloudflare-webhook-agent-ingest:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      container-usage-meter: [e086da7e2179491d91ee5f35b3ca210a]
+      event-service:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      git-token-service:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      kilo-ai-attribution:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      kilo-chat:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - bf7481a1826f439697cb59a20b22293e
+      kilo-code-review-worker:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      kilo-mcp:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      kiloclaw:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      kiloclaw-billing:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 366f57075ffc42689627bcf8242a1b6d
+      kiloclaw-inbound-email:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 366f57075ffc42689627bcf8242a1b6d
+      latency-ingest:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      model-eval-ingest:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      models-health-check: [e086da7e2179491d91ee5f35b3ca210a]
+      notifications:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      nteract-pages-outputs:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      o11y:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+      pages-dev:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 09b2857d1c31407795e75e3fed8617a1
+        - bf7481a1826f439697cb59a20b22293e
+      security-auto-analysis:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      session-ingest:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+        - bf7481a1826f439697cb59a20b22293e
+      session-sync:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - bf7481a1826f439697cb59a20b22293e
+      usage-ingest:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+      user-data-export:
+        - e086da7e2179491d91ee5f35b3ca210a
+        - 28f4b596e7d643029c524985477ae49a
+        - c8fed203ed3043cba015a93ad1616f1f
+        - 366f57075ffc42689627bcf8242a1b6d
+        - bf7481a1826f439697cb59a20b22293e
+      web-health-check: [e086da7e2179491d91ee5f35b3ca210a]
+    zonesByScript:
+      auto-routing: [9f7103cbcadbe93a052c120f231e8507]
+      auto-routing-benchmark: [9f7103cbcadbe93a052c120f231e8507]
+      cloudflare-gmail-push: [9f7103cbcadbe93a052c120f231e8507]
+      cloudflare-security-sync: [947a49e543b03ac79e48ac4d37159165]
+      cloudflare-webhook-agent-ingest: [947a49e543b03ac79e48ac4d37159165]
+      event-service: [9f7103cbcadbe93a052c120f231e8507]
+      git-token-service: [947a49e543b03ac79e48ac4d37159165]
+      kilo-ai-attribution: [9f7103cbcadbe93a052c120f231e8507]
+      kilo-chat: [9f7103cbcadbe93a052c120f231e8507]
+      kilo-code-review-worker: [9f7103cbcadbe93a052c120f231e8507]
+      kilo-mcp: [9f7103cbcadbe93a052c120f231e8507]
+      kiloclaw: [3edc43fcb932d0f7678af035a2dc1faf, 947a49e543b03ac79e48ac4d37159165]
+      latency-ingest: [9f7103cbcadbe93a052c120f231e8507]
+      model-eval-ingest: [9f7103cbcadbe93a052c120f231e8507]
+      notifications: [9f7103cbcadbe93a052c120f231e8507]
+      nteract-pages-outputs: [c37507f74abf24160449831e998a03cc]
+      o11y: [9f7103cbcadbe93a052c120f231e8507]
+      pages-dev: [9f7103cbcadbe93a052c120f231e8507]
+      security-auto-analysis: [947a49e543b03ac79e48ac4d37159165]
+      session-ingest: [947a49e543b03ac79e48ac4d37159165]
+      session-sync: [9f7103cbcadbe93a052c120f231e8507]
+      usage-ingest: [9f7103cbcadbe93a052c120f231e8507]
+      user-data-export: [947a49e543b03ac79e48ac4d37159165]
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
-      - 'ops.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
-      kilo-ops: ['ops.kiloapps.io/*']
       kiloclaw: ['*.kiloclaw.ai/*']
     # 1 hour: the mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
     # but auto-routing-benchmark legitimately holds this token longer: it drains up to 20 minutes

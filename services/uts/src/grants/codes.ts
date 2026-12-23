@@ -29,6 +29,10 @@ import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  serviceAccountDelegationAdmitted,
+  type ServiceAccountMembership,
+} from '../subjects/service-account';
+import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoLocked,
   cliOrgAuthorityIsCurrent,
@@ -40,6 +44,7 @@ import {
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { servesIdTokenAlg, signedResponseAlgOfDocument } from '../third-party/metadata';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -87,7 +92,8 @@ export async function issueCode(
   tx: UtsDb,
   input: IssueCodeInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso: OrgAuthority | null
+  sessionSso: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   await lockSubjectShared(tx, accountId);
@@ -99,6 +105,7 @@ export async function issueCode(
     | {
         id: string;
         authTimeMatches: boolean;
+        provenAuthTime: string | null;
         amr: readonly string[];
         ssoConnectionId: string | null;
         ssoOrganizationId: string | null;
@@ -111,6 +118,7 @@ export async function issueCode(
       .select({
         id: browserSessions.id,
         authTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`,
+        provenAuthTime: browserSessions.provenAuthTime,
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
@@ -237,6 +245,11 @@ export async function issueCode(
 
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'access_denied' };
+  if (
+    !(await serviceAccountDelegationAdmitted(tx, delegatedServiceAccountId, role, serviceAccount))
+  ) {
+    return { outcome: 'access_denied' };
+  }
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   // The MCP consent statement above already matched this consent with the exact scope set under
   // `FOR SHARE`, which implies the broader containment read below; only other third-party scope
@@ -264,18 +277,23 @@ export async function issueCode(
   ) {
     return { outcome: 'grant_limit' };
   }
+  const provenAuthTime =
+    browserSessionId === null
+      ? (input.provenAuthTime?.toISOString() ?? null)
+      : (browserSession?.provenAuthTime ?? null);
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
     selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
-    nonce, authorization_details
+    nonce, authorization_details, proven_auth_time
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
     ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
     ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
-    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb)`);
+    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb,
+    ${provenAuthTime})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -323,7 +341,8 @@ export async function exchangeCode(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso,
   prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
@@ -543,14 +562,16 @@ export async function exchangeCode(
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { active, role } = await grantAuthority(tx, code.accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (!(await serviceAccountDelegationAdmitted(tx, code.serviceAccountId, role, serviceAccount))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
   // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
   // here leaves nothing written.
   const oidcScope = chosen.scopes.find(isOidcScope);
-  let oidc: { nonce: string | null; email: { address: string; verified: boolean } | null } | null =
-    null;
+  let oidc: Extract<ExchangeResult, { outcome: 'issued' }>['oidc'];
   if (oidcScope !== undefined) {
     if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
     let email: { address: string; verified: boolean } | null = null;
@@ -565,7 +586,12 @@ export async function exchangeCode(
       if (!account) return { outcome: 'invalid_grant', feedEntries: [] };
       email = { address: account.address, verified: account.verified };
     }
-    oidc = { nonce: code.nonce ?? null, email };
+    const { provenAuthTime } = code;
+    oidc = {
+      nonce: code.nonce ?? null,
+      email,
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
+    };
   }
   const details = storedAuthorizationDetails(code.authorizationDetails);
 
@@ -585,10 +611,11 @@ export async function exchangeCode(
     ssoOrganizationId = origin.ssoOrganizationId;
     const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
         account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
-        sso_organization_id, provider_issuer, provider_client_id, provider_sid
+        sso_organization_id, provider_issuer, provider_client_id, provider_sid, proven_auth_time
       ) VALUES (${code.accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${code.authTime},
         ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid})
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid},
+        ${code.provenAuthTime})
       RETURNING id`);
     const sessionId: unknown = rows[0]?.id;
     if (typeof sessionId !== 'string') throw new Error('device session insert returned no ID');
@@ -628,6 +655,8 @@ export async function exchangeCode(
       .select({
         id: consent.id,
         refreshToken: allowsRefreshGrant,
+        document: client.document,
+        idTokenAlg: sql<unknown>`${client.document} -> 'id_token_signed_response_alg'`,
       })
       .from(consent)
       .innerJoin(client, eq(client.clientId, consent.clientId))
@@ -643,11 +672,20 @@ export async function exchangeCode(
       // re-reads the blocked status, so no family survives under a blocked client.
       .for('share', { of: [consent, client] });
     if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+    // The document can change after `/authorize` admitted the scope. The family keeps every scope
+    // of the code, so an exchange that narrows an OIDC scope away is refused too.
+    if (code.scopes.some(isOidcScope) && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
+      return { outcome: 'invalid_scope', feedEntries: [] };
+    }
     if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
       return { outcome: 'grant_limit', feedEntries: [] };
     }
     if (!(await consumeFreshCode(tx, key, grantId))) {
       return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+    const signedResponseAlg = signedResponseAlgOfDocument(activeConsent.document);
+    if (oidc !== undefined && signedResponseAlg !== undefined) {
+      oidc = { ...oidc, signedResponseAlg };
     }
     const hasSelectedSso =
       code.browserSessionId !== null &&
@@ -717,7 +755,7 @@ export async function exchangeCode(
     amr: code.amr,
     tokenIds,
     scopes: chosen.scopes,
-    ...(oidc === null ? {} : { oidc }),
+    ...(oidc === undefined ? {} : { oidc }),
     ...details,
   };
 }

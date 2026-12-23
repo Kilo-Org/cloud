@@ -253,6 +253,38 @@ describe('runKiloBrowserTool on the scripting backend', () => {
     expect(session.toolCalls).toStrictEqual([]);
   });
 
+  it('refuses browser_drop local file paths before callTool when the call carries no approval', async () => {
+    const session = createScriptingFakeSession({ ok: true, value: 'Dropped.' });
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { paths: ['/tmp/receipt.pdf'], target: 'e1' },
+        session,
+        toolName: 'kilo_browser_drop',
+      })
+    ).resolves.toStrictEqual({
+      error: 'browser_drop: dropping local file paths requires upload approval.',
+      ok: false,
+    });
+    expect(session.toolCalls).toStrictEqual([]);
+  });
+
+  it('routes browser_drop local file paths to callTool when the call carries an approval', async () => {
+    const session = createScriptingFakeSession({ ok: true, value: 'Dropped.' });
+
+    await expect(
+      runKiloBrowserTool({
+        arguments: { paths: ['/tmp/receipt.pdf'], target: 'e1' },
+        options: { allowLocalFilePaths: true },
+        session,
+        toolName: 'kilo_browser_drop',
+      })
+    ).resolves.toStrictEqual({ ok: true, value: 'Dropped.' });
+    expect(session.toolCalls).toStrictEqual([
+      { args: { paths: ['/tmp/receipt.pdf'], target: 'e1' }, tool: 'kilo_browser_drop' },
+    ]);
+  });
+
   it('returns the platform gate without touching callTool for a tool Firefox cannot express', async () => {
     const session = createScriptingFakeSession(
       { ok: true, value: 'x' },

@@ -18,12 +18,11 @@ import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
-import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { PAGES_AUTH_EXCHANGE_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_EXCHANGE_SCOPE, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
-import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
+import { verifyPagesUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
 import {
   createPagesMemberSearchProof,
@@ -132,12 +131,12 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * Trades a Pages sign-in code, or a Pages-audience token, for the person it
  * names.
  *
- * The Pages dev deployment calls this from its server with its `audience`
- * (`pages-dev`) and a scoped STS token for the `pages-dev` workload, plus one of:
+ * A Pages deployment calls this from its server with its `audience` (`pages`
+ * or `pages-dev`) and a scoped STS token for that deployment's workload, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
  *   (browser flow; its request also sends `origin` and `verifier`), or
  * - a Pages agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
- *   token for `pages-dev` when enabled. A token is only valid for its own deployment.
+ *   token for that deployment when enabled. A token is only valid for its own deployment.
  *
  * The answer is identity only, and no Kilo token is issued:
  *
@@ -189,8 +188,10 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;
 
-  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_GRANT);
+  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_SCOPE);
   if ('refusal' in caller) return caller.refusal;
+  const deployment = pagesAuthDeployment(audience);
+  if (!deployment) return refuse(401, 'invalid_client');
 
   // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
   // Pages agent token is already audience-bound and needs neither.
@@ -198,8 +199,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     if (exchange.origin === undefined || exchange.verifier === undefined) {
       return refuse(400, 'invalid_request');
     }
-    const deployment = pagesAuthDeployment(audience);
-    if (!deployment || exchange.origin !== deployment.baseUrl) {
+    if (exchange.origin !== deployment.baseUrl) {
       return refuse(400, 'invalid_request');
     }
   }
@@ -231,8 +231,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         : { workosOrganizationId: grant.browserSessionSsoOrganization }),
     };
   } else {
-    const uts =
-      audience === PAGES_DEV_AUDIENCE ? await verifyPagesDevUtsToken(exchange.token) : null;
+    const uts = await verifyPagesUtsToken(exchange.token, deployment);
     if (uts?.kind === 'invalid') return refuse(400, 'invalid_token');
     if (uts?.kind === 'unavailable') {
       return NextResponse.json(

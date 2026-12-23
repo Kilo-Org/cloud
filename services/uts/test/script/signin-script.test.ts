@@ -4037,3 +4037,64 @@ describe('provider view switcher', () => {
     expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
   });
 });
+
+describe('busy spinner and status tones', () => {
+  it('clears aria-busy on passkey-step-up terminal no_passkey and sets warning tone', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'no_passkey' } }],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-button').disabled).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').getAttribute('data-tone')).toBe('warning');
+  });
+
+  it('clears #status without duplicating the error banner on passkey-step-up session_mismatch', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'session_mismatch' } }],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-failed').hidden).toBe(false);
+    expect(page.element('passkey-step-up-button').hidden).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('releases passkey-sign-in aria-busy and restores label on bfcache pageshow', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      get: assertionCredential,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 200, data: {} }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('status').getAttribute('data-tone')).toBe('success');
+    await page.pageShow();
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.element('passkey-sign-in').getAttribute('aria-busy')).toBeNull();
+  });
+});

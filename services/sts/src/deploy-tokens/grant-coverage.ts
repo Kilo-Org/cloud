@@ -15,6 +15,7 @@ export type NormalizedDeployGrantCoverage = {
   allowAllScripts: boolean;
   intendedRoutesByScript?: [script: string, patterns: string[]][];
   permissionGroupsByScript?: [script: string, groupIds: string[]][];
+  zonesByScript?: [script: string, zoneIds: string[]][];
 };
 
 export function normalizeDeployGrantCoverage(
@@ -49,6 +50,13 @@ export function normalizeDeployGrantCoverage(
             .sort(([left], [right]) => left.localeCompare(right))
             .map(([script, groupIds]): [string, string[]] => [script, [...groupIds].sort()]),
         }),
+    ...(grant.zonesByScript === undefined
+      ? {}
+      : {
+          zonesByScript: Object.entries(grant.zonesByScript)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([script, zoneIds]): [string, string[]] => [script, [...zoneIds].sort()]),
+        }),
   };
 }
 
@@ -69,8 +77,12 @@ export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string 
     coverage.permissionGroupsByScript === undefined
       ? ''
       : `:groupsByScript:${JSON.stringify(coverage.permissionGroupsByScript)}`;
+  const zonesByScript =
+    coverage.zonesByScript === undefined
+      ? ''
+      : `:zonesByScript:${JSON.stringify(coverage.zonesByScript)}`;
   const allScripts = coverage.allowAllScripts ? ':allScripts' : '';
   // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
   // unescaped join would read it back as separate groups.
-  return `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tags}${allScripts}${routesByScript}${groupsByScript}`;
+  return `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
 }

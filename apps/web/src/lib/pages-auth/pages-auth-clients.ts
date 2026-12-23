@@ -1,5 +1,9 @@
 import 'server-only';
-import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { PAGES_DEV_TOOLS_USE_SCOPE, PAGES_TOOLS_USE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  PAGES_AUDIENCE,
+  PAGES_DEV_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 
 /**
  * Where a Pages deployment receives the browser back, on its own site. The
@@ -8,7 +12,7 @@ import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-toke
  */
 export const PAGES_AUTH_CALLBACK_PATH = '/api/auth/kilo/callback';
 
-type PagesAuthDeployment = {
+export type PagesAuthDeployment = {
   /**
    * Names the deployment on the wire: in the sign-in link, the exchange body, and
    * the `aud` of tokens minted for it.
@@ -16,21 +20,40 @@ type PagesAuthDeployment = {
   audience: string;
   /** Where the deployment is served; never accepted from a caller. */
   baseUrl: string;
+  /** The STS workload identity that authenticates this deployment's server calls. */
+  workload: string;
+  /** The UTS scope accepted by this deployment's token exchange. */
+  utsScope: string;
 };
 
 /**
- * The Pages deployment that may sign people in with their Kilo session. It is
- * live while this receiver admits a credential: the scoped STS token the
- * deployment mints for itself.
+ * The Pages deployments that may sign people in with their Kilo session. Each
+ * deployment is bound to its own STS workload identity and UTS scope.
  */
-const PAGES_DEV_DEPLOYMENT: PagesAuthDeployment = {
-  audience: PAGES_DEV_AUDIENCE,
-  baseUrl: 'https://pages-dev.kiloapps.io',
-};
+const PAGES_DEPLOYMENTS: ReadonlyMap<string, PagesAuthDeployment> = new Map([
+  [
+    PAGES_AUDIENCE,
+    {
+      audience: PAGES_AUDIENCE,
+      baseUrl: 'https://pages.kiloapps.io',
+      workload: 'pages',
+      utsScope: PAGES_TOOLS_USE_SCOPE,
+    },
+  ],
+  [
+    PAGES_DEV_AUDIENCE,
+    {
+      audience: PAGES_DEV_AUDIENCE,
+      baseUrl: 'https://pages-dev.kiloapps.io',
+      workload: 'pages-dev',
+      utsScope: PAGES_DEV_TOOLS_USE_SCOPE,
+    },
+  ],
+]);
 
 /** The deployment `audience` names, or null. */
 export function pagesAuthDeployment(audience: string): PagesAuthDeployment | null {
-  return audience === PAGES_DEV_DEPLOYMENT.audience ? PAGES_DEV_DEPLOYMENT : null;
+  return PAGES_DEPLOYMENTS.get(audience) ?? null;
 }
 
 /** Whether `audience` names a Pages deployment people may sign in to. */

@@ -373,21 +373,49 @@ describe('policy files', () => {
     }
   });
 
-  it('grants kwf-incident-tick only a contents-read token on cloud and kwf-webhook none', () => {
+  it('grants kwf-incident-tick only contents and deployments read tokens on cloud and kwf-webhook none', () => {
     const policies = loadPolicies(shippedPolicySources());
     const tick = policies.get('production', 'kwf-incident-tick');
     const webhook = policies.get('production', 'kwf-webhook');
     if (tick === null || webhook === null) throw new Error('missing production KWF policy');
-    expect(githubAppTokenGrants(tick)).toEqual([
+    const tickGrants = githubAppTokenGrants(tick);
+    expect(tickGrants).toEqual([
       {
         grant: 'github-app-token',
         installation: 'kwf-readonly',
         repositories: ['Kilo-Org/cloud'],
-        permissions: { contents: 'read' },
+        permissions: { contents: 'read', deployments: 'read' },
         maxPerHour: 60,
       },
     ]);
+    for (const grant of tickGrants) {
+      expect(Object.values(grant.permissions).every(level => level === 'read')).toBe(true);
+    }
     expect(githubAppTokenGrants(webhook)).toEqual([]);
+  });
+
+  it('grants kwf-e2e-runner read-only actions, contents, deployments, and pull_requests tokens on cloud', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const e2e = policies.get('production', 'kwf-e2e-runner');
+    if (e2e === null) throw new Error('kwf-e2e-runner: missing production policy');
+    const e2eGrants = githubAppTokenGrants(e2e);
+    expect(e2eGrants).toEqual([
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: {
+          actions: 'read',
+          contents: 'read',
+          deployments: 'read',
+          pull_requests: 'read',
+        },
+        maxPerHour: 30,
+      },
+    ]);
+    for (const grant of e2eGrants) {
+      expect(Object.values(grant.permissions).every(level => level === 'read')).toBe(true);
+    }
   });
 
   it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {
@@ -842,6 +870,7 @@ describe('lazy policy index', () => {
       repository: 'Kilo-Org/kilocode',
       environment: 'release-keys',
       ref: 'refs/heads/main',
+      ref_protected: 'true',
       event_name: 'workflow_dispatch',
       job_workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
       workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',

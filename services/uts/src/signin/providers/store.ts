@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import type { RecoveryTransfer } from '../email/recovery';
 import { and, eq } from 'drizzle-orm';
+import { lockReplacedSession } from '../../bff/session-end';
 import { accounts, browserSessions, signInFlows, signInMethods } from '../../db/schema';
 import {
   type IdentityStore,
@@ -12,6 +13,7 @@ import {
   withIdentityStore,
 } from '../../db/client';
 import type { CliOrgSsoBinding } from '../cli-org-continuation';
+import type { ReplacedSession } from '../session';
 import {
   completeEmailLink,
   finishEmailSignIn,
@@ -142,6 +144,8 @@ export type ProviderIdentity = {
   issuer?: string;
   /** Upstream OIDC session id (`sid`) from the verified ID token, when provided. */
   sid?: string;
+  /** When the user authenticated, only where the flow needed a new authentication and got one. */
+  authenticatedAt?: Date;
   /** Lower case; null when the provider gave none. */
   email: string | null;
   /** The provider proved control of `email` (src/signin/providers/specs.ts). */
@@ -157,7 +161,7 @@ export type ProviderIdentity = {
   profile?: ProviderProfile;
 };
 
-export type CompleteFlowInput = {
+export type CompleteFlowInput = ReplacedSession & {
   environment: UtsEnvironment;
   stateHash: Uint8Array;
   binderHash: Uint8Array;
@@ -165,6 +169,8 @@ export type CompleteFlowInput = {
   identity: ProviderIdentity;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
+  /** When the user proved who they are; absent where the provider may have signed in silently. */
+  provenAuthTime?: Date;
   expectedAccount?: string;
   /**
    * The hash of the issuer session cookie the callback presented, for an automatic device
@@ -299,16 +305,18 @@ export type RedeemedEmail = {
 
 export type ResolvedEmailSignIn = Pick<
   VerifyCodeInput,
-  'environment' | 'sessionTokenHash' | 'network'
+  'environment' | 'sessionTokenHash' | 'replacedSessionTokenHash' | 'network'
 > & {
   proof: RedeemedEmail;
   method: 'email_code' | 'email_link';
+  /** When the address was proved, for a proof an earlier request redeemed; omitted for this one. */
+  provenAuthTime?: Date;
   /** The account a recovery proof or Web resolution expects; omitted to settle the local owner. */
   expectedAccount?: string;
   recoveryObservedAt?: string;
 };
 
-export type VerifyCodeInput = {
+export type VerifyCodeInput = ReplacedSession & {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
   purpose?: 'sign_in' | 'mailbox_recovery';
@@ -354,7 +362,7 @@ export type VerifyCodeResult =
   | { outcome: 'code_locked'; returnTo: string; bound?: boolean }
   | { outcome: AccountRefusal; returnTo: string };
 
-export type EmailLinkInput = {
+export type EmailLinkInput = ReplacedSession & {
   environment: UtsEnvironment;
   linkHash: Uint8Array;
   /** The SHA-256 of the request's binder cookie for this email, or null without one. */
@@ -406,8 +414,13 @@ export type BeginSignUpInput = {
   name: string | null;
   imageUrl: string | null;
   vercelJa4?: string;
+  /** The verified token issuer; the row stores it only beside a `providerSid`. */
   providerIssuer?: string | null;
   providerSid?: string | null;
+  /** When the provider flow started (`readFlow`), to compare with a later user logout. */
+  flowStartedAt?: string;
+  /** When the provider authenticated the user; absent when it could have answered silently. */
+  provenAuthTime?: Date;
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -430,7 +443,7 @@ export type PendingSignUp = {
   providerSid?: string | null;
 };
 
-export type CompleteSignUpInput = {
+export type CompleteSignUpInput = ReplacedSession & {
   environment: UtsEnvironment;
   id: string;
   cookieHash: Uint8Array;
@@ -462,6 +475,13 @@ export type ProviderSignInStore = {
     connection: string | null;
     organization: string | null;
     appOrganizationId: string | null;
+    /** The database time the flow started; optional so minimal test stand-ins still work. */
+    createdAt?: string;
+    /**
+     * When the flow started: a flow that needs a new authentication accepts none from before it.
+     * Optional so test stand-ins can omit it; the callback then accepts only its own instant.
+     */
+    startedAt?: Date;
   } | null>;
   /**
    * Counts one provider code exchange of the live flow, before its callback spends the provider's
@@ -524,7 +544,8 @@ export type ProviderSignInStore = {
     input: ResolvedEmailSignIn
   ): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
-  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string }>;
+  /** Null when the provider logged this sign-in out while its callback ran. */
+  beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string } | null>;
   readSignUp(id: string, cookieHash: Uint8Array): Promise<PendingSignUp | null>;
   /** Ends a pending sign-up after a terminal create refusal, so its binder cannot replay it. */
   consumeSignUp(id: string, cookieHash: Uint8Array): Promise<void>;
@@ -834,7 +855,10 @@ export function identityStoreProviderSignIn(
           : await store.drizzle(db =>
               ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })
             );
-      return await store.transaction(tx => verifyEmailCode(tx, input, decision));
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await verifyEmailCode(tx, input, decision);
+      });
     },
     completeEmailLink: async input => {
       const decision =
@@ -843,7 +867,10 @@ export function identityStoreProviderSignIn(
           : await store.drizzle(db =>
               ssoRequiredForSignIn(db, freshSso, { kind: 'email_link', linkHash: input.linkHash })
             );
-      return await store.transaction(tx => completeEmailLink(tx, input, decision));
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await completeEmailLink(tx, input, decision);
+      });
     },
     finishResolvedEmail: async input => {
       if (input.proof.mailboxRecovery !== undefined && input.recoveryObservedAt === undefined)
@@ -859,12 +886,24 @@ export function identityStoreProviderSignIn(
       // first: nothing can be settled, so skip opening a write transaction.
       if (input.expectedAccount === undefined && decision.checkedAccountId === null)
         return { outcome: 'account_missing', returnTo: input.proof.returnTo };
-      return await store.transaction(tx =>
-        finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount, decision)
-      );
+      return await store.transaction(async tx => {
+        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+        return await finishEmailSignIn(
+          tx,
+          input,
+          input.proof,
+          input.method,
+          input.expectedAccount,
+          decision
+        );
+      });
     },
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
-    beginSignUp: input => store.drizzle(db => beginSignUp(db, input)),
+    // Only OpenAI's sign-up has more than one statement: it checks for a logout under a lock.
+    beginSignUp: input =>
+      input.provider === 'openai'
+        ? store.transaction(tx => beginSignUp(tx, input))
+        : store.drizzle(db => beginSignUp(db, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
     consumeSignUp: (id, cookieHash) => store.drizzle(db => consumeSignUp(db, id, cookieHash)),
     completeSignUp: async input => {

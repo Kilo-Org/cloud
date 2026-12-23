@@ -28,9 +28,9 @@
       "binding": "KILOCLAW",
       "service": "kiloclaw",
     },
-    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET.
+    // STS mints per-route KiloClaw bearer tokens over the account-internal binding. `props.caller`
+    // is what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // cloudflare-gmail-push.yaml grants the KiloClaw platform scopes.
     {
       "binding": "STS",
       "service": "sts",

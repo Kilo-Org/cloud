@@ -1,4 +1,4 @@
-import { getTableName, type SQL } from 'drizzle-orm';
+import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuditWrite } from '../../src/audit/write';
@@ -107,12 +107,16 @@ function fakeTx() {
     return { rows, rowCount: rows.length } as never;
   };
 
-  const select = () => {
+  const SUBQUERY_TABLE = Symbol('subquery_table');
+  const select = (fields?: Record<string, unknown>) => {
     let from = '';
     let where = '';
     const builder = {
       from(table: unknown) {
-        from = String(getTableName(table as never));
+        from =
+          typeof table === 'object' && table !== null && SUBQUERY_TABLE in table
+            ? String((table as Record<symbol, string>)[SUBQUERY_TABLE])
+            : String(getTableName(table as never));
         return builder;
       },
       innerJoin() {
@@ -130,6 +134,13 @@ function fakeTx() {
       },
       for() {
         return builder;
+      },
+      as(alias: string) {
+        const subquery: Record<string | symbol, unknown> = { [SUBQUERY_TABLE]: from || alias };
+        for (const key of Object.keys(fields ?? {})) {
+          subquery[key] = sql.raw(`"${alias}"."${key}"`);
+        }
+        return subquery;
       },
       then<Result = unknown>(
         onFulfilled?: (value: unknown) => Result,
@@ -402,6 +413,32 @@ describe('backchannel logout session revocation', () => {
         statement => statement.kind === 'update' && statement.table === 'accounts'
       )?.setColumns
     ).toEqual(['revokedBefore', 'updatedAt']);
+  });
+
+  it.each([
+    ['session', { sub: 'openai-subject' }],
+    ['user', { sub: 'openai-subject', sid: undefined }],
+  ])('consumes parked sign-ups before any account read on %s logout', async (_scope, claims) => {
+    state.selects.push({ match: /sign_in_methods/, rows: [] });
+    const { tx } = fakeTx();
+
+    await applyBackchannelLogout(tx, 'development', token(claims));
+
+    // The marker comes first: a sign-up parked after it was written sees it.
+    const marked = state.statements.findIndex(statement =>
+      statement.params?.some(param => typeof param === 'string' && param.startsWith('uts:bcl-'))
+    );
+    // A sign-up completion locks its parked row, then the account: the reverse order deadlocks.
+    const consumed = state.statements.findIndex(
+      statement => statement.kind === 'update' && statement.table === 'sign_in_pending_signups'
+    );
+    const accountRead = state.statements.findIndex(
+      statement => statement.kind === 'select' && statement.table === 'sign_in_methods'
+    );
+    expect(state.statements[consumed]?.setColumns).toEqual(['consumedAt']);
+    expect(marked).toBeGreaterThan(-1);
+    expect(consumed).toBeGreaterThan(marked);
+    expect(accountRead).toBeGreaterThan(consumed);
   });
 
   it('does not widen an unknown sub with a sid to user logout', async () => {

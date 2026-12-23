@@ -1,3 +1,4 @@
+import { UTS_RESOURCE_ORIGINS } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLIENT_METADATA_MAX_BYTES,
@@ -9,6 +10,11 @@ import {
   fetchClientMetadata,
   isAllowedThirdPartyRedirect,
   matchesRegisteredThirdPartyRedirect,
+  asksUnservedIdTokenAlg,
+  postLogoutRedirectUrisOfDocument,
+  publicHostProblem,
+  servesIdTokenAlg,
+  signedResponseAlgOfDocument,
 } from '../../src/third-party/metadata';
 
 /** Client ID Metadata Documents: the URL guards, the redirect rule and the fetch checks. */
@@ -80,6 +86,17 @@ describe('client id URL guard', () => {
     [`https://client.example.com/${'a'.repeat(2048)}`, 'too long'],
   ])('refuses %s: %s', (clientId, problem) => {
     expect(clientIdUrlProblem(clientId)).toBe(problem);
+  });
+
+  it('refuses every production host UTS issues tokens for, and the STS zone', () => {
+    const hosts = Object.keys(UTS_RESOURCE_ORIGINS.production).map(
+      origin => new URL(origin).hostname
+    );
+    expect(hosts.length).toBeGreaterThan(0);
+    for (const host of [...hosts, 'kilo-sts.dev', 'api.kilo-sts.dev', 'x.kilosessions.ai']) {
+      expect(publicHostProblem(host), host).toBe('names a Kilo host');
+    }
+    expect(publicHostProblem('notkilosessions.ai')).toBeNull();
   });
 });
 
@@ -391,6 +408,79 @@ describe('metadata fetch', () => {
         ).fetcher
       )
     ).toMatchObject({ kind: 'document' });
+  });
+
+  it.each([
+    ['ML-DSA-87', 'ML-DSA-87'],
+    ['ES384', 'ES384'],
+    [undefined, undefined],
+  ])('accepts id_token_signed_response_alg %s', async (alg, signed) => {
+    const outcome = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(json(document({ id_token_signed_response_alg: alg }))).fetcher
+    );
+    if (outcome.kind !== 'document') throw new Error('expected a document');
+    expect(outcome.metadata.id_token_signed_response_alg).toBe(alg);
+    expect(signedResponseAlgOfDocument(outcome.metadata)).toBe(signed);
+    expect(servesIdTokenAlg(outcome.metadata.id_token_signed_response_alg)).toBe(true);
+  });
+
+  it.each(['RS256', 'HS256', 'none', 'EdDSA', '', 384])(
+    'keeps a document whose id_token_signed_response_alg is %j, and marks the algorithm unserved',
+    async alg => {
+      const outcome = await fetchClientMetadata(
+        CLIENT_ID,
+        null,
+        answering(json(document({ id_token_signed_response_alg: alg }))).fetcher
+      );
+      if (outcome.kind !== 'document') throw new Error('expected a document');
+      expect(outcome.metadata.id_token_signed_response_alg).toBe(alg);
+      expect(servesIdTokenAlg(outcome.metadata.id_token_signed_response_alg)).toBe(false);
+      expect(asksUnservedIdTokenAlg(outcome.metadata)).toBe(true);
+    }
+  );
+
+  it.each([
+    [['https://client.example.com']],
+    [['https://client.example.com/signed-out', 'javascript:alert(1)']],
+    [['http://client.example.com/signed-out']],
+    [['https://client.example.com/signed-out#x']],
+    ['https://client.example.com/signed-out'],
+  ])('keeps a document that names post_logout_redirect_uris %j, and registers none', async uris => {
+    const outcome = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(json(document({ post_logout_redirect_uris: uris }))).fetcher
+    );
+    if (outcome.kind !== 'document') throw new Error('expected a document');
+    expect(postLogoutRedirectUrisOfDocument(outcome.metadata.post_logout_redirect_uris)).toEqual(
+      []
+    );
+  });
+
+  it('keeps the default algorithm for a stored document that names another or none', () => {
+    for (const stored of [null, 'ES384', {}, { id_token_signed_response_alg: 'RS256' }]) {
+      expect(signedResponseAlgOfDocument(stored)).toBeUndefined();
+    }
+    expect(asksUnservedIdTokenAlg(null)).toBe(false);
+    expect(asksUnservedIdTokenAlg({})).toBe(false);
+  });
+
+  it('keeps the post-logout redirect URIs a document names, and tells none from an empty list', async () => {
+    const uris = ['https://client.example.com/signed-out', 'http://127.0.0.1/signed-out'];
+    const outcome = await fetchClientMetadata(
+      CLIENT_ID,
+      null,
+      answering(json(document({ post_logout_redirect_uris: uris }))).fetcher
+    );
+    if (outcome.kind !== 'document') throw new Error('expected a document');
+    expect(outcome.metadata.post_logout_redirect_uris).toEqual(uris);
+    expect(postLogoutRedirectUrisOfDocument(uris)).toEqual(uris);
+    expect(postLogoutRedirectUrisOfDocument([])).toEqual([]);
+    expect(postLogoutRedirectUrisOfDocument(null)).toBeUndefined();
+    // The store reads an explicit JSON `null` as `false`: named, but no usable list.
+    expect(postLogoutRedirectUrisOfDocument(false)).toEqual([]);
   });
 
   it('accepts a published key set of public keys', async () => {

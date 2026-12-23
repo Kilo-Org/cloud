@@ -41,12 +41,16 @@ During provisioning or migration, have the database administrator apply these pr
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
 Owner-scoped content and journal reads need `SELECT`, while the runtime role must not update or
 delete audit rows, change idempotency hashes or delete idempotency records. Configuration
-revisions and their named skills are append-only: the runtime role may read and insert them and
-update only a configuration's version, current revision and `updated_at`. Configuration workflow
+revisions and their named skills, and task revisions, their milestones, units, condition bindings
+and checklists, are append-only: the runtime role may read and insert them and update only a
+configuration's or task's version, current revision and `updated_at`. Configuration workflow
 defaults are stored in the nullable `configuration_revisions.workflow` JSONB column; the existing
 table-level `SELECT, INSERT` grant covers that column, and no new grant is required for the
-additive migration. Withdraw the previous enrollment privileges on upgrades. Do not delete
-historical rows.
+additive migration. Profile bindings and publications are separate mutable projection state: the
+runtime may insert, update only their state/timestamp/identity link columns and delete bindings,
+managed identities or publication state only through binding cleanup or publication reconciliation;
+it may not update or delete configuration revisions or managed publication history elsewhere.
+Withdraw the previous enrollment privileges on upgrades. Do not delete historical rows.
 
 ```sql
 REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
@@ -66,14 +70,28 @@ GRANT SELECT, INSERT ON factory.configurations TO factory_app;
 GRANT UPDATE (version, current_revision_id, updated_at) ON factory.configurations TO factory_app;
 GRANT SELECT, INSERT ON factory.configuration_revisions TO factory_app;
 GRANT SELECT, INSERT ON factory.configuration_revision_skills TO factory_app;
+GRANT SELECT, INSERT ON factory.tasks TO factory_app;
+GRANT UPDATE (version, current_revision_id, updated_at) ON factory.tasks TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revisions TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_milestones TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_units TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_unit_conditions TO factory_app;
+GRANT SELECT, INSERT ON factory.task_revision_unit_checklist TO factory_app;
+GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_bindings TO factory_app;
+GRANT UPDATE (status, pending_profile_name, updated_at) ON factory.configuration_profile_bindings TO factory_app;
+GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_managed_items TO factory_app;
+GRANT SELECT, INSERT, DELETE ON factory.configuration_profile_publications TO factory_app;
+GRANT UPDATE (revision_id, status, confirmed_revision_id, confirmed_at, last_attempt_at, updated_at) ON factory.configuration_profile_publications TO factory_app;
 REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 ```
 
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
-request hashes or delete idempotency records, delete configurations, update or delete configuration
-revisions or skills, update configuration columns other than `version`, `current_revision_id` and
-`updated_at` (including `owner_id`), or change a configuration owner, including via inherited
+request hashes or delete idempotency records, delete configurations or tasks, update or delete
+configuration revisions/skills, task revisions, milestones, units, condition bindings or checklists,
+update configuration or task columns other than `version`, `current_revision_id` and `updated_at`
+(including `owner_id`), change a configuration or task owner, or change binding ownership, profile ID
+or publication owner/revision links outside their allowed state columns, including via inherited
 privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
 Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
@@ -137,12 +155,14 @@ and ordinary Cloud page health. Changing a Vercel setting alone does not change 
 Keep the additive migration and both stores intact. The workflow-defaults migration only adds the
 nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
-Rolling back to an older release keeps the column and its metadata; revisions created with
-workflow defaults then behave as the legacy minimal default until the newer release is deployed
-again. Never drop the column or rewrite revision history as part of rollback. Clear test permissions
-via **Manage** on the
-new release before reverting; an older release cannot clear the bit on demotion. Keep Factory off
-until the corrected gate is deployed and approved accounts are reviewed again.
+The profile-publication migration only adds separate profile binding, managed-identity and
+publication tables without changing existing configuration revisions or Cloud profile content; old
+releases ignore those tables. Rolling back to an older release keeps the column and its metadata;
+revisions created with workflow defaults then behave as the legacy minimal default until the newer
+release is deployed again. Never drop the column, profile tables or rewrite revision history as part
+of rollback. Clear test permissions via **Manage** on the new release before reverting; an older
+release cannot clear the bit on demotion. Keep Factory off until the corrected gate is deployed and
+approved accounts are reviewed again.
 
 An unavailable primary, missing runtime secret, failed storage probe or missing managed identity
 must not admit a request. Expect a hidden menu, a retry state or a failed download (503 for a
@@ -166,17 +186,30 @@ rollback.
 - Cloud account deletion does not cascade into the isolated Factory database because there are no
   cross-database foreign keys or shared storage connections. For an account erasure request, an
   operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
-  unreferenced pending uploads, then in one transaction removes the owner's configuration rows in
-  dependency order—`configuration_revision_skills` first, then `configuration_revisions`, then
-  `configurations` so the deferred current-revision constraint is checked at commit—before deleting
-  owner-scoped content, instruction rows and their Blob objects only after verifying they are
-  unreferenced, and finally owner-scoped idempotency records. For `content_versions`, deleting an
-  owner's configuration revision/skill rows removes their FK references; also verify no retained
-  `configuration_revisions.prompt_content_id`, `configuration_revision_skills.content_id`, or
-  `attempt_instructions` row references the content or instruction version before deleting a ready
-  row or Blob object. Workflow definitions are JSONB metadata on their `configuration_revisions`
-  rows and have no separate Blob object; removing the owner's revision rows removes them with the
-  rest of the revision history. For `instruction_versions`, "not pinned" means no
-  `attempt_instructions` row references the version. Preserve journal audit rows (metadata only, no
-  payload text, workflow content or provider URLs) and pinned instruction history. Re-run cleanup
-  and verify remaining references. Never infer ownership for legacy rows.
+  unreferenced pending uploads, then in one transaction removes the owner's profile publication
+  state (`configuration_profile_publications`), managed profile identities
+  (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
+  then the owner's task rows in dependency order—`task_revision_unit_checklist` and
+  `task_revision_unit_conditions` first, then `task_revision_units`, then
+  `task_revision_milestones`, then `task_revisions`, then `tasks`—then the owner's configuration
+  rows in dependency order—`configuration_revision_skills` first, then `configuration_revisions`,
+  then `configurations`—so the deferred current-revision constraints are checked at commit and
+  neither task revisions nor profile publications reference deleted configuration revisions—before
+  deleting owner-scoped content, instruction rows and their Blob objects only after verifying they
+  are unreferenced, and finally owner-scoped idempotency records. Deleting Factory bindings/identities
+  does not delete Cloud Agent profiles or their content; use the Cloud profile deletion path
+  separately for the bound personal profile IDs. Workflow definitions are JSONB metadata on their
+  `configuration_revisions` rows and have no separate Blob object; removing the owner's revision
+  rows removes them with the rest of the revision history. For `content_versions`, deleting an
+  owner's configuration revision/skill rows and task revision rows removes their FK references; also
+  verify no retained `configuration_revisions.prompt_content_id`,
+  `configuration_revision_skills.content_id`, `task_revisions.prompt_content_id`,
+  `task_revision_milestones.plan_content_id`,
+  `task_revision_milestones.exit_criteria_content_id`,
+  `task_revision_units.description_content_id`,
+  `task_revision_unit_checklist.label_content_id`, or `attempt_instructions` row references the
+  content or instruction version before deleting a ready row or Blob object. For
+  `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
+  Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)
+  and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
+  ownership for legacy rows.

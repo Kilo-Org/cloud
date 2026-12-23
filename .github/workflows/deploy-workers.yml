@@ -80,11 +80,6 @@ on:
         required: false
         default: ''
         type: string
-      deploy_o11y:
-        description: 'Deploy o11y through its own workflow and STS policy'
-        required: false
-        default: ''
-        type: string
       source_sha:
         description: 'Exact tested commit to deploy (defaults to the caller SHA)'
         required: false
@@ -123,8 +118,6 @@ on:
         value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-next }}
       deploy-sts-first:
         value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
-      deploy-o11y:
-        value: ${{ jobs.detect-changes.outputs.deploy-o11y }}
 
 permissions:
   contents: read
@@ -142,7 +135,6 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main' &&
-      inputs.pinned_worker != 'o11y' &&
       inputs.pinned_worker != 'sts' &&
       inputs.pinned_worker != 'uts' &&
       inputs.pinned_worker != 'uts-feed' &&
@@ -295,7 +287,6 @@ jobs:
       deploy-internal-read-proxy: ${{ steps.set-matrix.outputs.deploy-internal-read-proxy }}
       deploy-cloud-agent-next: ${{ steps.set-matrix.outputs.deploy-cloud-agent-next }}
       deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
-      deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
       # Full history so the diff from the last complete deployment resolves, and
       # no blobs up front: the diffs are tree-only, while the base commit's
@@ -466,25 +457,14 @@ jobs:
           fi
           echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
 
-          # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
-          # token with account-wide Workers Scripts Write for its Pipelines bindings; uts,
-          # uts-feed, audit-relay, internal-read-proxy and cloud-agent-next deploy through their own workflows and
-          # script-tag-scoped policies. Decide
-          # from the unfiltered set, then keep them out of the parallel matrix below.
-          DEPLOY_O11Y=false
-          if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
-            DEPLOY_O11Y=true
-          fi
-          echo "deploy-o11y=$DEPLOY_O11Y" >> "$GITHUB_OUTPUT"
-
           # Each ordered or dedicated deployment path owns all of its workers: each prerequisite
           # runs as its own job and the dependent Worker needs those jobs, so none may also sit in
           # the parallel matrix. cloud-agent-next waits for every selected prerequisite in one job.
-          # sts, uts, uts-feed, audit-relay, internal-read-proxy, cloud-agent-next and o11y deploy from their own workflows.
+          # sts, uts, uts-feed, audit-relay, internal-read-proxy and cloud-agent-next deploy from their own workflows.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
             case "$dir" in
-              services/sts | services/uts | services/uts-feed | services/audit-relay | services/internal-read-proxy | services/cloud-agent-next | services/o11y) continue ;;
+              services/sts | services/uts | services/uts-feed | services/audit-relay | services/internal-read-proxy | services/cloud-agent-next) continue ;;
             esac
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" = true ] \
               && { [ "$dir" = services/session-ingest ] || [ "$dir" = services/cloud-agent-next ]; }; then
@@ -544,9 +524,9 @@ jobs:
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
   # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed, audit-relay,
-  # internal-read-proxy, cloud-agent-next and o11y jobs
-  # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store
-  # bindings as inherited ones, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
+  # internal-read-proxy and cloud-agent-next jobs
+  # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store and
+  # Pipelines bindings as inherited ones, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
   deploy-manual-sts:
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
@@ -554,7 +534,6 @@ jobs:
     # caller job is itself guarded.)
     if: >-
       inputs.worker != '' &&
-      inputs.worker != 'services/o11y' &&
       inputs.worker != 'services/sts' &&
       inputs.worker != 'services/uts' &&
       inputs.worker != 'services/uts-feed' &&
@@ -1266,26 +1245,6 @@ jobs:
       target_environment: ${{ inputs.target_environment }}
       source_sha: ${{ inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/sts' }}
-
-  # o11y needs the account-wide Workers Scripts Write group for its Basin Pipelines bindings, so
-  # it deploys from its own workflow and STS policy: no other Worker's deploy job can mint it.
-  # The matrix excludes services/o11y, and a manual o11y selection skips deploy-manual-sts.
-  deploy-o11y-sts:
-    needs: deploy-sts-first-sts
-    if: >-
-      !cancelled() &&
-      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
-      (inputs.deploy_o11y == 'true' || inputs.worker == 'services/o11y') &&
-      github.repository == 'Kilo-Org/cloud'
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    uses: ./.github/workflows/deploy-o11y.yml
-    with:
-      target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
-      manual: ${{ inputs.worker == 'services/o11y' }}
 
   deploy-uts-sts:
     needs: deploy-sts-first-sts

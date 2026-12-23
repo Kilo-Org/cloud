@@ -5,9 +5,8 @@
 # NEXTAUTH_SECRET is NOT granted. The Worker's only reader of it is the legacy shared-key arm of
 # `admitGitAssertion` (`src/index.ts`), which verifies the legacy git assertion signed with
 # NEXTAUTH_SECRET for a caller that presents no STS service token. The production deployment pins
-# `WORKER_ENV=production` and `INTERNAL_CREDENTIAL_ACCEPT=sts-only`, and
-# `internalCredentialAcceptance` reads every value but `disabled` as `sts-only` in production,
-# so that arm is refused there before any secret read
+# `WORKER_ENV=production` and admits only STS tokens via `admitSts`, so that arm is refused there
+# before any secret read
 # (`src/git-assertion-auth.metadata.test.ts`, "production receiver pin"). No production path reads
 # the signer. Local `wrangler dev` keeps its `NEXTAUTH_SECRET` Secrets Store binding and the legacy
 # arm. A rollback that re-admits the shared key in production must restore this grant and deploy it

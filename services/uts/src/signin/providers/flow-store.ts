@@ -27,9 +27,11 @@ import {
   signInWithMethod,
   ssoDomain,
 } from '../identity-settlement';
+import { lockReplacedSession } from '../../bff/session-end';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { claimAccountDeniedAudit } from '../rate-store';
 import { writeSignInAudit } from '../store-effects';
+import { loggedOutUpstream } from './backchannel-logout-markers';
 import type {
   ClaimWebLinkInput,
   ClaimWebLinkResult,
@@ -383,10 +385,12 @@ export async function readFlow(
       connection: f.workosConnectionId,
       organization: f.workosOrganizationId,
       appOrganizationId: f.appOrganizationId,
+      createdAt: f.createdAt,
     })
     .from(f)
     .where(liveFlow(state, binder, provider));
-  return flow ?? null;
+  if (flow === undefined) return null;
+  return { ...flow, startedAt: new Date(flow.createdAt) };
 }
 
 /**
@@ -519,8 +523,37 @@ export async function completeFlow(
       linkSessionId: f.linkSessionId,
       gatePassId: f.gatePassId,
       activation: f.selectedSsoActivation,
+      createdAt: f.createdAt,
     });
   if (!flow) return { outcome: 'invalid_state' };
+  // Before any account lock, as `applyBackchannelLogout` takes these locks first too. A logout that
+  // waits for them reads the session this transaction commits; one that already ran refuses it. A
+  // link opens no session, so a logout does not concern it.
+  if (
+    provider === 'openai' &&
+    flow.intent === 'sign_in' &&
+    identity.issuer !== undefined &&
+    identity.profile !== undefined &&
+    (await loggedOutUpstream(tx, {
+      issuer: identity.issuer,
+      clientId: identity.profile.clientId,
+      subject: identity.subject,
+      sid: identity.sid ?? null,
+      startedAt: flow.createdAt,
+    }))
+  )
+    return { outcome: 'invalid_state' };
+
+  // After `loggedOutUpstream` and before any account or session lock: matches
+  // `applyBackchannelLogout`'s `(bcl-sid, bcl-sub) -> subject -> accounts` lock order so a
+  // concurrent OpenAI logout cannot deadlock against a re-authenticating browser session.
+  if (flow.intent !== 'link') {
+    await lockReplacedSession(
+      tx,
+      input.replacedSessionTokenHash,
+      input.sso ?? { checkedAccountId: null }
+    );
+  }
 
   // An automatic device renewal is bound in its own stored return path, so no browser cookie
   // can drop the binding. The initiating session must still be the request's live one, and the

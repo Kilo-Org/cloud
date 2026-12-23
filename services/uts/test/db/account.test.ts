@@ -116,8 +116,10 @@ async function session(
 ): Promise<Session> {
   const accountId = options.accountId ?? (await insertAccount(owner));
   const device = await owner.query<{ id: string }>(
-    `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
-     VALUES ($1, 'desktop', 'test device', 'linux', now() - make_interval(mins => $2), $3)
+    `INSERT INTO uts.device_sessions
+       (account_id, client_class, device_label, platform, auth_time, amr, proven_auth_time)
+     VALUES ($1, 'desktop', 'test device', 'linux', now() - make_interval(mins => $2), $3,
+       now() - make_interval(mins => $2))
      RETURNING id`,
     [accountId, options.minutesAgo ?? 1, options.amr ?? ['passkey']]
   );
@@ -791,6 +793,45 @@ describe('org bot keys', () => {
     ).toEqual({ outcome: 'bot_user_not_found' });
   });
 
+  it('fences bot-user create races against newer subject operations and revoking tombstones', async () => {
+    const { orgId, admin } = await organization();
+    const fencedBot = `bot-sa-${randomUUID()}`;
+    const versionedAccount = identityStoreAccount(new IdentityStore(app), {
+      orgs: async input => {
+        const base = await authorityFixture.orgs(input);
+        return base.outcome === 'ok' ? { ...base, authority_version: 5 } : base;
+      },
+      sso: authorityFixture.sso,
+    });
+    authorityFixture.member(fencedBot, orgId, 'member');
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, expires_at)
+       VALUES ($1, 'membership_sync', $2, 6, now() + interval '7 days')`,
+      [randomUUID(), fencedBot]
+    );
+    await expect(
+      versionedAccount.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId: fencedBot })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    await expect(
+      versionedAccount.createOidcPolicy(oidcPolicyInput(admin, orgId, fencedBot))
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+
+    const tombstonedBot = `bot-sa-${randomUUID()}`;
+    authorityFixture.member(tombstonedBot, orgId, 'member');
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'access_block', 1, $2)`,
+      [tombstonedBot, randomUUID()]
+    );
+    expect(
+      (await account.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId: tombstonedBot }))
+        .outcome
+    ).toBe('bot_user_not_found');
+    expect(
+      (await account.createOidcPolicy(oidcPolicyInput(admin, orgId, tombstonedBot))).outcome
+    ).toBe('bot_user_not_found');
+  });
+
   function oidcPolicyInput(holder: Caller, orgId: string, botUserId: string) {
     return {
       environment,
@@ -1260,7 +1301,10 @@ describe('org bot keys', () => {
         orgId,
         policyId: created.policy.id,
       })
-    ).toMatchObject({ outcome: 'revoked' });
+    ).toMatchObject({
+      outcome: 'revoked',
+      feedEntries: [expect.objectContaining({ kind: 'grant', id: created.policy.id })],
+    });
     const revoked = await owner.query(
       'SELECT status, revoked_by FROM uts.oidc_trust_policies WHERE id = $1',
       [created.policy.id]
@@ -1907,11 +1951,12 @@ async function webSession(
   const result = await owner.query<{ id: string }>(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
        expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
-       sso_connection_id, sso_organization_id)
+       sso_connection_id, sso_organization_id, proven_auth_time)
      VALUES ($1, $2, now() - make_interval(mins => $3::integer), $4::uts.auth_method[],
        now() + interval '14 days', now() + interval '30 days', $5, CASE WHEN $6::boolean THEN now() END,
        CASE WHEN $6::boolean THEN now() - make_interval(mins => $3::integer) END,
-       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END, $7, $8)
+       CASE WHEN $6::boolean THEN $4::uts.auth_method[] END, $7, $8,
+       now() - make_interval(mins => $3::integer))
      RETURNING id`,
     [
       accountId,

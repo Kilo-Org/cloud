@@ -328,10 +328,6 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   // Platform routes need infra bindings but not AI provider keys
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
-    // Platform routes admit only STS outside local development, the shared secret's only reader.
-    if (c.env.WORKER_ENV === 'development' && !c.env.INTERNAL_API_SECRET) {
-      missing.push('INTERNAL_API_SECRET');
-    }
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
@@ -410,10 +406,10 @@ app.use('*', logRequest);
 app.route('/', publicRoutes);
 app.route('/', accessGatewayRoutes);
 
-// RFC 9728 protected-resource metadata for the STS challenge; the ordinary 404 unless STS is admitted.
+// RFC 9728 protected-resource metadata for the STS challenge; the ordinary 404 when STS is not configured.
 app.get(
   kiloclawServiceReceiver.metadataPath,
-  c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
+  c => kiloclawServiceReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
 // Google OAuth broker controller routes must have full broker config.

@@ -1,0 +1,2034 @@
+import { randomUUID } from 'node:crypto';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  assertFactoryContentReady,
+  discardPendingFactoryContent,
+  publishFactoryContent,
+  stageFactoryContentBatch,
+} from './content';
+import type { FactoryBlobStore } from './blob-store';
+import type { FactoryDatabase, FactoryTransaction } from './database';
+import {
+  checkFactoryIdempotentWrite,
+  runFactoryIdempotentWrite,
+  type FactoryIdempotentWriteResult,
+} from './idempotency';
+import { appendFactoryJournalEntry } from './journal';
+import {
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION,
+  factoryWorkflowDefinitionSchema,
+  MAX_FACTORY_WORKFLOW_MACHINE_VERSION,
+  MAX_FACTORY_WORKFLOW_NAME_CHARS,
+  resolveFactoryWorkflowDefinition,
+  type FactoryWorkflowDefinition,
+} from './workflows';
+import {
+  configurationRevisions,
+  configurations,
+  contentVersions,
+  taskRevisionMilestones,
+  taskRevisionUnitChecklist,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
+  taskRevisions,
+  tasks,
+} from './schema';
+
+export const MAX_FACTORY_TASK_REQUEST_BYTES = 2 * 1024 * 1024;
+export const MAX_FACTORY_TASK_REQUEST_TEXT_CHARS = 1_000_000;
+export const MAX_FACTORY_TASK_PROMPT_CHARS = 100_000;
+export const MAX_FACTORY_TASK_MILESTONES = 50;
+export const MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS = 100_000;
+export const MAX_FACTORY_TASK_UNITS = 200;
+export const MAX_FACTORY_TASK_UNIT_TEXT_CHARS = 100_000;
+export const MAX_FACTORY_TASK_CHECKLIST_ITEMS = 50;
+export const MAX_FACTORY_TASK_CHECKLIST_LABEL_CHARS = 1_000;
+export const MAX_FACTORY_TASK_UNIT_CONDITIONS = 100;
+export const MAX_FACTORY_TASK_STABLE_ID_CHARS = 100;
+
+export const FACTORY_WORK_ITEM_STATE_CONDITION = 'builtin:work_item_state' as const;
+export const FACTORY_BUILTIN_MACHINE_VERSION =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.version;
+export const FACTORY_BUILTIN_UNIT_MACHINE_STATES =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.states;
+export const FACTORY_BUILTIN_UNIT_INITIAL_STATE =
+  DEFAULT_FACTORY_WORKFLOW_DEFINITION.unitMachine.initial;
+
+const stableIdSchema = z
+  .string()
+  .min(1)
+  .max(MAX_FACTORY_TASK_STABLE_ID_CHARS)
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+    'Task IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
+  );
+
+const taskTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_PROMPT_CHARS);
+const milestoneTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_MILESTONE_TEXT_CHARS);
+const unitTextSchema = z.string().min(1).max(MAX_FACTORY_TASK_UNIT_TEXT_CHARS);
+const checklistLabelSchema = z.string().min(1).max(MAX_FACTORY_TASK_CHECKLIST_LABEL_CHARS);
+const conditionStateSchema = z
+  .string()
+  .min(1)
+  .max(MAX_FACTORY_WORKFLOW_NAME_CHARS)
+  .regex(
+    /^[a-z0-9][a-z0-9-]*$/,
+    'Workflow state names must be lowercase, start with a letter or digit, and contain only letters, digits, and dashes'
+  );
+const machineVersionSchema = z.number().int().min(1).max(MAX_FACTORY_WORKFLOW_MACHINE_VERSION);
+
+const conditionInputSchema = z
+  .object({
+    condition: z.literal(FACTORY_WORK_ITEM_STATE_CONDITION),
+    workItemId: stableIdSchema,
+    state: conditionStateSchema,
+    taskId: z.uuid().optional(),
+  })
+  .strict();
+
+const checklistItemInputSchema = z
+  .object({
+    id: stableIdSchema,
+    label: checklistLabelSchema,
+    done: z.boolean().optional(),
+  })
+  .strict();
+
+const milestoneInputSchema = z
+  .object({
+    id: stableIdSchema,
+    plan: milestoneTextSchema.optional(),
+    exitCriteria: milestoneTextSchema.optional(),
+    outline: z.boolean().optional(),
+  })
+  .strict();
+
+const unitInputSchema = z
+  .object({
+    id: stableIdSchema,
+    milestoneId: stableIdSchema.nullable().optional(),
+    description: unitTextSchema,
+    machineVersion: machineVersionSchema.optional(),
+    checklist: z.array(checklistItemInputSchema).max(MAX_FACTORY_TASK_CHECKLIST_ITEMS).optional(),
+    conditions: z.array(conditionInputSchema).max(MAX_FACTORY_TASK_UNIT_CONDITIONS).optional(),
+  })
+  .strict();
+
+type TaskCollectionInput = {
+  prompt?: string;
+  machineVersion?: number;
+  milestones?: readonly z.infer<typeof milestoneInputSchema>[];
+  units?: readonly z.infer<typeof unitInputSchema>[];
+};
+
+function validateTaskInputCollections(
+  value: TaskCollectionInput,
+  ctx: z.RefinementCtx,
+  options: { allowConditionTaskId: boolean }
+) {
+  const milestoneIds = new Set<string>();
+  for (const [index, milestone] of (value.milestones ?? []).entries()) {
+    if (milestoneIds.has(milestone.id)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['milestones', index, 'id'],
+        message: 'Milestone IDs must be unique',
+      });
+    }
+    milestoneIds.add(milestone.id);
+  }
+
+  const unitIds = new Set<string>();
+  for (const [index, unit] of (value.units ?? []).entries()) {
+    if (unitIds.has(unit.id)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['units', index, 'id'],
+        message: 'Unit IDs must be unique',
+      });
+    }
+    unitIds.add(unit.id);
+    const checklistIds = new Set<string>();
+    for (const [itemIndex, item] of (unit.checklist ?? []).entries()) {
+      if (checklistIds.has(item.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['units', index, 'checklist', itemIndex, 'id'],
+          message: 'Checklist item IDs must be unique within a unit',
+        });
+      }
+      checklistIds.add(item.id);
+    }
+    const conditionKeys = new Set<string>();
+    for (const [conditionIndex, condition] of (unit.conditions ?? []).entries()) {
+      if (!options.allowConditionTaskId && condition.taskId !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['units', index, 'conditions', conditionIndex, 'taskId'],
+          message: 'Task IDs are not accepted when creating a task',
+        });
+      }
+      const key = `${condition.condition}:${condition.workItemId}:${condition.state}:${condition.taskId ?? ''}`;
+      if (conditionKeys.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['units', index, 'conditions', conditionIndex],
+          message: 'Condition bindings must be unique within a unit',
+        });
+      }
+      conditionKeys.add(key);
+    }
+  }
+
+  let providedTextChars = value.prompt?.length ?? 0;
+  for (const milestone of value.milestones ?? []) {
+    providedTextChars += (milestone.plan?.length ?? 0) + (milestone.exitCriteria?.length ?? 0);
+  }
+  for (const unit of value.units ?? []) {
+    providedTextChars += unit.description.length;
+    for (const item of unit.checklist ?? []) {
+      providedTextChars += item.label.length;
+    }
+  }
+  if (providedTextChars > MAX_FACTORY_TASK_REQUEST_TEXT_CHARS) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [],
+      message: `Task text must be at most ${MAX_FACTORY_TASK_REQUEST_TEXT_CHARS} characters per request`,
+    });
+  }
+}
+
+export const createFactoryTaskInputSchema = z
+  .object({
+    configurationId: z.uuid(),
+    configurationRevisionId: z.uuid(),
+    prompt: taskTextSchema,
+    machineVersion: machineVersionSchema.optional(),
+    milestones: z.array(milestoneInputSchema).max(MAX_FACTORY_TASK_MILESTONES).optional(),
+    units: z.array(unitInputSchema).max(MAX_FACTORY_TASK_UNITS).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) =>
+    validateTaskInputCollections(value, ctx, { allowConditionTaskId: false })
+  );
+export type CreateFactoryTaskInput = z.infer<typeof createFactoryTaskInputSchema>;
+
+export const updateFactoryTaskInputSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    prompt: taskTextSchema.optional(),
+    configurationId: z.uuid().optional(),
+    configurationRevisionId: z.uuid().optional(),
+    machineVersion: machineVersionSchema.optional(),
+    milestones: z.array(milestoneInputSchema).max(MAX_FACTORY_TASK_MILESTONES).optional(),
+    units: z.array(unitInputSchema).max(MAX_FACTORY_TASK_UNITS).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.prompt === undefined &&
+      value.configurationId === undefined &&
+      value.configurationRevisionId === undefined &&
+      value.machineVersion === undefined &&
+      value.milestones === undefined &&
+      value.units === undefined
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [],
+        message: 'At least one task edit is required',
+      });
+      return;
+    }
+    if ((value.configurationId === undefined) !== (value.configurationRevisionId === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['configurationRevisionId'],
+        message: 'configurationId and configurationRevisionId must be provided together',
+      });
+    }
+    validateTaskInputCollections(value, ctx, { allowConditionTaskId: true });
+  });
+export type UpdateFactoryTaskInput = z.infer<typeof updateFactoryTaskInputSchema>;
+
+export const factoryTaskSummarySchema: z.ZodType<FactoryTaskSummary> = z
+  .object({
+    id: z.uuid(),
+    version: z.number().int().min(1),
+    currentRevisionId: z.uuid(),
+    configurationId: z.uuid(),
+    configurationRevisionId: z.uuid(),
+    machineVersion: z.number().int().min(1),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+export type FactoryTaskSummary = {
+  id: string;
+  version: number;
+  currentRevisionId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type FactoryTaskCondition = {
+  condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+  workItemId: string;
+  state: string;
+};
+
+export type FactoryTaskChecklistItem = {
+  id: string;
+  position: number;
+  label: string;
+  done: boolean;
+  completedBy: string | null;
+  completedAt: string | null;
+};
+
+export type FactoryTaskMilestone = {
+  id: string;
+  position: number;
+  plan: string | null;
+  exitCriteria: string | null;
+  outline: boolean;
+};
+
+export type FactoryTaskUnit = {
+  id: string;
+  position: number;
+  milestoneId: string | null;
+  description: string;
+  machineVersion: number;
+  state: string;
+  checklist: FactoryTaskChecklistItem[];
+  conditions: FactoryTaskCondition[];
+};
+
+export type FactoryTaskWaitingReason = {
+  condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+  workItemId: string;
+  expectedState: string;
+  currentState: string | null;
+  reason: 'work_item_state_unsatisfied';
+};
+
+export type FactoryTaskGraph = {
+  roots: string[];
+  children: Record<string, string[]>;
+  prerequisites: Record<string, string[]>;
+  joins: string[];
+  ready: string[];
+  waiting: Record<string, FactoryTaskWaitingReason[]>;
+};
+
+export type FactoryTaskRevisionIndexEntry = {
+  id: string;
+  version: number;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  createdAt: string;
+};
+
+export type FactoryTaskRevision = {
+  id: string;
+  taskId: string;
+  version: number;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  createdAt: string;
+  prompt: string;
+  milestones: FactoryTaskMilestone[];
+  units: FactoryTaskUnit[];
+  graph: FactoryTaskGraph;
+};
+
+export type FactoryTask = FactoryTaskSummary & {
+  revisions: FactoryTaskRevisionIndexEntry[];
+  prompt: string;
+  milestones: FactoryTaskMilestone[];
+  units: FactoryTaskUnit[];
+  graph: FactoryTaskGraph;
+};
+
+export type FactoryTaskChange =
+  | { kind: 'prompt'; action: 'updated' }
+  | {
+      kind: 'configuration_pin';
+      action: 'updated';
+      configurationId: string;
+      configurationRevisionId: string;
+    }
+  | { kind: 'machine_version'; action: 'updated'; from: number; to: number }
+  | { kind: 'milestone'; id: string; action: 'added' | 'removed' | 'updated'; fields?: string[] }
+  | { kind: 'unit'; id: string; action: 'added' | 'removed' | 'updated'; fields?: string[] }
+  | {
+      kind: 'condition';
+      unitId: string;
+      condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+      workItemId: string;
+      state: string;
+      action: 'added' | 'removed';
+    }
+  | {
+      kind: 'checklist';
+      unitId: string;
+      id: string;
+      action: 'added' | 'removed' | 'updated';
+      fields?: string[];
+    };
+
+export type FactoryTaskPreview = {
+  taskId: string;
+  currentVersion: number;
+  proposedVersion: number;
+  changed: boolean;
+  changes: FactoryTaskChange[];
+  graph: FactoryTaskGraph;
+};
+
+export type CreateFactoryTaskResult =
+  | FactoryIdempotentWriteResult<FactoryTaskSummary>
+  | { status: 'invalid_request' };
+export type ReviseFactoryTaskResult =
+  | FactoryIdempotentWriteResult<FactoryTaskSummary>
+  | { status: 'not_found' }
+  | { status: 'stale_version' }
+  | { status: 'invalid_request' };
+export type PreviewFactoryTaskResult =
+  | { status: 'preview'; preview: FactoryTaskPreview }
+  | { status: 'not_found' }
+  | { status: 'stale_version' }
+  | { status: 'invalid_request' };
+
+class FactoryTaskStaleError extends Error {
+  constructor() {
+    super('Factory task version is stale');
+  }
+}
+
+type TaskSummaryRow = {
+  id: string;
+  version: number;
+  currentRevisionId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+type TaskRow = {
+  id: string;
+  version: number;
+  currentRevisionId: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+function toSummary(
+  row: TaskRow & {
+    configurationId: string;
+    configurationRevisionId: string;
+    machineVersion: number;
+  }
+): FactoryTaskSummary {
+  return {
+    id: row.id,
+    version: row.version,
+    currentRevisionId: row.currentRevisionId,
+    configurationId: row.configurationId,
+    configurationRevisionId: row.configurationRevisionId,
+    machineVersion: row.machineVersion,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function toSummaryRow(row: TaskSummaryRow): FactoryTaskSummary {
+  return toSummary(row);
+}
+
+const taskSummarySelection = {
+  id: tasks.id,
+  version: tasks.version,
+  currentRevisionId: tasks.currentRevisionId,
+  configurationId: taskRevisions.configurationId,
+  configurationRevisionId: taskRevisions.configurationRevisionId,
+  machineVersion: taskRevisions.machineVersion,
+  createdAt: tasks.createdAt,
+  updatedAt: tasks.updatedAt,
+};
+
+const taskRowSelection = {
+  id: tasks.id,
+  version: tasks.version,
+  currentRevisionId: tasks.currentRevisionId,
+  createdAt: tasks.createdAt,
+  updatedAt: tasks.updatedAt,
+};
+
+type SnapshotMilestone = {
+  id: string;
+  position: number;
+  planContentId: string | null;
+  exitCriteriaContentId: string | null;
+  outline: boolean;
+};
+
+type SnapshotChecklistItem = {
+  id: string;
+  position: number;
+  labelContentId: string;
+  done: boolean;
+  completedBy: string | null;
+  completedAt: Date | null;
+};
+
+type SnapshotCondition = {
+  position: number;
+  condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+  prerequisiteUnitId: string;
+  prerequisiteState: string;
+};
+
+type SnapshotUnit = {
+  id: string;
+  position: number;
+  milestoneId: string | null;
+  descriptionContentId: string;
+  machineVersion: number;
+  state: string;
+  conditions: SnapshotCondition[];
+  checklist: SnapshotChecklistItem[];
+};
+
+type TaskSnapshot = {
+  revisionId: string;
+  taskId: string;
+  version: number;
+  promptContentId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  createdAt: Date;
+  milestones: SnapshotMilestone[];
+  units: SnapshotUnit[];
+};
+
+type CurrentTaskState = {
+  task: TaskRow;
+  snapshot: TaskSnapshot;
+};
+
+type TextSlot =
+  | { kind: 'reuse'; contentId: string }
+  | { kind: 'new'; text: string; stagedIndex?: number };
+
+type DraftMilestone = {
+  id: string;
+  position: number;
+  plan: TextSlot | null;
+  exitCriteria: TextSlot | null;
+  outline: boolean;
+};
+
+type DraftChecklistItem = {
+  id: string;
+  position: number;
+  label: TextSlot;
+  done: boolean;
+  completedBy: string | null;
+  completedAt: Date | null;
+};
+
+type DraftCondition = {
+  condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+  workItemId: string;
+  state: string;
+  taskId?: string;
+};
+
+type DraftUnit = {
+  id: string;
+  position: number;
+  milestoneId: string | null;
+  description: TextSlot;
+  machineVersion: number;
+  state: string;
+  checklist: DraftChecklistItem[];
+  conditions: DraftCondition[];
+};
+
+type DraftTask = {
+  prompt: TextSlot;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  milestones: DraftMilestone[];
+  units: DraftUnit[];
+};
+
+type ResolvedMilestone = {
+  id: string;
+  position: number;
+  planContentId: string | null;
+  exitCriteriaContentId: string | null;
+  outline: boolean;
+};
+
+type ResolvedChecklistItem = {
+  id: string;
+  position: number;
+  labelContentId: string;
+  done: boolean;
+  completedBy: string | null;
+  completedAt: Date | null;
+};
+
+type ResolvedUnit = {
+  id: string;
+  position: number;
+  milestoneId: string | null;
+  descriptionContentId: string;
+  machineVersion: number;
+  state: string;
+  checklist: ResolvedChecklistItem[];
+  conditions: Array<{
+    position: number;
+    condition: typeof FACTORY_WORK_ITEM_STATE_CONDITION;
+    prerequisiteUnitId: string;
+    prerequisiteState: string;
+  }>;
+};
+
+type ResolvedTask = {
+  promptContentId: string;
+  configurationId: string;
+  configurationRevisionId: string;
+  machineVersion: number;
+  milestones: ResolvedMilestone[];
+  units: ResolvedUnit[];
+};
+
+function validateDraftStructure(
+  draft: DraftTask,
+  options: { taskId: string | null; workflow: FactoryWorkflowDefinition }
+) {
+  const workflowMachineVersion = options.workflow.unitMachine.version;
+  const workflowStates = new Set(options.workflow.unitMachine.states);
+  if (draft.machineVersion !== workflowMachineVersion) return false;
+  const milestoneIds = new Set<string>();
+  for (const milestone of draft.milestones) {
+    if (
+      milestoneIds.has(milestone.id) ||
+      milestone.position < 0 ||
+      milestone.position >= draft.milestones.length
+    ) {
+      return false;
+    }
+    milestoneIds.add(milestone.id);
+  }
+  const milestoneById = new Map(draft.milestones.map(milestone => [milestone.id, milestone]));
+  const unitById = new Map<string, DraftUnit>();
+  for (const unit of draft.units) {
+    if (
+      unitById.has(unit.id) ||
+      unit.position < 0 ||
+      unit.position >= draft.units.length ||
+      unit.machineVersion !== workflowMachineVersion ||
+      unit.state.length === 0 ||
+      !workflowStates.has(unit.state)
+    ) {
+      return false;
+    }
+    if (unit.milestoneId !== null && !milestoneById.has(unit.milestoneId)) return false;
+    unitById.set(unit.id, unit);
+  }
+
+  for (const unit of draft.units) {
+    const checklistIds = new Set<string>();
+    for (const item of unit.checklist) {
+      if (checklistIds.has(item.id)) return false;
+      checklistIds.add(item.id);
+    }
+    const conditionKeys = new Set<string>();
+    for (const condition of unit.conditions) {
+      if (
+        condition.taskId !== undefined &&
+        (options.taskId === null || condition.taskId !== options.taskId)
+      ) {
+        return false;
+      }
+      if (condition.workItemId === unit.id) return false;
+      const prerequisite = unitById.get(condition.workItemId);
+      if (!prerequisite) return false;
+      if (!workflowStates.has(condition.state)) return false;
+      const key = `${condition.workItemId}:${condition.state}`;
+      if (conditionKeys.has(key)) return false;
+      conditionKeys.add(key);
+      if (unit.milestoneId !== null && prerequisite.milestoneId !== null) {
+        const dependentPosition = milestoneById.get(unit.milestoneId)?.position;
+        const prerequisitePosition = milestoneById.get(prerequisite.milestoneId)?.position;
+        if (dependentPosition === undefined || prerequisitePosition === undefined) return false;
+        if (dependentPosition < prerequisitePosition) return false;
+      }
+    }
+  }
+
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (unitId: string): boolean => {
+    if (visited.has(unitId)) return true;
+    if (visiting.has(unitId)) return false;
+    const unit = unitById.get(unitId);
+    if (!unit) return false;
+    visiting.add(unitId);
+    for (const condition of unit.conditions) {
+      if (!visit(condition.workItemId)) return false;
+    }
+    visiting.delete(unitId);
+    visited.add(unitId);
+    return true;
+  };
+  for (const unit of draft.units) {
+    if (!visit(unit.id)) return false;
+  }
+  return true;
+}
+
+function buildDraftForCreate(
+  input: CreateFactoryTaskInput,
+  ownerId: string,
+  now: Date,
+  workflow: FactoryWorkflowDefinition
+): DraftTask {
+  const machineVersion = input.machineVersion ?? workflow.unitMachine.version;
+  return {
+    prompt: { kind: 'new', text: input.prompt },
+    configurationId: input.configurationId,
+    configurationRevisionId: input.configurationRevisionId,
+    machineVersion,
+    milestones: (input.milestones ?? []).map((milestone, position) => ({
+      id: milestone.id,
+      position,
+      plan: milestone.plan !== undefined ? { kind: 'new', text: milestone.plan } : null,
+      exitCriteria:
+        milestone.exitCriteria !== undefined ? { kind: 'new', text: milestone.exitCriteria } : null,
+      outline: milestone.outline ?? false,
+    })),
+    units: (input.units ?? []).map((unit, position) => ({
+      id: unit.id,
+      position,
+      milestoneId: unit.milestoneId ?? null,
+      description: { kind: 'new', text: unit.description },
+      machineVersion: unit.machineVersion ?? machineVersion,
+      state: workflow.unitMachine.initial,
+      checklist: (unit.checklist ?? []).map((item, itemPosition) => {
+        const done = item.done ?? false;
+        return {
+          id: item.id,
+          position: itemPosition,
+          label: { kind: 'new', text: item.label },
+          done,
+          completedBy: done ? ownerId : null,
+          completedAt: done ? now : null,
+        };
+      }),
+      conditions: (unit.conditions ?? []).map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.workItemId,
+        state: condition.state,
+        ...(condition.taskId !== undefined ? { taskId: condition.taskId } : {}),
+      })),
+    })),
+  };
+}
+
+function buildDraftForUpdate(
+  previous: TaskSnapshot,
+  input: UpdateFactoryTaskInput,
+  ownerId: string,
+  now: Date,
+  workflow: FactoryWorkflowDefinition
+): DraftTask {
+  const machineVersion = input.machineVersion ?? workflow.unitMachine.version;
+  const configurationId = input.configurationId ?? previous.configurationId;
+  const configurationRevisionId = input.configurationRevisionId ?? previous.configurationRevisionId;
+  const previousUnitsById = new Map(previous.units.map(unit => [unit.id, unit]));
+  const keptUnitState = (previousState: string | undefined) =>
+    previousState !== undefined && workflow.unitMachine.states.includes(previousState)
+      ? previousState
+      : workflow.unitMachine.initial;
+
+  return {
+    prompt:
+      input.prompt !== undefined
+        ? { kind: 'new', text: input.prompt }
+        : { kind: 'reuse', contentId: previous.promptContentId },
+    configurationId,
+    configurationRevisionId,
+    machineVersion,
+    milestones:
+      input.milestones !== undefined
+        ? input.milestones.map((milestone, position) => ({
+            id: milestone.id,
+            position,
+            plan: milestone.plan !== undefined ? { kind: 'new', text: milestone.plan } : null,
+            exitCriteria:
+              milestone.exitCriteria !== undefined
+                ? { kind: 'new', text: milestone.exitCriteria }
+                : null,
+            outline: milestone.outline ?? false,
+          }))
+        : previous.milestones.map(milestone => ({
+            id: milestone.id,
+            position: milestone.position,
+            plan:
+              milestone.planContentId !== null
+                ? { kind: 'reuse', contentId: milestone.planContentId }
+                : null,
+            exitCriteria:
+              milestone.exitCriteriaContentId !== null
+                ? { kind: 'reuse', contentId: milestone.exitCriteriaContentId }
+                : null,
+            outline: milestone.outline,
+          })),
+    units:
+      input.units !== undefined
+        ? input.units.map((unit, position) => {
+            const previousUnit = previousUnitsById.get(unit.id);
+            const previousChecklistById = new Map(
+              (previousUnit?.checklist ?? []).map(item => [item.id, item])
+            );
+            return {
+              id: unit.id,
+              position,
+              milestoneId: unit.milestoneId ?? null,
+              description: { kind: 'new', text: unit.description },
+              machineVersion: unit.machineVersion ?? workflow.unitMachine.version,
+              state: keptUnitState(previousUnit?.state),
+              checklist: (unit.checklist ?? []).map((item, itemPosition) => {
+                const done = item.done ?? false;
+                const previousItem = previousChecklistById.get(item.id);
+                const preserveCompletion =
+                  done && previousItem?.done === true && previousItem.completedBy !== null;
+                return {
+                  id: item.id,
+                  position: itemPosition,
+                  label: { kind: 'new', text: item.label },
+                  done,
+                  completedBy: done
+                    ? preserveCompletion
+                      ? previousItem.completedBy
+                      : ownerId
+                    : null,
+                  completedAt: done ? (preserveCompletion ? previousItem.completedAt : now) : null,
+                };
+              }),
+              conditions: (unit.conditions ?? []).map(condition => ({
+                condition: condition.condition,
+                workItemId: condition.workItemId,
+                state: condition.state,
+                ...(condition.taskId !== undefined ? { taskId: condition.taskId } : {}),
+              })),
+            };
+          })
+        : previous.units.map(unit => ({
+            id: unit.id,
+            position: unit.position,
+            milestoneId: unit.milestoneId,
+            description: { kind: 'reuse', contentId: unit.descriptionContentId },
+            machineVersion: workflow.unitMachine.version,
+            state: keptUnitState(unit.state),
+            checklist: unit.checklist.map(item => ({
+              id: item.id,
+              position: item.position,
+              label: { kind: 'reuse', contentId: item.labelContentId },
+              done: item.done,
+              completedBy: item.completedBy,
+              completedAt: item.completedAt,
+            })),
+            conditions: unit.conditions.map(condition => ({
+              condition: condition.condition,
+              workItemId: condition.prerequisiteUnitId,
+              state: condition.prerequisiteState,
+            })),
+          })),
+  };
+}
+
+function collectDraftTexts(draft: DraftTask): string[] {
+  const texts: string[] = [];
+  const collect = (slot: TextSlot | null) => {
+    if (slot?.kind === 'new') {
+      slot.stagedIndex = texts.length;
+      texts.push(slot.text);
+    }
+  };
+  collect(draft.prompt);
+  for (const milestone of draft.milestones) {
+    collect(milestone.plan);
+    collect(milestone.exitCriteria);
+  }
+  for (const unit of draft.units) {
+    collect(unit.description);
+    for (const item of unit.checklist) collect(item.label);
+  }
+  return texts;
+}
+
+function resolveDraft(
+  draft: DraftTask,
+  stagedIds: readonly string[]
+): { resolved: ResolvedTask; newContentIds: string[]; reusedContentIds: string[] } {
+  const newContentIds: string[] = [];
+  const reusedContentIds: string[] = [];
+  const resolve = (slot: TextSlot | null): string | null => {
+    if (!slot) return null;
+    if (slot.kind === 'reuse') {
+      reusedContentIds.push(slot.contentId);
+      return slot.contentId;
+    }
+    const id = slot.stagedIndex !== undefined ? stagedIds[slot.stagedIndex] : undefined;
+    if (!id) throw new Error('Factory task content was not staged');
+    newContentIds.push(id);
+    return id;
+  };
+  const promptContentId = resolve(draft.prompt);
+  if (!promptContentId) throw new Error('Factory task prompt was not staged');
+  const resolved: ResolvedTask = {
+    promptContentId,
+    configurationId: draft.configurationId,
+    configurationRevisionId: draft.configurationRevisionId,
+    machineVersion: draft.machineVersion,
+    milestones: draft.milestones.map(milestone => ({
+      id: milestone.id,
+      position: milestone.position,
+      planContentId: resolve(milestone.plan),
+      exitCriteriaContentId: resolve(milestone.exitCriteria),
+      outline: milestone.outline,
+    })),
+    units: draft.units.map(unit => {
+      const descriptionContentId = resolve(unit.description);
+      if (!descriptionContentId) throw new Error('Factory unit description was not staged');
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        descriptionContentId,
+        machineVersion: unit.machineVersion,
+        state: unit.state,
+        checklist: unit.checklist.map(item => {
+          const labelContentId = resolve(item.label);
+          if (!labelContentId) throw new Error('Factory checklist label was not staged');
+          return {
+            id: item.id,
+            position: item.position,
+            labelContentId,
+            done: item.done,
+            completedBy: item.completedBy,
+            completedAt: item.completedAt,
+          };
+        }),
+        conditions: unit.conditions.map((condition, position) => ({
+          position,
+          condition: condition.condition,
+          prerequisiteUnitId: condition.workItemId,
+          prerequisiteState: condition.state,
+        })),
+      };
+    }),
+  };
+  return { resolved, newContentIds, reusedContentIds };
+}
+
+function buildGraph(units: readonly FactoryTaskUnit[]): FactoryTaskGraph {
+  const unitById = new Map(units.map(unit => [unit.id, unit]));
+  const roots: string[] = [];
+  const children: Record<string, string[]> = Object.fromEntries(units.map(unit => [unit.id, []]));
+  const prerequisites: Record<string, string[]> = {};
+  const joins: string[] = [];
+  const ready: string[] = [];
+  const waiting: Record<string, FactoryTaskWaitingReason[]> = {};
+
+  for (const unit of units) {
+    const prerequisiteIds: string[] = [];
+    const reasons: FactoryTaskWaitingReason[] = [];
+    for (const condition of unit.conditions) {
+      if (!prerequisiteIds.includes(condition.workItemId)) {
+        prerequisiteIds.push(condition.workItemId);
+      }
+      const prerequisite = unitById.get(condition.workItemId);
+      const currentState = prerequisite?.state ?? null;
+      if (currentState !== condition.state) {
+        reasons.push({
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          expectedState: condition.state,
+          currentState,
+          reason: 'work_item_state_unsatisfied',
+        });
+      }
+    }
+    prerequisites[unit.id] = prerequisiteIds;
+    if (unit.conditions.length === 0) roots.push(unit.id);
+    if (prerequisiteIds.length > 1) joins.push(unit.id);
+    for (const prerequisiteId of prerequisiteIds) {
+      const list = children[prerequisiteId];
+      if (list && !list.includes(unit.id)) list.push(unit.id);
+    }
+    if (reasons.length === 0) ready.push(unit.id);
+    else waiting[unit.id] = reasons;
+  }
+
+  return { roots, children, prerequisites, joins, ready, waiting };
+}
+
+function snapshotToDetailed(
+  snapshot: TaskSnapshot,
+  textById: ReadonlyMap<string, string>
+): { prompt: string; milestones: FactoryTaskMilestone[]; units: FactoryTaskUnit[] } {
+  const text = (contentId: string): string => {
+    const value = textById.get(contentId);
+    if (value === undefined) throw new Error('Factory task content is unavailable');
+    return value;
+  };
+  return {
+    prompt: text(snapshot.promptContentId),
+    milestones: snapshot.milestones.map(milestone => ({
+      id: milestone.id,
+      position: milestone.position,
+      plan: milestone.planContentId ? text(milestone.planContentId) : null,
+      exitCriteria: milestone.exitCriteriaContentId ? text(milestone.exitCriteriaContentId) : null,
+      outline: milestone.outline,
+    })),
+    units: snapshot.units.map(unit => ({
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: text(unit.descriptionContentId),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      checklist: unit.checklist.map(item => ({
+        id: item.id,
+        position: item.position,
+        label: text(item.labelContentId),
+        done: item.done,
+        completedBy: item.completedBy,
+        completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+      })),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.prerequisiteUnitId,
+        state: condition.prerequisiteState,
+      })),
+    })),
+  };
+}
+
+function draftToDetailed(
+  draft: DraftTask,
+  previousTextById: ReadonlyMap<string, string>
+): { prompt: string; milestones: FactoryTaskMilestone[]; units: FactoryTaskUnit[] } {
+  const text = (slot: TextSlot | null): string | null => {
+    if (!slot) return null;
+    if (slot.kind === 'new') return slot.text;
+    const value = previousTextById.get(slot.contentId);
+    if (value === undefined) throw new Error('Factory task content is unavailable');
+    return value;
+  };
+  const requiredText = (slot: TextSlot): string => {
+    const value = text(slot);
+    if (value === null) throw new Error('Factory task content is unavailable');
+    return value;
+  };
+  return {
+    prompt: requiredText(draft.prompt),
+    milestones: draft.milestones.map(milestone => ({
+      id: milestone.id,
+      position: milestone.position,
+      plan: text(milestone.plan),
+      exitCriteria: text(milestone.exitCriteria),
+      outline: milestone.outline,
+    })),
+    units: draft.units.map(unit => ({
+      id: unit.id,
+      position: unit.position,
+      milestoneId: unit.milestoneId,
+      description: requiredText(unit.description),
+      machineVersion: unit.machineVersion,
+      state: unit.state,
+      checklist: unit.checklist.map(item => ({
+        id: item.id,
+        position: item.position,
+        label: requiredText(item.label),
+        done: item.done,
+        completedBy: item.completedBy,
+        completedAt: item.completedAt ? item.completedAt.toISOString() : null,
+      })),
+      conditions: unit.conditions.map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.workItemId,
+        state: condition.state,
+      })),
+    })),
+  };
+}
+
+function collectSnapshotContentIds(snapshot: TaskSnapshot): string[] {
+  const ids = new Set<string>([snapshot.promptContentId]);
+  for (const milestone of snapshot.milestones) {
+    if (milestone.planContentId) ids.add(milestone.planContentId);
+    if (milestone.exitCriteriaContentId) ids.add(milestone.exitCriteriaContentId);
+  }
+  for (const unit of snapshot.units) {
+    ids.add(unit.descriptionContentId);
+    for (const item of unit.checklist) ids.add(item.labelContentId);
+  }
+  return [...ids];
+}
+
+async function loadTaskContentTexts(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  ownerId: string,
+  snapshot: TaskSnapshot
+): Promise<Map<string, string>> {
+  const contentIds = collectSnapshotContentIds(snapshot);
+  const versions = await db
+    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
+    .from(contentVersions)
+    .where(
+      and(
+        inArray(contentVersions.id, contentIds),
+        eq(contentVersions.ownerId, ownerId),
+        eq(contentVersions.state, 'ready')
+      )
+    );
+  if (versions.length !== contentIds.length) {
+    throw new Error('Factory task content is unavailable');
+  }
+  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
+  const entries = await Promise.all(
+    contentIds.map(async id => {
+      const objectKey = keyById.get(id);
+      if (!objectKey) throw new Error('Factory task content is unavailable');
+      const stream = await store.get(objectKey);
+      if (!stream) throw new Error('Factory task content is unavailable');
+      return [id, await new Response(stream).text()] as const;
+    })
+  );
+  return new Map(entries);
+}
+
+async function loadSnapshotRows(
+  db: FactoryDatabase,
+  revision: {
+    id: string;
+    taskId: string;
+    version: number;
+    promptContentId: string;
+    configurationId: string;
+    configurationRevisionId: string;
+    machineVersion: number;
+    createdAt: Date;
+  }
+): Promise<TaskSnapshot> {
+  const milestoneRows = await db
+    .select({
+      id: taskRevisionMilestones.milestoneId,
+      position: taskRevisionMilestones.position,
+      planContentId: taskRevisionMilestones.planContentId,
+      exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+      outline: taskRevisionMilestones.outline,
+    })
+    .from(taskRevisionMilestones)
+    .where(eq(taskRevisionMilestones.revisionId, revision.id))
+    .orderBy(asc(taskRevisionMilestones.position));
+
+  const unitRows = await db
+    .select({
+      id: taskRevisionUnits.unitId,
+      position: taskRevisionUnits.position,
+      milestoneId: taskRevisionUnits.milestoneId,
+      descriptionContentId: taskRevisionUnits.descriptionContentId,
+      machineVersion: taskRevisionUnits.machineVersion,
+      state: taskRevisionUnits.state,
+    })
+    .from(taskRevisionUnits)
+    .where(eq(taskRevisionUnits.revisionId, revision.id))
+    .orderBy(asc(taskRevisionUnits.position));
+
+  const conditionRows = await db
+    .select({
+      unitId: taskRevisionUnitConditions.unitId,
+      position: taskRevisionUnitConditions.position,
+      condition: taskRevisionUnitConditions.condition,
+      prerequisiteUnitId: taskRevisionUnitConditions.prerequisiteUnitId,
+      prerequisiteState: taskRevisionUnitConditions.prerequisiteState,
+    })
+    .from(taskRevisionUnitConditions)
+    .where(eq(taskRevisionUnitConditions.revisionId, revision.id))
+    .orderBy(asc(taskRevisionUnitConditions.unitId), asc(taskRevisionUnitConditions.position));
+
+  const checklistRows = await db
+    .select({
+      unitId: taskRevisionUnitChecklist.unitId,
+      id: taskRevisionUnitChecklist.checklistItemId,
+      position: taskRevisionUnitChecklist.position,
+      labelContentId: taskRevisionUnitChecklist.labelContentId,
+      done: taskRevisionUnitChecklist.done,
+      completedBy: taskRevisionUnitChecklist.completedBy,
+      completedAt: taskRevisionUnitChecklist.completedAt,
+    })
+    .from(taskRevisionUnitChecklist)
+    .where(eq(taskRevisionUnitChecklist.revisionId, revision.id))
+    .orderBy(asc(taskRevisionUnitChecklist.unitId), asc(taskRevisionUnitChecklist.position));
+
+  const conditionsByUnit = new Map<string, SnapshotCondition[]>();
+  for (const row of conditionRows) {
+    const list = conditionsByUnit.get(row.unitId) ?? [];
+    list.push({
+      position: row.position,
+      condition: row.condition as typeof FACTORY_WORK_ITEM_STATE_CONDITION,
+      prerequisiteUnitId: row.prerequisiteUnitId,
+      prerequisiteState: row.prerequisiteState,
+    });
+    conditionsByUnit.set(row.unitId, list);
+  }
+  const checklistByUnit = new Map<string, SnapshotChecklistItem[]>();
+  for (const row of checklistRows) {
+    const list = checklistByUnit.get(row.unitId) ?? [];
+    list.push({
+      id: row.id,
+      position: row.position,
+      labelContentId: row.labelContentId,
+      done: row.done,
+      completedBy: row.completedBy,
+      completedAt: row.completedAt,
+    });
+    checklistByUnit.set(row.unitId, list);
+  }
+
+  return {
+    revisionId: revision.id,
+    taskId: revision.taskId,
+    version: revision.version,
+    promptContentId: revision.promptContentId,
+    configurationId: revision.configurationId,
+    configurationRevisionId: revision.configurationRevisionId,
+    machineVersion: revision.machineVersion,
+    createdAt: revision.createdAt,
+    milestones: milestoneRows.map(row => ({ ...row })),
+    units: unitRows.map(unit => ({
+      ...unit,
+      conditions: conditionsByUnit.get(unit.id) ?? [],
+      checklist: checklistByUnit.get(unit.id) ?? [],
+    })),
+  };
+}
+
+async function loadRevisionSnapshot(
+  db: FactoryDatabase,
+  ownerId: string,
+  taskId: string,
+  revisionId: string
+): Promise<TaskSnapshot | null> {
+  const [revision] = await db
+    .select({
+      id: taskRevisions.id,
+      taskId: taskRevisions.taskId,
+      version: taskRevisions.version,
+      promptContentId: taskRevisions.promptContentId,
+      configurationId: taskRevisions.configurationId,
+      configurationRevisionId: taskRevisions.configurationRevisionId,
+      machineVersion: taskRevisions.machineVersion,
+      createdAt: taskRevisions.createdAt,
+    })
+    .from(taskRevisions)
+    .innerJoin(tasks, eq(tasks.id, taskRevisions.taskId))
+    .where(
+      and(
+        eq(taskRevisions.id, revisionId),
+        eq(taskRevisions.taskId, taskId),
+        eq(tasks.ownerId, ownerId)
+      )
+    )
+    .limit(1);
+  if (!revision) return null;
+  return loadSnapshotRows(db, revision);
+}
+
+async function loadTaskCurrentState(
+  db: FactoryDatabase,
+  ownerId: string,
+  taskId: string
+): Promise<CurrentTaskState | null> {
+  const [task] = await db
+    .select(taskRowSelection)
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  if (!task) return null;
+  const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, task.currentRevisionId);
+  if (!snapshot) throw new Error('Factory task revision is unavailable');
+  return { task, snapshot };
+}
+
+async function resolveConfigurationPinWorkflow(
+  db: FactoryDatabase,
+  ownerId: string,
+  configurationId: string,
+  configurationRevisionId: string
+): Promise<FactoryWorkflowDefinition | null> {
+  const [row] = await db
+    .select({
+      id: configurations.id,
+      workflow: configurationRevisions.workflow,
+    })
+    .from(configurations)
+    .innerJoin(
+      configurationRevisions,
+      eq(configurationRevisions.configurationId, configurations.id)
+    )
+    .where(
+      and(
+        eq(configurations.id, configurationId),
+        eq(configurations.ownerId, ownerId),
+        eq(configurationRevisions.id, configurationRevisionId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  const workflow =
+    row.workflow === null ? null : factoryWorkflowDefinitionSchema.parse(row.workflow);
+  return resolveFactoryWorkflowDefinition(workflow);
+}
+
+const TASK_INSERT_BATCH_ROWS = 2000;
+
+function chunkTaskRows<T>(rows: readonly T[]): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < rows.length; index += TASK_INSERT_BATCH_ROWS) {
+    batches.push(rows.slice(index, index + TASK_INSERT_BATCH_ROWS));
+  }
+  return batches;
+}
+
+async function insertTaskStructure(
+  tx: FactoryTransaction,
+  revisionId: string,
+  resolved: ResolvedTask
+) {
+  for (const batch of chunkTaskRows(resolved.milestones)) {
+    await tx.insert(taskRevisionMilestones).values(
+      batch.map(milestone => ({
+        revisionId,
+        milestoneId: milestone.id,
+        position: milestone.position,
+        planContentId: milestone.planContentId,
+        exitCriteriaContentId: milestone.exitCriteriaContentId,
+        outline: milestone.outline,
+      }))
+    );
+  }
+  if (resolved.units.length > 0) {
+    for (const batch of chunkTaskRows(resolved.units)) {
+      await tx.insert(taskRevisionUnits).values(
+        batch.map(unit => ({
+          revisionId,
+          unitId: unit.id,
+          milestoneId: unit.milestoneId,
+          position: unit.position,
+          descriptionContentId: unit.descriptionContentId,
+          machineVersion: unit.machineVersion,
+          state: unit.state,
+        }))
+      );
+    }
+    const conditionRows = resolved.units.flatMap(unit =>
+      unit.conditions.map(condition => ({
+        revisionId,
+        unitId: unit.id,
+        position: condition.position,
+        condition: condition.condition,
+        prerequisiteUnitId: condition.prerequisiteUnitId,
+        prerequisiteState: condition.prerequisiteState,
+      }))
+    );
+    for (const batch of chunkTaskRows(conditionRows)) {
+      await tx.insert(taskRevisionUnitConditions).values(batch);
+    }
+    const checklistRows = resolved.units.flatMap(unit =>
+      unit.checklist.map(item => ({
+        revisionId,
+        unitId: unit.id,
+        checklistItemId: item.id,
+        position: item.position,
+        labelContentId: item.labelContentId,
+        done: item.done,
+        completedBy: item.completedBy,
+        completedAt: item.completedAt,
+      }))
+    );
+    for (const batch of chunkTaskRows(checklistRows)) {
+      await tx.insert(taskRevisionUnitChecklist).values(batch);
+    }
+  }
+}
+
+function normalizeCreateRequest(input: CreateFactoryTaskInput, defaultMachineVersion: number) {
+  const machineVersion = input.machineVersion ?? defaultMachineVersion;
+  return {
+    configurationId: input.configurationId,
+    configurationRevisionId: input.configurationRevisionId,
+    prompt: input.prompt,
+    machineVersion,
+    milestones: (input.milestones ?? []).map(milestone => ({
+      id: milestone.id,
+      ...(milestone.plan !== undefined ? { plan: milestone.plan } : {}),
+      ...(milestone.exitCriteria !== undefined ? { exitCriteria: milestone.exitCriteria } : {}),
+      outline: milestone.outline ?? false,
+    })),
+    units: (input.units ?? []).map(unit => ({
+      id: unit.id,
+      milestoneId: unit.milestoneId ?? null,
+      description: unit.description,
+      machineVersion: unit.machineVersion ?? machineVersion,
+      checklist: (unit.checklist ?? []).map(item => ({
+        id: item.id,
+        label: item.label,
+        done: item.done ?? false,
+      })),
+      conditions: (unit.conditions ?? []).map(condition => ({
+        condition: condition.condition,
+        workItemId: condition.workItemId,
+        state: condition.state,
+        ...(condition.taskId !== undefined ? { taskId: condition.taskId } : {}),
+      })),
+    })),
+  };
+}
+
+function normalizeUpdateRequest(taskId: string, input: UpdateFactoryTaskInput) {
+  return {
+    taskId,
+    expectedVersion: input.expectedVersion,
+    ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+    ...(input.configurationId !== undefined ? { configurationId: input.configurationId } : {}),
+    ...(input.configurationRevisionId !== undefined
+      ? { configurationRevisionId: input.configurationRevisionId }
+      : {}),
+    ...(input.machineVersion !== undefined ? { machineVersion: input.machineVersion } : {}),
+    ...(input.milestones !== undefined
+      ? {
+          milestones: input.milestones.map(milestone => ({
+            id: milestone.id,
+            ...(milestone.plan !== undefined ? { plan: milestone.plan } : {}),
+            ...(milestone.exitCriteria !== undefined
+              ? { exitCriteria: milestone.exitCriteria }
+              : {}),
+            outline: milestone.outline ?? false,
+          })),
+        }
+      : {}),
+    ...(input.units !== undefined
+      ? {
+          units: input.units.map(unit => ({
+            id: unit.id,
+            milestoneId: unit.milestoneId ?? null,
+            description: unit.description,
+            ...(unit.machineVersion !== undefined ? { machineVersion: unit.machineVersion } : {}),
+            checklist: (unit.checklist ?? []).map(item => ({
+              id: item.id,
+              label: item.label,
+              done: item.done ?? false,
+            })),
+            conditions: (unit.conditions ?? []).map(condition => ({
+              condition: condition.condition,
+              workItemId: condition.workItemId,
+              state: condition.state,
+              ...(condition.taskId !== undefined ? { taskId: condition.taskId } : {}),
+            })),
+          })),
+        }
+      : {}),
+  };
+}
+
+export async function listFactoryTasks(
+  db: FactoryDatabase,
+  ownerId: string
+): Promise<FactoryTaskSummary[]> {
+  const rows = await db
+    .select(taskSummarySelection)
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(eq(tasks.ownerId, ownerId))
+    .orderBy(asc(tasks.createdAt), asc(tasks.id));
+  return rows.map(toSummaryRow);
+}
+
+export async function getFactoryTaskSummary(
+  db: FactoryDatabase,
+  ownerId: string,
+  taskId: string
+): Promise<FactoryTaskSummary | null> {
+  const [row] = await db
+    .select(taskSummarySelection)
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .where(and(eq(tasks.id, taskId), eq(tasks.ownerId, ownerId)))
+    .limit(1);
+  return row ? toSummaryRow(row) : null;
+}
+
+export async function getFactoryTask(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  ownerId: string,
+  taskId: string
+): Promise<FactoryTask | null> {
+  const current = await loadTaskCurrentState(db, ownerId, taskId);
+  if (!current) return null;
+  const revisionRows = await db
+    .select({
+      id: taskRevisions.id,
+      version: taskRevisions.version,
+      configurationId: taskRevisions.configurationId,
+      configurationRevisionId: taskRevisions.configurationRevisionId,
+      machineVersion: taskRevisions.machineVersion,
+      createdAt: taskRevisions.createdAt,
+    })
+    .from(taskRevisions)
+    .where(eq(taskRevisions.taskId, taskId))
+    .orderBy(asc(taskRevisions.version));
+  const textById = await loadTaskContentTexts(db, store, ownerId, current.snapshot);
+  const detailed = snapshotToDetailed(current.snapshot, textById);
+  const summary = toSummary({
+    ...current.task,
+    configurationId: current.snapshot.configurationId,
+    configurationRevisionId: current.snapshot.configurationRevisionId,
+    machineVersion: current.snapshot.machineVersion,
+  });
+  return {
+    ...summary,
+    revisions: revisionRows.map(row => ({
+      id: row.id,
+      version: row.version,
+      configurationId: row.configurationId,
+      configurationRevisionId: row.configurationRevisionId,
+      machineVersion: row.machineVersion,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    prompt: detailed.prompt,
+    milestones: detailed.milestones,
+    units: detailed.units,
+    graph: buildGraph(detailed.units),
+  };
+}
+
+export async function readFactoryTaskRevision(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  ownerId: string,
+  taskId: string,
+  revisionId: string
+): Promise<FactoryTaskRevision | null> {
+  const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, revisionId);
+  if (!snapshot) return null;
+  const textById = await loadTaskContentTexts(db, store, ownerId, snapshot);
+  const detailed = snapshotToDetailed(snapshot, textById);
+  return {
+    id: snapshot.revisionId,
+    taskId: snapshot.taskId,
+    version: snapshot.version,
+    configurationId: snapshot.configurationId,
+    configurationRevisionId: snapshot.configurationRevisionId,
+    machineVersion: snapshot.machineVersion,
+    createdAt: snapshot.createdAt.toISOString(),
+    prompt: detailed.prompt,
+    milestones: detailed.milestones,
+    units: detailed.units,
+    graph: buildGraph(detailed.units),
+  };
+}
+
+export async function createFactoryTask(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  input: { ownerId: string; idempotencyKey: string; input: CreateFactoryTaskInput }
+): Promise<CreateFactoryTaskResult> {
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    input.ownerId,
+    input.input.configurationId,
+    input.input.configurationRevisionId
+  );
+  if (!workflow) return { status: 'invalid_request' };
+
+  const request = normalizeCreateRequest(input.input, workflow.unitMachine.version);
+  const scope = 'tasks.create';
+  const idempotency = {
+    db,
+    ownerId: input.ownerId,
+    scope,
+    key: input.idempotencyKey,
+    request,
+    storedResponseSchema: factoryTaskSummarySchema,
+  };
+  const preflight = await checkFactoryIdempotentWrite(idempotency);
+  if (preflight.status === 'replayed') return preflight;
+  if (preflight.status === 'conflict') return preflight;
+
+  const draft = buildDraftForCreate(input.input, input.ownerId, new Date(), workflow);
+  if (!validateDraftStructure(draft, { taskId: null, workflow })) {
+    return { status: 'invalid_request' };
+  }
+
+  const stagedIds = await stageFactoryContentBatch(
+    db,
+    store,
+    input.ownerId,
+    collectDraftTexts(draft)
+  );
+  const { resolved, newContentIds, reusedContentIds } = resolveDraft(draft, stagedIds);
+  const uniqueNewContentIds = [...new Set(newContentIds)];
+  const uniqueReusedContentIds = [...new Set(reusedContentIds)];
+
+  try {
+    const result = await runFactoryIdempotentWrite({
+      ...idempotency,
+      responseSchema: factoryTaskSummarySchema,
+      write: async tx => {
+        const taskId = randomUUID();
+        const revisionId = randomUUID();
+        for (const contentId of uniqueNewContentIds) {
+          await publishFactoryContent(tx, input.ownerId, contentId);
+        }
+        for (const contentId of uniqueReusedContentIds) {
+          await assertFactoryContentReady(tx, input.ownerId, contentId);
+        }
+        const [task] = await tx
+          .insert(tasks)
+          .values({
+            id: taskId,
+            ownerId: input.ownerId,
+            version: 1,
+            currentRevisionId: revisionId,
+          })
+          .returning(taskRowSelection);
+        if (!task) throw new Error('Factory task was not created');
+        await tx.insert(taskRevisions).values({
+          id: revisionId,
+          taskId,
+          version: 1,
+          promptContentId: resolved.promptContentId,
+          configurationId: resolved.configurationId,
+          configurationRevisionId: resolved.configurationRevisionId,
+          machineVersion: resolved.machineVersion,
+        });
+        await insertTaskStructure(tx, revisionId, resolved);
+        await appendFactoryJournalEntry(tx, {
+          ownerId: input.ownerId,
+          actor: { kind: 'user', userId: input.ownerId },
+          action: 'create_task',
+          target: `task:${taskId}`,
+          outcome: 'accepted',
+          taskId,
+          taskRevisionId: revisionId,
+          version: 1,
+        });
+        return toSummary({
+          ...task,
+          configurationId: resolved.configurationId,
+          configurationRevisionId: resolved.configurationRevisionId,
+          machineVersion: resolved.machineVersion,
+        });
+      },
+    });
+    if (result.status !== 'applied') {
+      await discardPendingFactoryContent(db, store, input.ownerId, uniqueNewContentIds);
+    }
+    return result;
+  } catch (error) {
+    await discardPendingFactoryContent(db, store, input.ownerId, uniqueNewContentIds);
+    throw error;
+  }
+}
+
+export async function previewFactoryTask(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  input: { ownerId: string; taskId: string; input: UpdateFactoryTaskInput }
+): Promise<PreviewFactoryTaskResult> {
+  const current = await loadTaskCurrentState(db, input.ownerId, input.taskId);
+  if (!current) return { status: 'not_found' };
+  if (current.task.version !== input.input.expectedVersion) {
+    return { status: 'stale_version' };
+  }
+
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    input.ownerId,
+    input.input.configurationId ?? current.snapshot.configurationId,
+    input.input.configurationRevisionId ?? current.snapshot.configurationRevisionId
+  );
+  if (!workflow) return { status: 'invalid_request' };
+  const draft = buildDraftForUpdate(
+    current.snapshot,
+    input.input,
+    input.ownerId,
+    new Date(),
+    workflow
+  );
+  if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
+    return { status: 'invalid_request' };
+  }
+
+  const previousTextById = await loadTaskContentTexts(db, store, input.ownerId, current.snapshot);
+  const previous = snapshotToDetailed(current.snapshot, previousTextById);
+  const proposed = draftToDetailed(draft, previousTextById);
+  const changes = diffTaskSnapshots(current.snapshot, previous, draft, proposed);
+  return {
+    status: 'preview',
+    preview: {
+      taskId: input.taskId,
+      currentVersion: current.task.version,
+      proposedVersion: current.task.version + 1,
+      changed: changes.length > 0,
+      changes,
+      graph: buildGraph(proposed.units),
+    },
+  };
+}
+
+function sameConditions(
+  left: readonly FactoryTaskCondition[],
+  right: readonly FactoryTaskCondition[]
+) {
+  if (left.length !== right.length) return false;
+  return left.every((condition, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      other.condition === condition.condition &&
+      other.workItemId === condition.workItemId &&
+      other.state === condition.state
+    );
+  });
+}
+
+function diffTaskSnapshots(
+  previousSnapshot: TaskSnapshot,
+  previous: {
+    prompt: string;
+    milestones: readonly FactoryTaskMilestone[];
+    units: readonly FactoryTaskUnit[];
+  },
+  draft: DraftTask,
+  proposed: {
+    prompt: string;
+    milestones: readonly FactoryTaskMilestone[];
+    units: readonly FactoryTaskUnit[];
+  }
+): FactoryTaskChange[] {
+  const changes: FactoryTaskChange[] = [];
+  if (previous.prompt !== proposed.prompt) {
+    changes.push({ kind: 'prompt', action: 'updated' });
+  }
+  if (
+    previousSnapshot.configurationId !== draft.configurationId ||
+    previousSnapshot.configurationRevisionId !== draft.configurationRevisionId
+  ) {
+    changes.push({
+      kind: 'configuration_pin',
+      action: 'updated',
+      configurationId: draft.configurationId,
+      configurationRevisionId: draft.configurationRevisionId,
+    });
+  }
+  if (previousSnapshot.machineVersion !== draft.machineVersion) {
+    changes.push({
+      kind: 'machine_version',
+      action: 'updated',
+      from: previousSnapshot.machineVersion,
+      to: draft.machineVersion,
+    });
+  }
+
+  const previousMilestones = new Map(previous.milestones.map(item => [item.id, item]));
+  const proposedMilestones = new Map(proposed.milestones.map(item => [item.id, item]));
+  for (const milestone of proposed.milestones) {
+    const old = previousMilestones.get(milestone.id);
+    if (!old) {
+      changes.push({ kind: 'milestone', id: milestone.id, action: 'added' });
+      continue;
+    }
+    const fields: string[] = [];
+    if (old.position !== milestone.position) fields.push('position');
+    if (old.plan !== milestone.plan) fields.push('plan');
+    if (old.exitCriteria !== milestone.exitCriteria) fields.push('exitCriteria');
+    if (old.outline !== milestone.outline) fields.push('outline');
+    if (fields.length > 0) {
+      changes.push({ kind: 'milestone', id: milestone.id, action: 'updated', fields });
+    }
+  }
+  for (const milestone of previous.milestones) {
+    if (!proposedMilestones.has(milestone.id)) {
+      changes.push({ kind: 'milestone', id: milestone.id, action: 'removed' });
+    }
+  }
+
+  const previousUnits = new Map(previous.units.map(item => [item.id, item]));
+  const proposedUnits = new Map(proposed.units.map(item => [item.id, item]));
+  for (const unit of proposed.units) {
+    const old = previousUnits.get(unit.id);
+    if (!old) {
+      changes.push({ kind: 'unit', id: unit.id, action: 'added' });
+      for (const item of unit.checklist) {
+        changes.push({ kind: 'checklist', unitId: unit.id, id: item.id, action: 'added' });
+      }
+      for (const condition of unit.conditions) {
+        changes.push({
+          kind: 'condition',
+          unitId: unit.id,
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          state: condition.state,
+          action: 'added',
+        });
+      }
+      continue;
+    }
+    const fields: string[] = [];
+    if (old.position !== unit.position) fields.push('position');
+    if (old.milestoneId !== unit.milestoneId) fields.push('milestoneId');
+    if (old.description !== unit.description) fields.push('description');
+    if (old.machineVersion !== unit.machineVersion) fields.push('machineVersion');
+    if (old.state !== unit.state) fields.push('state');
+    if (!sameConditions(old.conditions, unit.conditions)) fields.push('conditions');
+    if (fields.length > 0) {
+      changes.push({ kind: 'unit', id: unit.id, action: 'updated', fields });
+    }
+
+    const oldChecklist = new Map(old.checklist.map(item => [item.id, item]));
+    const newChecklist = new Map(unit.checklist.map(item => [item.id, item]));
+    for (const item of unit.checklist) {
+      const oldItem = oldChecklist.get(item.id);
+      if (!oldItem) {
+        changes.push({ kind: 'checklist', unitId: unit.id, id: item.id, action: 'added' });
+        continue;
+      }
+      const itemFields: string[] = [];
+      if (oldItem.position !== item.position) itemFields.push('position');
+      if (oldItem.label !== item.label) itemFields.push('label');
+      if (oldItem.done !== item.done) itemFields.push('done');
+      if (oldItem.completedBy !== item.completedBy) itemFields.push('completedBy');
+      if (oldItem.completedAt !== item.completedAt) itemFields.push('completedAt');
+      if (itemFields.length > 0) {
+        changes.push({
+          kind: 'checklist',
+          unitId: unit.id,
+          id: item.id,
+          action: 'updated',
+          fields: itemFields,
+        });
+      }
+    }
+    for (const item of old.checklist) {
+      if (!newChecklist.has(item.id)) {
+        changes.push({ kind: 'checklist', unitId: unit.id, id: item.id, action: 'removed' });
+      }
+    }
+
+    if (!sameConditions(old.conditions, unit.conditions)) {
+      const conditionKey = (condition: FactoryTaskCondition) =>
+        `${condition.condition}:${condition.workItemId}:${condition.state}`;
+      const oldConditions = new Map(old.conditions.map(item => [conditionKey(item), item]));
+      const newConditions = new Map(unit.conditions.map(item => [conditionKey(item), item]));
+      for (const condition of unit.conditions) {
+        if (!oldConditions.has(conditionKey(condition))) {
+          changes.push({
+            kind: 'condition',
+            unitId: unit.id,
+            condition: condition.condition,
+            workItemId: condition.workItemId,
+            state: condition.state,
+            action: 'added',
+          });
+        }
+      }
+      for (const condition of old.conditions) {
+        if (!newConditions.has(conditionKey(condition))) {
+          changes.push({
+            kind: 'condition',
+            unitId: unit.id,
+            condition: condition.condition,
+            workItemId: condition.workItemId,
+            state: condition.state,
+            action: 'removed',
+          });
+        }
+      }
+    }
+  }
+  for (const unit of previous.units) {
+    if (!proposedUnits.has(unit.id)) {
+      changes.push({ kind: 'unit', id: unit.id, action: 'removed' });
+      for (const item of unit.checklist) {
+        changes.push({ kind: 'checklist', unitId: unit.id, id: item.id, action: 'removed' });
+      }
+      for (const condition of unit.conditions) {
+        changes.push({
+          kind: 'condition',
+          unitId: unit.id,
+          condition: condition.condition,
+          workItemId: condition.workItemId,
+          state: condition.state,
+          action: 'removed',
+        });
+      }
+    }
+  }
+  return changes;
+}
+
+export async function reviseFactoryTask(
+  db: FactoryDatabase,
+  store: FactoryBlobStore,
+  input: {
+    ownerId: string;
+    taskId: string;
+    idempotencyKey: string;
+    input: UpdateFactoryTaskInput;
+  }
+): Promise<ReviseFactoryTaskResult> {
+  const request = normalizeUpdateRequest(input.taskId, input.input);
+  const scope = 'tasks.revise';
+  const idempotency = {
+    db,
+    ownerId: input.ownerId,
+    scope,
+    key: input.idempotencyKey,
+    request,
+    storedResponseSchema: factoryTaskSummarySchema,
+  };
+  const preflight = await checkFactoryIdempotentWrite(idempotency);
+  if (preflight.status === 'replayed') return preflight;
+  if (preflight.status === 'conflict') return preflight;
+
+  const current = await loadTaskCurrentState(db, input.ownerId, input.taskId);
+  if (!current) return { status: 'not_found' };
+  if (current.task.version !== input.input.expectedVersion) {
+    const recheck = await checkFactoryIdempotentWrite(idempotency);
+    if (recheck.status === 'replayed') return recheck;
+    if (recheck.status === 'conflict') return recheck;
+    return { status: 'stale_version' };
+  }
+
+  const now = new Date();
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    input.ownerId,
+    input.input.configurationId ?? current.snapshot.configurationId,
+    input.input.configurationRevisionId ?? current.snapshot.configurationRevisionId
+  );
+  if (!workflow) return { status: 'invalid_request' };
+  const draft = buildDraftForUpdate(current.snapshot, input.input, input.ownerId, now, workflow);
+  if (!validateDraftStructure(draft, { taskId: input.taskId, workflow })) {
+    return { status: 'invalid_request' };
+  }
+
+  const stagedIds = await stageFactoryContentBatch(
+    db,
+    store,
+    input.ownerId,
+    collectDraftTexts(draft)
+  );
+  const { resolved, newContentIds, reusedContentIds } = resolveDraft(draft, stagedIds);
+  const uniqueNewContentIds = [...new Set(newContentIds)];
+  const uniqueReusedContentIds = [...new Set(reusedContentIds)];
+
+  try {
+    const result = await runFactoryIdempotentWrite({
+      ...idempotency,
+      responseSchema: factoryTaskSummarySchema,
+      write: async tx => {
+        const nextVersion = input.input.expectedVersion + 1;
+        const revisionId = randomUUID();
+        const [updated] = await tx
+          .update(tasks)
+          .set({
+            version: nextVersion,
+            currentRevisionId: revisionId,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(tasks.id, input.taskId),
+              eq(tasks.ownerId, input.ownerId),
+              eq(tasks.version, input.input.expectedVersion)
+            )
+          )
+          .returning(taskRowSelection);
+        if (!updated) throw new FactoryTaskStaleError();
+
+        for (const contentId of uniqueNewContentIds) {
+          await publishFactoryContent(tx, input.ownerId, contentId);
+        }
+        for (const contentId of uniqueReusedContentIds) {
+          await assertFactoryContentReady(tx, input.ownerId, contentId);
+        }
+        await tx.insert(taskRevisions).values({
+          id: revisionId,
+          taskId: input.taskId,
+          version: nextVersion,
+          promptContentId: resolved.promptContentId,
+          configurationId: resolved.configurationId,
+          configurationRevisionId: resolved.configurationRevisionId,
+          machineVersion: resolved.machineVersion,
+        });
+        await insertTaskStructure(tx, revisionId, resolved);
+        await appendFactoryJournalEntry(tx, {
+          ownerId: input.ownerId,
+          actor: { kind: 'user', userId: input.ownerId },
+          action: 'revise_task',
+          target: `task:${input.taskId}`,
+          outcome: 'accepted',
+          taskId: input.taskId,
+          taskRevisionId: revisionId,
+          version: nextVersion,
+        });
+        return toSummary({
+          ...updated,
+          configurationId: resolved.configurationId,
+          configurationRevisionId: resolved.configurationRevisionId,
+          machineVersion: resolved.machineVersion,
+        });
+      },
+    });
+    if (result.status !== 'applied') {
+      await discardPendingFactoryContent(db, store, input.ownerId, uniqueNewContentIds);
+    }
+    return result;
+  } catch (error) {
+    await discardPendingFactoryContent(db, store, input.ownerId, uniqueNewContentIds);
+    if (error instanceof FactoryTaskStaleError) return { status: 'stale_version' };
+    throw error;
+  }
+}

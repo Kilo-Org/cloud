@@ -1,4 +1,8 @@
-import { isValidDayCount } from '@kilocode/app-shared/security-agent';
+import {
+  isValidDayCount,
+  SECURITY_SEVERITIES,
+  SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -11,36 +15,32 @@ import { formatNumber, parseLocalizedNumber } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
-/** The four severities ·SLA tracks a remediation deadline for, in screen order. */
-export type SlaSeverity = 'critical' | 'high' | 'medium' | 'low';
-
-/** One severity's deadline row: its label, the sentence that explains it, and its field. */
-export const SLA_ROWS = [
-  {
-    key: 'critical',
+/** One severity's deadline copy: its label, the sentence that explains it, and its field. */
+const SLA_ROW_COPY = {
+  [SecuritySeverity.CRITICAL]: {
     labelKey: 'common.critical',
     descriptionKey: 'securityAgent.sla.criticalDescription',
   },
-  {
-    key: 'high',
+  [SecuritySeverity.HIGH]: {
     labelKey: 'securityAgent.sla.high',
     descriptionKey: 'securityAgent.sla.highDescription',
   },
-  {
-    key: 'medium',
+  [SecuritySeverity.MEDIUM]: {
     labelKey: 'securityAgent.sla.medium',
     descriptionKey: 'securityAgent.sla.mediumDescription',
   },
-  {
-    key: 'low',
+  [SecuritySeverity.LOW]: {
     labelKey: 'securityAgent.sla.low',
     descriptionKey: 'securityAgent.sla.lowDescription',
   },
-] as const satisfies readonly {
-  key: SlaSeverity;
-  labelKey: string;
-  descriptionKey: string;
-}[];
+} as const satisfies Record<SecuritySeverity, { labelKey: string; descriptionKey: string }>;
+
+/** The severities SLA tracks a remediation deadline for, in canonical screen order. */
+export const SLA_ROWS = SECURITY_SEVERITIES.map(key => ({
+  key,
+  labelKey: SLA_ROW_COPY[key].labelKey,
+  descriptionKey: SLA_ROW_COPY[key].descriptionKey,
+}));
 
 // Uncontrolled numeric TextInput — never pass `value` back on iOS (see
 // apps/mobile/AGENTS.md). The ref holds the raw typed text; `days` holds

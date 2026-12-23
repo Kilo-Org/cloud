@@ -1,3 +1,4 @@
+import { SECURITY_SEVERITIES, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
 
@@ -37,19 +38,19 @@ const CONFIDENCE_LABEL_KEYS = {
   low: 'securityAgent.sla.low',
 } as const;
 
-export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'] as const;
+export const SEVERITY_ORDER = SECURITY_SEVERITIES;
 
 // Literal keys, never a template: the catalog check scans the source for the
 // keys a lookup passes on, and a computed key is invisible to it.
 export const SEVERITY_LABEL_KEYS = {
-  critical: 'common.critical',
-  high: 'securityAgent.sla.high',
-  medium: 'securityAgent.sla.medium',
-  low: 'securityAgent.sla.low',
+  [SecuritySeverity.CRITICAL]: 'common.critical',
+  [SecuritySeverity.HIGH]: 'securityAgent.sla.high',
+  [SecuritySeverity.MEDIUM]: 'securityAgent.sla.medium',
+  [SecuritySeverity.LOW]: 'securityAgent.sla.low',
   // A finding whose severity the scanner never reported. The SLA policy has no
   // row for it, so reuse the finding-details word.
   unknown: 'common.unknown',
-} as const;
+} as const satisfies Record<SecuritySeverity | 'unknown', string>;
 
 // The status words the finding surfaces already use for a stored status code,
 // so the audit row and the finding detail name the same state with one word.

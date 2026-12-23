@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { controller } from './controller';
 import { deriveGatewayToken } from '../auth/gateway-token';
 import { encryptWithSymmetricKey } from '@kilocode/encryption';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 
 type AnalyticsEngineDataPoint = {
   blobs: string[];
@@ -51,6 +52,20 @@ vi.mock('../lib/posthog', () => ({
 
 const sandboxId = 'dXNlci0x';
 
+function makeMintTokensStub() {
+  return vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
+    status: 'ok' as const,
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued' as const,
+      audience,
+      scope,
+      token: 'fixture-sts-token',
+      jti: 'fixture-jti',
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  }));
+}
+
 function makeEnv(options?: {
   gatewayTokenSecret?: string;
   kilocodeApiKey?: string;
@@ -65,6 +80,7 @@ function makeEnv(options?: {
   sts?: {
     mintTokens: (request: { tokens: { audience: string; scope: string }[] }) => Promise<unknown>;
   };
+  stsIssuer?: string;
   backendApiUrl?: string;
   googleWorkspaceOauthClientId?: string;
   googleWorkspaceOauthClientSecret?: string;
@@ -115,6 +131,7 @@ function makeEnv(options?: {
       : undefined,
     BACKEND_API_URL: options?.backendApiUrl ?? 'http://localhost:3000',
     STS: options?.sts,
+    STS_ISSUER: options?.stsIssuer,
     NEXT_PUBLIC_POSTHOG_KEY: options?.posthogKey,
     HYPERDRIVE: options?.hyperdriveConnectionString
       ? { connectionString: options.hyperdriveConnectionString }
@@ -603,7 +620,8 @@ describe('POST /checkin', () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
     const env = makeEnv({
       tryMarkInstanceReady,
-      internalApiSecret: 'internal-secret',
+      sts: { mintTokens: makeMintTokensStub() },
+      stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
     });
     const instanceId = '11111111-1111-4111-8111-111111111111';
@@ -633,7 +651,7 @@ describe('POST /checkin', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          authorization: 'Bearer fixture-sts-token',
         },
         body: JSON.stringify({
           userId: 'user-1',
@@ -657,7 +675,8 @@ describe('POST /checkin', () => {
       tryMarkInstanceReady,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
-      internalApiSecret: 'internal-secret',
+      sts: { mintTokens: makeMintTokensStub() },
+      stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
     });
     const headers = await makeAuthHeaders();
@@ -708,7 +727,8 @@ describe('POST /checkin', () => {
       tryMarkInstanceReady,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
-      internalApiSecret: 'internal-secret',
+      sts: { mintTokens: makeMintTokensStub() },
+      stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
     });
     const headers = await makeAuthHeaders();
@@ -739,7 +759,8 @@ describe('POST /checkin', () => {
       tryMarkInstanceReady,
       confirmInstanceReadyEmailSent,
       releaseInstanceReadyEmailClaim,
-      internalApiSecret: 'internal-secret',
+      sts: { mintTokens: makeMintTokensStub() },
+      stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
     });
     const headers = await makeAuthHeaders();
@@ -771,7 +792,8 @@ describe('POST /checkin', () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: false, userId: null });
     const env = makeEnv({
       tryMarkInstanceReady,
-      internalApiSecret: 'internal-secret',
+      sts: { mintTokens: makeMintTokensStub() },
+      stsIssuer: LOCAL_STS_ISSUER,
       workerEnv: 'development',
     });
     const headers = await makeAuthHeaders();
@@ -799,7 +821,7 @@ describe('POST /checkin', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          authorization: 'Bearer fixture-sts-token',
         },
         body: JSON.stringify({
           userId: 'user-1',
@@ -818,23 +840,12 @@ describe('instance-ready web internal auth', () => {
 
   it('sends an STS bearer and no internal secret to production web', async () => {
     const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
-    const mintTokens = vi.fn(
-      async (request: { tokens: { audience: string; scope: string }[] }) => ({
-        status: 'ok' as const,
-        tokens: request.tokens.map(({ audience, scope }) => ({
-          status: 'issued' as const,
-          audience,
-          scope,
-          token: 'fixture-sts-token',
-          jti: 'fixture-jti',
-          expiresAt: Math.floor(Date.now() / 1000) + 300,
-        })),
-      })
-    );
+    const mintTokens = makeMintTokensStub();
     const env = makeEnv({
       tryMarkInstanceReady,
       sts: { mintTokens },
       backendApiUrl: 'https://app.kilo.ai',
+      internalApiSecret: 'internal-secret',
     });
     const headers = await makeAuthHeaders();
     const fetchSpy = vi
@@ -857,6 +868,59 @@ describe('instance-ready web internal auth', () => {
     });
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://app.kilo.ai/api/internal/kiloclaw/instance-ready',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          authorization: 'Bearer fixture-sts-token',
+        },
+        body: JSON.stringify({
+          userId: 'user-1',
+          sandboxId,
+          shouldNotify: true,
+        }),
+      }
+    );
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.instance-ready.write' }],
+      }),
+      expect.any(String)
+    );
+  });
+
+  it('sends a development STS bearer and no internal secret to local loopback web', async () => {
+    const tryMarkInstanceReady = vi.fn().mockResolvedValue({ shouldNotify: true, userId: null });
+    const mintTokens = makeMintTokensStub();
+    const env = makeEnv({
+      tryMarkInstanceReady,
+      sts: { mintTokens },
+      stsIssuer: LOCAL_STS_ISSUER,
+      workerEnv: 'development',
+      backendApiUrl: 'http://localhost:3000',
+      internalApiSecret: 'internal-secret',
+    });
+    const headers = await makeAuthHeaders();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalled();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://localhost:3000/api/internal/kiloclaw/instance-ready',
       {
         method: 'POST',
         headers: {

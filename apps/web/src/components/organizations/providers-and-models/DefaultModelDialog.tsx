@@ -161,7 +161,10 @@ export function DefaultModelDialog({
   currentDefaultModel,
   organizationPlan,
 }: DefaultModelDialogProps) {
-  const { data: openRouterModels, isLoading: modelsLoading } = useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: modelsLoading } = useModelSelectorList(
+    organizationId,
+    open
+  );
   const configureMutation = useConfigureOrganizationDefaultBehavior();
   const organizationAutoFeatureEnabled = useFeatureFlagEnabled(ORGANIZATION_AUTO_MODEL_FLAG);
   const isDevelopment = process.env.NODE_ENV === 'development';
@@ -179,8 +182,9 @@ export function DefaultModelDialog({
   const [selectedFallbackModel, setSelectedFallbackModel] = useState('');
 
   const availableModels = useMemo(
-    () => (openRouterModels?.data ?? []).filter(model => model.id !== ORG_AUTO_MODEL.id),
-    [openRouterModels?.data]
+    () =>
+      open ? (openRouterModels?.data ?? []).filter(model => model.id !== ORG_AUTO_MODEL.id) : [],
+    [open, openRouterModels?.data]
   );
   const autoTargetModels = useMemo(
     () =>

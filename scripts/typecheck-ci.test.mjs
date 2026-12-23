@@ -2378,6 +2378,21 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node');
 });
 
+test('the workspace matrix narrows STS and UTS to the repository suites for Worker config changes', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(matrix.run, /--argjson affected "\$AFFECTED"/);
+  assert.match(matrix.run, /index\("services\/sts"\)\) == null\)/);
+  assert.match(matrix.run, /index\("services\/uts"\)\) == null\)/);
+  assert.match(
+    matrix.run,
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/sts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "node"/
+  );
+  assert.match(
+    matrix.run,
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "repo-script"/
+  );
+});
+
 test('the kilo-chat suite runs as one unsharded row', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(matrix.run, /elif \$n == "kilo-chat" then/);

@@ -45,6 +45,9 @@ import {
 import {
   feedKid,
   feedOfFeedKid,
+  oidcKid,
+  signerOfOidcKid,
+  signerOfSignerKid,
   signerOfTokenKid,
   tokenKid,
   UTS_FEED_KID_PREFIX,
@@ -193,6 +196,7 @@ import {
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_SIGNER_KEYS_HOLD_MS,
   type FeedKeysEntry,
+  SignerKeysEntrySchema,
   type SignerKeysEntry,
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
@@ -275,12 +279,18 @@ import {
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
+  grantCoversScope,
   isOidcScope,
   oidcClaimsOf,
   oidcScopeOfWire,
   utsScopeEntry,
+  wireScopeOf,
 } from './scopes';
-import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import {
+  RevokeKidRequestSchema,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_KEYS_STAFF_LIST,
+} from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   DeviceGrantSchema,
@@ -594,6 +604,95 @@ describe('token kids', () => {
     expect(signerOfTokenKid(`uts-token-16-${THUMBPRINT}`)).toBeNull();
     expect(signerOfTokenKid(`uts-feed-00-${THUMBPRINT}`)).toBeNull();
     expect(UtsTokenKidSchema.safeParse(`uts-token-16-${THUMBPRINT}`).success).toBe(false);
+  });
+});
+
+describe('ES384 OIDC keys', () => {
+  const es384 = (signer: number) => ({
+    kty: 'EC' as const,
+    crv: 'P-384' as const,
+    x: 'X'.repeat(64),
+    y: 'Y'.repeat(64),
+    kid: oidcKid(signer, THUMBPRINT),
+    alg: 'ES384' as const,
+    use: 'sig' as const,
+  });
+
+  it('name the signer under their own prefix and never parse as a token or feed kid', () => {
+    const kid = oidcKid(7, THUMBPRINT);
+    expect(kid).toBe(`uts-oidc-07-${THUMBPRINT}`);
+    expect(signerOfOidcKid(kid)).toBe(7);
+    expect(signerOfTokenKid(kid)).toBeNull();
+    expect(feedOfFeedKid(kid)).toBeNull();
+    expect(UtsTokenKidSchema.safeParse(kid).success).toBe(false);
+    expect(signerOfOidcKid(tokenKid(7, THUMBPRINT))).toBeNull();
+    expect(signerOfOidcKid(`uts-oidc-16-${THUMBPRINT}`)).toBeNull();
+    expect(() => oidcKid(16, THUMBPRINT)).toThrow();
+  });
+
+  it('are published only as P-384 public keys under an OIDC kid', () => {
+    expect(UtsJwksSchema.safeParse({ keys: [jwk(0), es384(0)] }).success).toBe(true);
+    for (const broken of [
+      { kid: tokenKid(0, THUMBPRINT) },
+      { kid: feedKid(0, THUMBPRINT) },
+      { crv: 'P-256' },
+      { alg: 'ES256' },
+      { x: 'X'.repeat(43) },
+      { y: undefined },
+      { d: 'D'.repeat(64) },
+    ]) {
+      expect(
+        UtsJwksSchema.safeParse({ keys: [{ ...es384(0), ...broken }] }).success,
+        JSON.stringify(broken)
+      ).toBe(false);
+    }
+  });
+
+  it('can be named in an emergency removal like a token key, and a feed key cannot', () => {
+    for (const [kid, accepted] of [
+      [tokenKid(3, THUMBPRINT), true],
+      [oidcKid(3, THUMBPRINT), true],
+      [feedKid(1, THUMBPRINT), false],
+      [`uts-oidc-16-${THUMBPRINT}`, false],
+    ] as const) {
+      expect(RevokeKidRequestSchema.safeParse({ kid }).success, kid).toBe(accepted);
+      expect(signerOfSignerKid(kid), kid).toBe(accepted ? 3 : null);
+    }
+  });
+
+  it('are accepted in the entry of their own signer only', () => {
+    const entry = (signer: number, key: UtsPublicJwk) =>
+      SignerKeysEntrySchema.safeParse({
+        signer,
+        status: 'ok',
+        keys: [jwk(signer), key],
+        readAt: 1,
+      }).success;
+    expect(entry(3, es384(3))).toBe(true);
+    expect(entry(3, es384(4))).toBe(false);
+    // An Ed25519 key stays bound to the token prefix.
+    expect(entry(3, { ...jwk(3), kid: oidcKid(3, THUMBPRINT) })).toBe(false);
+  });
+
+  it('never make a signer entry on their own: it needs a token key', () => {
+    expect(
+      SignerKeysEntrySchema.safeParse({ signer: 3, status: 'ok', keys: [es384(3)], readAt: 1 })
+        .success
+    ).toBe(false);
+  });
+
+  it('are named as evicted by an OIDC kid only', () => {
+    const answer = (evictedOidcKids: string[]) =>
+      SignerKeysAnswerSchema.safeParse({
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+          signer,
+          status: 'unavailable',
+        })),
+        evictedOidcKids,
+      });
+    const kid = oidcKid(3, THUMBPRINT);
+    expect(answer([kid]).data?.evictedOidcKids).toEqual([kid]);
+    expect(answer([tokenKid(3, THUMBPRINT)]).success).toBe(false);
   });
 });
 
@@ -2049,6 +2148,22 @@ describe('the OIDC scopes', () => {
     ] as const) {
       expect(oidcScopeOfWire(words), words.join(' ')).toBe(expected);
     }
+  });
+
+  it('names a granted scope on the wire by the words a client can send back', () => {
+    expect(wireScopeOf(UTS_OPENID_SCOPE)).toBe('openid');
+    expect(wireScopeOf(UTS_OPENID_EMAIL_SCOPE)).toBe('openid email');
+    expect(wireScopeOf('kilo-gateway:inference')).toBe('kilo-gateway:inference');
+    for (const scope of [UTS_OPENID_SCOPE, UTS_OPENID_EMAIL_SCOPE]) {
+      expect(oidcScopeOfWire(wireScopeOf(scope).split(' '))).toBe(scope);
+    }
+  });
+
+  it('covers openid by a grant of openid email, never the reverse', () => {
+    expect(grantCoversScope([UTS_OPENID_EMAIL_SCOPE], UTS_OPENID_SCOPE)).toBe(true);
+    expect(grantCoversScope([UTS_OPENID_SCOPE], UTS_OPENID_EMAIL_SCOPE)).toBe(false);
+    expect(grantCoversScope(['kilo-gateway:inference'], UTS_OPENID_SCOPE)).toBe(false);
+    expect(grantCoversScope(['kilo-gateway:inference'], 'kilo-gateway:inference')).toBe(true);
   });
 
   it('releases the email claims only under the email scope', () => {

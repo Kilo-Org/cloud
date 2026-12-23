@@ -107,9 +107,6 @@ export const RELAY_RETRY_MS = 60 * 1000;
 /** Relayed audit rows stay this long, so a lost queue message can be sent again (design 8.5). */
 export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Per-minute 304 counters stay this long. */
-export const DELIVERY_COUNTER_RETENTION_MS = 24 * 60 * 60 * 1000;
-
 /** A Durable Object deletes rows past retention at most this often. */
 export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -506,13 +503,8 @@ export const CLOUDFLARE_PRODUCTION_ZONES = {
  *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
  * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
  * STS, UTS, UTS-Feed, audit-relay, internal-read-proxy or cloud-agent-next from another workload's scoped token.
- * The object also refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
- *   `scriptTags`, or with no tags selected) for every workload except the sole two
- *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions below: `ci-deploy-o11y` (Cloudflare 10164 on
- *   Pipelines bindings) and `ci-deploy-kilo-bench` (cross-repo deploy whose second Worker has
- *   no script tag yet) remain account-wide until T6-A1/A2 tags their Workers, so their tokens
- *   can still in principle replace a reserved Worker; reserved tags do not close that
- *   accepted residual for those two workloads.
+ * The object also refuses and withdraws any account-wide Workers Scripts Write grant
+ * (`scriptsWriteGroupId` with no `scriptTags`, or with no tags selected) for every workload.
  * While `forbiddenGroupIds`, `allowedGroups` or `reservedScriptTags` is empty the deploy-token
  * object mints nothing once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect
  * before step 3.
@@ -528,19 +520,6 @@ export type CloudflareDeployPins = {
     Record<string, { readonly script: string; readonly ownerWorkload: string }>
   >;
 };
-
-/**
- * The sole workloads that may hold account-wide Workers Scripts Write with no `scriptTags`
- * (`allowsAccountWideScripts` in `policy/schema.ts` additionally pins each one's identity and
- * `intendedScripts`): `ci-deploy-o11y` (Cloudflare 10164 on Pipelines bindings) and
- * `ci-deploy-kilo-bench` (cross-repo deploy; only one of its Workers has a script tag). Remove
- * each entry when T6-A1/A2 tags its Workers and its grant gains `scriptTags`. The deploy-token
- * object checks this same list, so no other workload can mint or keep an account-wide token.
- */
-export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = [
-  'ci-deploy-o11y',
-  'ci-deploy-kilo-bench',
-];
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
 // `GET /user/tokens/permission_groups` and `GET /zones?name=kiloapps.io` in a Super

@@ -81,11 +81,11 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
     return NextResponse.json({ success: false, error: 'SIGNUP-RATE-LIMITED' }, { status: 429 });
   }
 
-  // Zero-downtime expand for device-proof admission on OTP issuance: shipped
-  // clients that send no `admission` keep the legacy flow, but a client that
-  // sends one is gated on it. A malformed or refused proof is a refusal, a
-  // provider or decode-budget fault is retryable unavailability, and a
-  // present-invalid proof never falls back to the proofless path.
+  // Permanent proofless-client support on OTP issuance (e.g. GrapheneOS /
+  // non-Play-Integrity Android): clients that send no `admission` proceed,
+  // while clients that send one are gated on it. A malformed or refused proof
+  // is a refusal, a provider or decode-budget fault is retryable
+  // unavailability, and a present-invalid proof never falls back to proofless.
   const admissionEvaluation = await evaluateNativeAdmission({ admission }, { allowAbsent: true });
   if (admissionEvaluation.kind === 'refused') {
     await enforceResponseFloor(startTime);

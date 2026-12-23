@@ -120,6 +120,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'service_account_id',
       'nonce',
       'authorization_details',
+      'proven_auth_time',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },
@@ -139,6 +140,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'provider_issuer',
       'provider_client_id',
       'provider_sid',
+      'proven_auth_time',
     ],
     UPDATE: ['last_seen_at'],
   },
@@ -209,7 +211,13 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'authorization_details',
       'issuer_browser_session_id',
     ],
-    UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
+    UPDATE: [
+      'status',
+      'revoked_at',
+      'revoke_reason',
+      'denied_audited_at',
+      'issuer_browser_session_id',
+    ],
   },
   third_party_refresh_tokens: {
     INSERT: ['family_id', 'token_hash', 'idle_expires_at'],
@@ -1077,6 +1085,7 @@ describe('relation privileges', () => {
           'approval_source',
           'denied_at',
           'auth_time',
+          'proven_auth_time',
           'amr',
           'consumed_at',
           'grant_id',
@@ -1219,6 +1228,7 @@ describe('relation privileges', () => {
           'vercel_ja4',
           'provider_issuer',
           'provider_sid',
+          'proven_auth_time',
         ],
         sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
@@ -1294,6 +1304,7 @@ describe('relation privileges', () => {
         'selected_sso_activation',
         'cleanup_kept_at',
         'handle_step_up_purpose',
+        'replaced_by_session_id',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
         'account_id',
@@ -1316,6 +1327,7 @@ describe('relation privileges', () => {
         'provider_issuer',
         'provider_client_id',
         'provider_sid',
+        'proven_auth_time',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
       ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>
@@ -1910,7 +1922,6 @@ describe('functions', () => {
 });
 
 const PACIFIC_DAY = `(now() AT TIME ZONE 'America/Los_Angeles')::date`;
-const UTC_DAY = `(now() AT TIME ZONE 'UTC')::date`;
 
 describe('Wave 2 schema', () => {
   it('adds only nullable or zero-default columns, which legacy writes leave empty', async () => {
@@ -2377,7 +2388,7 @@ describe('Wave 2 schema', () => {
   });
 });
 
-describe('Wave 2 dual calendar', () => {
+describe('Wave 2 Pacific calendar', () => {
   it.each([
     [
       'a winter UTC morning, still the Pacific evening before',
@@ -2393,7 +2404,7 @@ describe('Wave 2 dual calendar', () => {
     ],
     ['the last summer second of a Pacific day', '2026-07-15T06:59:59Z', '2026-07-14'],
     ['the first summer second of a Pacific day', '2026-07-15T07:00:01Z', '2026-07-15'],
-  ])('accepts the UTC or the Pacific day and no other at %s', async (_name, instant, pacific) => {
+  ])('accepts only the Pacific day at %s', async (_name, instant, pacific) => {
     const app = await db.connect('uts_app_a');
     const utc = instant.slice(0, 10);
     const { rows } = await app.query<{ day: string; valid: boolean }>(
@@ -2403,32 +2414,25 @@ describe('Wave 2 dual calendar', () => {
       [instant, utc]
     );
     expect(rows).toHaveLength(4);
-    expect(rows.filter(row => row.valid).map(row => row.day)).toEqual(
-      [...new Set([pacific, utc])].sort()
-    );
+    expect(rows.filter(row => row.valid).map(row => row.day)).toEqual([pacific]);
   });
 
-  it('starts a decode day on either calendar at one and keeps the increment rule', async () => {
+  it('starts a decode day on the Pacific calendar at one and keeps the increment rule', async () => {
     const owner = await db.connectAsOwner();
     const app = await db.connect('uts_app_b');
     await owner.query('DELETE FROM uts.email_start_play_decode_budget');
     await app.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       SELECT DISTINCT day, 1 FROM unnest(ARRAY[${UTC_DAY}, ${PACIFIC_DAY}]) AS day`
+       VALUES (${PACIFIC_DAY}, 1)`
     );
-    const { rows } = await owner.query<{ missing: number }>(
-      `SELECT count(*)::int AS missing FROM unnest(ARRAY[${UTC_DAY}, ${PACIFIC_DAY}]) AS day
-       WHERE NOT EXISTS (SELECT 1 FROM uts.email_start_play_decode_budget WHERE budget_day = day)`
-    );
-    expect(rows).toEqual([{ missing: 0 }]);
     for (const statement of [
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
        VALUES (${PACIFIC_DAY} - 1, 1)`,
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES (${UTC_DAY} + 1, 1)`,
+       VALUES (${PACIFIC_DAY} + 1, 1)`,
       `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 2
        WHERE budget_day = ${PACIFIC_DAY}`,
-      `UPDATE uts.email_start_play_decode_budget SET decodes = 1 WHERE budget_day = ${UTC_DAY}`,
+      `UPDATE uts.email_start_play_decode_budget SET decodes = 1 WHERE budget_day = ${PACIFIC_DAY}`,
     ]) {
       expect(await sqlStateOf(() => app.query(statement))).toBe('23514');
     }

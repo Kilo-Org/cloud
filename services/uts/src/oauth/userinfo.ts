@@ -12,7 +12,7 @@ import {
 } from '../account/responses';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { primaryEmailVerified } from '../db/email-verification';
-import { accounts, revocations, thirdPartyGrantFamilies } from '../db/schema';
+import { accounts, revocations, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 import { identifyClient } from './clients';
@@ -70,6 +70,7 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
           })
           .from(accounts)
           .innerJoin(family, eq(family.accountId, accounts.id))
+          .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, family.clientId))
           .where(
             and(
               eq(accounts.id, query.accountId),
@@ -91,6 +92,7 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
               eq(family.id, query.familyId),
               eq(family.clientId, query.clientId),
               eq(family.status, 'active'),
+              eq(thirdPartyClients.status, 'active'),
               gt(family.expiresAt, sql`now()`),
               ...tokenKidLive(db, query.kid)
             )

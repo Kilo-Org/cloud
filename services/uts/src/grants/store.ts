@@ -8,6 +8,7 @@ import {
 import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
+import type { ClientIdTokenAlg } from '../keys/ed25519';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -27,6 +28,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { delegatedServiceAccountMembership } from '../subjects/service-account';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
@@ -78,6 +80,8 @@ export type IssueCodeInput = {
   orgId: string | null;
   codeChallenge: string;
   authTime: Date;
+  /** Read only without a browser session; otherwise the session's own stored value counts. */
+  provenAuthTime?: Date | null;
   amr: readonly string[];
   serviceAccountId?: string | null;
   /**
@@ -183,6 +187,10 @@ export type Minted = {
     nonce: string | null;
     email: { address: string; verified: boolean } | null;
     sid?: string;
+    /** The algorithm the client document asks for (`id_token_signed_response_alg`). */
+    signedResponseAlg?: ClientIdTokenAlg;
+    /** When the user proved who they are, where the sign-in did; else `authTime` stands. */
+    provenAuthTime?: Date;
   };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
@@ -379,7 +387,7 @@ export function identityStoreGrants(
       // where the policy is optional, so the code stores a proof the exchange re-checks. The
       // approving browser session's WorkOS connection is resolved alongside it for every
       // organization-bound code, so an optional-SSO org still records the original connection.
-      const [authority, sessionSso] = await Promise.all([
+      const [authority, sessionSso, serviceAccount] = await Promise.all([
         resolveOrgAuthorityOrNull(ports, accountId, orgId, {
           requireSsoAuthority: requiresSelectedOrgProof(scopes),
         }),
@@ -392,19 +400,24 @@ export function identityStoreGrants(
                   ? null
                   : ssoAuthorityForConnection(ports.sso, session.connection)
               ),
+        delegatedServiceAccountMembership(ports.orgs, {
+          orgId,
+          serviceAccountId: input.serviceAccountId,
+        }),
       ]);
-      return store.transaction(tx => issueCode(tx, input, authority, sessionSso));
+      return store.transaction(tx => issueCode(tx, input, authority, sessionSso, serviceAccount));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
       if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      const [authority, personal, sessionSso] = await Promise.all([
+      const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
+        delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
       return store.transaction(tx =>
-        exchangeCode(tx, input, authority, personal, binding, sessionSso)
+        exchangeCode(tx, input, authority, personal, binding, sessionSso, serviceAccount)
       );
     },
     async refreshFirstParty(input) {
@@ -428,12 +441,15 @@ export function identityStoreGrants(
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
-      const [authority, personal, sessionSso] = await Promise.all([
+      const [authority, personal, sessionSso, serviceAccount] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
         sessionSsoOf(binding),
+        delegatedServiceAccountMembership(ports.orgs, binding),
       ]);
-      return store.transaction(tx => refreshThirdParty(tx, input, authority, sessionSso, personal));
+      return store.transaction(tx =>
+        refreshThirdParty(tx, input, authority, sessionSso, personal, serviceAccount)
+      );
     },
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 

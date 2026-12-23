@@ -26,6 +26,8 @@ function serializeJournalEntry(row: FactoryJournalRow) {
     planId: row.planId,
     ...(row.configurationId !== null ? { configurationId: row.configurationId } : {}),
     ...(row.revisionId !== null ? { revisionId: row.revisionId } : {}),
+    ...(row.taskId !== null ? { taskId: row.taskId } : {}),
+    ...(row.taskRevisionId !== null ? { taskRevisionId: row.taskRevisionId } : {}),
     ...(row.version !== null ? { version: row.version } : {}),
   };
   if (row.actorKind === 'user') {
@@ -54,6 +56,8 @@ export async function appendFactoryJournalEntry(
     planId?: string | null;
     configurationId?: string | null;
     revisionId?: string | null;
+    taskId?: string | null;
+    taskRevisionId?: string | null;
     version?: number | null;
   }
 ) {
@@ -79,6 +83,8 @@ export async function appendFactoryJournalEntry(
       planId: input.planId ?? null,
       configurationId: input.configurationId ?? null,
       revisionId: input.revisionId ?? null,
+      taskId: input.taskId ?? null,
+      taskRevisionId: input.taskRevisionId ?? null,
       version: input.version ?? null,
     })
     .returning();
@@ -88,15 +94,26 @@ export async function appendFactoryJournalEntry(
 
 export async function readFactoryJournalPage(
   db: FactoryDatabase,
-  input: { ownerId: string; configurationId?: string; limit?: number; cursor?: string | null }
+  input: {
+    ownerId: string;
+    configurationId?: string;
+    taskId?: string;
+    limit?: number;
+    cursor?: string | null;
+  }
 ) {
+  if (input.configurationId !== undefined && input.taskId !== undefined) {
+    throw new Error('Factory journal scope is invalid');
+  }
   const parsedLimit = journalLimitSchema.safeParse(input.limit ?? 20);
   if (!parsedLimit.success) throw new Error('Factory journal limit is invalid');
   const limit = parsedLimit.data;
-  const configurationFilter =
+  const scopeFilter =
     input.configurationId !== undefined
       ? eq(factoryJournal.configurationId, input.configurationId)
-      : undefined;
+      : input.taskId !== undefined
+        ? eq(factoryJournal.taskId, input.taskId)
+        : undefined;
 
   let cursor: string | undefined;
   if (input.cursor !== undefined && input.cursor !== null) {
@@ -109,7 +126,7 @@ export async function readFactoryJournalPage(
         and(
           eq(factoryJournal.id, parsedCursor.data),
           eq(factoryJournal.ownerId, input.ownerId),
-          configurationFilter
+          scopeFilter
         )
       )
       .limit(1);
@@ -123,7 +140,7 @@ export async function readFactoryJournalPage(
     .where(
       and(
         eq(factoryJournal.ownerId, input.ownerId),
-        configurationFilter,
+        scopeFilter,
         cursor !== undefined
           ? sql`(${factoryJournal.timestamp}, ${factoryJournal.id}) < (
               select anchor.timestamp, anchor.id
@@ -131,7 +148,9 @@ export async function readFactoryJournalPage(
               where anchor.id = ${cursor} and anchor.owner_id = ${input.ownerId}${
                 input.configurationId !== undefined
                   ? sql` and anchor.configuration_id = ${input.configurationId}`
-                  : sql``
+                  : input.taskId !== undefined
+                    ? sql` and anchor.task_id = ${input.taskId}`
+                    : sql``
               }
             )`
           : undefined

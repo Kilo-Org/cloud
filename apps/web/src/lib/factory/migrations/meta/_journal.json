@@ -36,6 +36,20 @@
       "when": 1797959949596,
       "tag": "0004_profile_workflows_factory_api",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797975196344,
+      "tag": "0005_configuration_profile_publication_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797988095889,
+      "tag": "0006_prompt_first_tasks_factory_api",
+      "breakpoints": true
     }
   ]
 }

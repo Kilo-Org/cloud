@@ -26,6 +26,7 @@ import {
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { AccessTokenKeys } from '../account/bearer';
 import type { ClientAttesters } from '../attest/client-attestation';
 import type { AttestationService } from '../attest/gate';
 import type { DpopNonceRead } from './dpop-nonce';
@@ -59,7 +60,7 @@ import {
   matchesRegisteredThirdPartyRedirect,
   thirdPartyRedirectKind,
 } from '../third-party/metadata';
-import { randomCredential, sha256 } from '../token/credentials';
+import { base64url, randomCredential, sha256 } from '../token/credentials';
 import {
   type FirstPartyClient,
   type RedirectRule,
@@ -71,6 +72,7 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
+import { verifyIdTokenHint } from './id-token-hint';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -137,6 +139,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'nonce',
   'acr_values',
   'authorization_details',
+  'id_token_hint',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
 
@@ -144,7 +147,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 const MAX_NONCE_LENGTH = 512;
 
 /**
- * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age=0` or an
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age` or an
  * `acr_values` step-up stays usable.
  */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
@@ -152,6 +155,7 @@ const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
 const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
 const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
+const OIDC_MAX_AGE_PURPOSE = 'uts.oidc.max_age.v1';
 
 const OidcReauthStampSchema = z.strictObject({
   clientId: z.string().min(1),
@@ -165,7 +169,7 @@ async function readOidcReauthStamp(
   clientId: string,
   codeChallenge: string,
   nowMs: number,
-  purpose: string = OIDC_REAUTH_PURPOSE
+  purpose: string
 ): Promise<number | null> {
   const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
   if (raw === null) return null;
@@ -194,7 +198,7 @@ async function oidcReauthSetCookie(
   clientId: string,
   codeChallenge: string,
   freshAfterMs: number,
-  purpose: string = OIDC_REAUTH_PURPOSE
+  purpose: string
 ): Promise<string> {
   const sealed = await sealContinuation(
     key,
@@ -202,6 +206,73 @@ async function oidcReauthSetCookie(
     JSON.stringify({ clientId, codeChallenge, freshAfterMs })
   );
   return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+/**
+ * A verified `id_token_hint` as the request carries it from then on. An ID Token (about 7 KB) is
+ * too long for a return path or a pushed request, so UTS replaces it in the request with this
+ * sealed value, which holds the user the hint named and when the request arrived. `binding` ties it
+ * to one request, and it opens for 10 minutes, so it is worth nothing in another request.
+ */
+const SEALED_HINT_PREFIX = 'uts-hint.';
+const SEALED_HINT_PURPOSE = 'uts.oidc.id_token_hint.v1';
+
+const SealedHintSchema = z.strictObject({
+  binding: z.string(),
+  subject: z.string().min(1),
+  receivedAtMs: z.number().int().positive(),
+});
+
+type HintedRequest = {
+  clientId: string;
+  codeChallenge: string;
+  redirectUri: string;
+  scopes: readonly string[];
+};
+
+async function hintBinding(request: HintedRequest): Promise<string> {
+  const { clientId, codeChallenge, redirectUri, scopes } = request;
+  return base64url(await sha256(JSON.stringify([clientId, codeChallenge, redirectUri, scopes])));
+}
+
+async function sealIdTokenHint(
+  key: Uint8Array,
+  request: HintedRequest,
+  hint: { subject: string; receivedAtMs: number }
+): Promise<string> {
+  const binding = await hintBinding(request);
+  const sealed = await sealContinuation(
+    key,
+    SEALED_HINT_PURPOSE,
+    JSON.stringify({ binding, ...hint })
+  );
+  return `${SEALED_HINT_PREFIX}${sealed}`;
+}
+
+async function openIdTokenHint(
+  key: Uint8Array,
+  request: HintedRequest,
+  value: string
+): Promise<{ subject: string; receivedAtMs: number } | null> {
+  const plain = await openContinuation(
+    key,
+    SEALED_HINT_PURPOSE,
+    value.slice(SEALED_HINT_PREFIX.length)
+  );
+  if (plain === null) return null;
+  let hint: z.infer<typeof SealedHintSchema>;
+  try {
+    hint = SealedHintSchema.parse(JSON.parse(plain));
+  } catch {
+    return null;
+  }
+  if (
+    hint.receivedAtMs < Date.now() - FRESH_AFTER_WINDOW_MS ||
+    hint.binding !== (await hintBinding(request))
+  ) {
+    return null;
+  }
+  return { subject: hint.subject, receivedAtMs: hint.receivedAtMs };
 }
 
 function clearOidcReauthCookie(): string {
@@ -302,11 +373,21 @@ export type PendingAuthorization = {
   /**
    * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
    * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
-   * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
-   * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
-   * page, even over a live session. `nonce` goes into the ID Token unchanged.
+   * `max_age`) needs an authentication after that Unix millisecond (`oidcSignInMs`); `maxAge`
+   * marks a request that named `max_age`. `promptCreate` (Initiating User Registration via OpenID
+   * Connect 1.0) shows the account-creation page instead of the sign-in page, even over a live
+   * session. `nonce` goes into the ID Token unchanged. `hintedUser` is the user a verified
+   * `id_token_hint` named: another account's session never approves the request, and one that
+   * signed in after `receivedAtMs`, so on the request's own sign-in page, refuses it.
    */
-  oidc?: { promptNone: boolean; promptCreate?: true; freshAfterMs?: number; nonce: string | null };
+  oidc?: {
+    promptNone: boolean;
+    promptCreate?: true;
+    maxAge?: true;
+    freshAfterMs?: number;
+    nonce: string | null;
+    hintedUser?: { subject: string; receivedAtMs: number };
+  };
   /**
    * RFC 9470 step-up (`acr_values` naming only levels above `aal1`): a session below `acr` that
    * signed in at or before the Unix millisecond `afterMs` signs in again, where a passkey reaches
@@ -321,11 +402,27 @@ export type PendingAuthorization = {
   authorizationDetails?: UtsAuthorizationDetails;
 };
 
+/**
+ * The time an OIDC request's `freshAfterMs` is compared with: when the user proved who they are,
+ * which a silent provider sign-in never did. `prompt=create` alone asks for a new sign-in only,
+ * because a provider that cannot prove an authentication can still create an account.
+ */
+export function oidcSignInMs(
+  oidc: NonNullable<PendingAuthorization['oidc']>,
+  signIn: { authTime: Date; provenAuthTime?: Date | null }
+): number {
+  const time =
+    oidc.promptCreate === true && oidc.maxAge !== true ? signIn.authTime : signIn.provenAuthTime;
+  return time?.getTime() ?? -Infinity;
+}
+
 type ApprovalSubject = {
   accountId: string;
   /** The browser session the user approved in, when there is one. */
   browserSessionId: string | null;
   authTime: Date;
+  /** `BrowserSession.provenAuthTime` of the approving session. */
+  provenAuthTime?: Date | null;
   amr: ReadonlyArray<(typeof authMethod.enumValues)[number]>;
   orgId: string | null;
 };
@@ -373,6 +470,11 @@ export type AuthorizeDeps = {
    * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
+  /**
+   * The signer key set an `id_token_hint` signature is checked under. Without it a request that
+   * carries a hint answers `temporarily_unavailable`.
+   */
+  signerKeys?: AccessTokenKeys;
   /** Trusted client attesters for `attest_jwt_client_auth` on `POST /par`. */
   clientAttesters?: () => ClientAttesters;
   /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
@@ -488,6 +590,8 @@ function redirect(location: URL): Response {
   });
 }
 
+type PushedAcceptance = (clientId: string, sealedHint: string | null) => Promise<Response>;
+
 export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
   return await authorize(request, deps, null);
 }
@@ -495,14 +599,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
 /**
  * RFC 9126 section 2.1: checks the pushed `params` of `request` (a `POST /par`) by every rule
  * `/authorize` applies before its hand-off, and answers with `accept` (given the `client_id` the
- * request names) once they pass. A refusal is JSON, never a page or a redirect: the check runs as
- * a GET `/authorize` without the caller's `Accept`, `Sec-Fetch-Mode` or cookies.
+ * request names and the sealed form of its `id_token_hint`, null without one) once they pass. A
+ * refusal is JSON, never a page or a redirect: the check runs as a GET `/authorize` without the
+ * caller's `Accept`, `Sec-Fetch-Mode` or cookies.
  */
 export async function validatePushedAuthorization(
   request: Request,
   params: URLSearchParams,
   deps: AuthorizeDeps,
-  accept: (clientId: string) => Promise<Response>
+  accept: PushedAcceptance
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of ['Accept', 'Sec-Fetch-Mode', 'Cookie']) headers.delete(name);
@@ -515,7 +620,7 @@ export async function validatePushedAuthorization(
 async function authorize(
   request: Request,
   deps: AuthorizeDeps,
-  pushed: ((clientId: string) => Promise<Response>) | null
+  pushed: PushedAcceptance | null
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     return directError(
@@ -656,6 +761,7 @@ async function authorize(
   let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
+  let idTokenAlgUnserved = false;
   /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
   let unserved: { error: OAuthErrorCode; description: string } | null = null;
   if (identity.kind === 'first_party') {
@@ -777,6 +883,7 @@ async function authorize(
       name: record.name,
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
+    idTokenAlgUnserved = record.idTokenAlgUnserved === true;
   } else if (webClient?.kind === 'confidential_web') {
     const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
     if (resolution.status === 'required') {
@@ -908,6 +1015,12 @@ async function authorize(
   const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
+  }
+  if (oidcRequested && idTokenAlgUnserved) {
+    return refuse(
+      'invalid_scope',
+      'OpenID Connect scopes need an id_token_signed_response_alg of ML-DSA-87 or ES384'
+    );
   }
   if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
     return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');
@@ -1078,11 +1191,15 @@ async function authorize(
   let clearOidcReauth = false;
   let resolvedReauthFreshAfterMs: number | null = null;
   /**
-   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age=0` and `acr_values`
+   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age` and `acr_values`
    * step-up: a sealed cookie bound to this client, challenge and purpose, or a fresh stamp sealed
    * into a cookie attached to an interaction response. A combined request reads and seals once.
+   * The purpose also names a positive `max_age`, so a stamp of another prompt or another `max_age`
+   * under the same challenge never relaxes this one.
    */
-  const reauthFreshAfterMs = async (nowMs: number, purpose: string): Promise<number | Response> => {
+  let reauthPurpose = OIDC_REAUTH_PURPOSE;
+  const reauthFreshAfterMs = async (nowMs: number): Promise<number | Response> => {
+    const purpose = reauthPurpose;
     if (resolvedReauthFreshAfterMs !== null) return resolvedReauthFreshAfterMs;
     const sealKey = deps.sealKey;
     if (sealKey?.status !== 'on') {
@@ -1153,6 +1270,9 @@ async function authorize(
     const promptNone = prompts.includes('none');
     const promptCreate = prompts.includes('create');
     const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
+    if (promptCreate) reauthPurpose = OIDC_CREATE_REAUTH_PURPOSE;
+    else if (!wantsLogin && maxAge !== null) reauthPurpose = OIDC_MAX_AGE_PURPOSE;
+    if (maxAge !== null && maxAge > 0) reauthPurpose = `${reauthPurpose}:${maxAge}`;
     let oidcFreshAfterMs: number | undefined;
     // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
     if (wantsLogin && pushed === null) {
@@ -1164,21 +1284,28 @@ async function authorize(
         // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`, and `prompt=create`, whose account
         // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
-        // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
-        const freshAfter = await reauthFreshAfterMs(
-          nowMs,
-          promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
-        );
+        // that returned from THIS endpoint's own sign-in prompt with a newer sign-in passes.
+        const freshAfter = await reauthFreshAfterMs(nowMs);
         if (freshAfter instanceof Response) return freshAfter;
         oidcFreshAfterMs = freshAfter;
       }
     }
-    if (maxAge !== null && maxAge > 0) {
-      oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
+    // A login already demanded at the stamp is newer than any `max_age` cutoff of that moment.
+    if (!wantsLogin && maxAge !== null) {
+      oidcFreshAfterMs = Math.max(0, nowMs - maxAge * 1000);
+      if (!promptNone && pushed === null && deps.sealKey?.status === 'on') {
+        // The cutoff moves on while the user reads the consent page, so a sign-in newer than the
+        // sealed stamp of this request's first page counts too. The earlier of the two decides: a
+        // session still within `max_age` never signs in again because of the stamp.
+        const freshAfter = await reauthFreshAfterMs(nowMs);
+        if (freshAfter instanceof Response) return freshAfter;
+        oidcFreshAfterMs = Math.min(oidcFreshAfterMs, freshAfter);
+      }
     }
     oidc = {
       promptNone,
       ...(promptCreate ? { promptCreate: true as const } : {}),
+      ...(maxAge === null ? {} : { maxAge: true as const }),
       nonce: nonceParam.status === 'present' ? nonceParam.value : null,
       ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
     };
@@ -1215,10 +1342,7 @@ async function authorize(
     if (oidc?.promptNone === true) {
       stepUp = { acr: requiredAcr, afterMs: nowMs };
     } else {
-      const freshAfter = await reauthFreshAfterMs(
-        nowMs,
-        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
-      );
+      const freshAfter = await reauthFreshAfterMs(nowMs);
       if (freshAfter instanceof Response) return freshAfter;
       stepUp = { acr: requiredAcr, afterMs: freshAfter };
     }
@@ -1268,6 +1392,64 @@ async function authorize(
       headers
     );
   };
+
+  // OIDC Core 3.1.2.1 `id_token_hint`: the ID Token this request issues must name the hinted user
+  // (3.1.2.2), so a hint UTS cannot verify, or one it issued to another client, is refused.
+  let sealedHint: string | null = null;
+  const hintParam = params.one('id_token_hint');
+  if (oidc !== undefined && hintParam.status !== 'absent') {
+    if (hintParam.status === 'repeated') {
+      return refuse('invalid_request', 'id_token_hint must appear once');
+    }
+    const unavailable = () =>
+      oidc?.promptNone === true
+        ? promptNoneFail('temporarily_unavailable')
+        : refuse('temporarily_unavailable', 'the authorization service is temporarily unavailable');
+    const invalid = () =>
+      refuse(
+        'invalid_request',
+        'id_token_hint is not an ID Token Kilo issued to this client, or this sign-in took too long'
+      );
+    const sealKey = deps.sealKey?.status === 'on' ? deps.sealKey.key : null;
+    const hintedRequest = {
+      clientId: client.clientId,
+      codeChallenge: challenge.value,
+      redirectUri,
+      scopes,
+    };
+    if (hintParam.value.startsWith(SEALED_HINT_PREFIX)) {
+      if (sealKey === null) return unavailable();
+      const opened = await openIdTokenHint(sealKey, hintedRequest, hintParam.value);
+      if (opened === null) return invalid();
+      sealedHint = hintParam.value;
+      oidc = { ...oidc, hintedUser: opened };
+    } else {
+      if (deps.signerKeys === undefined) return unavailable();
+      const verified = await verifyIdTokenHint(hintParam.value, deps.config, deps.signerKeys);
+      if (verified.status === 'unavailable') return unavailable();
+      if (verified.status === 'retired') {
+        return oidc.promptNone
+          ? promptNoneFail('login_required')
+          : refuse('invalid_request', 'id_token_hint is too old to verify; send it no longer');
+      }
+      if (verified.status === 'invalid' || verified.clientId !== client.clientId) return invalid();
+      const hintedUser = { subject: verified.subject, receivedAtMs: Date.now() };
+      oidc = { ...oidc, hintedUser };
+      // `prompt=none` shows no page, so nothing carries its request further unless it is pushed.
+      if (!oidc.promptNone || pushed !== null) {
+        if (sealKey === null) return unavailable();
+        sealedHint = await sealIdTokenHint(sealKey, hintedRequest, hintedUser);
+        // The pages return to, and post to, the request with the sealed hint. As a GET: a request
+        // that still carries the ID Token starts here, so it is no page's own submission.
+        const sealedUrl = new URL(effectiveRequest.url);
+        sealedUrl.searchParams.set('id_token_hint', sealedHint);
+        effectiveRequest = new Request(sealedUrl.toString(), {
+          method: 'GET',
+          headers: effectiveRequest.headers,
+        });
+      }
+    }
+  }
 
   // Routing context only (design §4.3): the sign-in page may ask to show the company form
   // first, and a mobile app may name the provider it starts at once. A malformed or repeated
@@ -1321,7 +1503,7 @@ async function authorize(
     }
   }
 
-  if (pushed !== null) return await pushed(clientIdParam.value);
+  if (pushed !== null) return await pushed(clientIdParam.value, sealedHint);
   const decision = await deps.handoff(effectiveRequest, {
     client,
     redirectUri,
@@ -1342,7 +1524,10 @@ async function authorize(
       ? decision.response
       : withSetCookie(decision.response, oidcReauthCookieToSet);
   }
-  if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'denied') {
+    const denied = fail('access_denied', 'the user denied the request');
+    return clearOidcReauth ? withSetCookie(denied, clearOidcReauthCookie()) : denied;
+  }
   if (decision.status === 'refused') {
     if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
     if (
@@ -1356,13 +1541,21 @@ async function authorize(
       : refuse(decision.error, 'the authorization could not be completed');
   }
   const { approval } = decision;
-  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+  if (
+    freshAfterMs !== undefined &&
+    (approval.provenAuthTime?.getTime() ?? -Infinity) <= freshAfterMs
+  ) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
-  if (oidc?.freshAfterMs !== undefined && approval.authTime.getTime() <= oidc.freshAfterMs) {
+  if (oidc?.freshAfterMs !== undefined && oidcSignInMs(oidc, approval) <= oidc.freshAfterMs) {
     return oidc.promptNone
       ? promptNoneFail('login_required')
       : fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (oidc?.hintedUser !== undefined && approval.accountId !== oidc.hintedUser.subject) {
+    return oidc.promptNone
+      ? promptNoneFail('login_required')
+      : fail('access_denied', 'the signed-in account is not the one id_token_hint names');
   }
   if (requiredAcr !== null && !acrSatisfies(acrOfAmr(approval.amr), requiredAcr)) {
     return oidc?.promptNone
@@ -1438,6 +1631,9 @@ async function authorize(
             ? challenge.value
             : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
+        ...(approval.browserSessionId === null && approval.provenAuthTime != null
+          ? { provenAuthTime: approval.provenAuthTime }
+          : {}),
         amr: approval.amr,
         serviceAccountId:
           approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,

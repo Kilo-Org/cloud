@@ -13,7 +13,10 @@ import { isSameOriginPost } from '../signin/requests';
 import { endSessionCookie, sessionCookieValue } from '../signin/session';
 import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
-import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
+import {
+  isAllowedThirdPartyRedirect,
+  matchesRegisteredThirdPartyRedirect,
+} from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
@@ -39,7 +42,8 @@ import { type Params, paramsOf, readForm } from './params';
  * The return is checked before anything else and fails closed: `post_logout_redirect_uri` needs a
  * client, named by `client_id` or by the `aud` of a verified `id_token_hint` (both must agree when
  * both are sent; a hint under a retired signer key cannot be verified and counts as absent), and
- * must be one of the redirect URIs that client registered, checked exactly as
+ * must be one of the `post_logout_redirect_uris` a third-party client's document names (its
+ * `redirect_uris` when it names none), or of another client's redirect URIs, checked exactly as
  * the authorization endpoint checks `redirect_uri`. Any other value is refused with a page and
  * never followed, so the endpoint is no open redirector.
  *
@@ -107,10 +111,10 @@ function retryLater(status: 503 | 429, retryAfterSeconds: number): Response {
 }
 
 /**
- * Whether `uri` is a redirect URI `clientId` registered: the web client's per-environment list, a
- * first-party client's redirect rule, or a third-party client's Client ID Metadata Document (a
- * pre-registered id takes its loopback callback only). A client that cannot be resolved now is a
- * retryable page.
+ * Whether `clientId` registered `uri` as a return: the web client's per-environment list, a
+ * first-party client's redirect rule, or a third-party client's Client ID Metadata Document
+ * (`post_logout_redirect_uris`, else `redirect_uris`; a pre-registered id takes its loopback
+ * callback only). A client that cannot be resolved now is a retryable page.
  */
 async function registeredReturn(
   request: Request,
@@ -136,8 +140,14 @@ async function registeredReturn(
     case 'refused':
       return false;
     case 'client':
-      return isPreregisteredThirdPartyClientId(clientId)
-        ? isPreregisteredThirdPartyRedirect(uri)
+      if (isPreregisteredThirdPartyClientId(clientId)) {
+        return isPreregisteredThirdPartyRedirect(uri);
+      }
+      // OIDC RP-Initiated Logout 1.0 §2: declared `post_logout_redirect_uris` require an exact
+      // registered match (including port on loopback URIs). When omitted, fall back to the
+      // client's `redirect_uris` matcher for backwards compatibility.
+      return resolved.client.postLogoutRedirectUris !== undefined
+        ? isAllowedThirdPartyRedirect(uri) && resolved.client.postLogoutRedirectUris.includes(uri)
         : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
   }
 }
@@ -285,14 +295,7 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
-    const ended = await deps.signInStore(async store =>
-      deps.signLogoutToken !== undefined && store.endSessionWithBackchannelLogouts !== undefined
-        ? await store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
-        : {
-            feedEntries: await store.endSession(deps.config.environment, hash),
-            targets: [] as BackchannelLogoutTarget[],
-          }
-    );
+    const ended = await deps.signInStore(store => store.endSession(deps.config.environment, hash));
     entries = ended.feedEntries;
     logoutTargets = ended.targets;
   } catch (error) {

@@ -15,7 +15,7 @@
 # `{"script":"<name>"}`, so STS mints a token scoped to that Worker (its policy maps the name to a
 # script tag) instead of the account-wide `Workers Scripts Write`. A policy that maps `scriptTags`
 # requires it: without it the mint answers `denied` `script_not_allowed` and makes no token. A job
-# of a dedicated policy that maps no tags (o11y's `ci-deploy-o11y`) leaves it unset.
+# of a policy that maps no tags (or sets `allowAllScripts: true`) leaves it unset.
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
 # with a retry time of at most 300 s (or STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS, 0..420 s, on
 # jobs with explicit headroom) is waited out once and retried once. Ambiguous 503 unavailable mint

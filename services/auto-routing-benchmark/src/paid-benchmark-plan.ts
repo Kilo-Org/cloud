@@ -579,7 +579,26 @@ type PaidPairsSlotInput = {
   repetitions: number;
   pairs: readonly BenchmarkPair[];
   minimumRevisions: Record<string, number>;
+  /** Optional JSON-array filter applied across every requested pair (flat D1 bindings). */
+  caseIds?: readonly string[];
+  reps?: readonly number[];
 };
+
+function paidPairsSlotFilters(input: PaidPairsSlotInput): PaidSlotFilters {
+  return {
+    caseIds: (input.caseIds?.length ?? 0) > 0,
+    reps: (input.reps?.length ?? 0) > 0,
+  };
+}
+
+function paidPairsSlotFilterBindings(input: PaidPairsSlotInput): unknown[] {
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  return [
+    ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+    ...(reps.length > 0 ? [JSON.stringify(reps)] : []),
+  ];
+}
 
 /**
  * Valid stored draws for every requested pair in one set-based query. Each pair's ranking is
@@ -607,7 +626,10 @@ export async function readPairsStoredDraws(
         CROSS JOIN case_results AS source
           ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
         CROSS JOIN benchmark_runs AS run
-        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(
+          BATCHED_PAIR_ELIGIBILITY,
+          paidPairsSlotFilters(input)
+        )}
           AND ${usableGradedResultSql('source')}
       )
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
@@ -617,6 +639,7 @@ export async function readPairsStoredDraws(
       input.router,
       input.engineIdentity,
       input.repetitions,
+      ...paidPairsSlotFilterBindings(input),
       JSON.stringify(input.minimumRevisions)
     )
     .all<StoredDraw & { model: string; variant: string }>();
@@ -644,7 +667,10 @@ export async function readPairsPendingOutputs(
       CROSS JOIN pending_decider_outputs AS source
         ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
       CROSS JOIN benchmark_runs AS run
-      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(
+        BATCHED_PAIR_ELIGIBILITY,
+        paidPairsSlotFilters(input)
+      )}
         AND ${reusablePendingOutputPayloadSql('source')}
         AND ${pendingOutputUngradedSql('source')}`
     )
@@ -653,6 +679,7 @@ export async function readPairsPendingOutputs(
       input.router,
       input.engineIdentity,
       input.repetitions,
+      ...paidPairsSlotFilterBindings(input),
       JSON.stringify(input.minimumRevisions)
     )
     .all<{ model: string; variant: string; case_id: string; rep: number }>();
@@ -687,6 +714,9 @@ export async function readPairsOpenCaseRuns(
     pairs: readonly BenchmarkPair[];
     /** When set, restrict open runs to the plan's measured repetitions (`rep < repetitions`). */
     repetitions?: number;
+    /** Optional JSON-array filters applied across every requested pair (flat D1 bindings). */
+    caseIds?: readonly string[];
+    reps?: readonly number[];
     includePayers?: boolean;
   }
 ): Promise<Map<string, OpenCaseRun[]>> {
@@ -696,6 +726,11 @@ export async function readPairsOpenCaseRuns(
   for (const [model, variant] of tuples)
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const repFilter = input.repetitions === undefined ? '' : ' AND run.rep < ?';
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  const caseFilter =
+    caseIds.length > 0 ? ` AND run.case_id IN (SELECT value FROM json_each(?))` : '';
+  const slotRepFilter = reps.length > 0 ? ` AND run.rep IN (SELECT value FROM json_each(?))` : '';
   const payersColumn = openCaseRunPayersSql(input.includePayers);
   const rows = await db
     .prepare(
@@ -705,12 +740,14 @@ export async function readPairsOpenCaseRuns(
       CROSS JOIN benchmark_case_runs AS run
         ON run.engine_identity = ? AND run.model = wanted.value ->> 0
           AND run.variant = wanted.value ->> 1${repFilter}
-      WHERE run.status IN ('queued', 'running')`
+      WHERE run.status IN ('queued', 'running')${caseFilter}${slotRepFilter}`
     )
     .bind(
       JSON.stringify(tuples),
       input.engineIdentity,
-      ...(input.repetitions === undefined ? [] : [input.repetitions])
+      ...(input.repetitions === undefined ? [] : [input.repetitions]),
+      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+      ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
     )
     .all<OpenCaseRun & { model: string; variant: string }>();
   for (const row of rows.results) {

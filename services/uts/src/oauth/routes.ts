@@ -669,8 +669,8 @@ async function handleDpopEndpoint(
         ...deps,
         deviceCodeGrant: async () => (await deps.secretDeps()).device,
         attestation: async () => (await deps.secretDeps()).attestation,
-        webClient: (tokenRequest, grantType, params) =>
-          handleWebClientToken(tokenRequest, grantType, params, deps.web),
+        webClient: (tokenRequest, grantType, params, authenticated) =>
+          handleWebClientToken(tokenRequest, grantType, params, deps.web, authenticated),
         homeWidgetGrant: (tokenRequest, params) =>
           handleHomeWidgetExchange(tokenRequest, params, deps),
         ...(deps.workloadOidc

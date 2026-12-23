@@ -21,10 +21,10 @@ import { ExternalLink, GitPullRequest, Loader2, ArrowLeft, RotateCcw, Ban } from
 import { getCodeReviewStatusIcon } from '@/components/code-reviews/code-review-status-icons';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { formatDistanceToNow, format } from 'date-fns';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
 import { useCallback } from 'react';
+import { ReviewTimestamp } from './ReviewTimestamp';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
@@ -273,20 +273,14 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
             <div>
               <dt className="text-muted-foreground">Created</dt>
               <dd>
-                {format(new Date(review.created_at), 'MMM d, yyyy HH:mm:ss')}
-                <span className="text-muted-foreground ml-1 text-xs">
-                  ({formatDistanceToNow(new Date(review.created_at), { addSuffix: true })})
-                </span>
+                <ReviewTimestamp value={review.created_at} />
               </dd>
             </div>
             {review.started_at && (
               <div>
                 <dt className="text-muted-foreground">Started</dt>
                 <dd>
-                  {format(new Date(review.started_at), 'MMM d, yyyy HH:mm:ss')}
-                  <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.started_at), { addSuffix: true })})
-                  </span>
+                  <ReviewTimestamp value={review.started_at} />
                 </dd>
               </div>
             )}
@@ -294,10 +288,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
               <div>
                 <dt className="text-muted-foreground">Completed</dt>
                 <dd>
-                  {format(new Date(review.completed_at), 'MMM d, yyyy HH:mm:ss')}
-                  <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.completed_at), { addSuffix: true })})
-                  </span>
+                  <ReviewTimestamp value={review.completed_at} />
                 </dd>
               </div>
             )}

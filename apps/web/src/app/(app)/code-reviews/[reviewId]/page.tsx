@@ -74,8 +74,13 @@ export default async function CodeReviewDetailPage({
     clearTimeout(timeout);
   }
 
+  const dehydratedState = dehydrate(queryClient);
+  // Drop the server-side cache entry and its GC timer once the response state
+  // has been snapshotted so a warm instance does not retain review payloads.
+  queryClient.clear();
+
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
+    <HydrationBoundary state={dehydratedState}>
       <CodeReviewDetailClient reviewId={reviewId} />
     </HydrationBoundary>
   );

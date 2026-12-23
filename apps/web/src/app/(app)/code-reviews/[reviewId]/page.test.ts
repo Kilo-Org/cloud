@@ -103,6 +103,21 @@ describe('CodeReviewDetailPage prefetch', () => {
     expect(client?.props).toMatchObject({ reviewId: REVIEW_ID });
   });
 
+  it('clears the server query cache after snapshotting the dehydrated state', async () => {
+    let serverQueryClient: QueryClient | undefined;
+    mockCreateTRPCOptionsProxy.mockImplementationOnce((args: unknown) => {
+      serverQueryClient = (args as { queryClient: QueryClient }).queryClient;
+      return { codeReviews: { get: { queryOptions: mockGetQueryOptions } } };
+    });
+
+    const content = await renderPage();
+
+    expect(serverQueryClient?.getQueryCache().getAll()).toHaveLength(0);
+    expect(hydratedQueryData(content, ['codeReviews', 'get', { reviewId: REVIEW_ID }])).toEqual(
+      REVIEW_DATA
+    );
+  });
+
   it('redirects before starting any prefetch work', async () => {
     mockGetUserFromAuthOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
 

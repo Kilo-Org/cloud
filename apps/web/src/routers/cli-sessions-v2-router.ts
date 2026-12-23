@@ -114,6 +114,7 @@ import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -683,22 +684,12 @@ async function assertWorktreeSignedScopeAndSso(
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // The worktree queries below only expose rows of a live organization the caller belongs to.
-  // Settle that membership before the live policy read so a missing, deleted or non-member
-  // organization keeps its existing empty/not-found answer, while an admitted member answers to
-  // the organization's live SSO policy.
-  const [membership] = await db
-    .select({ role: organization_memberships.role })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, ctx.user.id),
-        eq(organization_memberships.organization_id, organizationId),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .limit(1);
+  // The worktree queries below only expose rows of a live organization the caller can reach,
+  // directly or through a permitted parent-organization role. Settle that effective membership
+  // before the live policy read so a missing, deleted or non-member organization keeps its
+  // existing empty/not-found answer, while an admitted member answers to the organization's live
+  // SSO policy.
+  const [membership] = await loadEffectiveMembershipRows(ctx.user.id, organizationId);
   if (membership !== undefined) await assertOrganizationSso(ctx, organizationId);
 }
 

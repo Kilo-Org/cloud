@@ -2037,6 +2037,80 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     }
   });
 
+  it('enforces the live SSO policy for inherited parent-organization access to a child worktree', async () => {
+    const [parent] = await db
+      .insert(organizations)
+      .values({
+        name: 'Inherited SSO parent organization',
+        created_by_kilo_user_id: USER_ID,
+      })
+      .returning({ id: organizations.id });
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Inherited SSO child organization',
+        created_by_kilo_user_id: USER_ID,
+        parent_organization_id: parent.id,
+      })
+      .returning({ id: organizations.id });
+    const inheritedWorktreeId = newWorktreeId();
+    const inheritedSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const inheritedCloudSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(organization_memberships).values({
+      kilo_user_id: USER_ID,
+      organization_id: parent.id,
+      role: 'owner',
+    });
+    await db.insert(organization_sso_domains).values({
+      organization_id: parent.id,
+      domain: `inherited-worktree-sso-${crypto.randomUUID()}.example.test`,
+    });
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: inheritedWorktreeId,
+      kilo_user_id: USER_ID,
+      organization_id: child.id,
+      name: 'Inherited child workspace',
+      session_manifest: [
+        {
+          sessionId: inheritedSessionId,
+          cloudAgentSessionId: inheritedCloudSessionId,
+          createdAt: INITIAL_TIME,
+        },
+      ],
+    });
+    try {
+      const caller = createCaller({ user });
+      await expect(
+        caller.worktreeDetails({
+          worktreeIds: [inheritedWorktreeId],
+          organizationId: child.id,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      await expect(
+        caller.renameWorktree({
+          worktreeId: inheritedWorktreeId,
+          organizationId: child.id,
+          name: 'Renamed before SSO sign-in',
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    } finally {
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, inheritedWorktreeId));
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.organization_id, [parent.id, child.id]));
+      await db.delete(organizations).where(eq(organizations.id, child.id));
+      await db.delete(organizations).where(eq(organizations.id, parent.id));
+    }
+  });
+
   it.each([false, true])(
     'refuses renames and hides deleting metadata (completed=%s)',
     async completed => {

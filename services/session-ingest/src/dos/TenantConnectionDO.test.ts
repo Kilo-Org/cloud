@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { decodeProtectedHeader } from 'jose';
 import type { Env } from '../env';
@@ -30,6 +31,9 @@ vi.mock('../services/live-roster', () => ({
 const dbMocks = vi.hoisted(() => ({ getWorkerDb: vi.fn(() => ({})) }));
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: dbMocks.getWorkerDb }));
+vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
+  findKiloUserPepper: vi.fn(async () => ({ pepper: null, blocked: false })),
+}));
 
 import { getTenantConnection, TenantConnectionDO } from './TenantConnectionDO';
 
@@ -91,6 +95,113 @@ it('closes a roster socket when the next heartbeat sees a revoked signing key', 
     await instance.webSocketMessage(socket as never, heartbeat);
     expect(socket.close).toHaveBeenCalledWith(4401, 'Grant check refused');
     expect(socket.send).toHaveBeenCalledOnce();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('closes an org-scoped roster socket and denies interrupt dispatch on org membership cutoff without affecting personal sockets', async () => {
+  const fixture = await createUtsFixture();
+  const orgId = crypto.randomUUID();
+  const { kid } = decodeProtectedHeader(
+    await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.register', org: orgId })
+  );
+  if (!kid) throw new Error('Missing fixture signing key');
+  const start = Date.now();
+  const issuedAt = Math.floor(start / 1000);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const sharedSid = crypto.randomUUID();
+  const instanceId = crypto.randomUUID();
+  const fence = crypto.randomUUID();
+  const orgIncarnation = crypto.randomUUID();
+
+  const orgAttachment = {
+    sub: 'usr_1',
+    sid: sharedSid,
+    issuedAt,
+    expiresAt: 4_102_444_800,
+    organizationId: orgId,
+    incarnation: orgIncarnation,
+    claims: [{ sessionId: SESSION_ID, fence }],
+    instanceId,
+    kid,
+  };
+  const orgSocket = {
+    readyState: WebSocket.OPEN,
+    close: vi.fn(),
+    send: vi.fn(),
+    serializeAttachment: vi.fn(),
+    deserializeAttachment: () => orgAttachment,
+  };
+  const personalAttachment = {
+    ...orgAttachment,
+    organizationId: null,
+    incarnation: crypto.randomUUID(),
+  };
+  const personalSocket = {
+    readyState: WebSocket.OPEN,
+    close: vi.fn(),
+    send: vi.fn(),
+    serializeAttachment: vi.fn(),
+    deserializeAttachment: () => personalAttachment,
+  };
+
+  const ctx = {
+    getWebSockets: (tag?: string) => (tag === orgIncarnation ? [orgSocket] : []),
+    waitUntil: vi.fn(),
+    storage: {},
+  };
+  const instance = new TenantConnectionDO(
+    ctx as never,
+    {
+      HYPERDRIVE: { connectionString: CONNECTION },
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    } as never
+  );
+  const heartbeat = JSON.stringify({
+    type: 'heartbeat',
+    instanceId,
+    sessionIds: [],
+  });
+  try {
+    await instance.webSocketMessage(orgSocket as never, heartbeat);
+    expect(orgSocket.send).toHaveBeenCalledOnce();
+
+    await fixture.setRevokedBefore({
+      [await orgMembershipRevocationKey('usr_1', orgId)]: issuedAt,
+    });
+    clock.mockReturnValue(start + 31_000);
+
+    await instance.webSocketMessage(orgSocket as never, heartbeat);
+    expect(orgSocket.close).toHaveBeenCalledWith(4401, 'Grant check refused');
+
+    // Dispatching an interrupt for the removed org is denied before touching the socket.
+    const dispatchResult = await instance.dispatchInterrupt({
+      expiresAt: start + 60_000,
+      grant: {
+        sub: 'usr_1',
+        sid: sharedSid,
+        issuedAt,
+        expiresAt: 4_102_444_800,
+        organizationId: orgId,
+      },
+      target: {
+        command: 'interrupt',
+        sessionId: SESSION_ID,
+        organizationId: orgId,
+        worktreeId: null,
+        connectionId: orgIncarnation,
+        fence,
+        instanceId,
+      },
+    });
+    expect(dispatchResult).toBe('denied');
+
+    // Personal roster socket sharing the same personal sid stays open.
+    await instance.webSocketMessage(personalSocket as never, heartbeat);
+    expect(personalSocket.close).not.toHaveBeenCalled();
+    expect(personalSocket.send).toHaveBeenCalledOnce();
   } finally {
     clock.mockRestore();
   }

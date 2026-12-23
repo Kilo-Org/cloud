@@ -997,4 +997,28 @@ describe('PreviewTunnel browser liveness alarms', () => {
     });
     expect(utsSpies.check).toHaveBeenCalledTimes(2);
   });
+
+  it('does not coalesce in-flight revocation checks across different orgs for the same personal sid', async () => {
+    const { instance } = setupWithBrowsers([]);
+    const orgA = '11111111-1111-4111-8111-111111111111';
+    const orgB = '22222222-2222-4222-8222-222222222222';
+    const deferredA = Promise.withResolvers<'revoked'>();
+    const deferredB = Promise.withResolvers<'live'>();
+    utsSpies.check.mockReturnValueOnce(deferredA.promise).mockReturnValueOnce(deferredB.promise);
+
+    const base = {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+      kid: undefined,
+    };
+    const checkA = instance['checkUtsRecord']({ ...base, org: orgA });
+    const checkB = instance['checkUtsRecord']({ ...base, org: orgB });
+    expect(utsSpies.check).toHaveBeenCalledTimes(2);
+
+    deferredA.resolve('revoked');
+    deferredB.resolve('live');
+    await expect(checkA).resolves.toBe('revoked');
+    await expect(checkB).resolves.toBe('live');
+  });
 });

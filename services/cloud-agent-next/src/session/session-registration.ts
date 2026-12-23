@@ -2728,9 +2728,10 @@ export async function sessionCreateIntentFingerprint(
       requestedEnvironment: canonicalRequestedEnvironment(input.requestedEnvironment),
       requireEnvironmentChoice: input.requireEnvironmentChoice,
       finalization: input.finalization,
-      runtime:
-        input.runtime &&
-        (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
+      runtime: options?.clientDeclaredProfileOnly
+        ? undefined
+        : input.runtime &&
+            (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
           ? {
               ...(input.runtime.sandboxAllocation
                 ? { sandboxAllocation: input.runtime.sandboxAllocation }

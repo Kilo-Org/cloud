@@ -659,6 +659,48 @@ describe('stale environment revision admission', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
+  it('ignores environment-derived runtime egress changes on a stale completed replay', async () => {
+    const original = {
+      ...staleEnvironmentRequest(),
+      runtime: { egressMode: 'allowlist' as const, egressAllowlist: ['old-required.example'] },
+      profile: {
+        resolved: { setupCommands: ['pnpm old-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const retried = {
+      ...staleEnvironmentRequest(),
+      runtime: { egressMode: 'allowlist' as const, egressAllowlist: ['new-required.example'] },
+      profile: {
+        resolved: { setupCommands: ['pnpm old-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const originalFingerprint = await sessionCreateIntentFingerprint(original);
+    expect(await sessionCreateIntentFingerprint(retried)).not.toBe(originalFingerprint);
+    const row = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: originalFingerprint,
+        [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+          original,
+          false,
+          { clientDeclaredProfileOnly: true }
+        ),
+      },
+    });
+    const doStub = makeDoStub();
+    getPgDbMock.mockReturnValue(makeDb([[row], []]));
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+
+    await expect(runCreate(makeContext(doStub), retried)).resolves.toEqual({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale completed replay when the client intent changed', async () => {
     const original = {
       ...staleEnvironmentRequest(),

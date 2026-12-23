@@ -1,4 +1,5 @@
 import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { computeKiloPassMonthlyRampBonusPercent } from '@kilocode/app-shared/commerce';
 import {
   computeMonthlyCadenceBonusPercent,
   getMonthlyWelcomePromoMonth,
@@ -12,29 +13,27 @@ import {
 
 describe('kilo pass bonus utilities', () => {
   describe('monthly ramp (non-promo)', () => {
-    it('caps at 0.40 for all tiers', () => {
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier19,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_19.monthlyCapBonusPercent);
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier49,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_49.monthlyCapBonusPercent);
-      expect(
-        computeMonthlyCadenceBonusPercent({
-          tier: KiloPassTier.Tier199,
-          streakMonths: 100,
-          isFirstTimeSubscriberEver: false,
-        })
-      ).toBeCloseTo(KILO_PASS_TIER_CONFIG.tier_199.monthlyCapBonusPercent);
-    });
+    it.each([KiloPassTier.Tier19, KiloPassTier.Tier49, KiloPassTier.Tier199])(
+      'ramps from 0.05 and caps at 0.40 for %s',
+      tier => {
+        const bonus = (streakMonths: number) =>
+          computeMonthlyCadenceBonusPercent({
+            tier,
+            streakMonths,
+            isFirstTimeSubscriberEver: false,
+          });
+        for (const [streakMonths, expected] of [
+          [1, 0.05],
+          [2, 0.1],
+          [3, 0.15],
+          [8, 0.4],
+          [100, 0.4],
+        ] as const) {
+          expect(bonus(streakMonths)).toBeCloseTo(expected);
+          expect(computeKiloPassMonthlyRampBonusPercent(tier, streakMonths)).toBeCloseTo(expected);
+        }
+      }
+    );
   });
 
   describe('monthly welcome promo cutoff', () => {

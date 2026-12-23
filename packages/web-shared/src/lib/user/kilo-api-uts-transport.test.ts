@@ -24,6 +24,7 @@ import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/s
 import { createVerifier } from '@kilocode/verify';
 import { KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import { kiloApiUtsTransport } from './kilo-api-uts-transport';
+import type * as KiloApiUtsTransportModule from './kilo-api-uts-transport';
 import type * as UtsEnvironmentTransportModule from './uts-environment-transport';
 import {
   UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES,
@@ -57,6 +58,20 @@ function isolatedTransportModule() {
       './uts-environment-transport'
     );
   });
+  if (loaded === undefined) throw new Error('isolated transport module did not load');
+  return loaded;
+}
+
+function isolatedKiloApiTransportModule(createVerifier: jest.Mock) {
+  let loaded: typeof KiloApiUtsTransportModule | undefined;
+  try {
+    jest.isolateModules(() => {
+      jest.doMock('@kilocode/verify', () => ({ createVerifier }));
+      loaded = jest.requireActual<typeof KiloApiUtsTransportModule>('./kilo-api-uts-transport');
+    });
+  } finally {
+    jest.dontMock('@kilocode/verify');
+  }
   if (loaded === undefined) throw new Error('isolated transport module did not load');
   return loaded;
 }
@@ -142,6 +157,24 @@ describe('UTS deployment selection', () => {
     });
     expect(readToken).not.toHaveBeenCalled();
     expect(readTokenFrom).not.toHaveBeenCalled();
+  });
+
+  test('builds the user verifier for the canonical kilo-api audience and resource', () => {
+    const createVerifier = jest.fn((_config: unknown) => ({
+      verify: jest.fn(),
+      warm: jest.fn(),
+    }));
+    const { createKiloApiUserVerifier } = isolatedKiloApiTransportModule(createVerifier);
+    const transport = { ...environmentTransport('development'), resource: 'https://example.test' };
+
+    createKiloApiUserVerifier(transport);
+    expect(createVerifier).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audience: 'kilo-api',
+        environment: 'development',
+        resourceMetadataUrl: 'https://example.test/.well-known/oauth-protected-resource',
+      })
+    );
   });
 
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {

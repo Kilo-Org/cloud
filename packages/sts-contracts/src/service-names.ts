@@ -11,6 +11,10 @@ export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
 /** Audience of the AI Attribution Worker, shared by STS, UTS contracts and BFF guards. */
 export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
+/** Audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
+export const KILO_API_AUDIENCE = 'kilo-api';
+/** Audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
+export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
 /** RFC 9964 public key. ML-DSA-87 has a 2592-byte public key (3456 base64url characters). */

@@ -2,6 +2,8 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
 import {
   AI_ATTRIBUTION_AUDIENCE,
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE as STS_READ_PROXY_STAFF_MANAGE_SCOPE,
   STS_SECRET_CRUD,
@@ -51,8 +53,7 @@ import {
 /** The audience of the UTS account API, on the issuer origin. */
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
-/** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
-export const KILO_API_AUDIENCE = 'kilo-api';
+export { KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE };
 export const KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE =
   'kilo-api:runtime-organization-models.read';
 export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
@@ -467,8 +468,6 @@ export { AI_ATTRIBUTION_AUDIENCE };
 export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:identity.read`;
 export const AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE = `${AI_ATTRIBUTION_AUDIENCE}:attributions.write`;
 
-/** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
-export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 /**
  * Use the AI gateway as the token's subject: inference and the authenticated model catalog and
  * model validation reads. The browser extension runs Chat inference and reads the model catalog

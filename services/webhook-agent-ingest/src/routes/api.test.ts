@@ -713,12 +713,12 @@ describe('request routes for paused triggers', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(exists).toHaveBeenCalledOnce();
+    expect(exists).not.toHaveBeenCalled();
     expect(isActive).not.toHaveBeenCalled();
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 
-  it('still returns 404 for missing triggers without reading requests', async () => {
+  it('always wipes Durable Object storage on delete even when the config is absent', async () => {
     const { deleteTrigger, env, getRequest, listRequests } = createRouteHarness(null);
 
     const listResponse = await apiRequest(requestsPath, {}, env);
@@ -733,10 +733,10 @@ describe('request routes for paused triggers', () => {
 
     expect(listResponse.status).toBe(404);
     expect(getResponse.status).toBe(404);
-    expect(deleteResponse.status).toBe(404);
+    expect(deleteResponse.status).toBe(200);
     expect(listRequests).not.toHaveBeenCalled();
     expect(getRequest).not.toHaveBeenCalled();
-    expect(deleteTrigger).not.toHaveBeenCalled();
+    expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 });
 

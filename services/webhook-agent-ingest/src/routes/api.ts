@@ -394,6 +394,8 @@ async function handleCreateTrigger(
       return c.json(resError('Failed to configure trigger'), 500);
     }
 
+    const storedConfig = await triggerStub(c, doKey).getConfigForResponse();
+
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
     const inboundUrl = namespace.startsWith('user/')
       ? `/inbound/user/${encodeUserIdForPath(namespace.slice(5))}/${triggerId}`
@@ -410,6 +412,7 @@ async function handleCreateTrigger(
         namespace,
         message: 'Trigger created successfully',
         inboundUrl,
+        ...(storedConfig ? { config: storedConfig } : {}),
       }),
       201
     );
@@ -634,12 +637,8 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await triggerStub(c, doKey).exists();
-
-    if (!exists) {
-      return c.json(resError('Trigger not found'), 404);
-    }
-
+    // Always wipe storage, even when the config is already absent: orphaned captured
+    // requests or auth state must not survive an erasure.
     const result = await triggerStub(c, doKey).deleteTrigger();
 
     if (!result.success) {

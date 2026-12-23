@@ -21,7 +21,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
 
 const grants = [
@@ -107,9 +107,12 @@ export async function POST(request: Request): Promise<Response> {
 
     let linkOrTrigger: Promise<boolean>;
     let workerTrigger: {
-      organizationId: string;
+      userId: string | undefined;
+      organizationId: string | undefined;
       triggerId: string;
       expectedExecutionUserId: string | null;
+      chatSessionId: string | null;
+      repository: { platform: string; identity: string } | undefined;
     } | null = null;
     if ('rootGrantId' in source) {
       if (
@@ -143,6 +146,8 @@ export async function POST(request: Request): Promise<Response> {
       if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
         return outcome(403);
       linkOrTrigger = (async () => {
+        // PostgreSQL owns uniqueness/listings only. Every behavioral attribute comes
+        // from the live Trigger DO configuration below.
         const [trigger] = await db
           .select({ id: triggers.id })
           .from(triggers)
@@ -151,37 +156,21 @@ export async function POST(request: Request): Promise<Response> {
               eq(triggers.trigger_id, triggerId),
               source.organizationId === null
                 ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
-                : eq(triggers.organization_id, source.organizationId),
-              eq(triggers.is_active, true),
-              phase === 'continue' && cloudAgentSessionId !== workspace
-                ? and(
-                    eq(triggers.target_type, 'cloud_agent_chat'),
-                    eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
-                  )
-                : eq(triggers.target_type, 'cloud_agent'),
-              repository === undefined
-                ? undefined
-                : and(
-                    sql`${repository.platform} = 'github'`,
-                    eq(triggers.github_repo, repository.identity)
-                  )
+                : eq(triggers.organization_id, source.organizationId)
             )
           )
           .limit(1);
         return trigger !== undefined;
       })();
-      if (
-        source.organizationId !== null &&
-        (source.scope === 'cloud-agent-next:webhook.creator.execute' ||
-          source.scope === 'cloud-agent-next:webhook.org-bot.execute')
-      ) {
-        workerTrigger = {
-          organizationId: source.organizationId,
-          triggerId,
-          expectedExecutionUserId:
-            source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
-        };
-      }
+      workerTrigger = {
+        userId: source.organizationId === null ? source.subject : undefined,
+        organizationId: source.organizationId ?? undefined,
+        triggerId,
+        expectedExecutionUserId:
+          source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
+        chatSessionId: continuesAnotherWorkspace ? cloudAgentSessionId : null,
+        repository,
+      };
     }
 
     const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
@@ -200,14 +189,32 @@ export async function POST(request: Request): Promise<Response> {
     if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
     if (workerTrigger !== null) {
       const worker = await getWorkerTrigger(
-        undefined,
+        workerTrigger.userId,
         workerTrigger.organizationId,
         workerTrigger.triggerId
       );
       if (worker.found === 'error') return outcome(503);
-      if (!worker.found || !worker.config.isActive) return outcome(403);
-      if ((worker.config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
+      if (!worker.found) return outcome(403);
+      const config = worker.config;
+      if (!config.isActive) return outcome(403);
+      if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
         return outcome(403);
+      if (workerTrigger.chatSessionId !== null) {
+        if (
+          config.targetType !== 'cloud_agent_chat' ||
+          (config.cloudAgentSessionId ?? null) !== workerTrigger.chatSessionId
+        )
+          return outcome(403);
+      } else if (config.targetType !== 'cloud_agent') {
+        return outcome(403);
+      }
+      if (workerTrigger.repository !== undefined) {
+        if (
+          workerTrigger.repository.platform !== 'github' ||
+          config.githubRepo !== workerTrigger.repository.identity
+        )
+          return outcome(403);
+      }
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))

@@ -77,6 +77,7 @@ const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
+const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
@@ -135,7 +136,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
         }),
       })),
       update: mockDbUpdate.mockImplementation(() => ({
-        set: () => ({ where: () => Promise.resolve() }),
+        set: (values: unknown) => {
+          mockDbUpdateSet(values);
+          return { where: () => Promise.resolve() };
+        },
       })),
       delete: mockDbDelete.mockImplementation(() => ({
         where: () => Promise.resolve(),
@@ -252,7 +256,20 @@ describe('existing Cloud Agent chat targets', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockCreateWorkerTrigger.mockResolvedValue({ success: true, inboundUrl: 'https://inbound' });
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: triggerConfig,
+    });
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: {
+        ...triggerConfig,
+        targetType: input.targetType,
+        githubRepo: null,
+        cloudAgentSessionId: chatId,
+      },
+    });
     mockSelectWhere.mockResolvedValue([
       {
         id: 'registry-id',
@@ -351,7 +368,11 @@ describe('webhook trigger variant inputs', () => {
         target_type: 'cloud_agent',
       },
     ]);
-    mockCreateWorkerTrigger.mockResolvedValue({ success: true, inboundUrl: 'https://inbound' });
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: triggerConfig,
+    });
     mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
     mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
     mockInvokeWorkerScheduledTrigger.mockResolvedValue({
@@ -1523,6 +1544,10 @@ describe('webhook trigger variant inputs', () => {
         github_repo: 'owner/stored-repo',
       },
     ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...triggerConfig, githubRepo: 'owner/stored-repo' },
+    });
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
       options: [{ allocation: getSandboxAllocationRequest('aws-ec2-8g') }],
@@ -1719,6 +1744,10 @@ describe('webhook trigger variant inputs', () => {
           target_type: 'kiloclaw_chat',
         },
       ]);
+      mockGetWorkerTrigger.mockResolvedValueOnce({
+        found: true,
+        config: { ...triggerConfig, targetType: 'kiloclaw_chat' },
+      });
       const forgedInput = { triggerId: 'trigger-id', sandboxAllocation, targetType: 'cloud_agent' };
       await expect(
         createCaller({ user: { ...user, is_admin: true } }).update(forgedInput)
@@ -1735,6 +1764,55 @@ describe('webhook trigger variant inputs', () => {
         sandboxAllocation: 'isolated-standard',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('projects authoritative worker config into the PostgreSQL registry row on create and update', async () => {
+    const projected = {
+      ...triggerConfig,
+      githubRepo: 'worker/repo',
+      isActive: false,
+      profileId: null,
+      cronExpression: null,
+      cronTimezone: 'UTC',
+    };
+    const expectedProjection = {
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'worker/repo',
+      is_active: false,
+      profile_id: null,
+      updated_at: expect.any(String),
+    };
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: projected,
+    });
+    await createCaller({ user }).create(createInput);
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
+
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: true, config: triggerConfig });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: projected });
+    await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
+  });
+
+  it('validates updates against live worker config rather than the PostgreSQL projection', async () => {
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { ...triggerConfig, targetType: 'kiloclaw_chat' },
+    });
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        sandboxAllocation: 'isolated-standard',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
 });
@@ -1783,7 +1861,11 @@ describe('webhook trigger environment selection', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelectWhere.mockResolvedValue([triggerRow]);
-    mockCreateWorkerTrigger.mockResolvedValue({ success: true, inboundUrl: 'https://inbound' });
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: triggerConfig,
+    });
     mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
     mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
@@ -1836,6 +1918,10 @@ describe('webhook trigger environment selection', () => {
       expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
 
       mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: targetType }]);
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, targetType },
+      });
       await expect(
         caller.update({ triggerId: 'trigger-id', skipIfRunning: true })
       ).rejects.toMatchObject({
@@ -2036,6 +2122,10 @@ describe('webhook trigger environment selection', () => {
 
   it('rejects an environment selection for stored KiloClaw Chat triggers', async () => {
     mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: 'kiloclaw_chat' }]);
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, targetType: 'kiloclaw_chat' },
+    });
 
     await expect(
       createCaller({ user }).update({ triggerId: 'trigger-id', environmentId })
@@ -2425,7 +2515,11 @@ describe('optional profiles and body validation', () => {
       { id: 'trigger-row', activation_mode: 'webhook', target_type: 'cloud_agent' },
     ]);
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
-    mockCreateWorkerTrigger.mockResolvedValue({ success: true, inboundUrl: 'https://inbound' });
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: triggerConfig,
+    });
     mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
     mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
   });
@@ -2559,6 +2653,14 @@ describe('optional profiles and body validation', () => {
   it.each(['scheduled', 'kiloclaw_chat'])(
     'rejects schema configuration on %s triggers',
     async unsupported => {
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: {
+          ...triggerConfig,
+          activationMode: unsupported === 'scheduled' ? 'scheduled' : 'webhook',
+          targetType: unsupported === 'kiloclaw_chat' ? 'kiloclaw_chat' : 'cloud_agent',
+        },
+      });
       mockSelectWhere.mockResolvedValue([
         {
           id: 'trigger-row',

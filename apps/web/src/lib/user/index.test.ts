@@ -408,6 +408,16 @@ const mockDeleteOrganizationIndex = jest.fn<Promise<void>, [string]>();
 jest.mock('@/lib/code-indexing/storage', () => ({
   getIndexStorage: () => ({ deleteOrganizationIndex: mockDeleteOrganizationIndex }),
 }));
+
+const mockDeleteWorkerTrigger = jest.fn(
+  async (..._args: unknown[]): Promise<{ success: boolean; error?: string }> => ({
+    success: true,
+  })
+);
+jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
+  deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
+}));
+
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
   recordAffiliateAttributionAndQueueParentEvent
 );
@@ -5304,6 +5314,52 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('purges the Trigger DO before deleting a personal trigger registry row', async () => {
+      const user = await insertTestUser();
+      await db.insert(cloud_agent_webhook_triggers).values({
+        trigger_id: 'deleted-user-trigger',
+        user_id: user.id,
+        github_repo: 'owner/repo',
+      });
+      mockDeleteWorkerTrigger.mockClear().mockResolvedValueOnce({ success: true });
+
+      await softDeleteUser(user.id);
+
+      expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+        user.id,
+        undefined,
+        'deleted-user-trigger'
+      );
+      expect(
+        await db
+          .select()
+          .from(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
+      ).toEqual([]);
+    });
+
+    it('keeps the registry row and aborts erasure when the worker purge fails', async () => {
+      const user = await insertTestUser();
+      await db.insert(cloud_agent_webhook_triggers).values({
+        trigger_id: 'failed-purge-trigger',
+        user_id: user.id,
+        github_repo: 'owner/repo',
+      });
+      mockDeleteWorkerTrigger
+        .mockClear()
+        .mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
+
+      await expect(softDeleteUser(user.id)).rejects.toThrow(
+        'Failed to purge webhook trigger failed-purge-trigger before account deletion: worker unavailable'
+      );
+      expect(
+        await db
+          .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+          .from(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
+      ).toEqual([{ triggerId: 'failed-purge-trigger' }]);
+    });
+
     it('purges bot-identity links during direct deletion', async () => {
       const user = await insertTestUser();
       mockGetBotState.mockClear();

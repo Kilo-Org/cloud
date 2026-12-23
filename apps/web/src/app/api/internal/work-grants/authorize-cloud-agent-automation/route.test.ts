@@ -43,15 +43,29 @@ const mockComputeBalanceCheckEligibility = jest.fn<
     ...args: unknown[]
   ) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean; reconnectRequired?: string }>
 >(async () => ({ isFree: false, hasUserByokAvailable: false }));
+type WorkerTriggerConfig = {
+  isActive: boolean;
+  executionUserId: string | null;
+  targetType: 'cloud_agent' | 'cloud_agent_chat';
+  githubRepo: string | null;
+  cloudAgentSessionId?: string | null;
+};
 type WorkerTriggerResult =
-  | { found: true; config: { isActive: boolean; executionUserId: string | null } }
+  | { found: true; config: WorkerTriggerConfig }
   | { found: false }
   | { found: 'error'; error: string; status: number };
+
+const defaultWorkerConfig: WorkerTriggerConfig = {
+  isActive: true,
+  executionUserId: null,
+  targetType: 'cloud_agent',
+  githubRepo: 'acme/repo',
+};
 
 const mockGetWorkerTrigger = jest.fn<(...args: unknown[]) => Promise<WorkerTriggerResult>>(
   async () => ({
     found: true,
-    config: { isActive: true, executionUserId: null },
+    config: { ...defaultWorkerConfig },
   })
 );
 
@@ -101,7 +115,7 @@ beforeEach(() => {
   mockGetWorkerTrigger.mockReset();
   mockGetWorkerTrigger.mockResolvedValue({
     found: true,
-    config: { isActive: true, executionUserId: null },
+    config: { ...defaultWorkerConfig },
   });
 });
 
@@ -296,7 +310,7 @@ it('admits creator and org-bot webhook triggers with the organization/trigger un
   const creator = organizationSource(organization.id, owner.id, 'bulk-1500');
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: owner.id },
+    config: { ...defaultWorkerConfig, executionUserId: owner.id },
   });
   const creatorCapture = capturePoolQueries();
   const creatorResponse = await postAdmission({
@@ -321,7 +335,7 @@ it('admits creator and org-bot webhook triggers with the organization/trigger un
   );
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: null },
+    config: { ...defaultWorkerConfig },
   });
   const botResponse = await postAdmission({
     source: bot,
@@ -355,6 +369,15 @@ it('continues a cloud_agent_chat webhook trigger only when the workspace differs
     is_active: true,
   });
   const source = personalSource(userId, 'chat-trigger');
+  mockGetWorkerTrigger.mockResolvedValue({
+    found: true,
+    config: {
+      ...defaultWorkerConfig,
+      githubRepo: null,
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: chatSessionId,
+    },
+  });
 
   const continueResponse = await postAdmission({
     source,
@@ -403,6 +426,10 @@ it('rejects inactive, mismatched, cross-owner, and non-github webhook triggers',
       repository,
     });
 
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: true,
+    config: { ...defaultWorkerConfig, isActive: false },
+  });
   const inactive = await prepare(personalSource(userId, 'inactive-trigger'));
   expect(inactive.status).toBe(403);
   const mismatched = await prepare(personalSource(userId, 'missing-trigger'));
@@ -414,6 +441,42 @@ it('rejects inactive, mismatched, cross-owner, and non-github webhook triggers',
     identity: 'acme/repo',
   });
   expect(nonGithub.status).toBe(403);
+});
+
+it('treats PostgreSQL projection drift as non-authoritative during admission', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/drift-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  await db.insert(triggers).values({
+    trigger_id: 'drift-trigger',
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, 'drift-trigger');
+  const prepare = async () =>
+    postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+
+  for (const config of [
+    { ...defaultWorkerConfig, isActive: false },
+    { ...defaultWorkerConfig, targetType: 'cloud_agent_chat' as const },
+    { ...defaultWorkerConfig, githubRepo: 'other/repo' },
+    { ...defaultWorkerConfig, executionUserId: 'someone-else' },
+  ]) {
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: true, config });
+    expect((await prepare()).status).toBe(403);
+  }
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: true,
+    config: { ...defaultWorkerConfig },
+  });
+  expect((await prepare()).status).toBe(204);
 });
 
 it('rejects missing or blocked payers before the early 204 return', async () => {
@@ -501,7 +564,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: 'someone-else' },
+    config: { ...defaultWorkerConfig, executionUserId: 'someone-else' },
   });
   expect((await postAdmission(body)).status).toBe(403);
 
@@ -510,7 +573,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: false, executionUserId: owner.id },
+    config: { ...defaultWorkerConfig, executionUserId: owner.id, isActive: false },
   });
   expect((await postAdmission(body)).status).toBe(403);
 
@@ -519,7 +582,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: owner.id },
+    config: { ...defaultWorkerConfig, executionUserId: owner.id },
   });
   expect((await postAdmission(body)).status).toBe(204);
 });
@@ -574,13 +637,13 @@ it('enforces org-bot identity, execution binding, and rejects cloud_agent_chat c
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: botSubject },
+    config: { ...defaultWorkerConfig, executionUserId: botSubject },
   });
   expect((await postAdmission(body)).status).toBe(403);
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: null },
+    config: { ...defaultWorkerConfig },
   });
   expect((await postAdmission(body)).status).toBe(204);
 
@@ -736,7 +799,7 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
-    config: { isActive: true, executionUserId: admin.id },
+    config: { ...defaultWorkerConfig, executionUserId: admin.id },
   });
   expect((await postAdmission(await admission(admin.id))).status).toBe(204);
 
@@ -862,7 +925,7 @@ it('gates worker trigger lookup on payer, membership, and trigger-row checks', a
   });
   mockGetWorkerTrigger.mockImplementationOnce(async () => {
     workerStartedBeforePayerFinished = !payerFinished;
-    return { found: true, config: { isActive: true, executionUserId: owner.id } };
+    return { found: true, config: { ...defaultWorkerConfig, executionUserId: owner.id } };
   });
 
   try {

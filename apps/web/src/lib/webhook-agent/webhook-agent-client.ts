@@ -307,13 +307,17 @@ export async function createWorkerTrigger(
   triggerId: string,
   input: CreateTriggerInput
 ): Promise<
-  | { success: true; inboundUrl: string }
+  | { success: true; inboundUrl: string; config?: TriggerConfigResponse }
   | { success: false; error: string; status: number; isConflict: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
   const path = buildTriggerPath(namespace, triggerId);
 
-  const result = await workerFetch<{ triggerId: string; inboundUrl: string }>(path, {
+  const result = await workerFetch<{
+    triggerId: string;
+    inboundUrl: string;
+    config?: TriggerConfigResponse;
+  }>(path, {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -330,6 +334,8 @@ export async function createWorkerTrigger(
   return {
     success: true,
     inboundUrl: result.data.inboundUrl,
+    // Older workers omit the config payload; callers fetch it from GET instead.
+    ...(result.data.config ? { config: result.data.config } : {}),
   };
 }
 
@@ -371,7 +377,7 @@ export async function updateWorkerTrigger(
   triggerId: string,
   input: UpdateTriggerInput
 ): Promise<
-  | { success: true; config: TriggerConfigResponse }
+  | { success: true; config?: TriggerConfigResponse }
   | { success: false; error: string; status: number; isNotFound: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
@@ -393,7 +399,7 @@ export async function updateWorkerTrigger(
 
   return {
     success: true,
-    config: result.data,
+    ...(result.data ? { config: result.data } : {}),
   };
 }
 

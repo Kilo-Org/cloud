@@ -7,7 +7,7 @@ import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
-import { parseConnectionTicket, signConnectionTicket } from '../ticket-mac';
+import { parseConnectionTicket, signConnectionTicket, signConnectionTicketV2 } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
@@ -56,6 +56,11 @@ async function storeTicket(state: StoredTicket): Promise<{
   await stub.mint({ ...state, secret });
   const prefix = await signConnectionTicket(TEST_JWT_SECRET, id.toString(), state.expiresAt);
   return { ticket: `${prefix}.${secret}`, secret, stub };
+}
+
+async function ticketStorageKey(secret: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  return `ticket:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** Every stored key and the alarm an object holds, proving a burned ticket left nothing behind. */
@@ -179,6 +184,115 @@ describe('event-service WebSocket connection tickets', () => {
     expect(ticket).not.toMatch(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
   });
 
+  it('mints on a warm named shard and leaves sibling tickets redeemable after one redeem', async () => {
+    const namespace = ticketNamespace();
+    const idFromName = vi.spyOn(namespace, 'idFromName');
+    const newUniqueId = vi.spyOn(namespace, 'newUniqueId');
+    let ticket: string;
+    let shardName = '';
+    try {
+      ticket = await mintTicket('user-ticket-shard-routing');
+      expect(idFromName).toHaveBeenCalledTimes(1);
+      shardName = idFromName.mock.calls[0]![0];
+      expect(shardName).toMatch(/^ticket-shard-(?:[0-9]|1[0-5])$/);
+      expect(newUniqueId).not.toHaveBeenCalled();
+    } finally {
+      idFromName.mockRestore();
+      newUniqueId.mockRestore();
+    }
+
+    const parsed = parseConnectionTicket(ticket);
+    if (parsed === null) throw new Error('expected a parseable ticket');
+    const shardId = namespace.idFromName(shardName);
+    expect(parsed.objectId).toBe(shardId.toString());
+    const stub = namespace.get(shardId);
+    const primaryKey = await ticketStorageKey(parsed.secret);
+    const inspect = () =>
+      runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
+        marker: await state.storage.get('_shard'),
+        legacy: await state.storage.get('ticket'),
+        keys: [...(await state.storage.list()).keys()].sort(),
+      }));
+    expect(await inspect()).toEqual({
+      marker: true,
+      legacy: undefined,
+      keys: ['_shard', primaryKey].sort(),
+    });
+
+    const siblingSecret = crypto.randomUUID();
+    const siblingExpiresAt = Date.now() + 30_000;
+    await stub.mint(
+      {
+        userId: 'user-ticket-shard-sibling',
+        secret: siblingSecret,
+        expiresAt: siblingExpiresAt,
+      },
+      { sharded: true }
+    );
+    const siblingPrefix = await signConnectionTicketV2(
+      TEST_JWT_SECRET,
+      parsed.objectId,
+      siblingExpiresAt,
+      siblingSecret
+    );
+    const siblingTicket = `${siblingPrefix}.${siblingSecret}`;
+
+    const primary = await connect(ticket);
+    expect(primary.status).toBe(101);
+    primary.webSocket?.accept();
+    primary.webSocket?.close();
+    const siblingKey = await ticketStorageKey(siblingSecret);
+    expect(await inspect()).toEqual({
+      marker: true,
+      legacy: undefined,
+      keys: ['_shard', siblingKey].sort(),
+    });
+
+    const sibling = await connect(siblingTicket);
+    expect(sibling.status).toBe(101);
+    sibling.webSocket?.accept();
+    sibling.webSocket?.close();
+    expect(await inspect()).toEqual({
+      marker: true,
+      legacy: undefined,
+      keys: ['_shard'],
+    });
+  });
+
+  it('rejects a forged secret for a real ticket prefix without touching ConnectionTicketDO', async () => {
+    const ticket = await mintTicket('user-ticket-forged-secret');
+    const [prefix] = ticket.split('.') as [string];
+    const forged = `${prefix}.${crypto.randomUUID()}`;
+    const namespace = ticketNamespace();
+    const idFromString = vi.spyOn(namespace, 'idFromString');
+    const get = vi.spyOn(namespace, 'get');
+    try {
+      const res = await connect(forged);
+      expect(res.status).toBe(401);
+      expect(idFromString).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      idFromString.mockRestore();
+      get.mockRestore();
+    }
+
+    const genuine = await connect(ticket);
+    expect(genuine.status).toBe(101);
+    genuine.webSocket?.accept();
+    genuine.webSocket?.close();
+  });
+
+  it('redeems a pre-cutover v1 ticket on a legacy single-ticket object', async () => {
+    const { ticket } = await storeTicket({
+      userId: 'user-legacy-v1-ticket',
+      expiresAt: Date.now() + 30_000,
+    });
+    const res = await connect(ticket);
+    expect(res.status).toBe(101);
+    res.webSocket?.accept();
+    res.webSocket?.close();
+  });
+
   it('authenticates a legacy device-bound connect-ticket with one account and device lookup', async () => {
     const deviceSessionId = crypto.randomUUID();
     const { token } = await signKiloToken({
@@ -283,7 +397,7 @@ describe('event-service WebSocket connection tickets', () => {
     let advanceMs = 0;
     const clock = vi.spyOn(Date, 'now');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
-    const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const mint = vi.spyOn(ticketNamespace(), 'idFromName');
     const refusal = async (label: string, token: string, status: number) => {
       const allocations = mint.mock.calls.length;
       const response = await post(token);
@@ -410,7 +524,7 @@ describe('event-service WebSocket connection tickets', () => {
     const fixture = await createUtsFixture('production');
     const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
     const namespace = ticketNamespace();
-    const mint = vi.spyOn(namespace, 'newUniqueId');
+    const mint = vi.spyOn(namespace, 'idFromName');
     try {
       Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
       const now = Math.floor(Date.now() / 1000);
@@ -476,10 +590,15 @@ describe('event-service WebSocket connection tickets', () => {
       expect(parsed.expiresAt).toBe(tokenExpiresAt * 1000);
       expect(parsed.expiresAt).toBeLessThan(Date.now() + 30_000);
       const stub = ticketNamespace().get(ticketNamespace().idFromString(parsed.objectId));
-      const stored = await runInDurableObject(stub, async (_instance, state) =>
-        state.storage.get('ticket')
-      );
-      expect(stored).toMatchObject({
+      const keyedKey = await ticketStorageKey(parsed.secret);
+      const stored = await runInDurableObject(stub, async (_instance, state) => ({
+        marker: await state.storage.get('_shard'),
+        legacy: await state.storage.get('ticket'),
+        keyed: await state.storage.get(keyedKey),
+      }));
+      expect(stored.marker).toBe(true);
+      expect(stored.legacy).toBeUndefined();
+      expect(stored.keyed).toMatchObject({
         expiresAt: tokenExpiresAt * 1000,
         utsSession: { sub: userId, expiresAt: tokenExpiresAt },
       });
@@ -856,33 +975,6 @@ describe('event-service WebSocket connection tickets', () => {
     expect(genuine.status).toBe(401);
   });
 
-  it('mints the ticket when the first use of a named object stalls', async () => {
-    // KILO-APP-2NH: the first use of an `idFromName()` id waits on a worldwide
-    // uniqueness check, and every ticket used a fresh name. When that check
-    // stalls past the budget, the route answered 500. Stall every named object
-    // here: the mint must not depend on one.
-    const namespace = ticketNamespace();
-    const realGet = namespace.get.bind(namespace);
-    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
-        ? realGet(id, options)
-        : ({
-            mint: () => new Promise<never>(() => {}),
-          } as unknown as DurableObjectStub<ConnectionTicketDO>)
-    );
-    let ticket: string;
-    try {
-      ticket = await mintTicket('user-ticket-named-stall');
-    } finally {
-      get.mockRestore();
-    }
-
-    const res = await connect(ticket);
-    expect(res.status).toBe(101);
-    res.webSocket?.accept();
-    res.webSocket?.close();
-  }, 20_000);
-
   it('deletes ticket storage and alarm after a successful consume', async () => {
     const expiresAt = Date.now() + 30_000;
     const { stub, secret } = await storeTicket({
@@ -1109,7 +1201,7 @@ describe('event-service WebSocket connection tickets', () => {
     const namespace = ticketNamespace();
     const realGet = namespace.get.bind(namespace);
     const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
+      id.name?.startsWith('ticket-shard-')
         ? ({
             mint: async () => {
               throw new Error('Durable Object is overloaded. Too much data queued.');
@@ -1135,7 +1227,7 @@ describe('event-service WebSocket connection tickets', () => {
   it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
     const token = await chatToken('user-ticket-auth-failure');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
     selectAccountRows.mockRejectedValueOnce(new Error('private account query detail'));
     try {
       const res = await SELF.fetch('https://events.test/connect-ticket', {
@@ -1203,7 +1295,7 @@ describe('event-service WebSocket connection tickets', () => {
     async ({ reason, makeError, secretMarker }) => {
       const token = await chatToken('user-ticket-account-timeout');
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+      const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
       selectAccountRows.mockClear();
       selectAccountRows.mockRejectedValueOnce(makeError());
       try {
@@ -1233,7 +1325,7 @@ describe('event-service WebSocket connection tickets', () => {
   it('keeps an unknown legacy account lookup error at 500', async () => {
     const token = await chatToken('user-ticket-account-unknown-error');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
     selectAccountRows.mockClear();
     selectAccountRows.mockRejectedValueOnce(
       new Error('relation "private_relation" does not exist')
@@ -1262,7 +1354,7 @@ describe('event-service WebSocket connection tickets', () => {
     'keeps a prototype-key account lookup error (%s) at 500',
     async message => {
       const token = await chatToken('user-ticket-account-prototype-key');
-      const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+      const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
       selectAccountRows.mockClear();
       selectAccountRows.mockRejectedValueOnce(new Error(message));
       try {
@@ -1287,7 +1379,7 @@ describe('event-service WebSocket connection tickets', () => {
     const namespace = ticketNamespace();
     const realGet = namespace.get.bind(namespace);
     const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
+      id.name?.startsWith('ticket-shard-')
         ? ({
             mint: async () => {
               throw new Error('Connection ticket storage is corrupt');
@@ -1381,7 +1473,7 @@ describe('event-service WebSocket connection tickets', () => {
           }) as const
       )
     );
-    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-late-recovery');
@@ -1459,7 +1551,7 @@ describe('event-service WebSocket connection tickets', () => {
     const realGet = namespace.get.bind(namespace);
     const reference = 'reference-that-must-not-be-logged';
     const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
+      id.name?.startsWith('ticket-shard-')
         ? ({
             mint: async () => {
               throw new Error(`internal error; reference = ${reference}`);
@@ -1511,7 +1603,7 @@ describe('event-service WebSocket connection tickets', () => {
     const namespace = ticketNamespace();
     const realGet = namespace.get.bind(namespace);
     const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
+      id.name?.startsWith('ticket-shard-')
         ? ({
             mint: async () => {
               throw Object.assign(

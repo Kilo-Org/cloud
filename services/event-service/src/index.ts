@@ -39,7 +39,13 @@ import {
   secretRefusal,
   secretsSourceLabel,
 } from './secrets';
-import { parseConnectionTicket, signConnectionTicket, verifyConnectionTicket } from './ticket-mac';
+import {
+  connectionTicketShardName,
+  parseConnectionTicket,
+  pickConnectionTicketShard,
+  signConnectionTicketV2,
+  verifyConnectionTicket,
+} from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
 import { type ConnectionTicketDO, type TicketMintRequest } from './do/connection-ticket-do';
 import { checkUtsSessionRevocation, setUtsSocketHeaders, type UtsSession } from './uts-session';
@@ -278,12 +284,14 @@ function acceptsWebSocketProtocol(header: string | undefined): boolean {
 }
 
 /**
- * A ticket is `<signed object id and expiry>.<secret>`, where the signed
- * prefix is HMAC-SHA256 tagged with `NEXTAUTH_SECRET`. The object id comes
- * from `newUniqueId()`: the first use of an `idFromName()` id waits on a
- * worldwide check that no other colo created the same name, and every ticket
- * is a first use. That extra hop is where production mints missed the 8s
- * budget.
+ * A ticket is `<signed shard object id and expiry>.<secret>`, where the signed
+ * prefix is HMAC-SHA256 tagged with `NEXTAUTH_SECRET` and binds the ticket
+ * secret (v2). Mints target one of 16 warm named shard objects
+ * (`ticket-shard-0..15`) picked per ticket, so no mint pays for a cold object
+ * allocation, and a forged secret fails the MAC at the edge without touching a
+ * Durable Object. `verifyConnectionTicket` still accepts v1 prefixes and
+ * `ConnectionTicketDO` still redeems pre-cutover single-ticket objects, so
+ * in-flight tickets drain without a gap.
  *
  * The mint hop is reported in three parts: a minted ticket, a rejection by the
  * object (a defect or a refusal — retrying answers the same, so the route
@@ -344,9 +352,12 @@ async function mintConnectionTicket(
     ...(utsSession !== undefined ? { utsSession } : {}),
   } satisfies TicketMintRequest;
   try {
-    const id = env.CONNECTION_TICKET_DO.newUniqueId();
-    await env.CONNECTION_TICKET_DO.get(id).mint(body);
-    const prefix = await signConnectionTicket(signingSecret, id.toString(), body.expiresAt);
+    const shard = pickConnectionTicketShard();
+    const id = env.CONNECTION_TICKET_DO.idFromName(connectionTicketShardName(shard));
+    const [, prefix] = await Promise.all([
+      env.CONNECTION_TICKET_DO.get(id).mint(body, { sharded: true }),
+      signConnectionTicketV2(signingSecret, id.toString(), body.expiresAt, body.secret),
+    ]);
     return { kind: 'minted', ticket: `${prefix}.${body.secret}` };
   } catch (error) {
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {

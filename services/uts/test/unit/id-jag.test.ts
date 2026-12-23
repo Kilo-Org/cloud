@@ -14,6 +14,7 @@ import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import { handleIdJagGrant } from '../../src/oidc-exchange/http-handler';
 import { exchangeIdJagAssertion } from '../../src/oidc-exchange/id-jag';
 import { clearOidcJwksCache, type JwkKey } from '../../src/oidc-exchange/ssrf-jwks';
+import { clearOidcPolicyTouchCache } from '../../src/oidc-exchange/store';
 
 const UTS_ISSUER = 'https://uts.kiloapps.io';
 const IDP_ISSUER = 'https://idp.acme.example.com';
@@ -156,6 +157,7 @@ function fakeStore(
   } = {}
 ) {
   const reads = { selects: 0 };
+  const auditEvents: Array<{ type: string; data: { attributes: Record<string, unknown> } }> = [];
   const db = {
     select: () => ({
       from: () => ({
@@ -167,6 +169,10 @@ function fakeStore(
     }),
     execute: async (query: unknown) => {
       const { text, params } = queryParts(query);
+      const eventJson = params.find(
+        (param): param is string => typeof param === 'string' && param.startsWith('{"specversion"')
+      );
+      if (eventJson !== undefined) auditEvents.push(JSON.parse(eventJson));
       if (text.includes('pg_advisory_xact_lock_shared')) return { rows: [] };
       if (text.includes('authority_fenced')) {
         const authorityVersionParam = params.find(
@@ -228,7 +234,7 @@ function fakeStore(
     drizzle: async (work: (db: unknown) => Promise<unknown>) => work(db),
     transaction: async (work: (db: unknown) => Promise<unknown>) => work(db),
   } as never;
-  return { store, reads };
+  return { store, reads, auditEvents };
 }
 
 function jwksFetcher() {
@@ -253,7 +259,7 @@ async function exchange(
     proofs?: Set<string>;
   } = {}
 ) {
-  const { store, reads } = fakeStore(options.rows ?? [policy()], options.proofs);
+  const { store, reads, auditEvents } = fakeStore(options.rows ?? [policy()], options.proofs);
   const { fetcher, calls } = jwksFetcher();
   const minted: unknown[] = [];
   const result = await exchangeIdJagAssertion({
@@ -274,10 +280,13 @@ async function exchange(
     },
     fetchImpl: fetcher,
   });
-  return { result, minted, jwksFetches: calls.count, selects: reads.selects };
+  return { result, minted, jwksFetches: calls.count, selects: reads.selects, auditEvents };
 }
 
-beforeEach(() => clearOidcJwksCache());
+beforeEach(() => {
+  clearOidcJwksCache();
+  clearOidcPolicyTouchCache();
+});
 
 describe('ID-JAG JWT bearer grant', () => {
   it('mints the trusted service account inference token for a valid ID-JAG', async () => {
@@ -418,6 +427,32 @@ describe('ID-JAG JWT bearer grant', () => {
     const replay = await exchange(await idJag(), { proofs });
     expect(replay.result).toMatchObject({ ok: false, status: 400, error: 'invalid_dpop_proof' });
     expect(replay.minted).toEqual([]);
+  });
+
+  it('audits a valid ID-JAG as issued and its replay as denied with grantType jwt_bearer', async () => {
+    const { store, auditEvents } = fakeStore([policy()]);
+    const assertion = await idJag();
+    const exchangeIdJag = () =>
+      exchangeIdJagAssertion({
+        store,
+        utsIssuer: UTS_ISSUER,
+        environment: 'production',
+        request: {
+          assertion,
+          clientId: BOT,
+          resources: [],
+          dpop: VALID_DPOP,
+        },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => ({ status: 'signed', token: 'minted-token' }),
+        fetchImpl: jwksFetcher().fetcher,
+      });
+    expect((await exchangeIdJag()).ok).toBe(true);
+    expect((await exchangeIdJag()).ok).toBe(false);
+    expect(auditEvents.map(event => [event.type, event.data.attributes['grantType']])).toEqual([
+      ['ai.kilo.uts.token.issued', 'jwt_bearer'],
+      ['ai.kilo.uts.token.denied', 'jwt_bearer'],
+    ]);
   });
 
   it('accepts a resource parameter the ID-JAG names', async () => {

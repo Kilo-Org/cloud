@@ -27,6 +27,16 @@ jest.mock('@/components/cloud-agent-next/LegacyMessageBubble', () => ({
   LegacyMessageBubble: ({ message }: { message: { text: string } }) =>
     React.createElement('div', { 'data-legacy-message': true }, message.text),
 }));
+jest.mock('@/components/ui/button', () => {
+  const state: { onClick?: () => void } = {};
+  return {
+    Button: (props: { onClick?: () => void; children?: React.ReactNode }) => {
+      state.onClick = props.onClick;
+      return React.createElement('button', null, props.children);
+    },
+    __state: state,
+  };
+});
 
 function render(props: Partial<React.ComponentProps<typeof WebhookRequestLogs>> = {}) {
   return renderToStaticMarkup(
@@ -184,6 +194,88 @@ it('polls active runs and bounds terminal reconciliation to 30 seconds', () => {
     expect(options.refetchInterval(active)).toBe(3000);
     expect(options.refetchInterval(terminal)).toBe(3000);
     jest.advanceTimersByTime(30_001);
+    expect(options.refetchInterval(terminal)).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('does not poll already-terminal or non-active requests', () => {
+  jest.useFakeTimers();
+  try {
+    mockUseQuery.mockReturnValue({
+      data: { logs: [], processStatus: 'success' },
+      isLoading: false,
+      isFetching: false,
+      refetch: jest.fn(),
+    });
+    render();
+    const options = mockUseQuery.mock.calls[0][0] as {
+      refetchInterval: (query: {
+        state: { data?: { processStatus?: string }; error?: unknown };
+      }) => number | false;
+    };
+    expect(options.refetchInterval({ state: { data: { processStatus: 'success' } } })).toBe(false);
+    expect(options.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(false);
+    expect(options.refetchInterval({ state: {} })).toBe(false);
+    expect(options.refetchInterval({ state: { error: new Error('temporary') } })).toBe(false);
+
+    jest.clearAllMocks();
+    render();
+    const freshOptions = mockUseQuery.mock.calls[0][0] as {
+      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
+    };
+    expect(freshOptions.refetchInterval({ state: { data: { processStatus: 'failed' } } })).toBe(
+      false
+    );
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('refreshes terminal logs once without arming reconciliation polling', () => {
+  jest.useFakeTimers();
+  try {
+    const refetch = jest.fn();
+    mockUseQuery.mockReturnValue({
+      data: { logs: [], processStatus: 'success' },
+      isLoading: false,
+      isFetching: false,
+      refetch,
+    });
+    render();
+    const options = mockUseQuery.mock.calls[0][0] as {
+      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
+    };
+    const { __state } = jest.requireMock('@/components/ui/button') as {
+      __state: { onClick?: () => void };
+    };
+    const terminal = { state: { data: { processStatus: 'success' } } };
+    expect(options.refetchInterval(terminal)).toBe(false);
+    __state.onClick?.();
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(options.refetchInterval(terminal)).toBe(false);
+    jest.advanceTimersByTime(30_001);
+    expect(options.refetchInterval(terminal)).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('arms reconciliation only after observing an active status for the current request', () => {
+  jest.useFakeTimers();
+  try {
+    render();
+    const options = mockUseQuery.mock.calls[0][0] as {
+      refetchInterval: (query: { state: { data?: { processStatus?: string } } }) => number | false;
+    };
+    const captured = { state: { data: { processStatus: 'captured' } } };
+    const terminal = { state: { data: { processStatus: 'success' } } };
+    expect(options.refetchInterval(captured)).toBe(3000);
+    expect(options.refetchInterval(terminal)).toBe(3000);
+    jest.advanceTimersByTime(29_999);
+    expect(options.refetchInterval(terminal)).toBe(3000);
+    jest.advanceTimersByTime(2);
     expect(options.refetchInterval(terminal)).toBe(false);
   } finally {
     jest.useRealTimers();

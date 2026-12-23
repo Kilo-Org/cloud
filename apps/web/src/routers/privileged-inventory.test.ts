@@ -2205,7 +2205,7 @@ describe('support never-list payment and credential procedures use real membersh
   }[] = [
     {
       key: 'dolthub.getInstallationCredentials',
-      opening: String.raw`if \(${optionalInputOrganization}\) \{\s*${member(String.raw`input\.organizationId`, 'ORGANIZATION_BILLING_ROLES')};?\s*\}\s*const owner = \(?(?:0, )?[\w.]*resolveOwner\)?\(ctx, ${optionalInputOrganization}\)`,
+      opening: String.raw`if \(${optionalInputOrganization}\) \{\s*${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*\}\s*const owner = \(?(?:0, )?[\w.]*resolveOwner\)?\(ctx, ${optionalInputOrganization}\)`,
       inventoryId: null,
     },
     {

@@ -13,6 +13,7 @@ import {
 } from '@/lib/integrations/resolve-owner';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 const SelectWorkspaceInputSchema = z
   .object({
@@ -27,7 +28,7 @@ export const bitbucketRouter = createTRPCRouter({
     let canManage = true;
     if (input?.organizationId) {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      canManage = role === 'owner' || role === 'billing_manager';
+      canManage = canManageOrganization(role);
     }
     const owner = resolveOwner(ctx, input?.organizationId);
     const status = await getBitbucketOAuthIntegrationStatus(owner, canManage, ctx.user.id);

@@ -186,12 +186,13 @@ describe('dolthubRouter', () => {
     });
   });
 
-  // An organization DoltHub token is a credential: only a real billing
+  // An organization DoltHub token is a credential: only a real organization-management
   // membership reads it. A platform admin without one gets the ordinary
   // non-member refusal.
 
   describe('getInstallationCredentials for an organization', () => {
     let owner: User;
+    let billingManager: User;
     let member: User;
     let staff: User;
     let organization: Organization;
@@ -199,12 +200,18 @@ describe('dolthubRouter', () => {
     beforeAll(async () => {
       owner = await insertTestUser();
 
+      billingManager = await insertTestUser();
       member = await insertTestUser();
       staff = await insertTestUser({ is_admin: true });
       organization = await createTestOrganization(`DoltHub ${crypto.randomUUID()}`, owner.id, 0);
-      await db
-        .insert(organization_memberships)
-        .values({ organization_id: organization.id, kilo_user_id: member.id, role: 'member' });
+      await db.insert(organization_memberships).values([
+        { organization_id: organization.id, kilo_user_id: member.id, role: 'member' },
+        {
+          organization_id: organization.id,
+          kilo_user_id: billingManager.id,
+          role: 'billing_manager',
+        },
+      ]);
       await db.insert(platform_integrations).values({
         owned_by_organization_id: organization.id,
         platform: PLATFORM.DOLTHUB,
@@ -235,6 +242,13 @@ describe('dolthubRouter', () => {
 
     test('refuses an ordinary member', async () => {
       const caller = await createCallerForUser(member.id);
+      await expect(
+        caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    test('refuses a billing manager', async () => {
+      const caller = await createCallerForUser(billingManager.id);
       await expect(
         caller.dolthub.getInstallationCredentials({ organizationId: organization.id })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -460,16 +474,16 @@ describe('dolthubRouter', () => {
   });
 
   // A legacy API token or UTS bearer signs the organization it may read. A subject
-  // who is a billing member of two organizations must not read the other one's
+  // who is a manager of two organizations must not read the other one's
   // DoltHub token.
   describe('getInstallationCredentials credential-organization binding', () => {
     let organizationA: Organization;
     let organizationB: Organization;
-    let billingManager: User;
+    let orgAdmin: User;
 
     beforeAll(async () => {
       const owner = await insertTestUser();
-      billingManager = await insertTestUser();
+      orgAdmin = await insertTestUser();
       organizationA = await createTestOrganization(
         `DoltHub bound A ${crypto.randomUUID()}`,
         owner.id,
@@ -480,17 +494,17 @@ describe('dolthubRouter', () => {
         owner.id,
         0
       );
-      // Billing membership of both organizations: the membership check alone admits either.
+      // Management membership of both organizations: the membership check alone admits either.
       await db.insert(organization_memberships).values([
         {
           organization_id: organizationA.id,
-          kilo_user_id: billingManager.id,
-          role: 'billing_manager',
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
         },
         {
           organization_id: organizationB.id,
-          kilo_user_id: billingManager.id,
-          role: 'billing_manager',
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
         },
       ]);
       await db.insert(platform_integrations).values([
@@ -538,7 +552,7 @@ describe('dolthubRouter', () => {
       await db.delete(organizations).where(eq(organizations.id, organizationB.id));
       await db
         .delete(platform_integrations)
-        .where(eq(platform_integrations.owned_by_user_id, billingManager.id));
+        .where(eq(platform_integrations.owned_by_user_id, orgAdmin.id));
     });
 
     /** A bearer whose own credential signs `signedOrganizationId`. */
@@ -558,7 +572,7 @@ describe('dolthubRouter', () => {
       globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
       await expect(
-        signedCaller(billingManager, organizationA.id).dolthub.getInstallationCredentials({
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials({
           organizationId: organizationB.id,
         })
       ).rejects.toMatchObject({
@@ -586,7 +600,7 @@ describe('dolthubRouter', () => {
     });
 
     test('reads the token of the organization the credential signs', async () => {
-      const caller = signedCaller(billingManager, organizationA.id);
+      const caller = signedCaller(orgAdmin, organizationA.id);
       const result = await caller.dolthub.getInstallationCredentials({
         organizationId: organizationA.id,
       });
@@ -596,7 +610,7 @@ describe('dolthubRouter', () => {
 
     test('leaves a personal read unchanged', async () => {
       await db.insert(platform_integrations).values({
-        owned_by_user_id: billingManager.id,
+        owned_by_user_id: orgAdmin.id,
         owned_by_organization_id: null,
         platform: PLATFORM.DOLTHUB,
         integration_type: 'oauth',
@@ -606,7 +620,7 @@ describe('dolthubRouter', () => {
         installed_at: new Date().toISOString(),
       });
 
-      const caller = await createCallerForUser(billingManager.id);
+      const caller = await createCallerForUser(orgAdmin.id);
       await expect(caller.dolthub.getInstallationCredentials()).resolves.toEqual({
         token: 'personal-token',
         dolthubUsername: null,
@@ -615,7 +629,7 @@ describe('dolthubRouter', () => {
 
     test('refuses a personal read when the signed credential omits its organization', async () => {
       await db.insert(platform_integrations).values({
-        owned_by_user_id: billingManager.id,
+        owned_by_user_id: orgAdmin.id,
         owned_by_organization_id: null,
         platform: PLATFORM.DOLTHUB,
         integration_type: 'oauth',
@@ -632,7 +646,7 @@ describe('dolthubRouter', () => {
 
       // The omitted target is the personal namespace, which the signed credential never covers.
       await expect(
-        signedCaller(billingManager, organizationA.id).dolthub.getInstallationCredentials()
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials()
       ).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: 'Organization does not match the credential',

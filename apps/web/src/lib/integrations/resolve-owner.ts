@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Owner } from './core/types';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -34,7 +34,7 @@ export async function ensureIntegrationAccess(
   roles?: readonly OrganizationRole[]
 ) {
   if (organizationId) {
-    await ensureOrganizationAccess(ctx, organizationId, roles ?? ORGANIZATION_BILLING_ROLES);
+    await ensureOrganizationAccess(ctx, organizationId, roles ?? ORGANIZATION_MANAGE_ROLES);
   }
 }
 

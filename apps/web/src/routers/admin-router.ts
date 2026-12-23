@@ -16,7 +16,7 @@ import {
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
-  userCanAccessFactory,
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -737,7 +737,7 @@ export const adminRouter = createTRPCRouter({
       canManageCredits: userCanManageCredits(ctx.user),
       canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
-      canAccessFactory: userCanAccessFactory(ctx.user),
+      canAccessFactory: userCanAccessKFactory(ctx.user),
     };
   }),
   lookupSafetyIdentifier: adminProcedure
@@ -2901,7 +2901,9 @@ export const adminRouter = createTRPCRouter({
                 ? 'Granted internal read proxy access.'
                 : 'Revoked internal read proxy access.'),
             changes.can_access_factory !== undefined &&
-              (changes.can_access_factory ? 'Granted Factory access.' : 'Revoked Factory access.'),
+              (changes.can_access_factory
+                ? 'Granted KFactory access.'
+                : 'Revoked KFactory access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(

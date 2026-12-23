@@ -558,7 +558,7 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
 });
 
 describe('admin.users.setAdminPermissions', () => {
-  test('ordinary admins cannot manage permissions even if they have Factory access', async () => {
+  test('ordinary admins cannot manage permissions even if they have KFactory access', async () => {
     const ordinaryAdmin = await insertQualifyingAdmin({
       is_super_admin: false,
       can_access_factory: true,
@@ -1034,7 +1034,7 @@ describe('admin role change audit logging', () => {
       );
   }
 
-  test('grants and revokes Factory independently with actor, target and previous state', async () => {
+  test('grants and revokes KFactory independently with actor, target and previous state', async () => {
     const operator = await insertQualifyingAdmin();
     const target = await insertQualifyingAdmin({ is_super_admin: false, can_view_sessions: true });
     const caller = await createSessionCallerForUser(operator.id);
@@ -1065,13 +1065,13 @@ describe('admin role change audit logging', () => {
 
     const notes = await getUserAdminNotes(target.id);
     expect(notes.map(note => note.note_content).sort()).toEqual([
-      'Granted Factory access.',
-      'Revoked Factory access.',
+      'Granted KFactory access.',
+      'Revoked KFactory access.',
     ]);
     expect(notes.every(note => note.admin_kilo_user_id === operator.id)).toBe(true);
     const audits = await getRoleAudits(target.id);
     for (const canAccessFactory of [true, false]) {
-      const message = canAccessFactory ? 'Granted Factory access.' : 'Revoked Factory access.';
+      const message = canAccessFactory ? 'Granted KFactory access.' : 'Revoked KFactory access.';
       expect(audits.find(audit => audit.message === message)).toMatchObject({
         action: 'admin.permissions.set',
         actor_id: operator.id,

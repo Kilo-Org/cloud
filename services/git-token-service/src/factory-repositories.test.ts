@@ -249,7 +249,7 @@ describe('development Factory repository adapter', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ ...alpha, repositories: ['Example-Alpha/First'] });
     expect(upstream).toHaveBeenCalledTimes(2);
-    expect(upstream).toHaveBeenNthCalledWith(1, `${env.KILO_DEV_ORIGIN}/api/factory-auth/access`, {
+    expect(upstream).toHaveBeenNthCalledWith(1, `${env.KILO_DEV_ORIGIN}/api/kfactory-auth/access`, {
       method: 'POST',
       redirect: 'manual',
       signal: expect.any(AbortSignal),

@@ -37,11 +37,11 @@ import { useTRPC } from '@/lib/trpc/utils';
 const SIDEBAR_PROMO_ELIGIBILITY_STALE_TIME_MS = 5 * 60_000;
 
 type PersonalAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
-  factoryAvailable?: boolean;
+  kfactoryAvailable?: boolean;
 };
 
 export default function PersonalAppSidebar({
-  factoryAvailable = false,
+  kfactoryAvailable = false,
   ...props
 }: PersonalAppSidebarProps) {
   const trpc = useTRPC();
@@ -297,7 +297,7 @@ export default function PersonalAppSidebar({
       </SidebarContent>
 
       {sidebarPromoEligibility?.showPromoBanner && <SidebarPromoBanner />}
-      <SidebarUserFooter user={user} isLoading={isLoading} factoryAvailable={factoryAvailable} />
+      <SidebarUserFooter user={user} isLoading={isLoading} kfactoryAvailable={kfactoryAvailable} />
       <SidebarRail />
     </Sidebar>
   );

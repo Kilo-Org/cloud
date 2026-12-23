@@ -611,7 +611,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const keys = [
       ['userExports', 'uiAccess', 'u1', 'person@example.com'],
-      ['factory', 'uiAccess', 'u1', 'person@example.com'],
+      ['kfactory', 'uiAccess', 'u1', 'person@example.com'],
     ] as const;
     for (const key of keys) {
       client?.setQueryData(key, { enabled: true, email: 'person@example.com' });

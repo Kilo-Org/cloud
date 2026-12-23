@@ -27,7 +27,7 @@
     "script": "IS_SCRIPT=true tsx --tsconfig tsconfig.scripts.json",
     "script:run": "pnpm -s script src/scripts/index",
     "db:empty-database": "pnpm -s script src/db/empty-database.ts",
-    "factory:migrate": "tsx src/scripts/lib/factory-migrate.ts",
+    "kfactory:migrate": "tsx src/scripts/lib/kfactory-migrate.ts",
     "knip": "knip",
     "test:e2e": "playwright test",
     "test:setup-smoke": "playwright test --config=playwright.setup-smoke.config.ts",

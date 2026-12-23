@@ -1,0 +1,74 @@
+import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
+import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
+import {
+  kfactoryBrowserWriteRefusal,
+  kfactoryErrorResponse,
+  kfactoryHeadNotAllowed,
+  kfactoryJsonResponse,
+  readOptionalKFactoryJsonBody,
+} from '@/lib/kfactory/http';
+import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import { createKFactoryTaskForOwner, listKFactoryTasksForOwner } from '@/lib/kfactory/runtime';
+import {
+  createKFactoryTaskInputSchema,
+  MAX_KFACTORY_TASK_REQUEST_BYTES,
+} from '@/lib/kfactory/tasks';
+
+export function HEAD(): Response {
+  return kfactoryHeadNotAllowed('GET, POST, OPTIONS');
+}
+
+export async function GET(request: Request): Promise<Response> {
+  const admission = await admitKFactoryApiRequest(request);
+  if (!admission.allowed) return admission.response;
+
+  try {
+    const tasks = await listKFactoryTasksForOwner(admission.ownerId);
+    return kfactoryJsonResponse({ tasks });
+  } catch {
+    console.warn('KFactory tasks read unavailable');
+    return kfactoryErrorResponse(503, 'unavailable');
+  }
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const admission = await admitKFactoryApiRequest(request);
+  if (!admission.allowed) return admission.response;
+
+  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
+  if (writeRefusal) return writeRefusal;
+
+  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
+    request.headers.get('idempotency-key')
+  );
+  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
+
+  let body;
+  try {
+    body = await readOptionalKFactoryJsonBody(request, MAX_KFACTORY_TASK_REQUEST_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return kfactoryErrorResponse(413, 'payload_too_large');
+    }
+    throw error;
+  }
+  if (body.status !== 'json') return kfactoryErrorResponse(400, 'invalid_request');
+  const parsed = createKFactoryTaskInputSchema.safeParse(body.value);
+  if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
+
+  try {
+    const result = await createKFactoryTaskForOwner(
+      admission.ownerId,
+      idempotencyKey.data,
+      parsed.data
+    );
+    if (result.status === 'invalid_request') return kfactoryErrorResponse(400, 'invalid_request');
+    if (result.status === 'conflict') return kfactoryErrorResponse(409, 'idempotency_conflict');
+    return kfactoryJsonResponse(result.response, {
+      status: result.status === 'applied' ? 201 : 200,
+    });
+  } catch {
+    console.warn('KFactory task write unavailable');
+    return kfactoryErrorResponse(503, 'unavailable');
+  }
+}

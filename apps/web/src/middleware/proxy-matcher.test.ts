@@ -47,7 +47,7 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ['/api/users/avatar.webp', true],
   ['/api/uploads', true],
   ['/api/auth/session', true],
-  ['/factory-workflow-approval', true],
+  ['/kfactory-workflow-approval', true],
   ['/admin/users', true],
   ['/admin/users/x.png', true],
   ['/admin/api/users/avatar.webp', true],
@@ -377,8 +377,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/uts/sso/initiate/',
     '/pages-auth',
     '/pages-auth/',
-    '/factory-auth',
-    '/factory-auth/?resume=fixture',
+    '/kfactory-auth',
+    '/kfactory-auth/?resume=fixture',
     '/api/auth/callback/google',
     '/api/auth/callback/google/',
     '/api/auth/callback',
@@ -422,7 +422,12 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/trpc/foo',
     '/profile',
     '/users/sign_in',
-    '/factory-workflow-approval-other',
+    '/kfactory-workflow-approval-other',
+    '/factory-auth',
+    '/factory-workflow-approval',
+    '/api/factory-auth/access',
+    '/api/auth/factory/workflow-approval',
+    '/api/internal/factory/workflow-approval',
   ])(
     'applies generic X-Frame-Options and Referrer-Policy on non-HTML-auth route %s',
     async pathname => {
@@ -436,9 +441,9 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/s/abc',
     '/s',
     '/auth/verify-magic-link',
-    '/api/factory-auth/access',
-    '/api/factory-auth/exchange/',
-    '/api/factory-auth/ready',
+    '/api/kfactory-auth/access',
+    '/api/kfactory-auth/exchange/',
+    '/api/kfactory-auth/ready',
   ])('preserves no-referrer and SAMEORIGIN on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
@@ -451,7 +456,7 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     expect(response?.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
   });
 
-  test.each(['/factory-workflow-approval', '/factory-workflow-%61pproval/?request=fixture'])(
+  test.each(['/kfactory-workflow-approval', '/kfactory-workflow-%61pproval/?request=fixture'])(
     'uses same-origin referrers on %s',
     async pathname => {
       const response = await run(pathname);

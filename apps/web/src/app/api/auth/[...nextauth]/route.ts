@@ -454,7 +454,7 @@ async function handleRequest(
 ) {
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
-  if (action === 'session' && nextauth.length !== 1) {
+  if (action === 'factory' || (action === 'session' && nextauth.length !== 1)) {
     return new Response(null, { status: 404 });
   }
   // NextAuth v4 puts the decoded error query value or second path segment directly in Location.

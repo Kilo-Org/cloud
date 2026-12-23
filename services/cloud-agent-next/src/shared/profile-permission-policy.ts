@@ -43,7 +43,7 @@ export function permissionRulesOf(
  * and `?` matches one.
  */
 const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
-const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 4096;
+const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 16_384;
 
 function compileKiloPermissionPattern(pattern: string): RegExp {
   const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);

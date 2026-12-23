@@ -28,12 +28,8 @@ import {
 } from '../../grants/personal-sso';
 import { endGrant } from '../../grants/end';
 import { grantIssuanceAllowed } from '../../grants/limits';
-import {
-  consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
-  grantAuthority,
-  selectTokenScopes,
-} from '../../grants/refresh-queries';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../grants/refresh-lifetimes';
+import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   createThirdPartyRefresh,

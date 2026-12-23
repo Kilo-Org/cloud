@@ -24,6 +24,7 @@ vi.mock('@kilocode/uts-contracts', async importOriginal => {
     KILO_API_AUDIENCE: 'drift-api',
     KILO_MCP_AUDIENCE: 'drift-mcp',
     KILO_EXTENSION_ORG_AGENT_SCOPES: ['drift-api:agent.read', 'drift-api:agent.write'],
+    UTS_NATIVE_CODE_LIFETIME_SECONDS: 45,
   };
 });
 
@@ -368,6 +369,13 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toMatchObject({ outcome: 'issued', ssoOrganizationId: WORKOS_ORG });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('issueCode stamps authorization code expiry from the contract lifetime', async () => {
+    const result = await issueCode(fakeTx(), issueInput(), requiredAuthority(), null);
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+    expect(state.authCodeInsert?.sql).toContain("now() + interval '45 seconds'");
   });
 
   it('issueCode persists the approving SSO connection for an optional-SSO org-bound code', async () => {

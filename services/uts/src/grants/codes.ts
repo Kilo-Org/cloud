@@ -7,6 +7,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   isOidcScope,
@@ -60,9 +61,9 @@ import {
   personalSsoFromBrowser,
   type PersonalGrantSso,
 } from './personal-sso';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
 import {
   consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
   grantAuthority,
   roleAllowsScopes,
   selectTokenScopes,
@@ -292,7 +293,9 @@ export async function issueCode(
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
-    ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
+    ${sql.param(input.amr)}::uts.auth_method[], now() + interval '${sql.raw(
+      String(UTS_NATIVE_CODE_LIFETIME_SECONDS)
+    )} seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
     ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
     ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb,

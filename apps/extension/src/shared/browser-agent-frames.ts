@@ -73,6 +73,32 @@ const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>): string => {
   return declared === '' || declared === 'null' ? 'opaque:null' : declared;
 };
 
+const flattenFrameTree = (
+  root: z.infer<typeof frameTreeChildSchema>
+): readonly BrowserAgentFrame[] => {
+  const frames: BrowserAgentFrame[] = [];
+  const visit = (tree: z.infer<typeof frameTreeChildSchema>): void => {
+    frames.push({
+      id: tree.frame.id,
+      origin: frameOriginOf(tree.frame),
+      ...(tree.frame.parentId === undefined ? {} : { parentId: tree.frame.parentId }),
+      url: tree.frame.url,
+    });
+
+    for (const child of tree.childFrames ?? []) {
+      const nested = frameTreeChildSchema.safeParse(child);
+
+      if (nested.success) {
+        visit(nested.data);
+      }
+    }
+  };
+
+  visit(root);
+
+  return frames;
+};
+
 /**
  * Flattens `Page.getFrameTree` into the tab's frames, main frame first. The
  * origin comes from the frame URL when it is a web URL, else the frame's
@@ -97,32 +123,7 @@ const readSameProcessFrames = async (
     return undefined;
   }
 
-  const frames: BrowserAgentFrame[] = [];
-  const visit = (tree: {
-    childFrames?: unknown[] | undefined;
-    frame: z.infer<typeof framePayloadSchema>;
-  }): void => {
-    const children = tree.childFrames ?? [];
-
-    frames.push({
-      id: tree.frame.id,
-      origin: frameOriginOf(tree.frame),
-      ...(tree.frame.parentId === undefined ? {} : { parentId: tree.frame.parentId }),
-      url: tree.frame.url,
-    });
-
-    for (const child of children) {
-      const nested = frameTreeChildSchema.safeParse(child);
-
-      if (nested.success) {
-        visit(nested.data);
-      }
-    }
-  };
-
-  visit(parsed.data.frameTree);
-
-  return frames;
+  return flattenFrameTree(parsed.data.frameTree);
 };
 
 /**
@@ -169,25 +170,13 @@ export type AgentFrameSession = Pick<BrowserToolPageSession, 'isolatedProbe' | '
 const readChildFrame = async (
   session: Pick<BrowserToolPageSession, 'send'>,
   sessionId: string
-): Promise<
-  { readonly origin: string; readonly parentId?: string; readonly url: string } | undefined
-> => {
+): Promise<readonly BrowserAgentFrame[] | undefined> => {
   try {
     const parsed = frameTreePayloadSchema.safeParse(
       await session.send('Page.getFrameTree', undefined, sessionId)
     );
 
-    if (!parsed.success) {
-      return undefined;
-    }
-
-    const { frame } = parsed.data.frameTree;
-
-    return {
-      origin: frameOriginOf(frame),
-      ...(frame.parentId === undefined ? {} : { parentId: frame.parentId }),
-      url: frame.url,
-    };
+    return parsed.success ? flattenFrameTree(parsed.data.frameTree) : undefined;
   } catch {
     return undefined;
   }
@@ -222,26 +211,40 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
 
   for (const [frameId, child] of newChildren) {
     childSessions.set(frameId, child.sessionId);
+    seenFrameIds.add(frameId);
   }
 
   const childFrames = await Promise.all(
     newChildren.map(async ([frameId, child]) => ({
       child,
-      childFrame: await readChildFrame(session, child.sessionId),
       frameId,
+      tree: await readChildFrame(session, child.sessionId),
     }))
   );
 
-  for (const { child, childFrame, frameId } of childFrames) {
-    const url = childFrame?.url === undefined || childFrame.url === '' ? child.url : childFrame.url;
+  for (const { child, frameId, tree } of childFrames) {
+    const root = tree?.[0];
+    const url = root?.url === undefined || root.url === '' ? child.url : root.url;
 
     frames.push({
       id: frameId,
       // A URL no origin can be read from is opaque, so no grant matches it until the frame's own document names one.
-      origin: childFrame?.origin ?? toBrowserOrigin(child.url) ?? 'opaque:null',
-      parentId: childFrame?.parentId ?? main.id,
+      origin: root?.origin ?? toBrowserOrigin(child.url) ?? 'opaque:null',
+      parentId: root?.parentId ?? main.id,
       url,
     });
+
+    for (const nested of tree?.slice(1) ?? []) {
+      if (!seenFrameIds.has(nested.id)) {
+        seenFrameIds.add(nested.id);
+        frames.push({
+          id: nested.id,
+          origin: nested.origin,
+          parentId: nested.parentId ?? frameId,
+          url: nested.url,
+        });
+      }
+    }
   }
 
   return { childSessions, complete: sameProcess !== undefined, frames };
@@ -989,7 +992,7 @@ const boxModelSchema = z.object({
 });
 
 const AXIS_ALIGNED_TOLERANCE = 1e-3;
-const SCALE_TOLERANCE = 1;
+const SCALE_TOLERANCE = 0.5;
 
 interface ParsedBoxQuad {
   readonly axisAligned: boolean;
@@ -1672,8 +1675,8 @@ const appendSensitiveFieldBoxes = (
   for (const box of input.probe.boxes) {
     const fieldBox: ScreenshotBox = {
       height: box.height,
-      left: input.geometry.origin.x + box.x + input.probe.scrollX,
-      top: input.geometry.origin.y + box.y + input.probe.scrollY,
+      left: input.geometry.origin.x + box.x,
+      top: input.geometry.origin.y + box.y,
       width: box.width,
     };
     const visible =
@@ -1714,13 +1717,18 @@ export const readSensitiveFieldBoxes = async (
   }
 
   const offset = options.offset ?? { x: 0, y: 0 };
+  const parents = frameParentMap(frames);
   const probes = await Promise.all(
-    readable.map(frame =>
-      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
-    )
+    readable.map(frame => {
+      const sessionRoot = ownerSessionRootOf(parents, options.childSessions, frame.id);
+      const sessionId =
+        options.childSessions?.get(frame.id) ??
+        (sessionRoot === undefined ? undefined : options.childSessions?.get(sessionRoot));
+
+      return readFrameSensitiveBoxes(session, frame.id, sessionId);
+    })
   );
 
-  const parents = frameParentMap(frames);
   const chains: {
     readonly chain: readonly string[];
     readonly frame: BrowserAgentFrame;

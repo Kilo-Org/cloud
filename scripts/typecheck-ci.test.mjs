@@ -1671,7 +1671,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "other"\] as \$all/
   );
   for (const part of [
     'unit-1',
@@ -1679,7 +1679,10 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'unit-3',
     'unit-4',
     'wrapper-process',
-    'wrapper-other',
+    'wrapper-other-1',
+    'wrapper-other-2',
+    'wrapper-other-3',
+    'wrapper-other-4',
     'other',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
@@ -1689,11 +1692,11 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     /"workers-9"|"workers-10"/,
     'only the 8 worker shards are listed'
   );
-  assert.doesNotMatch(affected.run, /"wrapper-other-\d"/, 'the partitioned wrapper parts are gone');
+  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
-  assert.equal(other.if, "matrix.part == 'wrapper-other'");
+  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
-  assert.doesNotMatch(other.run, /awk -v shard=/);
+  assert.match(other.run, /awk -v shard="\$SHARD"/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
   for (let shard = 1; shard <= 8; shard += 1) {
@@ -1706,7 +1709,10 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/4"/);
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
 });
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
@@ -1731,7 +1737,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && matrix.workspace.name != '@kilocode/sandbox' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 

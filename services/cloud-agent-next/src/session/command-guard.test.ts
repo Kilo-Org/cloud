@@ -1,4 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../shared/control-plane-permission.js';
+import { buildGitHubReviewBashRules } from '../shared/github-review-bash-rules.js';
 import {
   BITBUCKET_REVIEW_ENV_KEYS,
   BITBUCKET_REVIEW_INPUT_FILE_NAME,
@@ -12,6 +15,7 @@ import {
   getCommandGuardPolicy,
   matchesKiloPermissionPattern,
   resolveCommandGuardBashPermission,
+  type CommandGuardPolicy,
 } from './command-guard.js';
 
 function effectiveEditDecision(
@@ -75,11 +79,19 @@ describe('code-review command guard policy', () => {
       for (const mutationFlag of ['--method*', '-X*', '-f*', '-F*', '--field*', '--raw-field*']) {
         const deniedCommand = `${readOnlyGhApiCommand} ${mutationFlag}`;
         expect(bashPermissions[deniedCommand]).toBe('deny');
-        expect(bashPermissions[`${deniedCommand} *`]).toBe('deny');
+        // A wildcard-ending rule already covers every argument the optional
+        // ` *` variant would cover, so no doubled entry is emitted; the single
+        // rule still classifies the flag with an attached argument.
+        expect(
+          resolveCommandGuardBashPermission(
+            bashPermissions,
+            `${readOnlyGhApiCommand} ${mutationFlag.slice(0, -1)} body=hi`
+          ),
+          mutationFlag
+        ).toBe('deny');
       }
     }
     expect(bashPermissions['gh api repos/*/pulls/*/comments --input*']).toBe('deny');
-    expect(bashPermissions['gh api repos/*/pulls/*/comments --input* *']).toBe('deny');
 
     for (const deniedFindOption of [
       'find *-exec*',
@@ -89,12 +101,10 @@ describe('code-review command guard policy', () => {
       'find *-fls*',
     ]) {
       expect(bashPermissions[deniedFindOption]).toBe('deny');
-      expect(bashPermissions[`${deniedFindOption} *`]).toBe('deny');
     }
 
     for (const deniedSortOption of ['sort *--compress-program*', 'sort *--co*']) {
       expect(bashPermissions[deniedSortOption]).toBe('deny');
-      expect(bashPermissions[`${deniedSortOption} *`]).toBe('deny');
     }
 
     expect(bashPermissions['git']).toBe('deny');
@@ -1406,5 +1416,84 @@ describe('security-remediation push command guard policy', () => {
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
+  });
+});
+
+describe('command guard permission payload budget', () => {
+  // Linux `execve` rejects a single argument or environment string longer than
+  // MAX_ARG_STRLEN (131,072 bytes) with E2BIG. KILO_CONFIG_CONTENT carries the
+  // serialized permission map alongside provider, MCP server, and agent
+  // configuration, so the guard's serialized permission map must stay well
+  // below that kernel limit to leave headroom for the rest of the config.
+  const PERMISSION_BUDGET_BYTES = 96 * 1024;
+  const bitbucketReviewId = '123e4567-e89b-12d3-a456-426614174023';
+
+  type GuardCase = {
+    name: string;
+    policy: CommandGuardPolicy;
+    reviewId?: string;
+    publisherRules: boolean;
+  };
+
+  const github = getCommandGuardPolicy('code-review', 'github', undefined, {
+    repo: 'o/r',
+    number: 7,
+  });
+  const gitlab = getCommandGuardPolicy('code-review', 'gitlab');
+  const bitbucket = getCommandGuardPolicy('code-review', 'bitbucket', bitbucketReviewId);
+  const securityRemediation = getCommandGuardPolicy('security-remediation', 'github');
+  if (!github || !gitlab || !bitbucket || !securityRemediation) {
+    throw new Error('Expected command guard policies');
+  }
+
+  const cases: GuardCase[] = [
+    { name: 'code-review github pull request', policy: github, publisherRules: true },
+    { name: 'code-review gitlab', policy: gitlab, publisherRules: false },
+    {
+      name: 'code-review bitbucket',
+      policy: bitbucket,
+      reviewId: bitbucketReviewId,
+      publisherRules: false,
+    },
+    { name: 'security-remediation github', policy: securityRemediation, publisherRules: false },
+  ];
+
+  function composedPayload(entry: GuardCase): string {
+    const guardPermissions = getCommandGuardPermissions(
+      entry.policy,
+      '/workspace/app',
+      entry.reviewId
+    );
+    const permission: Record<string, unknown> = {
+      ...CONTROL_PLANE_SANDBOX_PERMISSION,
+      question: 'deny',
+      ...guardPermissions,
+    };
+    const guardBash = guardPermissions.bash;
+    if (entry.publisherRules && typeof guardBash === 'object') {
+      permission.bash = { ...guardBash, ...buildGitHubReviewBashRules() };
+    }
+    return JSON.stringify({ permission });
+  }
+
+  it('keeps every policy permission map within the argument budget', () => {
+    for (const entry of cases) {
+      const payload = composedPayload(entry);
+      expect(Buffer.byteLength(payload, 'utf8'), entry.name).toBeLessThanOrEqual(
+        PERMISSION_BUDGET_BYTES
+      );
+    }
+  });
+
+  it('passes the composed GitHub permission payload to /bin/sh without E2BIG', () => {
+    const entry = cases[0];
+    if (!entry) throw new Error('Expected code-review github case');
+    const payload = composedPayload(entry);
+    expect(Buffer.byteLength(payload, 'utf8')).toBeLessThanOrEqual(PERMISSION_BUDGET_BYTES);
+    const result = spawnSync('/bin/sh', ['-c', 'true'], {
+      env: { ...process.env, KILO_CONFIG_CONTENT: payload, OPENCODE_CONFIG_CONTENT: payload },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
   });
 });

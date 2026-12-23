@@ -140,7 +140,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
   it('serializes foreign-session disconnection onto the shared clear barrier', async () => {
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     state.sessions = [nativeSession({ sessionId: 'foreign-native' })];
-    const disconnectGate = Promise.withResolvers<void>();
+    const disconnectGate = Promise.withResolvers<undefined>();
     state.disconnect.mockReturnValueOnce(disconnectGate.promise);
     const { waitForSshClear } = await import('./native-teardown');
     const { rehydrateSshSessions } = await import('./rehydrate');
@@ -158,7 +158,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     await Promise.resolve();
     expect(barrierSettled).toBe(false);
 
-    disconnectGate.resolve();
+    disconnectGate.resolve(undefined);
     await Promise.all([waiting, rehydrating]);
     expect(barrierSettled).toBe(true);
   });
@@ -166,7 +166,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
   it('does not mark a newer account’s active session stale when epoch bumps during foreign disconnect', async () => {
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     state.sessions = [nativeSession({ sessionId: 'foreign-native', appSessionId: 'foreign-app' })];
-    const disconnectGate = Promise.withResolvers<void>();
+    const disconnectGate = Promise.withResolvers<undefined>();
     state.disconnect.mockReturnValueOnce(disconnectGate.promise);
     const { bumpAuthEpoch, currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
     const store = await import('./session-store');
@@ -213,7 +213,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
       pendingCommand: null,
     });
 
-    disconnectGate.resolve();
+    disconnectGate.resolve(undefined);
     const result = await pending;
 
     expect(result.adopted).toBe(0);

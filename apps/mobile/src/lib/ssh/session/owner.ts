@@ -101,9 +101,7 @@ function ensurePreRuntimeOwnerLoaded(): Promise<string | null> {
     } catch {
       return null;
     } finally {
-      if (preRuntimeLoad === load) {
-        preRuntimeLoad = null;
-      }
+      preRuntimeLoad = null;
     }
   })();
   preRuntimeLoad = load;

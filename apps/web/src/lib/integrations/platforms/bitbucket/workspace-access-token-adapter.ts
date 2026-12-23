@@ -7,6 +7,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   getMissingBitbucketWorkspaceAccessTokenScopes,
   hasBitbucketAccessTokenFamilyPrefix,
+  type BitbucketRepository,
   type BitbucketWorkspaceAccessTokenRequiredScope,
   isValidBitbucketRepositoryPaginationUrl,
   normalizeBitbucketWorkspaceAccessTokenScopes,
@@ -151,14 +152,7 @@ export class BitbucketWorkspaceAccessTokenError extends Error {
   }
 }
 
-export type BitbucketWorkspaceAccessTokenRepository = {
-  id: string;
-  workspaceUuid: string;
-  name: string;
-  fullName: string;
-  private: boolean;
-  defaultBranch?: string;
-};
+export type BitbucketWorkspaceAccessTokenRepository = BitbucketRepository;
 
 export type BitbucketWorkspaceAccessTokenValidation = {
   workspace: {

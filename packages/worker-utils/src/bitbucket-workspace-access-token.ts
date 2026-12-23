@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { BITBUCKET_REPOSITORY_STATUS_RESULT_SCHEMAS } from '@kilocode/app-shared/integrations-errors';
+import { PlatformRepositoryFieldsSchema } from '@kilocode/db/schema-types';
 import { ProviderCredentialTimestampSchema } from './provider-credential-timestamp';
 
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME =
@@ -22,15 +23,12 @@ export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
  * The persisted `platform_integrations.repositories` row for one Bitbucket
  * repository. Every reader of the stored cache validates against this schema.
  */
-export const CachedBitbucketRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
+export const CachedBitbucketRepositorySchema = PlatformRepositoryFieldsSchema.extend({
+  id: z.uuid(),
+  name: z.string().min(1),
+  full_name: z.string().min(3),
+  default_branch: z.string().min(1).optional(),
+}).strict();
 
 export type CachedBitbucketRepository = z.infer<typeof CachedBitbucketRepositorySchema>;
 
@@ -58,6 +56,102 @@ export type BitbucketRepository = z.infer<typeof BitbucketRepositorySchema>;
 export const BitbucketRepositoryListSchema = z
   .array(BitbucketRepositorySchema)
   .max(BITBUCKET_MAX_REPOSITORY_ITEMS);
+
+export function belongsToBitbucketWorkspace(fullName: string, workspaceSlug: string): boolean {
+  const segments = fullName.split('/');
+  return segments.length === 2 && segments[0] === workspaceSlug && (segments[1]?.length ?? 0) > 0;
+}
+
+export function hasUniqueBitbucketRepositoryIdentities(
+  repositories: readonly { id: string; fullName: string }[]
+): boolean {
+  const ids = new Set<string>();
+  const fullNames = new Set<string>();
+  for (const repository of repositories) {
+    if (ids.has(repository.id) || fullNames.has(repository.fullName)) return false;
+    ids.add(repository.id);
+    fullNames.add(repository.fullName);
+  }
+  return true;
+}
+
+/** Projects one stored snake_case row to the camelCase API shape. */
+export function projectCachedBitbucketRepository(
+  repository: CachedBitbucketRepository,
+  workspaceUuid: string
+): BitbucketRepository {
+  return {
+    id: repository.id,
+    workspaceUuid,
+    name: repository.name,
+    fullName: repository.full_name,
+    private: repository.private,
+    defaultBranch: repository.default_branch,
+  };
+}
+
+/** Projects one API-shape repository to the stored snake_case row. */
+export function toCachedBitbucketRepository(repository: {
+  id: string;
+  name: string;
+  fullName: string;
+  private: boolean;
+  defaultBranch?: string;
+}): CachedBitbucketRepository {
+  return {
+    id: repository.id,
+    name: repository.name,
+    full_name: repository.fullName,
+    private: repository.private,
+    default_branch: repository.defaultBranch,
+  };
+}
+
+export type ParsedCachedBitbucketRepository = BitbucketRepository;
+
+export type ParsedCachedBitbucketRepositories = {
+  status: 'available';
+  repositories: ParsedCachedBitbucketRepository[];
+  syncedAt: string;
+};
+
+/**
+ * Validates a stored repository cache row and projects it to the API shape.
+ * Rejects malformed rows, rows outside the workspace slug, duplicate identities,
+ * and lists over the provider cap.
+ */
+export function parseCachedBitbucketRepositories(
+  repositoriesValue: unknown,
+  repositoriesSyncedAt: string | null,
+  workspace: { uuid: string; slug: string }
+): ParsedCachedBitbucketRepositories | null {
+  if (repositoriesValue === null || repositoriesSyncedAt === null) return null;
+  if (
+    !Array.isArray(repositoriesValue) ||
+    repositoriesValue.length > BITBUCKET_MAX_REPOSITORY_ITEMS
+  ) {
+    return null;
+  }
+  const repositories = CachedBitbucketRepositoryListSchema.safeParse(repositoriesValue);
+  if (!repositories.success) return null;
+
+  const syncedAt = new Date(repositoriesSyncedAt);
+  if (!Number.isFinite(syncedAt.getTime())) return null;
+
+  const projected = repositories.data.map(repository => {
+    if (!belongsToBitbucketWorkspace(repository.full_name, workspace.slug)) return null;
+    return projectCachedBitbucketRepository(repository, workspace.uuid);
+  });
+  if (projected.some(repository => repository === null)) return null;
+  const validRepositories = projected as ParsedCachedBitbucketRepository[];
+  if (!hasUniqueBitbucketRepositoryIdentities(validRepositories)) return null;
+
+  return {
+    status: 'available',
+    repositories: validRepositories,
+    syncedAt: syncedAt.toISOString(),
+  };
+}
 
 /** Provider repository-list answer with every status arm the token service may emit. */
 export const BitbucketRepositoryListResultSchema = z.discriminatedUnion('status', [
@@ -448,6 +542,7 @@ export function isValidBitbucketRepositoryPaginationUrl(
     name => name !== 'pagelen' && name.toLowerCase() === 'pagelen'
   );
   const pageLengths = parsed.searchParams.getAll('pagelen');
+  const pageLength = pageLengths[0];
   return (
     parsed.protocol === 'https:' &&
     parsed.origin === 'https://api.bitbucket.org' &&
@@ -459,8 +554,7 @@ export function isValidBitbucketRepositoryPaginationUrl(
     !hasRole &&
     !hasCaseVariantPageLength &&
     pageLengths.length <= 1 &&
-    (pageLengths.length === 0 ||
-      (/^[1-9][0-9]*$/.test(pageLengths[0]) && Number(pageLengths[0]) <= 50))
+    (pageLength === undefined || (/^[1-9][0-9]*$/.test(pageLength) && Number(pageLength) <= 50))
   );
 }
 

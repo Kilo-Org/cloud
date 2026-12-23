@@ -17,6 +17,7 @@ export const ProviderCredentialTimestampSchema = z.string().refine(value => {
   const match = postgresTimestampPattern.exec(value);
   if (!match) return false;
   const [, date, time, postgresOffset] = match;
+  if (!date || !time || !postgresOffset) return false;
   const offset =
     postgresOffset.length === 3
       ? `${postgresOffset}:00`

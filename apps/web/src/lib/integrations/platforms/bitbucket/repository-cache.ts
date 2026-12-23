@@ -6,7 +6,8 @@ import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/
 import {
   BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
-  CachedBitbucketRepositoryListSchema,
+  parseCachedBitbucketRepositories,
+  toCachedBitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -56,21 +57,7 @@ function readCachedRepositories(
   syncedAt: string | null,
   workspace: BitbucketWorkspace
 ): Extract<CachedBitbucketRepositoryListResult, { status: 'available' }> | null {
-  if (value === null || !syncedAt) return null;
-  const repositories = CachedBitbucketRepositoryListSchema.safeParse(value);
-  if (!repositories.success) return null;
-  return {
-    status: 'available',
-    repositories: repositories.data.map(repository => ({
-      id: repository.id,
-      workspaceUuid: workspace.uuid,
-      name: repository.name,
-      fullName: repository.full_name,
-      private: repository.private,
-      defaultBranch: repository.default_branch,
-    })),
-    syncedAt: new Date(syncedAt).toISOString(),
-  };
+  return parseCachedBitbucketRepositories(value, syncedAt, workspace);
 }
 
 export async function listBitbucketRepositories({
@@ -146,13 +133,7 @@ export async function listBitbucketRepositories({
       : await fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationForMint, mint);
   if (result.status !== 'available') return result;
 
-  const repositories = result.repositories.map(repository => ({
-    id: repository.id,
-    name: repository.name,
-    full_name: repository.fullName,
-    private: repository.private,
-    default_branch: repository.defaultBranch,
-  }));
+  const repositories = result.repositories.map(toCachedBitbucketRepository);
   const previousSyncedAtMs = row.repositoriesSyncedAt
     ? new Date(row.repositoriesSyncedAt).getTime()
     : 0;

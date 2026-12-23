@@ -13,6 +13,13 @@ import { useSearchParams } from 'next/navigation';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { UsageTableBase, type UsageTableColumn } from '@/components/usage/UsageTableBase';
@@ -25,6 +32,7 @@ import {
   formatLargeNumber,
 } from '@/lib/utils';
 import { Download } from 'lucide-react';
+import { toast } from 'sonner';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -47,7 +55,14 @@ import {
   type UsageAnalyticsSidebarProps,
 } from './UsageAnalyticsSidebar';
 import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
-import { USAGE_BREAKDOWN_LIMITS } from './usage-query-inputs';
+import {
+  USAGE_BREAKDOWN_LIMITS,
+  USAGE_TABLE_DISPLAY_ROWS,
+  USAGE_TABLE_EXPORT_ROWS,
+} from './usage-query-inputs';
+import { cappedTotalFor } from './breakdown-total';
+import { UsagePanelError } from './UsagePanelError';
+import { UsageReportControls, type UsageReportControlsProps } from './UsageReportControls';
 import { UsageAnalyticsMobileFilterBar, UsageAnalyticsToolbar } from './UsageAnalyticsToolbar';
 import {
   EMPTY_FILTERS,
@@ -58,6 +73,7 @@ import {
   useUsageCoverage,
   useResolveOrgUsers,
   useBenchmarkCharges,
+  useLoadUsageExport,
   useUsageBreakdown,
   shouldRetryUsageQuery,
   useUsageSummary,
@@ -74,16 +90,15 @@ import {
 } from './useUsageDashboardState';
 import {
   DIMENSION_LABELS,
+  PERIOD_LABELS,
+  type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
-  type Granularity,
-  type MetricKey,
   type PeriodOption,
 } from './types';
 import { formatDollarsFromMicrodollars, humanize } from './format';
 import { exportUsageTableToCsv } from './csvExport';
-import { AIAdoptionSummaryCard } from './AIAdoptionSummaryCard';
 import { FeatureAdoptionView } from './FeatureAdoptionView';
 import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
@@ -162,21 +177,6 @@ function identityLabelFor(value: string): string {
   return value;
 }
 
-const METRIC_OPTIONS: MetricKey[] = [
-  'cost',
-  'requests',
-  'tokens',
-  'inputTokens',
-  'outputTokens',
-  'costPerRequest',
-  'tokensPerRequest',
-  'errorRate',
-  'avgLatencyMs',
-  'avgGenerationTimeMs',
-  'cacheHitRatio',
-  'outputInputRatio',
-];
-
 export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const { context, title } = props;
   // Narrow the discriminated union once: personal context has no target org, so
@@ -238,6 +238,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     costSource,
     chartMetric,
     filters,
+    accountFilter: selectedAccountFilter,
     groupBy,
     personalView,
     orgScope,
@@ -267,6 +268,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const activeView = resolveUsageView(usageView, tabs);
   const showDetailedUsage = activeView === (hasEnterpriseUsageViews ? 'ai-usage' : 'overview');
   const showComputeCharges = activeView === 'compute';
+  // Enterprise organizations have the score on their Overview tab, which support does not get.
+  const showAdoptionScoreWithUsage =
+    context === 'organization' && !isSalesDemo && (!hasEnterpriseUsageViews || isSupport);
 
   // `organizations.list` is always available to the caller and returns the
   // caller's role per org. We need it in both personal context (for the Scope
@@ -423,6 +427,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
    */
   const isOrgWideView = (canViewAllOrgUsers || isSupport) && effectiveViewAs === 'org-wide';
 
+  const accountFilter: AccountFilter = isOrgWideView ? selectedAccountFilter : 'all';
+
   // Orgs to resolve user ids against for display labels. For the all-orgs
   // aggregate this spans the parent and its children.
   const userResolutionOrgIds = useMemo<string[]>(() => {
@@ -466,6 +472,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       personalScope: effectivePersonalScope,
       viewAs: effectiveViewAs,
+      accountFilter,
       // The backfill notice at the top says when history is incomplete.
       allowPartialHistory: true,
     }),
@@ -478,6 +485,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       effectivePersonalScope,
       effectiveViewAs,
+      accountFilter,
     ]
   );
 
@@ -597,7 +605,36 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     [setState, filters]
   );
 
-  const clearAllFilters = useCallback((): void => setState({ filters: EMPTY_FILTERS }), [setState]);
+  const toggleFilter = useCallback(
+    (dimension: Dimension, value: string): void => {
+      if ((filters[keyFor(dimension, 'include')] as string[]).includes(value)) {
+        removeFilter({ dimension, direction: 'include', value });
+      } else {
+        addFilter(dimension, 'include', value);
+      }
+    },
+    [filters, addFilter, removeFilter]
+  );
+
+  const clearAllFilters = useCallback(
+    (): void => setState({ filters: EMPTY_FILTERS, accountFilter: 'all' }),
+    [setState]
+  );
+
+  const reportControls = useMemo<UsageReportControlsProps>(
+    () => ({
+      chartMetric,
+      onChartMetricChange: v => setState({ chartMetric: v }),
+      costSource,
+      granularity,
+      onGranularityChange: v => setState({ granularity: v }),
+      granularityOptions,
+      groupBy,
+      onGroupByChange: v => setState({ groupBy: v }),
+      canGroupByUser: isOrgWideView,
+    }),
+    [chartMetric, costSource, granularity, granularityOptions, groupBy, isOrgWideView, setState]
+  );
 
   const analyticsControlsProps: UsageAnalyticsSidebarProps = {
     context,
@@ -622,15 +659,10 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     showUsageControls: showDetailedUsage,
     coverage: coverageState?.coverage,
     granularity,
-    onGranularityChange: (v: Granularity) => setState({ granularity: v }),
-    granularityOptions,
+    accountFilter,
+    onAccountFilterChange: (v: AccountFilter) => setState({ accountFilter: v }),
     costSource,
     onCostSourceChange: (v: CostSource) => setState({ costSource: v }),
-    chartMetric,
-    onChartMetricChange: (v: MetricKey) => setState({ chartMetric: v }),
-    metricOptions: METRIC_OPTIONS,
-    groupBy,
-    onGroupByChange: (v: Dimension | 'none') => setState({ groupBy: v }),
     filters,
     activeFilters,
     onAddFilter: addFilter,
@@ -726,18 +758,18 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
               ) : enterpriseOrg && activeView === 'overview' ? (
                 <>
                   <UsageWarning />
-                  <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-                    <FeatureAdoptionView
-                      organizationId={enterpriseOrg.organizationId}
-                      compact
-                      onViewDetails={() => setState({ usageView: 'feature-adoption' })}
-                    />
-                    <AIAdoptionSummaryCard
-                      organizationId={enterpriseOrg.organizationId}
-                      dateRange={dateRange}
-                      onViewDetails={() => setState({ usageView: 'ai-usage' })}
-                    />
-                  </div>
+                  <FeatureAdoptionView
+                    organizationId={enterpriseOrg.organizationId}
+                    compact
+                    onViewDetails={() => setState({ usageView: 'feature-adoption' })}
+                  />
+                  <AIAdoptionScoreCard
+                    organizationId={enterpriseOrg.organizationId}
+                    dateRange={dateRange}
+                    periodControl={
+                      <PeriodSelect period={period} onPeriodChange={handlePeriodChange} />
+                    }
+                  />
                 </>
               ) : enterpriseOrg && activeView === 'feature-adoption' ? (
                 <div className="space-y-6">
@@ -759,7 +791,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     (effectiveOrgId is null) which they cannot represent. They
                     own independent queries, so keep them visible when the
                     detailed usage report is loading or has failed. */}
-                  {!isSalesDemo && isOrgContext && effectiveOrgId && (
+                  {showAdoptionScoreWithUsage && effectiveOrgId && (
                     <AIAdoptionScoreCard organizationId={effectiveOrgId} dateRange={dateRange} />
                   )}
 
@@ -768,12 +800,12 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                     queriesEnabled={showDetailedUsage && !awaitingScopeOrgs}
                     awaitingScopeOrgs={awaitingScopeOrgs}
                     period={period}
-                    chartMetric={chartMetric}
-                    groupBy={groupBy}
+                    controls={reportControls}
                     isOrgWideView={isOrgWideView}
                     isSalesDemo={isSalesDemo}
                     isSupport={isSupport}
-                    activeFilters={activeFilters}
+                    hasActiveFilters={activeFilters.length > 0 || accountFilter !== 'all'}
+                    onToggleFilter={toggleFilter}
                     userResolutionOrgIds={userResolutionOrgIds}
                     baseUsers={outerResolvedUsers}
                     preloadSettled={preloadSettled}
@@ -792,6 +824,29 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
         </div>
       </div>
     </div>
+  );
+}
+
+function PeriodSelect({
+  period,
+  onPeriodChange,
+}: {
+  period: PeriodOption;
+  onPeriodChange: (period: PeriodOption) => void;
+}) {
+  return (
+    <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
+      <SelectTrigger className="pointer-coarse:min-h-11" aria-label="Period">
+        <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
+          <SelectItem key={p} value={p}>
+            {PERIOD_LABELS[p]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -817,14 +872,25 @@ const BenchmarkChargesPanel = memo(function BenchmarkChargesPanel(
   return <BenchmarkChargesCard {...props} />;
 });
 
-const TimeseriesPanel = memo(function TimeseriesPanel(props: ComponentProps<typeof PrimaryChart>) {
+const TimeseriesPanel = memo(function TimeseriesPanel({
+  controls,
+  ...props
+}: Omit<ComponentProps<typeof PrimaryChart>, 'metric' | 'costSource' | 'granularity'> & {
+  controls: UsageReportControlsProps;
+}) {
   return (
     <Card>
-      <CardHeader className="pb-2">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-2">
         <CardTitle className="text-base">Trends</CardTitle>
+        <UsageReportControls {...controls} showMetric />
       </CardHeader>
       <CardContent>
-        <PrimaryChart {...props} />
+        <PrimaryChart
+          {...props}
+          metric={controls.chartMetric}
+          costSource={controls.costSource}
+          granularity={controls.granularity}
+        />
       </CardContent>
     </Card>
   );
@@ -835,8 +901,13 @@ type UsageTablePanelProps = {
   data: ComponentProps<typeof UsageTableBase>['data'];
   loading: boolean;
   isSupport: boolean;
-  canExport: boolean;
+  controls: UsageReportControlsProps;
+  /** Whether the period has more rows than the table shows. */
+  truncated: boolean;
+  exporting: boolean;
   onExportCsv: () => void;
+  isError: boolean;
+  onRetry?: () => void;
 };
 
 const UsageTablePanel = memo(function UsageTablePanel({
@@ -844,12 +915,35 @@ const UsageTablePanel = memo(function UsageTablePanel({
   data,
   loading,
   isSupport,
-  canExport,
+  controls,
+  truncated,
+  exporting,
   onExportCsv,
+  isError,
+  onRetry,
 }: UsageTablePanelProps) {
+  if (isError) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-xl">Detailed Breakdown</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <UsagePanelError
+            message="The detailed breakdown could not be loaded."
+            onRetry={onRetry}
+          />
+        </CardContent>
+      </Card>
+    );
+  }
   return (
     <UsageTableBase
       title="Detailed Breakdown"
+      description={
+        truncated &&
+        `Showing the latest ${data.length} rows.${isSupport ? '' : ' Download the CSV for the rest.'}`
+      }
       columns={columns}
       data={data}
       loading={loading}
@@ -857,17 +951,20 @@ const UsageTablePanel = memo(function UsageTablePanel({
       sortable
       defaultSort={{ key: 'datetime', direction: 'desc' }}
       headerActions={
-        !isSupport && (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={onExportCsv}
-            disabled={loading || !canExport}
-          >
-            <Download className="mr-1.5 h-3.5 w-3.5" />
-            Download CSV
-          </Button>
-        )
+        <div className="flex flex-wrap items-center gap-2">
+          <UsageReportControls {...controls} />
+          {!isSupport && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onExportCsv}
+              disabled={loading || exporting || data.length === 0}
+            >
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              {exporting ? 'Preparing CSV…' : 'Download CSV'}
+            </Button>
+          )}
+        </div>
       }
     />
   );
@@ -878,12 +975,12 @@ type UsageDetailedReportProps = {
   queriesEnabled: boolean;
   awaitingScopeOrgs: boolean;
   period: PeriodOption;
-  chartMetric: MetricKey;
-  groupBy: Dimension | 'none';
+  controls: UsageReportControlsProps;
   isOrgWideView: boolean;
   isSalesDemo: boolean;
   isSupport: boolean;
-  activeFilters: ActiveFilter[];
+  hasActiveFilters: boolean;
+  onToggleFilter: (dimension: Dimension, value: string) => void;
   userResolutionOrgIds: string[];
   baseUsers: ResolvedOrgUser[];
   preloadSettled: boolean;
@@ -902,12 +999,12 @@ function UsageDetailedReport({
   queriesEnabled,
   awaitingScopeOrgs,
   period,
-  chartMetric,
-  groupBy,
+  controls,
   isOrgWideView,
   isSalesDemo,
   isSupport,
-  activeFilters,
+  hasActiveFilters,
+  onToggleFilter,
   userResolutionOrgIds,
   baseUsers,
   preloadSettled,
@@ -915,7 +1012,8 @@ function UsageDetailedReport({
   onExpandPeriod,
   onClearFilters,
 }: UsageDetailedReportProps) {
-  const { dateRange, granularity, costSource } = commonArgs;
+  const { dateRange, granularity, costSource, filters } = commonArgs;
+  const { chartMetric, onChartMetricChange, groupBy } = controls;
   const enabled = queriesEnabled && !awaitingScopeOrgs;
   const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
 
@@ -1108,6 +1206,9 @@ function UsageDetailedReport({
     refetchUserBreakdown,
   ]);
 
+  const retrySummary = useCallback(() => void refetchSummary(), [refetchSummary]);
+  const retryTimeseries = useCallback(() => void refetchTimeseries(), [refetchTimeseries]);
+  const retryTable = useCallback(() => void refetchTable(), [refetchTable]);
   const retryFeatureBreakdown = useCallback(
     () => void refetchFeatureBreakdown(),
     [refetchFeatureBreakdown]
@@ -1264,7 +1365,7 @@ function UsageDetailedReport({
   }, [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]);
 
   const tableRows = useMemo(() => {
-    return (tableData?.rows ?? []).map((row, idx) => ({
+    return (tableData?.rows ?? []).slice(0, USAGE_TABLE_DISPLAY_ROWS).map((row, idx) => ({
       id: `${row.datetime}-${idx}`,
       datetime: row.datetime,
       dimensions: row.dimensions,
@@ -1278,20 +1379,77 @@ function UsageDetailedReport({
     }));
   }, [tableData]);
 
-  const handleExportCsv = useCallback(() => {
-    exportUsageTableToCsv({
-      rows: tableData?.rows ?? [],
+  const tableTruncated = (tableData?.rows.length ?? 0) > USAGE_TABLE_DISPLAY_ROWS;
+  const exportArgs = useMemo(
+    () => ({
+      ...commonArgs,
       groupBy: tableGroupBy,
-      granularity,
-      period,
-      costSource,
-      labelForDimensionValue: tableLabelForDimensionValue,
-    });
-  }, [tableData, tableGroupBy, granularity, period, costSource, tableLabelForDimensionValue]);
+      userOrganizationIds: userResolutionOrgIds,
+      isKnownUser: (userId: string) => resolvedUsersById.has(userId),
+    }),
+    [commonArgs, tableGroupBy, userResolutionOrgIds, resolvedUsersById]
+  );
+  const loadUsageExport = useLoadUsageExport(exportArgs);
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportCsv = useCallback(async () => {
+    const exportRows = (
+      rows: NonNullable<typeof tableData>['rows'],
+      extraUsers: ResolvedOrgUser[] = []
+    ) => {
+      const extraLabels = new Map(
+        extraUsers.map(user => [user.id, (isSalesDemo ? user.name : user.email) || user.name])
+      );
+      exportUsageTableToCsv({
+        rows,
+        groupBy: tableGroupBy,
+        granularity,
+        period,
+        costSource,
+        labelForDimensionValue: (dimension, value) =>
+          (dimension === 'user' && extraLabels.get(value)) ||
+          tableLabelForDimensionValue(dimension, value),
+      });
+    };
+    if (!tableTruncated) {
+      exportRows(tableData?.rows ?? []);
+      return;
+    }
+    setExporting(true);
+    try {
+      const { rows, users } = await loadUsageExport();
+      exportRows(rows, users);
+      if (rows.length >= USAGE_TABLE_EXPORT_ROWS) {
+        toast.warning(
+          `The CSV has the latest ${USAGE_TABLE_EXPORT_ROWS.toLocaleString('en-US')} rows. Choose a shorter period or a coarser granularity to export everything.`
+        );
+      }
+    } catch {
+      toast.error('The CSV could not be prepared. Try again.');
+    } finally {
+      setExporting(false);
+    }
+  }, [
+    tableData,
+    tableTruncated,
+    loadUsageExport,
+    tableGroupBy,
+    granularity,
+    period,
+    costSource,
+    tableLabelForDimensionValue,
+    isSalesDemo,
+  ]);
+  const onExportCsv = useCallback(() => void handleExportCsv(), [handleExportCsv]);
+
+  const onToggleSeries = useMemo(
+    () => (splitByDimension ? (key: string) => onToggleFilter(splitByDimension, key) : undefined),
+    [splitByDimension, onToggleFilter]
+  );
 
   const usageDashboardState = resolveUsageDashboardState({
     period,
-    hasActiveFilters: activeFilters.length > 0,
+    hasActiveFilters,
     summary,
     tableRowCount: tableData?.rows.length,
     queries: [
@@ -1351,52 +1509,120 @@ function UsageDetailedReport({
         loading={summaryLoading}
         costSource={costSource}
         showActiveUsers={isOrgWideView}
+        selectedMetric={chartMetric}
+        onSelectMetric={onChartMetricChange}
+        isError={summaryError}
+        onRetry={summaryRetryable ? retrySummary : undefined}
       />
 
-      <BreakdownPiePanel
-        title="Features"
-        dimension="feature"
-        data={featureBreakdown}
-        loading={featureBreakdownLoading}
-        labelFor={featureLabelFor}
-        period={period}
-        hasActiveFilters={activeFilters.length > 0}
-        onExpandPeriod={onExpandPeriod}
-        onClearFilters={onClearFilters}
-        isError={featureBreakdownError}
-        onRetry={
-          featureBreakdownError && featureBreakdownRetryable ? retryFeatureBreakdown : undefined
+      <TimeseriesPanel
+        controls={controls}
+        data={timeseries}
+        dateRange={dateRange}
+        coverage={coverage}
+        loading={timeseriesLoading}
+        splitByLabel={splitByDimension ? DIMENSION_LABELS[splitByDimension] : undefined}
+        seriesLabelFor={seriesLabelFor}
+        selectedSeries={
+          splitByDimension && (filters[keyFor(splitByDimension, 'include')] as string[])
         }
-      />
-      <BreakdownBarPanel
-        title="Models"
-        dimension="model"
-        data={modelBreakdown}
-        loading={modelBreakdownLoading}
-        metric="cost"
+        onToggleSeries={onToggleSeries}
         period={period}
-        hasActiveFilters={activeFilters.length > 0}
-        onExpandPeriod={onExpandPeriod}
-        onClearFilters={onClearFilters}
-        isError={modelBreakdownError}
-        onRetry={modelBreakdownError && modelBreakdownRetryable ? retryModelBreakdown : undefined}
+        isError={timeseriesError}
+        onRetry={timeseriesRetryable ? retryTimeseries : undefined}
       />
-      <BreakdownBarPanel
-        title="Top Projects"
-        dimension="project"
-        data={projectBreakdown}
-        loading={projectBreakdownLoading}
-        metric="cost"
-        labelFor={projectLabelFor}
-        period={period}
-        hasActiveFilters={activeFilters.length > 0}
-        onExpandPeriod={onExpandPeriod}
-        onClearFilters={onClearFilters}
-        isError={projectBreakdownError}
-        onRetry={
-          projectBreakdownError && projectBreakdownRetryable ? retryProjectBreakdown : undefined
-        }
-      />
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2 xl:[&>*:last-child:nth-child(odd)]:col-span-2">
+        <BreakdownPiePanel
+          title="Features"
+          dimension="feature"
+          data={featureBreakdown}
+          cappedTotal={cappedTotalFor(
+            featureBreakdown,
+            USAGE_BREAKDOWN_LIMITS.feature,
+            summary?.costMicrodollars
+          )}
+          selectedValues={filters.features}
+          onToggleValue={onToggleFilter}
+          loading={featureBreakdownLoading}
+          labelFor={featureLabelFor}
+          period={period}
+          hasActiveFilters={hasActiveFilters}
+          onExpandPeriod={onExpandPeriod}
+          onClearFilters={onClearFilters}
+          isError={featureBreakdownError}
+          onRetry={
+            featureBreakdownError && featureBreakdownRetryable ? retryFeatureBreakdown : undefined
+          }
+        />
+        <BreakdownBarPanel
+          title="Models"
+          dimension="model"
+          data={modelBreakdown}
+          limit={USAGE_BREAKDOWN_LIMITS.model}
+          cappedTotal={cappedTotalFor(
+            modelBreakdown,
+            USAGE_BREAKDOWN_LIMITS.model,
+            summary?.costMicrodollars
+          )}
+          selectedValues={filters.models}
+          onToggleValue={onToggleFilter}
+          loading={modelBreakdownLoading}
+          period={period}
+          hasActiveFilters={hasActiveFilters}
+          onExpandPeriod={onExpandPeriod}
+          onClearFilters={onClearFilters}
+          isError={modelBreakdownError}
+          onRetry={modelBreakdownError && modelBreakdownRetryable ? retryModelBreakdown : undefined}
+        />
+        <BreakdownBarPanel
+          title="Projects"
+          dimension="project"
+          data={projectBreakdown}
+          limit={USAGE_BREAKDOWN_LIMITS.project}
+          cappedTotal={cappedTotalFor(
+            projectBreakdown,
+            USAGE_BREAKDOWN_LIMITS.project,
+            summary?.costMicrodollars
+          )}
+          selectedValues={filters.projects}
+          onToggleValue={onToggleFilter}
+          loading={projectBreakdownLoading}
+          labelFor={projectLabelFor}
+          period={period}
+          hasActiveFilters={hasActiveFilters}
+          onExpandPeriod={onExpandPeriod}
+          onClearFilters={onClearFilters}
+          isError={projectBreakdownError}
+          onRetry={
+            projectBreakdownError && projectBreakdownRetryable ? retryProjectBreakdown : undefined
+          }
+        />
+        {isOrgWideView && (
+          <BreakdownBarPanel
+            title="Users"
+            dimension="user"
+            data={userBreakdown}
+            limit={USAGE_BREAKDOWN_LIMITS.user}
+            cappedTotal={cappedTotalFor(
+              userBreakdown,
+              USAGE_BREAKDOWN_LIMITS.user,
+              summary?.costMicrodollars
+            )}
+            selectedValues={filters.userIds}
+            onToggleValue={onToggleFilter}
+            loading={userBreakdownLoading}
+            labelFor={userLabelFor}
+            period={period}
+            hasActiveFilters={hasActiveFilters}
+            onExpandPeriod={onExpandPeriod}
+            onClearFilters={onClearFilters}
+            isError={userBreakdownError}
+            onRetry={userBreakdownError && userBreakdownRetryable ? retryUserBreakdown : undefined}
+          />
+        )}
+      </div>
+
       {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
         <BenchmarkChargesPanel
           data={benchmarkCharges}
@@ -1405,39 +1631,7 @@ function UsageDetailedReport({
           onRetry={retryBenchmarkCharges}
         />
       )}
-      {isOrgWideView && (
-        <BreakdownBarPanel
-          title="Users"
-          dimension="user"
-          data={userBreakdown}
-          loading={userBreakdownLoading}
-          metric="cost"
-          labelFor={userLabelFor}
-          period={period}
-          hasActiveFilters={activeFilters.length > 0}
-          onExpandPeriod={onExpandPeriod}
-          onClearFilters={onClearFilters}
-          isError={userBreakdownError}
-          onRetry={userBreakdownError && userBreakdownRetryable ? retryUserBreakdown : undefined}
-        />
-      )}
-
-      <TimeseriesPanel
-        metric={chartMetric}
-        costSource={costSource}
-        data={timeseries}
-        dateRange={dateRange}
-        coverage={coverage}
-        loading={timeseriesLoading}
-        splitByLabel={
-          splitByDimension ? DIMENSION_LABELS[splitByDimension as Dimension] : undefined
-        }
-        seriesLabelFor={seriesLabelFor}
-        period={period}
-        granularity={granularity}
-      />
-
-      {!tableLoading && (tableData?.rows.length ?? 0) === 0 && activeFilters.length > 0 && (
+      {!tableLoading && tableData?.rows.length === 0 && hasActiveFilters && (
         <div className="bg-card border-border flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-sm">
           <p className="text-muted-foreground">No usage matches the active filters.</p>
           <Button
@@ -1456,8 +1650,12 @@ function UsageDetailedReport({
         data={tableRows}
         loading={tableLoading}
         isSupport={isSupport}
-        canExport={(tableData?.rows.length ?? 0) > 0}
-        onExportCsv={handleExportCsv}
+        controls={controls}
+        truncated={tableTruncated}
+        exporting={exporting}
+        onExportCsv={onExportCsv}
+        isError={tableError && tableData === undefined}
+        onRetry={tableRetryable ? retryTable : undefined}
       />
     </>
   );

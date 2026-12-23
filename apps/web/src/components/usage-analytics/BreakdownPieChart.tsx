@@ -4,19 +4,26 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { cn } from '@/lib/utils';
+import { breakdownShares, type CappedTotal } from './breakdown-total';
 import { OTHER_COLOR, PALETTE } from './colors';
 import { formatDollarsFromMicrodollars } from './format';
 import { BreakdownEmptyState } from './BreakdownEmptyState';
 import type { Dimension, PeriodOption, UsageBreakdown } from './types';
 
 const TOP_N = 8;
+const OTHER_KEY = '__other__';
 
 type BreakdownPieChartProps = {
   title: string;
   dimension: Dimension;
   data: UsageBreakdown | undefined;
+  cappedTotal?: CappedTotal;
   loading: boolean;
   labelFor?: (value: string) => string;
+  /** Values the report is filtered to. */
+  selectedValues?: readonly string[];
+  /** Toggles a filter on the clicked value. */
+  onToggleValue?: (dimension: Dimension, value: string) => void;
   period?: PeriodOption;
   hasActiveFilters?: boolean;
   onExpandPeriod?: (nextPeriod: PeriodOption) => void;
@@ -30,18 +37,20 @@ type Slice = {
   key: string;
   label: string;
   value: number;
-  percentage: number;
+  /** Null when the scope's total is not known. */
+  percentage: number | null;
   color: string;
-  /** Real values backing this slice (excludes the synthetic "Other" aggregate). */
-  sourceKeys?: string[];
 };
 
 export function BreakdownPieChart({
   title,
   dimension,
   data,
+  cappedTotal,
   loading,
   labelFor,
+  selectedValues,
+  onToggleValue,
   period,
   hasActiveFilters,
   onExpandPeriod,
@@ -55,8 +64,10 @@ export function BreakdownPieChart({
     const items = data?.breakdown ?? [];
     if (items.length === 0) return [];
 
-    const totalValue = items.reduce((s, i) => s + i.value, 0);
-    if (totalValue <= 0) return [];
+    const values = items.map(item => item.value);
+    if (values.reduce((sum, value) => sum + value, 0) <= 0) return [];
+    const { total, remainder } = breakdownShares(values, cappedTotal);
+    const share = (value: number) => (total === null ? null : (value / total) * 100);
 
     const sorted = [...items].sort((a, b) => b.value - a.value);
     const head = sorted.slice(0, TOP_N);
@@ -68,26 +79,29 @@ export function BreakdownPieChart({
         key: item.key,
         label: display,
         value: item.value,
-        percentage: (item.value / totalValue) * 100,
+        percentage: share(item.value),
         color: PALETTE[i % PALETTE.length],
       };
     });
 
-    if (tail.length === 0) return headSlices;
+    if (tail.length === 0 && remainder === 0) return headSlices;
 
-    const otherValue = tail.reduce((s, i) => s + i.value, 0);
+    const otherValue = tail.reduce((s, i) => s + i.value, remainder);
     return [
       ...headSlices,
       {
-        key: '__other__',
-        label: `Other (${tail.length})`,
+        key: OTHER_KEY,
+        // A capped breakdown does not say how many values it leaves out.
+        label: cappedTotal === undefined ? `Other (${tail.length})` : 'Other',
         value: otherValue,
-        percentage: (otherValue / totalValue) * 100,
+        percentage: share(otherValue),
         color: OTHER_COLOR,
-        sourceKeys: tail.map(t => t.key),
       },
     ];
-  }, [data, labelFor]);
+  }, [data, labelFor, cappedTotal]);
+
+  const canToggle = (key: string | undefined): key is string =>
+    onToggleValue !== undefined && !!key && key !== OTHER_KEY;
 
   return (
     <Card>
@@ -139,9 +153,17 @@ export function BreakdownPieChart({
                       strokeWidth={0}
                       onMouseEnter={(_, i) => setHoveredKey(slices[i]?.key ?? null)}
                       onMouseLeave={() => setHoveredKey(null)}
+                      onClick={(_, i) => {
+                        const key = slices[i]?.key;
+                        if (canToggle(key)) onToggleValue?.(dimension, key);
+                      }}
                     >
                       {slices.map(slice => (
-                        <Cell key={slice.key} fill={slice.color} />
+                        <Cell
+                          key={slice.key}
+                          fill={slice.color}
+                          cursor={canToggle(slice.key) ? 'pointer' : undefined}
+                        />
                       ))}
                     </Pie>
                     <Tooltip
@@ -153,9 +175,11 @@ export function BreakdownPieChart({
                       }}
                       formatter={(value, _name, item) => {
                         const raw = Number(value);
-                        const pct = (item?.payload as Slice | undefined)?.percentage ?? 0;
+                        const pct = (item?.payload as Slice | undefined)?.percentage ?? null;
                         return [
-                          `${formatDollarsFromMicrodollars(raw)} (${pct.toFixed(1)}%)`,
+                          pct === null
+                            ? formatDollarsFromMicrodollars(raw)
+                            : `${formatDollarsFromMicrodollars(raw)} (${pct.toFixed(1)}%)`,
                           (item?.payload as Slice | undefined)?.label ?? '',
                         ];
                       }}
@@ -165,29 +189,56 @@ export function BreakdownPieChart({
               </div>
             </div>
             <ul className="flex w-full min-w-0 flex-col gap-1 text-xs sm:w-1/2">
-              {slices.map(slice => (
-                <li
-                  key={slice.key}
-                  className={cn(
-                    'flex items-center gap-2 rounded px-1.5 py-1 transition-colors',
-                    hoveredKey === slice.key && 'bg-muted/40'
-                  )}
-                  onMouseEnter={() => setHoveredKey(slice.key)}
-                  onMouseLeave={() => setHoveredKey(null)}
-                >
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                    style={{ backgroundColor: slice.color }}
-                  />
-                  <span className="min-w-0 flex-1 truncate font-medium">{slice.label}</span>
-                  <span className="text-muted-foreground shrink-0">
-                    {slice.percentage.toFixed(1)}%
-                  </span>
-                  <span className="shrink-0 font-mono">
-                    {formatDollarsFromMicrodollars(slice.value)}
-                  </span>
-                </li>
-              ))}
+              {slices.map(slice => {
+                const selected = selectedValues?.includes(slice.key) ?? false;
+                const content = (
+                  <>
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                      style={{ backgroundColor: slice.color }}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium" title={slice.label}>
+                      {slice.label}
+                    </span>
+                    {slice.percentage !== null && (
+                      <span className="text-muted-foreground shrink-0">
+                        {slice.percentage.toFixed(1)}%
+                      </span>
+                    )}
+                    <span className="shrink-0 font-mono">
+                      {formatDollarsFromMicrodollars(slice.value)}
+                    </span>
+                  </>
+                );
+                const rowClass = cn(
+                  'flex w-full items-center gap-2 rounded px-1.5 py-1 text-left transition-colors',
+                  hoveredKey === slice.key && 'bg-muted/40',
+                  selected && 'ring-link ring-1'
+                );
+                return (
+                  <li
+                    key={slice.key}
+                    onMouseEnter={() => setHoveredKey(slice.key)}
+                    onMouseLeave={() => setHoveredKey(null)}
+                  >
+                    {canToggle(slice.key) ? (
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onToggleValue?.(dimension, slice.key)}
+                        className={cn(
+                          rowClass,
+                          'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11'
+                        )}
+                      >
+                        {content}
+                      </button>
+                    ) : (
+                      <div className={rowClass}>{content}</div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

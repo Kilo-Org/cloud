@@ -91,6 +91,40 @@ const COLUMNS: UsageTableColumn[] = [
 ];
 const ROWS: UsageTableRow[] = [{ id: 'row-1', project: 'A very wide project', cost: '$12.34' }];
 
+describe('UsageTableBase sorting', () => {
+  it('sorts from a button in the header and reports the direction', async () => {
+    const { container, window, cleanup } = installDom();
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(UsageTableBase, {
+            title: 'Usage',
+            columns: COLUMNS,
+            data: [
+              { id: 'a', project: 'A', cost: 1 },
+              { id: 'b', project: 'B', cost: 2 },
+            ],
+            sortable: true,
+          })
+        );
+      });
+      const header = container.querySelectorAll('th')[1];
+      expect(header?.getAttribute('aria-sort')).toBeNull();
+      act(() => {
+        header
+          ?.querySelector('button')
+          ?.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(header?.getAttribute('aria-sort')).toBe('descending');
+      expect(container.querySelector('tbody td')?.textContent).toBe('B');
+    } finally {
+      act(() => root.unmount());
+      cleanup();
+    }
+  });
+});
+
 describe('UsageTableBase horizontal overflow hint', () => {
   let root: Root | undefined;
   let cleanup: (() => void) | undefined;

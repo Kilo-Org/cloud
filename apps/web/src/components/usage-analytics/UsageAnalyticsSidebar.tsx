@@ -1,5 +1,4 @@
 'use client';
-import { useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -15,16 +14,15 @@ import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
 import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 import {
+  ACCOUNT_FILTER_LABELS,
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
-  GRANULARITY_LABELS,
   PERIOD_LABELS,
-  metricLabelForCostSource,
+  type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
   type Granularity,
-  type MetricKey,
   type PeriodOption,
 } from './types';
 import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
@@ -118,28 +116,23 @@ export type UsageAnalyticsSidebarProps = {
   onPeriodChange: (value: PeriodOption) => void;
   /**
    * Whether to show the controls that only shape usage data: coverage,
-   * granularity, cost source, metric, dimension, and filters. Other tabs, such
+   * accounts, cost source, and filters. Other tabs, such
    * as compute charges, follow just the scope and period.
    */
   showUsageControls: boolean;
   /** Built usage history; undefined while loading, null when nothing is built. */
   coverage: UsageCoverage | null | undefined;
 
-  // Granularity
+  /** Granularity of the report, reused by the filter value suggestions. */
   granularity: Granularity;
-  onGranularityChange: (value: Granularity) => void;
-  granularityOptions: Granularity[];
+
+  // Accounts (organization-wide views only)
+  accountFilter: AccountFilter;
+  onAccountFilterChange: (value: AccountFilter) => void;
 
   // Cost source
   costSource: CostSource;
   onCostSourceChange: (value: CostSource) => void;
-
-  // Trends controls
-  chartMetric: MetricKey;
-  onChartMetricChange: (value: MetricKey) => void;
-  metricOptions: MetricKey[];
-  groupBy: Dimension | 'none';
-  onGroupByChange: (value: Dimension | 'none') => void;
 
   // Filters
   filters: UsageFilters;
@@ -203,15 +196,10 @@ export function UsageAnalyticsSidebar({
   showUsageControls,
   coverage,
   granularity,
-  onGranularityChange,
-  granularityOptions,
+  accountFilter,
+  onAccountFilterChange,
   costSource,
   onCostSourceChange,
-  chartMetric,
-  onChartMetricChange,
-  metricOptions,
-  groupBy,
-  onGroupByChange,
   filters,
   activeFilters,
   onAddFilter,
@@ -234,21 +222,6 @@ export function UsageAnalyticsSidebar({
     pageOrganizationName,
     childOrganizations,
   });
-  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
-
-  const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
-    const opts: (Dimension | 'none')[] = [
-      'none',
-      'feature',
-      'model',
-      'mode',
-      'provider',
-      'project',
-    ];
-    // Only surface the User dimension when the view actually spans users.
-    if (isOrgWideView) opts.push('user');
-    return opts;
-  }, [isOrgWideView]);
 
   return (
     <aside className="bg-background flex h-full w-full flex-col overflow-y-auto">
@@ -323,23 +296,25 @@ export function UsageAnalyticsSidebar({
 
         {showUsageControls && (
           <>
-            <Section title="Granularity">
-              <Select
-                value={granularity}
-                onValueChange={v => onGranularityChange(v as Granularity)}
-              >
-                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Granularity">
-                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {granularityOptions.map(g => (
-                    <SelectItem key={g} value={g}>
-                      {GRANULARITY_LABELS[g]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Section>
+            {isOrgWideView && (
+              <Section title="Accounts">
+                <Select
+                  value={accountFilter}
+                  onValueChange={v => onAccountFilterChange(v as AccountFilter)}
+                >
+                  <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Accounts">
+                    <SelectValue>{ACCOUNT_FILTER_LABELS[accountFilter]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(ACCOUNT_FILTER_LABELS) as AccountFilter[]).map(filter => (
+                      <SelectItem key={filter} value={filter}>
+                        {ACCOUNT_FILTER_LABELS[filter]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Section>
+            )}
 
             <Section title="Cost Basis">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
@@ -354,48 +329,6 @@ export function UsageAnalyticsSidebar({
                   ))}
                 </SelectContent>
               </Select>
-            </Section>
-
-            <Section title="Trends">
-              <div className="flex flex-col gap-2">
-                <LabeledRow label="Trend Metric">
-                  <Select
-                    value={chartMetric}
-                    onValueChange={v => onChartMetricChange(v as MetricKey)}
-                  >
-                    <SelectTrigger
-                      className="w-full pointer-coarse:min-h-11"
-                      aria-label="Trend Metric"
-                    >
-                      <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {metricOptions.map(o => (
-                        <SelectItem key={o} value={o}>
-                          {metricLabelForCostSource(o, costSource)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </LabeledRow>
-                <LabeledRow label="Group By">
-                  <Select
-                    value={groupBy}
-                    onValueChange={v => onGroupByChange(v as Dimension | 'none')}
-                  >
-                    <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Group By">
-                      <SelectValue>{groupByLabel}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {groupByOptions.map(o => (
-                        <SelectItem key={o} value={o}>
-                          {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </LabeledRow>
-              </div>
             </Section>
 
             <Section
@@ -421,6 +354,7 @@ export function UsageAnalyticsSidebar({
                   personalScope={personalScope}
                   viewAs={viewAs}
                   canFilterByUser={isOrgWideView}
+                  accountFilter={accountFilter}
                   activeFilters={filters}
                   onAdd={onAddFilter}
                   labelForDimensionValue={labelForDimensionValue}
@@ -490,14 +424,5 @@ function Section({
       </div>
       {children}
     </div>
-  );
-}
-
-function LabeledRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-muted-foreground text-xs">{label}</span>
-      {children}
-    </label>
   );
 }

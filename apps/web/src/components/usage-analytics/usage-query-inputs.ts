@@ -1,5 +1,5 @@
 import type { DateRange } from './date-range';
-import type { CostSource, Dimension, Granularity, MetricKey } from './types';
+import type { AccountFilter, CostSource, Dimension, Granularity, MetricKey } from './types';
 
 export type UsageFilters = {
   features: string[];
@@ -57,7 +57,15 @@ export type UsageQueryCommonArgs = {
   allowPartialHistory?: boolean;
   /** Org-scope narrowing; ignored when `organizationId` is not set. */
   viewAs?: ViewAs;
+  /** Narrows organization-wide usage to people or bots. */
+  accountFilter?: AccountFilter;
 };
+
+/** Rows the detailed table shows. */
+export const USAGE_TABLE_DISPLAY_ROWS = 500;
+
+/** The most rows one table request can return, which is what a CSV export asks for. */
+export const USAGE_TABLE_EXPORT_ROWS = 10_000;
 
 /** Row limits the dashboard requests from each breakdown and the table. */
 export const USAGE_BREAKDOWN_LIMITS = {
@@ -65,8 +73,14 @@ export const USAGE_BREAKDOWN_LIMITS = {
   model: 10,
   project: 10,
   user: 10,
-  table: 500,
+  // One more than shown, to tell whether there are more rows.
+  table: USAGE_TABLE_DISPLAY_ROWS + 1,
 } as const;
+
+/** The API's account type for a filter; undefined when it covers all accounts. */
+export function accountTypeOf(filter: AccountFilter | undefined) {
+  return filter === undefined || filter === 'all' ? undefined : filter;
+}
 
 function pickFiltersInput(filters: UsageFilters) {
   const nonEmpty = (arr: string[]) => (arr.length > 0 ? arr : undefined);
@@ -105,6 +119,7 @@ export function commonFilters(args: UsageQueryCommonArgs) {
     organizationIds,
     personalScope: args.personalScope ?? 'personal-only',
     viewAs: args.viewAs ?? 'self',
+    accountType: accountTypeOf(args.accountFilter),
     allowPartialHistory: args.allowPartialHistory,
     ...pickFiltersInput(args.filters),
   };

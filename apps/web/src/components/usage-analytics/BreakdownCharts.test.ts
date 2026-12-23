@@ -34,14 +34,22 @@ const BREAKDOWN: UsageBreakdown = {
   effectiveGranularity: 'day',
 };
 
+const BREAKDOWN_CENTS: UsageBreakdown = {
+  ...BREAKDOWN,
+  breakdown: [
+    { key: 'code', label: 'Code', value: 7_500_000, percentage: 75 },
+    { key: 'chat', label: 'Chat', value: 2_500_000, percentage: 25 },
+  ],
+};
+
 function renderBar(props: Partial<React.ComponentProps<typeof BreakdownBarChart>> = {}): string {
   return renderToStaticMarkup(
     React.createElement(BreakdownBarChart, {
       title: 'Features',
       dimension: 'feature',
       data: undefined,
+      limit: 10,
       loading: false,
-      metric: 'cost',
       ...props,
     })
   );
@@ -69,7 +77,6 @@ describe('BreakdownBarChart states', () => {
     expect(html).toContain('min-h-11');
     expect(html).not.toContain('bg-muted/20');
     expect(html).not.toContain('No data.');
-    expect(html).not.toContain('height:420px');
   });
 
   it('offers Clear filters instead of widening when filters are active', () => {
@@ -98,22 +105,49 @@ describe('BreakdownBarChart states', () => {
   it('keeps cached data on screen when a background refetch fails', () => {
     const html = renderBar({ data: BREAKDOWN, isError: true, onRetry: () => {} });
 
-    expect(html).toContain('height:420px');
+    expect(html).toContain('75.0%');
     expect(html).not.toContain('role="alert"');
     expect(html).not.toContain('Try again');
   });
 
-  it('keeps the fixed chart height for loading and loaded states', () => {
-    const loadingHtml = renderBar({ loading: true });
-    expect(loadingHtml).toContain('role="status"');
-    expect(loadingHtml).toContain('Loading Features');
-    expect(loadingHtml).toContain('height:420px');
-    expect(loadingHtml).not.toContain('No data.');
+  it('reserves the most rows it can show while loading, so the card never grows', () => {
+    const html = renderBar({ loading: true });
 
-    const loadedHtml = renderBar({ data: BREAKDOWN });
-    expect(loadedHtml).toContain('height:420px');
-    expect(loadedHtml).not.toContain('No feature usage');
-    expect(loadedHtml).not.toContain('No data.');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Loading Features');
+    expect(html.match(/data-slot="skeleton"/g)).toHaveLength(10);
+  });
+
+  it('shows shares of the scope total and an Other row when the list is capped', () => {
+    const html = renderBar({ data: BREAKDOWN_CENTS, limit: 2, cappedTotal: 20_000_000 });
+
+    expect(html).toContain('Top 2');
+    expect(html).toContain('37.5%');
+    expect(html).toContain('Other');
+    expect(html).toContain('50.0%');
+  });
+
+  it('hides shares when a capped list has no known total', () => {
+    const html = renderBar({ data: BREAKDOWN_CENTS, limit: 2, cappedTotal: null });
+
+    expect(html).toContain('Top 2');
+    expect(html).not.toContain('75.0%');
+    expect(html).not.toContain('Other');
+  });
+
+  it('makes values clickable and marks the ones the report is filtered to', () => {
+    const html = renderBar({
+      data: {
+        ...BREAKDOWN,
+        breakdown: [...BREAKDOWN.breakdown, { key: '', label: '', value: 1, percentage: 0 }],
+      },
+      selectedValues: ['chat'],
+      onToggleValue: () => {},
+    });
+
+    // The value-less row cannot be expressed as a filter, so it stays plain.
+    expect(html.match(/<button/g)).toHaveLength(2);
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
   });
 
   it('renders a retryable error alert without a chart-height void', () => {
@@ -122,7 +156,6 @@ describe('BreakdownBarChart states', () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain('Try again');
     expect(html).toContain('not an empty period');
-    expect(html).not.toContain('height:420px');
     expect(html).not.toContain('No data.');
   });
 
@@ -189,6 +222,14 @@ describe('BreakdownPieChart states', () => {
     expect(html).toContain('Code');
     expect(html).toContain('75.0%');
     expect(html).not.toContain('No feature usage');
+  });
+
+  it('adds the cost a capped breakdown leaves out to Other', () => {
+    const html = renderPie({ data: BREAKDOWN_CENTS, cappedTotal: 20_000_000 });
+
+    expect(html).toContain('37.5%');
+    expect(html).toContain('Other');
+    expect(html).toContain('50.0%');
   });
 
   it('renders retryable and non-retryable error alerts', () => {

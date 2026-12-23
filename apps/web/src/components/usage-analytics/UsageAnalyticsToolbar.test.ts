@@ -55,15 +55,10 @@ function baseProps(
     showUsageControls: true,
     coverage: null,
     granularity: 'hour',
-    onGranularityChange: () => {},
-    granularityOptions: ['hour', 'day'],
+    accountFilter: 'all',
+    onAccountFilterChange: () => {},
     costSource: 'cost',
     onCostSourceChange: () => {},
-    chartMetric: 'requests',
-    onChartMetricChange: () => {},
-    metricOptions: ['cost', 'requests', 'tokens'],
-    groupBy: 'none',
-    onGroupByChange: () => {},
     filters: EMPTY_FILTERS,
     activeFilters: [],
     onAddFilter: () => {},
@@ -75,41 +70,30 @@ function baseProps(
 }
 
 describe('UsageAnalyticsToolbar', () => {
-  it('renders labeled desktop controls with disambiguated cost selectors', () => {
+  it('renders labeled desktop controls for scope, period, accounts and cost basis', () => {
     const markup = renderToStaticMarkup(React.createElement(UsageAnalyticsToolbar, baseProps()));
 
     expect(markup).toContain('Cost Basis');
-    expect(markup).toContain('Trend Metric');
-    expect(markup).toContain('Group By');
     expect(markup).toContain('for="usage-toolbar-cost-basis"');
-    expect(markup).toContain('for="usage-toolbar-trend-metric"');
-    expect(markup).toContain('for="usage-toolbar-group-by"');
     expect(markup).not.toContain('w-80');
     expect(selectValueLabels(markup)).toEqual([
       'Parent Org',
       'Past Week',
-      'Hour',
+      'All Accounts',
       'Billed Cost',
-      'Requests',
-      'Date',
     ]);
   });
 
-  it('keeps Market Estimate and Estimated Market Cost distinct in the same toolbar', () => {
+  it('labels the market cost basis', () => {
     const markup = renderToStaticMarkup(
-      React.createElement(
-        UsageAnalyticsToolbar,
-        baseProps({ costSource: 'market', chartMetric: 'cost' })
-      )
+      React.createElement(UsageAnalyticsToolbar, baseProps({ costSource: 'market' }))
     );
 
     expect(selectValueLabels(markup)).toEqual([
       'Parent Org',
       'Past Week',
-      'Hour',
+      'All Accounts',
       'Market Estimate',
-      'Estimated Market Cost',
-      'Date',
     ]);
   });
 
@@ -153,14 +137,35 @@ describe('UsageAnalyticsToolbar', () => {
   });
 });
 
+describe('Accounts filter', () => {
+  it('is offered only when the view spans several users', () => {
+    const render = (overrides: Partial<UsageAnalyticsSidebarProps>) =>
+      renderToStaticMarkup(React.createElement(UsageAnalyticsToolbar, baseProps(overrides)));
+
+    expect(selectValueLabels(render({ accountFilter: 'people' }))).toContain('People Only');
+    expect(render({ isOrgWideView: false })).not.toContain('Accounts');
+  });
+
+  it('is summarized on mobile when it narrows the report', () => {
+    const render = (accountFilter: UsageAnalyticsSidebarProps['accountFilter']) =>
+      renderToStaticMarkup(
+        React.createElement(UsageAnalyticsMobileFilterBar, {
+          ...baseProps({ accountFilter }),
+          onOpenFilters: () => {},
+        })
+      );
+
+    expect(render('bots')).toContain('Accounts: Bots Only');
+    expect(render('all')).not.toContain('Accounts:');
+  });
+});
+
 describe('UsageAnalyticsMobileFilterBar', () => {
   it('summarizes non-default selections and active filter chips beside the Filters button', () => {
     const markup = renderToStaticMarkup(
       React.createElement(UsageAnalyticsMobileFilterBar, {
         ...baseProps({
           costSource: 'market',
-          chartMetric: 'tokens',
-          groupBy: 'model',
           activeFilters: [{ dimension: 'feature', direction: 'exclude', value: 'chat' }],
           labelForDimensionValue: (_dim, value) => (value === 'chat' ? 'Chat' : value),
         }),
@@ -171,21 +176,16 @@ describe('UsageAnalyticsMobileFilterBar', () => {
     expect(markup).toContain('>Filters<');
     expect(markup).toContain('Scope: Parent Org');
     expect(markup).toContain('Period: Past Week');
-    expect(markup).toContain('Granularity: Hour');
     expect(markup).toContain('Cost Basis: Market Estimate');
-    expect(markup).toContain('Trend Metric: Tokens');
-    expect(markup).toContain('Group By: Model');
     expect(markup).toContain('data-usage-active-filter="true"');
     expect(markup).toContain('aria-label="Remove excluded Feature filter Chat"');
     expect(markup).toContain('Clear all');
   });
 
-  it('omits default metric and grouping summary chips and shows the count badge', () => {
+  it('shows the active filter count badge', () => {
     const markup = renderToStaticMarkup(
       React.createElement(UsageAnalyticsMobileFilterBar, {
         ...baseProps({
-          chartMetric: 'cost',
-          groupBy: 'none',
           activeFilters: [
             { dimension: 'feature', direction: 'include', value: 'chat' },
             { dimension: 'model', direction: 'include', value: 'gpt' },
@@ -195,8 +195,6 @@ describe('UsageAnalyticsMobileFilterBar', () => {
       })
     );
 
-    expect(markup).not.toContain('Trend Metric:');
-    expect(markup).not.toContain('Group By:');
     expect(markup).toContain('2 active dimension filters');
   });
 

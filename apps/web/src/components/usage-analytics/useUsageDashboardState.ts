@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { GranularitySchema, MetricSchema } from '@/routers/usage-analytics-schemas';
 import {
+  parseAccountFilter,
   parseCostSource,
   VALID_PERIODS,
   VALID_USAGE_VIEWS,
@@ -105,6 +106,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
         costSource,
         chartMetric,
         filters,
+        accountFilter: parseAccountFilter(params.get('accounts')),
         groupBy,
         personalView,
         orgScope,
@@ -161,6 +163,12 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       params.set('costSource', state.costSource);
     } else {
       params.delete('costSource');
+    }
+
+    if (state.accountFilter === 'all') {
+      params.delete('accounts');
+    } else {
+      params.set('accounts', state.accountFilter);
     }
 
     if (state.personalView && state.personalView !== 'personal-only') {

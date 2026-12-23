@@ -62,15 +62,10 @@ function baseProps(
     showUsageControls: true,
     coverage: null,
     granularity: 'hour',
-    onGranularityChange: () => {},
-    granularityOptions: ['hour', 'day'],
+    accountFilter: 'all',
+    onAccountFilterChange: () => {},
     costSource: 'cost',
     onCostSourceChange: () => {},
-    chartMetric: 'requests',
-    onChartMetricChange: () => {},
-    metricOptions: ['cost', 'requests'],
-    groupBy: 'none',
-    onGroupByChange: () => {},
     filters: EMPTY_FILTERS,
     activeFilters: [],
     onAddFilter: () => {},
@@ -88,14 +83,10 @@ describe('UsageAnalyticsSidebar selected labels', () => {
     expect(selectValueLabels(markup)).toEqual([
       'Parent Org',
       'Past Week',
-      'Hour',
+      'All Accounts',
       'Billed Cost',
-      'Requests',
-      'Date',
     ]);
     expect(markup).toContain('Cost Basis');
-    expect(markup).toContain('Trend Metric');
-    expect(markup).toContain('Group By');
   });
 
   it('renders the selected child org and self scope labels', () => {
@@ -134,8 +125,6 @@ describe('UsageAnalyticsSidebar selected labels', () => {
           organizations: [{ organizationId: 'org-1', organizationName: 'Acme' }],
           personalView: PERSONAL_VIEW_ALL_USAGE,
           costSource: 'market',
-          chartMetric: 'cost',
-          groupBy: 'model',
           period: '30d',
           granularity: 'day',
         })
@@ -145,10 +134,8 @@ describe('UsageAnalyticsSidebar selected labels', () => {
     expect(selectValueLabels(markup)).toEqual([
       'All Usage',
       'Past Month',
-      'Day',
+      'All Accounts',
       'Market Estimate',
-      'Estimated Market Cost',
-      'Model',
     ]);
 
     const personalOnlyMarkup = renderToStaticMarkup(

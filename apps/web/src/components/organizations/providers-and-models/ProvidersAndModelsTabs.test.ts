@@ -913,7 +913,9 @@ describe('providers and models tabs', () => {
         checked: true,
         grantedBy: 'Provider One+1',
       });
-      expect(container.querySelector('[aria-label="Also granted by Provider Two"]')).not.toBeNull();
+      expect(
+        container.querySelector('[aria-label="+1: also granted by Provider Two"]')
+      ).not.toBeNull();
       expect(container.textContent).toContain('1 enabled • 3 more granted by providers • 4 shown');
     });
 

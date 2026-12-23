@@ -79,4 +79,27 @@ describe('getProviderGrants', () => {
       getProviderGrants([freeOnly, byok], new Set(['one', 'byok'])).get('grants-test/alpha')
     ).toEqual(['Free (:free only)', 'byok (BYOK)']);
   });
+
+  it('marks offerings that a rule makes BYOK only', () => {
+    const grants = getProviderGrants(
+      providers,
+      new Set(['one']),
+      (modelId, slug) => modelId === 'grants-test/alpha' && slug === 'one'
+    );
+    expect(grants.get('grants-test/alpha')).toEqual(['One (BYOK)']);
+    expect(grants.get('grants-test/beta')).toEqual(['One']);
+  });
+
+  it('names a provider once when it serves several variants of a model', () => {
+    const [one] = providers;
+    const withVariants = (variants: (string | undefined)[]) =>
+      ({
+        ...one,
+        models: variants.map(variant => ({ ...one.models[0], endpoint: { variant } })),
+      }) as unknown as NormalizedProvider;
+    const label = (variants: (string | undefined)[]) =>
+      getProviderGrants([withVariants(variants)], new Set(['one'])).get('grants-test/alpha');
+    expect(label([undefined, 'tee'])).toEqual(['One']);
+    expect(label(['free', 'tee'])).toEqual(['One (:free, :tee only)']);
+  });
 });

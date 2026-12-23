@@ -100,9 +100,13 @@ export function ModelAccessPolicyEditor({
   );
   const providerIndex = useMemo(() => buildModelProvidersIndex(providers), [providers]);
 
+  const isKiloByokOnlyOffering = useMemo(
+    () => (byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS),
+    [byokRules]
+  );
   const providerGrants = useMemo(
-    () => getProviderGrants(providers, selectedProviders),
-    [providers, selectedProviders]
+    () => getProviderGrants(providers, selectedProviders, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, providers, selectedProviders]
   );
 
   const preferredModels = usePreferredModels();
@@ -143,13 +147,8 @@ export function ModelAccessPolicyEditor({
   }, [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]);
 
   const providerRows = useMemo(
-    () =>
-      buildProviderRows(
-        providers,
-        normalizeInferenceProviderId,
-        byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS
-      ),
-    [byokRules, providers]
+    () => buildProviderRows(providers, normalizeInferenceProviderId, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, providers]
   );
 
   // Saved selections can be missing from the catalog. The lists leave them out; `save` keeps them.

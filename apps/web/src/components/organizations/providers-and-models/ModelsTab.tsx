@@ -46,7 +46,7 @@ function ProviderGrants({ names }: { names: readonly string[] }) {
             <span
               tabIndex={0}
               role="img"
-              aria-label={`Also granted by ${names.slice(1).join(', ')}`}
+              aria-label={`+${names.length - 1}: also granted by ${names.slice(1).join(', ')}`}
               className="text-muted-foreground focus-visible:ring-ring shrink-0 cursor-help rounded-xs focus-visible:ring-2"
             >
               +{names.length - 1}

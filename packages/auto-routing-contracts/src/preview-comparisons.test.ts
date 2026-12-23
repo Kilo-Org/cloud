@@ -78,6 +78,14 @@ describe('preview comparison context', () => {
     expect(request.parse({ model: 'a/b', variant: null })).toEqual({ model: 'a/b', variant: null });
     expect(request.safeParse({ model: 'a/b' }).success).toBe(false);
   });
+
+  it('accepts a virtual auto model as the current model on the worker request', () => {
+    const request = AutoRoutingPreviewRequestSchema.shape.currentModel;
+    expect(request.parse({ model: 'kilo-auto/efficient', variant: null })).toEqual({
+      model: 'kilo-auto/efficient',
+      variant: null,
+    });
+  });
 });
 
 describe('AutoRoutingPreviewComparisonsSchema', () => {

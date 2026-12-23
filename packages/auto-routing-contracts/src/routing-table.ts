@@ -8,6 +8,7 @@ import {
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
 import { addDuplicateKeyIssues } from './duplicate-keys';
+import { isVirtualAutoModelId } from './virtual-auto-model';
 import {
   POLICY_SETTINGS,
   POLICY_SETTING_VALUE_DEFAULTS,
@@ -27,12 +28,18 @@ export {
 /** Maximum models in one benchmark profile registration request. */
 export const MAX_POOL_ENTRIES = 10;
 
+const BenchmarkModelIdSchema = z.string().trim().min(1);
+
 export const PoolEntrySchema = z.object({
-  model: z.string().trim().min(1),
+  model: BenchmarkModelIdSchema.refine(
+    model => !isVirtualAutoModelId(model),
+    'Pool entry must name a concrete model'
+  ),
 });
 export type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
-export const BenchmarkPairSchema = PoolEntrySchema.extend({
+export const BenchmarkPairSchema = z.object({
+  model: BenchmarkModelIdSchema,
   // Canonical catalog variant key, shared with every other variant field in the package.
   variant: VariantSchema,
 });

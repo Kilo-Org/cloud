@@ -51,6 +51,7 @@ const state = vi.hoisted(() => {
       features: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
     },
+    tableRows: [] as unknown[],
   };
 });
 
@@ -79,7 +80,7 @@ vi.mock('@/lib/trpc', () => {
     }),
     timeseries: () => ({ timeseries: [] }),
     breakdown: () => ({ breakdown: [] }),
-    table: () => ({ rows: [], effectiveGranularity: 'day' }),
+    table: () => ({ rows: state.tableRows, effectiveGranularity: 'day' }),
   };
 
   function procedure(name: 'summary' | 'timeseries' | 'table', path: string) {
@@ -238,6 +239,7 @@ beforeEach(() => {
   state.inputs.models = [];
   state.inputs.features = [];
   state.inputs.table = [];
+  state.tableRows = [];
 });
 
 afterEach(() => {
@@ -371,7 +373,7 @@ describe('useUsageTable', () => {
       endDate: '2026-11-12T15:30:00.000Z',
       models: ['acme/model'],
       groupBy: ['model'],
-      limit: 1000,
+      limit: 10_000,
     });
   });
 
@@ -416,6 +418,68 @@ describe('useUsageTable', () => {
     mountedRenderers.push({ unmount });
     await settle();
     expect(state.requests.table).toBe(1);
+  });
+
+  it('reports partial history from coverage for the table window', async () => {
+    state.coverage.value = {
+      startDate: '2026-11-10T14:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({
+      coverageStart: '2026-11-10T14:00:00.000Z',
+      historyPartial: true,
+    });
+  });
+
+  it('does not flag a table window fully covered by the built history', async () => {
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '7d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({
+      coverageStart: '2026-10-01T00:00:00.000Z',
+      historyPartial: false,
+    });
+  });
+
+  it('flags a table that reached the server row cap as possibly truncated', async () => {
+    state.tableRows = Array.from({ length: 10_000 }, (_, index) => ({ index }));
+    const holder = { current: undefined as unknown };
+    const { unmount } = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'personal' },
+        range: '90d',
+        groupBy: 'model',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(holder.current).toMatchObject({ truncated: true });
   });
 });
 

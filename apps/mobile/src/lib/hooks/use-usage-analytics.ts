@@ -7,6 +7,7 @@ import {
   type UsageDimension,
   type UsageFilters,
 } from '@/components/usage/usage-filters';
+import { USAGE_TABLE_ROW_LIMIT } from '@/components/usage/usage-table';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -63,6 +64,17 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
     organizationId: scope.organizationId,
     viewAs: scope.orgWide ? ('org-wide' as const) : ('self' as const),
   };
+}
+
+function coverageHistoryPartial(
+  window: UsageWindow,
+  coverage: { startDate: string | null; historyIncomplete: boolean } | undefined
+): boolean {
+  return (
+    coverage !== undefined &&
+    coverage.historyIncomplete &&
+    (coverage.startDate === null || window.startDate < coverage.startDate)
+  );
 }
 
 /**
@@ -193,10 +205,7 @@ export function useUsageAnalytics(
   const coverageStart = coverage.data?.startDate ?? null;
   const coveredWindow =
     coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
-  const historyPartial =
-    coverage.data !== undefined &&
-    coverage.data.historyIncomplete &&
-    (coverageStart === null || window.startDate < coverageStart);
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
 
   return {
     summary: summary.data,
@@ -250,17 +259,31 @@ export function useUsageTable(
     ...trpc.usageAnalytics.getTable.queryOptions({
       ...filters,
       groupBy: grouping,
-      limit: 1000,
+      limit: USAGE_TABLE_ROW_LIMIT,
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
+  const coverage = useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
+    ),
+    ...SETTLE_WHILE_OFFLINE,
+    staleTime: COVERAGE_STALE_MS,
+  });
+  const coverageStart = coverage.data?.startDate ?? null;
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  const rows = query.data?.rows;
   return {
     data: query.data,
-    rows: query.data?.rows,
+    rows,
     error: query.error,
-    isFetching: query.isFetching,
+    isFetching: query.isFetching || coverage.isFetching,
+    coverageStart,
+    historyPartial,
+    truncated: rows !== undefined && rows.length >= USAGE_TABLE_ROW_LIMIT,
     refetch: () => {
       void query.refetch();
+      void coverage.refetch();
     },
   };
 }

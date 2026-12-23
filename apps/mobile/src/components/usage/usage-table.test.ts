@@ -129,6 +129,25 @@ describe('sortUsageTableRows', () => {
     expect(dates(desc)).toEqual(dates(asc));
   });
 
+  it('sorts the dimension column by the displayed label, not the raw key', () => {
+    const ada = row({
+      datetime: '2026-12-18T00:00:00.000Z',
+      dimensions: { user: 'user-b' },
+    });
+    const zoe = row({
+      datetime: '2026-12-17T00:00:00.000Z',
+      dimensions: { user: 'user-a' },
+    });
+    const sorted = sortUsageTableRows([zoe, ada], { key: 'dimension', direction: 'asc' }, 'user', {
+      locale: 'en',
+      userLabels: new Map([
+        ['user-b', 'ada@example.com'],
+        ['user-a', 'zoe@example.com'],
+      ]),
+    });
+    expect(sorted.map(item => item.dimensions.user)).toEqual(['user-b', 'user-a']);
+  });
+
   it('resets a dimension sort when grouping switches to none', () => {
     const dimensionSort = { key: 'dimension' as const, direction: 'asc' as const };
     expect(normalizeUsageTableSort(dimensionSort, 'none')).toEqual({

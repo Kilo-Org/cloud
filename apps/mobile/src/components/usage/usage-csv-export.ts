@@ -7,7 +7,7 @@ import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type UsageDimension } from './usage-filters';
 
-const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r]/;
+const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
 const CSV_QUOTE_PATTERN = /[",\r\n]/;
 
 /** One field that a spreadsheet cannot interpret as a formula or a new column. */
@@ -156,10 +156,24 @@ type ExportUsageTableCsvArgs = UsageTableCsvArgs &
     filename?: string;
   }>;
 
+/** One process-wide counter, so two attempts in the same millisecond differ. */
+let exportAttemptCounter = 0;
+
+function uniqueCacheFilename(filename: string): string {
+  exportAttemptCounter += 1;
+  const token = `${exportAttemptCounter.toString(36)}${Date.now().toString(36)}`;
+  const extensionStart = filename.lastIndexOf('.');
+  if (extensionStart <= 0 || extensionStart === filename.length - 1) {
+    return `${filename}-${token}`;
+  }
+  return `${filename.slice(0, extensionStart)}-${token}${filename.slice(extensionStart)}`;
+}
+
 /**
- * Writes the table to a cache file, hands it to the platform share sheet and
- * registers the file for the temp-file reap. A failed share removes the file
- * before rethrowing so the failure copy can report the cause.
+ * Writes the table to a cache file under a fresh name per attempt, hands it to
+ * the platform share sheet and registers the file for the temp-file reap. A
+ * failed share removes the attempt's own file before rethrowing so the failure
+ * copy can report the cause, while an earlier share's file stays readable.
  */
 export async function exportUsageTableCsv({
   range,
@@ -167,10 +181,8 @@ export async function exportUsageTableCsv({
   ...tableArgs
 }: ExportUsageTableCsvArgs): Promise<void> {
   const content = buildUsageTableCsv(tableArgs);
-  const file = new File(
-    Paths.cache,
-    filename ?? buildUsageCsvFilename({ range, groupBy: tableArgs.groupBy })
-  );
+  const baseFilename = filename ?? buildUsageCsvFilename({ range, groupBy: tableArgs.groupBy });
+  const file = new File(Paths.cache, uniqueCacheFilename(baseFilename));
   try {
     await file.write(content);
     await shareLocalFile(file.uri, { mimeType: 'text/csv' });

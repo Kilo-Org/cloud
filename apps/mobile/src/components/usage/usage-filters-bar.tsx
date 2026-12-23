@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -25,36 +25,28 @@ type UsageFiltersBarProps = {
   onClearAll: () => void;
 };
 
-type UsageFiltersBarViewProps = {
+type UsageActiveFiltersProps = {
   active: readonly ActiveUsageFilter[];
   labelForValue: (value: string) => string;
-  onOpenSheet: () => void;
   onRemoveFilter: (filter: ActiveUsageFilter) => void;
   onClearAll: () => void;
+  leading?: ReactNode;
 };
 
-function UsageFiltersBarView({
+/** The clear-all action and active include/exclude chips, shared by both usage screens. */
+export function UsageActiveFilters({
   active,
   labelForValue,
-  onOpenSheet,
   onRemoveFilter,
   onClearAll,
-}: Readonly<UsageFiltersBarViewProps>) {
+  leading,
+}: Readonly<UsageActiveFiltersProps>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   return (
     <View className="gap-2">
       <View className="flex-row flex-wrap items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={onOpenSheet}
-          testID="usage-open-filters"
-          accessibilityLabel={t('usage.filters.open')}
-        >
-          <Plus size={16} color={colors.foreground} />
-          <Text>{t('usage.filters.open')}</Text>
-        </Button>
+        {leading}
         {active.length > 0 ? (
           <Button variant="ghost" size="sm" onPress={onClearAll} testID="usage-clear-filters">
             <Text>{t('common.clearFilters')}</Text>
@@ -93,6 +85,45 @@ function UsageFiltersBarView({
         </View>
       ) : null}
     </View>
+  );
+}
+
+type UsageFiltersBarViewProps = {
+  active: readonly ActiveUsageFilter[];
+  labelForValue: (value: string) => string;
+  onOpenSheet: () => void;
+  onRemoveFilter: (filter: ActiveUsageFilter) => void;
+  onClearAll: () => void;
+};
+
+function UsageFiltersBarView({
+  active,
+  labelForValue,
+  onOpenSheet,
+  onRemoveFilter,
+  onClearAll,
+}: Readonly<UsageFiltersBarViewProps>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  return (
+    <UsageActiveFilters
+      active={active}
+      labelForValue={labelForValue}
+      onRemoveFilter={onRemoveFilter}
+      onClearAll={onClearAll}
+      leading={
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={onOpenSheet}
+          testID="usage-open-filters"
+          accessibilityLabel={t('usage.filters.open')}
+        >
+          <Plus size={16} color={colors.foreground} />
+          <Text>{t('usage.filters.open')}</Text>
+        </Button>
+      }
+    />
   );
 }
 

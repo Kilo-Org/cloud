@@ -45,6 +45,9 @@ export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
   direction: 'desc',
 };
 
+/** The server's row cap for one table read; reaching it means the result may be truncated. */
+export const USAGE_TABLE_ROW_LIMIT = 10_000;
+
 const USAGE_DIMENSIONS: readonly UsageDimension[] = [
   'feature',
   'model',
@@ -178,15 +181,31 @@ function dimensionValue(row: UsageTableRow, dimension: UsageDimension): string {
   return row.dimensions[dimension] ?? '';
 }
 
+type FormatDimensionValueOptions = Readonly<{
+  locale: string;
+  userLabels?: ReadonlyMap<string, string>;
+}>;
+
+const DEFAULT_FORMAT_OPTIONS: FormatDimensionValueOptions = { locale: 'en' };
+
+function dimensionLabel(
+  row: UsageTableRow,
+  dimension: UsageDimension,
+  options: FormatDimensionValueOptions
+): string {
+  return formatUsageTableDimensionValue(dimension, dimensionValue(row, dimension), options);
+}
+
 type ComparePrimaryContext = Readonly<{
   key: UsageTableSortKey;
   dimension: UsageBreakdownDimension;
+  formatOptions: FormatDimensionValueOptions;
 }>;
 
 function comparePrimary(
   left: UsageTableRow,
   right: UsageTableRow,
-  { key, dimension }: ComparePrimaryContext
+  { key, dimension, formatOptions }: ComparePrimaryContext
 ): number {
   switch (key) {
     case 'datetime': {
@@ -196,7 +215,10 @@ function comparePrimary(
       if (dimension === 'none') {
         return 0;
       }
-      return compareText(dimensionValue(left, dimension), dimensionValue(right, dimension));
+      return compareText(
+        dimensionLabel(left, dimension, formatOptions),
+        dimensionLabel(right, dimension, formatOptions)
+      );
     }
     case 'cost': {
       return left.costMicrodollars - right.costMicrodollars;
@@ -239,10 +261,12 @@ function compareTieBreak(left: UsageTableRow, right: UsageTableRow): number {
  * chronological, cost and dimension order so every platform renders the same
  * rows for the same answer.
  */
+// eslint-disable-next-line max-params -- the sort, grouping dimension and label formatting are independent inputs
 export function sortUsageTableRows(
   rows: readonly UsageTableRow[],
   sort: UsageTableSort,
-  dimension: UsageBreakdownDimension
+  dimension: UsageBreakdownDimension,
+  formatOptions: FormatDimensionValueOptions = DEFAULT_FORMAT_OPTIONS
 ): UsageTableRow[] {
   const active = normalizeUsageTableSort(sort, dimension);
   const direction = active.direction === 'asc' ? 1 : -1;
@@ -250,6 +274,7 @@ export function sortUsageTableRows(
     const primary = comparePrimary(left, right, {
       key: active.key,
       dimension,
+      formatOptions,
     });
     if (primary !== 0) {
       return primary * direction;
@@ -257,11 +282,6 @@ export function sortUsageTableRows(
     return compareTieBreak(left, right);
   });
 }
-
-type FormatDimensionValueOptions = Readonly<{
-  locale: string;
-  userLabels?: ReadonlyMap<string, string>;
-}>;
 
 /** The localized cell text for one row dimension value. */
 export function formatUsageTableDimensionValue(

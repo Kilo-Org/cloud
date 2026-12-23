@@ -29,6 +29,7 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SectionHeader } from '@/components/ui/section-header';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
+import { tabEntryA11y } from '@/lib/a11y/tab-entry';
 import { formatCalendarDate, formatNumber } from '@/lib/format';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
@@ -45,16 +46,26 @@ import {
 import { type UsageRange } from '@/lib/hooks/usage-window';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import {
+  useDetailScreenBottomPadding,
+  useSideInsetMarginStyle,
+  useSideInsetStyle,
+} from '@/lib/screen-insets';
 import { getShareFailureKind } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { type SurfaceFailure } from '@/lib/surface-feedback';
 
 import { exportUsageTableCsv } from './usage-csv-export';
 import { selectUsageErrorView } from './usage-error-view';
+import { UsageActiveFilters } from './usage-filters-bar';
 import { formatUsageCost } from './usage-format';
 import {
+  type ActiveUsageFilter,
+  activeUsageFilters,
   buildUsageUserLabelMap,
+  clearUsageFilters,
   clearUsageUserFilters,
   dimensionsForScope,
+  removeUsageFilter,
   usageDimensionLabelKey,
   type UsageFilters,
   usageScopeKey,
@@ -97,7 +108,15 @@ const PERSONAL_SCOPE: UsageScope = { kind: 'personal' };
  * iOS anchors a horizontal scroller's content to the physical left edge, so in
  * RTL the row moves itself to the interface's start edge once it has measured.
  */
-function ChipScroller({ children }: Readonly<{ children: ReactNode }>) {
+function ChipScroller({
+  children,
+  accessibilityRole,
+  accessibilityLabel,
+}: Readonly<{
+  children: ReactNode;
+  accessibilityRole?: 'tablist';
+  accessibilityLabel?: string;
+}>) {
   const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
   const rowWidth = useRef(0);
   const contentWidth = useRef(0);
@@ -117,6 +136,8 @@ function ChipScroller({ children }: Readonly<{ children: ReactNode }>) {
       showsHorizontalScrollIndicator={false}
       className="-mx-4 grow-0"
       contentContainerClassName="items-center gap-2 px-4"
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
       onLayout={event => {
         rowWidth.current = event.nativeEvent.layout.width;
         alignToStartEdge();
@@ -187,6 +208,12 @@ type UsageBreakdownViewProps = Readonly<{
   onExport: () => void;
   exportPending?: boolean;
   userLabels?: ReadonlyMap<string, string>;
+  filters?: UsageFilters;
+  onRemoveFilter?: (filter: ActiveUsageFilter) => void;
+  onClearFilters?: () => void;
+  historyPartial?: boolean;
+  coverageStart?: string | null;
+  truncated?: boolean;
 }>;
 
 /**
@@ -209,9 +236,18 @@ export function UsageBreakdownView({
   onExport,
   exportPending = false,
   userLabels,
+  filters,
+  onRemoveFilter,
+  onClearFilters,
+  historyPartial = false,
+  coverageStart = null,
+  truncated = false,
 }: UsageBreakdownViewProps) {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
+  const paddingBottom = useDetailScreenBottomPadding();
+  const sideInsetMarginStyle = useSideInsetMarginStyle();
+  const sideInsetStyle = useSideInsetStyle();
   const availableDimensions = dimensionsForScope(scope);
   const activeDimension =
     dimension === 'none' || availableDimensions.includes(dimension) ? dimension : 'none';
@@ -225,8 +261,18 @@ export function UsageBreakdownView({
 
   const effectiveSort = normalizeUsageTableSort(sort, activeDimension);
   const sortedRows = useMemo(
-    () => (rows === undefined ? [] : sortUsageTableRows(rows, effectiveSort, activeDimension)),
-    [rows, effectiveSort, activeDimension]
+    () =>
+      rows === undefined
+        ? []
+        : sortUsageTableRows(rows, effectiveSort, activeDimension, {
+            locale: i18n.language,
+            userLabels: userLabels ?? EMPTY_LABELS,
+          }),
+    [rows, effectiveSort, activeDimension, i18n.language, userLabels]
+  );
+  const activeFilters = useMemo(
+    () => (filters === undefined ? [] : activeUsageFilters(filters)),
+    [filters]
   );
 
   const rangeOptions = RANGE_OPTIONS.map(option => ({
@@ -247,6 +293,7 @@ export function UsageBreakdownView({
   const errorView = error === null || error === undefined ? null : selectUsageErrorView(error);
   const exportDisabled =
     exportPending || errorView !== null || rows === undefined || rows.length === 0;
+  const showHistoryNotice = historyPartial && errorView === null && rows !== undefined;
 
   const handleDimensionChange = (next: UsageBreakdownDimension) => {
     onDimensionChange(next);
@@ -308,7 +355,7 @@ export function UsageBreakdownView({
   } else {
     body = (
       <FlashList
-        style={listStyle}
+        style={[listStyle, sideInsetMarginStyle]}
         data={sortedRows}
         keyExtractor={(row, index) => `${row.datetime}-${index}`}
         getItemType={() => 'usageTableRow'}
@@ -329,7 +376,7 @@ export function UsageBreakdownView({
             </RowGroupItem>
           </View>
         )}
-        ListFooterComponent={<View className="h-8" />}
+        ListFooterComponent={<View style={{ height: paddingBottom }} pointerEvents="none" />}
       />
     );
   }
@@ -351,77 +398,104 @@ export function UsageBreakdownView({
           </IconButton>
         }
       />
-      <View className="gap-2 px-4 pt-3 pb-2">
-        <View className="gap-2">
-          <SegmentedControl
-            options={rangeOptions}
-            value={range}
-            onChange={onRangeChange}
-            accessibilityLabel={t('usage.rangePicker')}
-          />
-          {scope.kind === 'organization' && !scope.orgWide && (
-            <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
-          )}
-        </View>
-        <View className="gap-1">
-          <SectionHeader label={t('usage.breakdown.groupBy')} />
-          <ChipScroller>
-            <FilterChip
-              selected={activeDimension === 'none'}
-              label={t('usage.breakdown.groupByNone')}
-              testID="usage-breakdown-group-none"
-              onPress={() => {
-                handleDimensionChange('none');
-              }}
+      <View style={sideInsetStyle}>
+        <View className="gap-2 px-4 pt-3 pb-2">
+          <View className="gap-2">
+            <SegmentedControl
+              options={rangeOptions}
+              value={range}
+              onChange={onRangeChange}
+              accessibilityLabel={t('usage.rangePicker')}
             />
-            {availableDimensions.map(dimensionOption => (
+            {scope.kind === 'organization' && !scope.orgWide && (
+              <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
+            )}
+            {showHistoryNotice && (
+              <Text variant="caption">
+                {coverageStart === null
+                  ? t('usage.historyNotBuiltNotice')
+                  : t('usage.historyPartialNotice', {
+                      date: formatCalendarDate(coverageStart.slice(0, 10), i18n.language),
+                    })}
+              </Text>
+            )}
+            {truncated && <Text variant="caption">{t('usage.compute.truncated')}</Text>}
+          </View>
+          {activeFilters.length > 0 &&
+            onRemoveFilter !== undefined &&
+            onClearFilters !== undefined && (
+              <UsageActiveFilters
+                active={activeFilters}
+                labelForValue={value => userLabels?.get(value) ?? value}
+                onRemoveFilter={onRemoveFilter}
+                onClearAll={onClearFilters}
+              />
+            )}
+          <View className="gap-1">
+            <SectionHeader label={t('usage.breakdown.groupBy')} />
+            <ChipScroller
+              accessibilityRole="tablist"
+              accessibilityLabel={t('usage.breakdown.groupBy')}
+            >
               <FilterChip
-                key={dimensionOption}
-                selected={activeDimension === dimensionOption}
-                label={t(usageDimensionLabelKey(dimensionOption))}
-                testID={`usage-breakdown-group-${dimensionOption}`}
+                {...tabEntryA11y({ selected: activeDimension === 'none' })}
+                selected={activeDimension === 'none'}
+                label={t('usage.breakdown.groupByNone')}
+                testID="usage-breakdown-group-none"
                 onPress={() => {
-                  handleDimensionChange(dimensionOption);
+                  handleDimensionChange('none');
                 }}
               />
-            ))}
-          </ChipScroller>
-        </View>
-        <View className="gap-1">
-          <SectionHeader label={t('usage.breakdown.tableTitle')} />
-          <ChipScroller>
-            {columns.map(column => {
-              const active = effectiveSort.key === column.key;
-              const label = active
-                ? t(
-                    effectiveSort.direction === 'asc'
-                      ? 'usage.breakdown.sortAscending'
-                      : 'usage.breakdown.sortDescending',
-                    { column: column.label }
-                  )
-                : t('usage.breakdown.sortBy', { column: column.label });
-              const DirectionIcon = effectiveSort.direction === 'asc' ? ChevronUp : ChevronDown;
-              return (
-                <Button
-                  key={column.key}
-                  variant={active ? 'ghost' : 'outline'}
-                  size="sm"
-                  className={active ? 'bg-selection' : undefined}
-                  testID={`usage-breakdown-sort-${column.key}`}
-                  accessibilityLabel={label}
-                  accessibilityState={{ selected: active }}
+              {availableDimensions.map(dimensionOption => (
+                <FilterChip
+                  key={dimensionOption}
+                  {...tabEntryA11y({ selected: activeDimension === dimensionOption })}
+                  selected={activeDimension === dimensionOption}
+                  label={t(usageDimensionLabelKey(dimensionOption))}
+                  testID={`usage-breakdown-group-${dimensionOption}`}
                   onPress={() => {
-                    handleSort(column.key);
+                    handleDimensionChange(dimensionOption);
                   }}
-                >
-                  <Text className={active ? 'text-selection-foreground' : undefined}>
-                    {column.label}
-                  </Text>
-                  {active ? <DirectionIcon size={14} color={colors.selectionForeground} /> : null}
-                </Button>
-              );
-            })}
-          </ChipScroller>
+                />
+              ))}
+            </ChipScroller>
+          </View>
+          <View className="gap-1">
+            <SectionHeader label={t('usage.breakdown.tableTitle')} />
+            <ChipScroller>
+              {columns.map(column => {
+                const active = effectiveSort.key === column.key;
+                const label = active
+                  ? t(
+                      effectiveSort.direction === 'asc'
+                        ? 'usage.breakdown.sortAscending'
+                        : 'usage.breakdown.sortDescending',
+                      { column: column.label }
+                    )
+                  : t('usage.breakdown.sortBy', { column: column.label });
+                const DirectionIcon = effectiveSort.direction === 'asc' ? ChevronUp : ChevronDown;
+                return (
+                  <Button
+                    key={column.key}
+                    variant={active ? 'ghost' : 'outline'}
+                    size="sm"
+                    className={active ? 'bg-selection' : undefined}
+                    testID={`usage-breakdown-sort-${column.key}`}
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      handleSort(column.key);
+                    }}
+                  >
+                    <Text className={active ? 'text-selection-foreground' : undefined}>
+                      {column.label}
+                    </Text>
+                    {active ? <DirectionIcon size={14} color={colors.selectionForeground} /> : null}
+                  </Button>
+                );
+              })}
+            </ChipScroller>
+          </View>
         </View>
       </View>
       {body}
@@ -430,16 +504,6 @@ export function UsageBreakdownView({
 }
 
 const EMPTY_LABELS: ReadonlyMap<string, string> = new Map();
-
-type ExportFailure =
-  | Readonly<{
-      kind: 'sharing-unavailable';
-      message: string;
-    }>
-  | Readonly<{
-      kind: 'failed';
-      message: string;
-    }>;
 
 type UsageBreakdownScreenContentProps = Readonly<{
   scope: UsageScope;
@@ -470,12 +534,24 @@ function UsageBreakdownScreenContent({
   }
   const activeFilters =
     scope.kind === 'organization' && scope.orgWide ? filters : clearUsageUserFilters(filters);
+  const removeFilter = (filter: ActiveUsageFilter) => {
+    setFilters(current =>
+      removeUsageFilter(current, filter.dimension, filter.direction, filter.value)
+    );
+  };
+  const clearFilters = () => {
+    setFilters(clearUsageFilters());
+  };
   const availableDimensions = dimensionsForScope(scope);
   const effectiveDimension: UsageBreakdownDimension =
     dimension === 'none' || availableDimensions.includes(dimension) ? dimension : 'none';
   const table = useUsageTable(scope, range, effectiveDimension, activeFilters);
+  const hasUserFilter =
+    activeFilters.userIds.length > 0 || activeFilters.excludedUserIds.length > 0;
   const labelsOrgId =
-    scope.kind === 'organization' && scope.orgWide && effectiveDimension === 'user'
+    scope.kind === 'organization' &&
+    scope.orgWide &&
+    (effectiveDimension === 'user' || hasUserFilter)
       ? scope.organizationId
       : null;
   const orgWithMembers = useOrgWithMembers(labelsOrgId);
@@ -483,7 +559,7 @@ function UsageBreakdownScreenContent({
     () => buildUsageUserLabelMap(orgWithMembers.data?.members),
     [orgWithMembers.data]
   );
-  const exportFeedback = useSurfaceFeedback<ExportFailure>();
+  const exportFeedback = useSurfaceFeedback<SurfaceFailure>();
   const exportPending = exportFeedback.feedback.status === 'pending';
 
   const runExport = async () => {
@@ -518,38 +594,17 @@ function UsageBreakdownScreenContent({
       if (!attempt.owns()) {
         return;
       }
-      attempt.succeed();
+      attempt.abandon();
       toast.success(t('usage.breakdown.exportSuccess'));
     } catch (error) {
       if (!attempt.owns()) {
         return;
       }
-      const kind =
-        getShareFailureKind(error) === 'sharing-unavailable'
-          ? ('sharing-unavailable' as const)
-          : ('failed' as const);
-      const failure: ExportFailure = {
-        kind,
-        message: t(
-          kind === 'sharing-unavailable'
-            ? 'usage.breakdown.exportUnavailable'
-            : 'usage.breakdown.exportFailed'
-        ),
-      };
-      attempt.fail(failure);
-      switch (failure.kind) {
-        case 'sharing-unavailable': {
-          toast.error(failure.message);
-          return;
-        }
-        case 'failed': {
-          toast.error(failure.message);
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(failure);
-        }
-      }
+      const sharingUnavailable = getShareFailureKind(error) === 'sharing-unavailable';
+      attempt.abandon();
+      toast.error(
+        t(sharingUnavailable ? 'usage.breakdown.exportUnavailable' : 'usage.breakdown.exportFailed')
+      );
     }
   };
 
@@ -563,6 +618,12 @@ function UsageBreakdownScreenContent({
       dimension={dimension}
       onDimensionChange={setDimension}
       rows={table.rows}
+      historyPartial={table.historyPartial}
+      coverageStart={table.coverageStart}
+      truncated={table.truncated}
+      filters={activeFilters}
+      onRemoveFilter={removeFilter}
+      onClearFilters={clearFilters}
       error={table.error}
       isFetching={table.isFetching}
       onRetry={() => {

@@ -19,6 +19,9 @@ const tableState = vi.hoisted(() => ({
   rows: undefined as readonly UsageTableRow[] | undefined,
   error: null as unknown,
   isFetching: false,
+  coverageStart: null as string | null,
+  historyPartial: false,
+  truncated: false,
   refetch: vi.fn(),
   calls: [] as unknown[][],
 }));
@@ -31,6 +34,9 @@ vi.mock('@/lib/hooks/use-usage-analytics', () => ({
       rows: tableState.rows,
       error: tableState.error,
       isFetching: tableState.isFetching,
+      coverageStart: tableState.coverageStart,
+      historyPartial: tableState.historyPartial,
+      truncated: tableState.truncated,
       refetch: tableState.refetch,
     };
   },
@@ -80,7 +86,9 @@ vi.mock('@/components/ui/icons', () => ({
   ChevronDown: 'ChevronDown',
   ChevronUp: 'ChevronUp',
   Download: 'Download',
+  Plus: 'Plus',
   Rows3: 'Rows3',
+  X: 'X',
 }));
 vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
 vi.mock('@/components/ui/row-group', () => ({
@@ -106,9 +114,17 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
+    foreground: '#111111',
     mutedForeground: '#888888',
     selectionForeground: '#ffffff',
+    destructive: '#cc0000',
+    secondaryForeground: '#222222',
   }),
+}));
+vi.mock('@/lib/screen-insets', () => ({
+  useDetailScreenBottomPadding: () => 48,
+  useSideInsetMarginStyle: () => ({ marginLeft: 12, marginRight: 12 }),
+  useSideInsetStyle: () => ({ paddingLeft: 12, paddingRight: 12 }),
 }));
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: (value: string) => `date:${value}`,
@@ -223,6 +239,9 @@ beforeEach(() => {
   tableState.rows = undefined;
   tableState.error = null;
   tableState.isFetching = false;
+  tableState.coverageStart = null;
+  tableState.historyPartial = false;
+  tableState.truncated = false;
   tableState.refetch.mockReset();
   tableState.calls = [];
   orgState.role = 'owner';
@@ -339,6 +358,38 @@ describe('UsageBreakdownView sorting and grouping', () => {
     ui.unmount();
   });
 
+  it('sorts the dimension column by the labels the rows display', async () => {
+    const userRows = [
+      { ...OLDER, dimensions: { user: 'user-b' } },
+      { ...NEWER, dimensions: { user: 'user-a' } },
+    ];
+    const ui = await renderWithProviders(
+      createElement(
+        UsageBreakdownView,
+        viewProps({
+          scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+          dimension: 'user',
+          rows: userRows,
+          userLabels: new Map([
+            ['user-b', 'ada@example.com'],
+            ['user-a', 'zoe@example.com'],
+          ]),
+        })
+      )
+    );
+    const titles = () =>
+      ui.renderer.root.findAll(type('RowFrame')).map(frame => frame.props.title as string);
+    const dimensionSort = ui.renderer.root.find(
+      node =>
+        Object.is(node.type, 'Button') && node.props.testID === 'usage-breakdown-sort-dimension'
+    );
+    act(() => {
+      (dimensionSort.props.onPress as () => void)();
+    });
+    expect(titles()).toEqual(['ada@example.com', 'zoe@example.com']);
+    ui.unmount();
+  });
+
   it('calls the export handler when pressed', async () => {
     const onExport = vi.fn<() => void>();
     const ui = await renderWithProviders(
@@ -350,6 +401,81 @@ describe('UsageBreakdownView sorting and grouping', () => {
       (button.onPress as () => void)();
     });
     expect(onExport).toHaveBeenCalledTimes(1);
+    ui.unmount();
+  });
+
+  it('surfaces history and truncation notices for unbuilt or capped data', async () => {
+    const partial = await renderWithProviders(
+      createElement(
+        UsageBreakdownView,
+        viewProps({
+          rows: [],
+          historyPartial: true,
+          coverageStart: '2026-11-10T14:00:00.000Z',
+          truncated: true,
+        })
+      )
+    );
+    const partialText = partial.renderer.root
+      .findAll(type('Text'))
+      .map(node => node.props.children);
+    expect(partialText).toContain(
+      i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' })
+    );
+    expect(partialText).toContain(i18n.t('usage.compute.truncated'));
+    partial.unmount();
+
+    const notBuilt = await renderWithProviders(
+      createElement(
+        UsageBreakdownView,
+        viewProps({ rows: [], historyPartial: true, coverageStart: null })
+      )
+    );
+    const notBuiltText = notBuilt.renderer.root
+      .findAll(type('Text'))
+      .map(node => node.props.children);
+    expect(notBuiltText).toContain(i18n.t('usage.historyNotBuiltNotice'));
+    notBuilt.unmount();
+  });
+
+  it('announces the group-by chips as a tablist', async () => {
+    const ui = await renderWithProviders(createElement(UsageBreakdownView, viewProps()));
+    const groupScroller = ui.renderer.root
+      .findAll(type('ScrollView'))
+      .find(node => node.props.accessibilityRole === 'tablist');
+    expect(groupScroller?.props.accessibilityLabel).toBe(i18n.t('usage.breakdown.groupBy'));
+    const chips = ui.renderer.root.findAll(type('FilterChip'));
+    for (const chip of chips) {
+      const chipProps = chip.props as {
+        accessibilityState?: { selected?: unknown };
+        role?: unknown;
+      };
+      expect(typeof chipProps.accessibilityState?.selected).toBe('boolean');
+      expect(chipProps.role).toBe('button');
+    }
+    ui.unmount();
+  });
+
+  it('reserves bottom and side safe areas around the table and controls', async () => {
+    const ui = await renderWithProviders(createElement(UsageBreakdownView, viewProps()));
+    const list = ui.renderer.root.find(type('FlashList'));
+    const listProps = list.props as {
+      style: unknown;
+      ListFooterComponent?: { props: { style: unknown } };
+    };
+    expect(listProps.style).toEqual([{ flex: 1 }, { marginLeft: 12, marginRight: 12 }]);
+    expect(listProps.ListFooterComponent?.props.style).toEqual({ height: 48 });
+    expect(
+      ui.renderer.root
+        .findAll(type('View'))
+        .some(
+          node =>
+            (node.props.style as { paddingLeft?: number; paddingRight?: number } | undefined)
+              ?.paddingLeft === 12 &&
+            (node.props.style as { paddingLeft?: number; paddingRight?: number } | undefined)
+              ?.paddingRight === 12
+        )
+    ).toBe(true);
     ui.unmount();
   });
 });
@@ -369,6 +495,29 @@ describe('UsageBreakdownScreen connected export and scope', () => {
       (rangePicker.props.onChange as (value: string) => void)('90d');
     });
     expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '90d', 'none', filters]);
+    ui.unmount();
+  });
+
+  it('shows inherited active filters and clears them', async () => {
+    tableState.rows = ROWS;
+    const filters = addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model');
+    const initial: UsageBreakdownParams = { range: '30d', dimension: 'model', filters };
+    const ui = await renderWithProviders(createElement(PersonalUsageBreakdownScreen, { initial }));
+    expect(
+      ui.renderer.root.find(
+        node =>
+          Object.is(node.type, 'Button') &&
+          node.props.testID === 'usage-filter-chip-model-include-acme/model'
+      )
+    ).toBeDefined();
+    expect(tableState.calls.at(-1)?.[3]).toEqual(filters);
+    const clear = ui.renderer.root.find(
+      node => Object.is(node.type, 'Button') && node.props.testID === 'usage-clear-filters'
+    );
+    act(() => {
+      (clear.props.onPress as () => void)();
+    });
+    expect(tableState.calls.at(-1)?.[3]).toEqual(clearUsageFilters());
     ui.unmount();
   });
 

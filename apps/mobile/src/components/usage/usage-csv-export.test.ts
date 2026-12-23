@@ -95,7 +95,7 @@ beforeEach(() => {
 });
 
 describe('escapeCsvField', () => {
-  it.each(['=1+1', '+cmd', '-2', '@SUM', '\tfoo', '\rfoo'])(
+  it.each(['=1+1', '+cmd', '-2', '@SUM', '\tfoo', '\rfoo', ' =1+1', '  +cmd', '\n@SUM'])(
     'neutralizes the spreadsheet formula prefix in %j',
     value => {
       const escaped = escapeCsvField(value);
@@ -162,7 +162,7 @@ describe('buildUsageCsvFilename', () => {
 });
 
 describe('exportUsageTableCsv', () => {
-  it('writes to the cache, shares the CSV, registers and cleans up on success', async () => {
+  it('writes to a unique cache file, shares the CSV, registers it and keeps it on success', async () => {
     await exportUsageTableCsv({
       rows: ROWS,
       groupBy: ['model'],
@@ -172,12 +172,39 @@ describe('exportUsageTableCsv', () => {
       labelForDimensionValue,
     });
     expect(fsState.files).toHaveLength(1);
+    const uri = fsState.files[0]?.uri;
+    expect(uri).toMatch(/^file:\/\/\/cache\/usage-test-[a-z0-9]+\.csv$/);
     expect(fsState.files[0]?.content).toContain('Date,Model,Cost (USD)');
-    expect(shareState.shareLocalFile).toHaveBeenCalledWith('file:///cache/usage-test.csv', {
-      mimeType: 'text/csv',
-    });
-    expect(tempState.registerTempFile).toHaveBeenCalledWith('file:///cache/usage-test.csv');
+    expect(shareState.shareLocalFile).toHaveBeenCalledWith(uri, { mimeType: 'text/csv' });
+    expect(tempState.registerTempFile).toHaveBeenCalledWith(uri);
     expect(fsState.files[0]?.delete).not.toHaveBeenCalled();
+  });
+
+  it('gives each export attempt a distinct file so a failure cannot remove an earlier share', async () => {
+    await exportUsageTableCsv({
+      rows: ROWS,
+      groupBy: ['model'],
+      granularity: 'day',
+      range: '7d',
+      filename: 'usage-test.csv',
+      labelForDimensionValue,
+    });
+    const first = fsState.files[0];
+    shareState.shareLocalFile.mockRejectedValueOnce(new Error('share failed'));
+    await expect(
+      exportUsageTableCsv({
+        rows: ROWS,
+        groupBy: ['model'],
+        granularity: 'day',
+        range: '7d',
+        filename: 'usage-test.csv',
+        labelForDimensionValue,
+      })
+    ).rejects.toThrow('share failed');
+    const second = fsState.files[1];
+    expect(second?.uri).not.toBe(first?.uri);
+    expect(first?.delete).not.toHaveBeenCalled();
+    expect(second?.delete).toHaveBeenCalledTimes(1);
   });
 
   it('deletes the file and rethrows when sharing fails', async () => {

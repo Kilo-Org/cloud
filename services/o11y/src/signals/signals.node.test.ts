@@ -324,13 +324,15 @@ describe('episode state machine', () => {
 
 describe('signal runner', () => {
   function sampleFinding(): SignalFinding {
-    const rows: SignalEventRow[] = ['a', 'b', 'c'].map(actorId => ({
-      route: '/github/link',
-      method: 'POST',
-      status: 500,
-      actorId,
-      timestampMs: T0,
-    }));
+    const rows: SignalEventRow[] = ['a', 'b', 'c', 'd', 'e'].flatMap(actorId =>
+      [0, 1].map(offset => ({
+        route: '/github/link',
+        method: 'POST',
+        status: 500,
+        actorId,
+        timestampMs: T0 + offset,
+      }))
+    );
     const findings = detectZeroSuccess(rows, {
       workedPrior7d: new Set([servedKey('POST', '/github/link')]),
       windowMinutes: 15,

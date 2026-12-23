@@ -256,9 +256,9 @@ export const WAF_DENY_ACTION_VALUES = [
 ] as const;
 const WAF_DENY_ACTIONS: ReadonlySet<string> = new Set(WAF_DENY_ACTION_VALUES);
 
-/** Statuses that say the route does not exist for the caller, never a product failure. */
+/** Statuses that say the route or media type is unsupported for the caller, never a product failure. */
 export function isNotFoundOrMethodNotAllowed(status: number): boolean {
-  return status === 404 || status === 405;
+  return status === 404 || status === 405 || status === 415;
 }
 
 /** Vercel's own `/.well-known/vercel` probes, keyed by a normalized route. */

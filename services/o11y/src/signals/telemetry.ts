@@ -85,7 +85,7 @@ export function requestPrelude(startMs: number, endMs: number): string {
     `| where _time >= datetime(${new Date(startMs).toISOString()}) and _time < datetime(${new Date(endMs).toISOString()})`,
     `| where ['vercel.environment'] == 'production' and ['vercel.source'] in ('lambda', 'edge', 'external') and ['vercel.projectName'] in (${aplList(SIGNAL_PROJECTS)})`,
     "| extend status = toint(['request.statusCode']), wafAction = tolower(tostring(['request.wafAction']))",
-    `| where isnotnull(status) and status != 404 and status != 405 and not(wafAction in (${aplList(WAF_DENY_ACTION_VALUES)}))`,
+    `| where isnotnull(status) and status != 404 and status != 405 and status != 415 and not(wafAction in (${aplList(WAF_DENY_ACTION_VALUES)}))`,
     "| extend project = tostring(['vercel.projectName']), deploymentId = tostring(['vercel.deploymentId']), method = toupper(tostring(['request.method'])), actorId = tostring(['request.ip']), template = tostring(['vercel.route']), path = tostring(split(tostring(['request.path']), '?')[0])",
     "| extend trpcAt = indexof(path, '/trpc/')",
     "| extend isTrpc = trpcAt >= 0 and (template endswith '/trpc/[trpc]' or isempty(template))",

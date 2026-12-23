@@ -1,3 +1,4 @@
+import React from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { UserAdminDashboard } from '@/app/admin/components/UserAdmin/UserAdminDashboard';
 import type { UserDetailProps } from '@/types/admin';
@@ -34,73 +35,101 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
     return null;
   }
 
-  const notes = await db.query.user_admin_notes.findMany({
-    where: eq(user_admin_notes.kilo_user_id, userId),
-    orderBy: desc(user_admin_notes.created_at),
-  });
+  const loadAdminNotes = async () => {
+    const notes = await db.query.user_admin_notes.findMany({
+      where: eq(user_admin_notes.kilo_user_id, userId),
+      orderBy: desc(user_admin_notes.created_at),
+    });
 
-  const adminIds = notes.map(note => note.admin_kilo_user_id).filter(id => id != null);
+    const adminIds = notes.map(note => note.admin_kilo_user_id).filter(id => id != null);
 
-  const admins =
-    adminIds.length > 0
-      ? await db.query.kilocode_users.findMany({
-          where: inArray(kilocode_users.id, adminIds),
-          columns: { id: true, google_user_name: true, google_user_email: true },
-          limit: 50,
-        })
-      : [];
+    const admins =
+      adminIds.length > 0
+        ? await db.query.kilocode_users.findMany({
+            where: inArray(kilocode_users.id, adminIds),
+            columns: { id: true, google_user_name: true, google_user_email: true },
+            limit: 50,
+          })
+        : [];
 
-  const adminsById = new Map(admins.map(admin => [admin.id, admin]));
+    const adminsById = new Map(admins.map(admin => [admin.id, admin]));
 
-  const notesWithAdmin = notes.map(note => ({
-    ...note,
-    admin_kilo_user: note.admin_kilo_user_id
-      ? (adminsById.get(note.admin_kilo_user_id) ?? null)
-      : null,
-  }));
+    return notes.map(note => ({
+      ...note,
+      admin_kilo_user: note.admin_kilo_user_id
+        ? (adminsById.get(note.admin_kilo_user_id) ?? null)
+        : null,
+    }));
+  };
 
-  const organizationMemberships = await db
-    .select({
-      membership: organization_memberships,
-      organization: organizations,
-    })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organization_memberships.organization_id, organizations.id))
-    .where(eq(organization_memberships.kilo_user_id, userId))
-    .orderBy(desc(organization_memberships.joined_at));
+  const loadLoginMethods = async () => {
+    const authProviders = await db
+      .selectDistinct({
+        provider: user_auth_provider.provider,
+        email: user_auth_provider.email,
+      })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, userId))
+      .orderBy(user_auth_provider.provider);
 
-  const paymentMethodsByUserId = await getPaymentStatusByUserIds([user.id]);
-  const creditInfo = await getBalanceForUser(user);
-  const hasReceivedCardValidationCredits = await hasReceivedAnyFreeWelcomeCredits(user.id);
-  const authProviders = await db
-    .selectDistinct({
-      provider: user_auth_provider.provider,
-      email: user_auth_provider.email,
-    })
-    .from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, userId))
-    .orderBy(user_auth_provider.provider);
+    const loginMethods: Omit<UserDetailProps['login_methods'][number], 'email_relation'>[] =
+      authProviders.length > 0
+        ? authProviders.map(method => ({ ...method, source: 'linked' }))
+        : inferRowlessAuthProviders(user).map(provider => ({
+            provider,
+            email: user.google_user_email,
+            source: 'inferred',
+          }));
 
-  const autoTopUpConfig =
-    (await db.query.auto_top_up_configs.findFirst({
-      where: eq(auto_top_up_configs.owned_by_user_id, userId),
-    })) ?? null;
+    const conflictByEmail = await getCrossAccountEmailConflicts(
+      loginMethods.map(method => method.email),
+      user.id
+    );
+
+    return { loginMethods, conflictByEmail };
+  };
 
   const emailDomain = getLowerDomainFromEmail(user.google_user_email);
-  const ssoAuthority = emailDomain ? await resolveSsoAuthorityForDomain(emailDomain) : null;
+
+  const [
+    notesWithAdmin,
+    organizationMemberships,
+    paymentMethodsByUserId,
+    creditInfo,
+    hasReceivedCardValidationCredits,
+    { loginMethods, conflictByEmail },
+    autoTopUpConfig,
+    ssoAuthority,
+    isBlacklistedByDomain,
+    utsRecovery,
+  ] = await Promise.all([
+    loadAdminNotes(),
+    db
+      .select({
+        membership: organization_memberships,
+        organization: organizations,
+      })
+      .from(organization_memberships)
+      .innerJoin(organizations, eq(organization_memberships.organization_id, organizations.id))
+      .where(eq(organization_memberships.kilo_user_id, userId))
+      .orderBy(desc(organization_memberships.joined_at)),
+    getPaymentStatusByUserIds([user.id]),
+    getBalanceForUser(user),
+    hasReceivedAnyFreeWelcomeCredits(user.id),
+    loadLoginMethods(),
+    db.query.auto_top_up_configs
+      .findFirst({
+        where: eq(auto_top_up_configs.owned_by_user_id, userId),
+      })
+      .then(config => config ?? null),
+    emailDomain ? resolveSsoAuthorityForDomain(emailDomain) : Promise.resolve(null),
+    isUserBlacklistedByDomain({
+      google_user_email: user.google_user_email,
+    }),
+    utsRecoveryState(user.id),
+  ]);
+
   const isSSOProtectedDomain = ssoAuthority?.status !== 'not_required' && ssoAuthority !== null;
-  const loginMethods: Omit<UserDetailProps['login_methods'][number], 'email_relation'>[] =
-    authProviders.length > 0
-      ? authProviders.map(method => ({ ...method, source: 'linked' }))
-      : inferRowlessAuthProviders(user).map(provider => ({
-          provider,
-          email: user.google_user_email,
-          source: 'inferred',
-        }));
-  const conflictByEmail = await getCrossAccountEmailConflicts(
-    loginMethods.map(method => method.email),
-    user.id
-  );
 
   return {
     ...toClientUser(user),
@@ -111,9 +140,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
     ),
     creditInfo,
     admin_notes: notesWithAdmin,
-    is_blacklisted_by_domain: await isUserBlacklistedByDomain({
-      google_user_email: user.google_user_email,
-    }),
+    is_blacklisted_by_domain: isBlacklistedByDomain,
     organization_memberships: organizationMemberships,
     autoTopUpConfig,
     is_sso_protected_domain: isSSOProtectedDomain,
@@ -125,7 +152,7 @@ async function getUserData(userId: string): Promise<UserDetailProps | null> {
           ? 'primary'
           : 'different',
     })),
-    uts_recovery_state: await utsRecoveryState(user.id),
+    uts_recovery_state: utsRecovery,
   };
 }
 

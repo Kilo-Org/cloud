@@ -44,9 +44,10 @@ export function ClassifierBlockAlert({ block }: { block: ClassifierBlock }) {
 
 export function ClassifierBlockNotice({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
-  // Settings on the other tabs decide the answer, so each visit checks again.
-  const { data: block } = useQuery(
-    trpc.autoRouting.getClassifierBlock.queryOptions({ organizationId }, { staleTime: 0 })
+  // Settings on the other tabs decide the answer, so no visit reuses an earlier one, even when its
+  // own check fails.
+  const { data: block, isSuccess } = useQuery(
+    trpc.autoRouting.getClassifierBlock.queryOptions({ organizationId }, { gcTime: 0 })
   );
-  return block ? <ClassifierBlockAlert block={block} /> : null;
+  return isSuccess && block ? <ClassifierBlockAlert block={block} /> : null;
 }

@@ -21,6 +21,8 @@ import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/g
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import { getModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -48,7 +50,7 @@ export async function getAllowedClassifiers(
   input: ClassifierPolicyInput
 ): Promise<AllowedClassifiers | undefined> {
   try {
-    return await evaluateAllowedClassifiers(input);
+    return await evaluateClassifiers(input);
   } catch (error) {
     warnExceptInTest('Auto routing classifier policy unavailable', {
       error: error instanceof Error ? error.message : String(error),
@@ -57,8 +59,26 @@ export async function getAllowedClassifiers(
   }
 }
 
-/** `getAllowedClassifiers` for callers that must tell a policy refusal from a failed evaluation. */
-export async function evaluateAllowedClassifiers({
+/**
+ * `getAllowedClassifiers` for callers that must tell a policy refusal from a failed evaluation. The
+ * catalog reads answer an outage with empty data, which the policy would report as a refusal.
+ */
+export async function evaluateAllowedClassifiers(
+  input: ClassifierPolicyInput
+): Promise<AllowedClassifiers | undefined> {
+  const [allowed, classifiers, providerIndex] = await Promise.all([
+    evaluateClassifiers(input),
+    readCachedWithSource(getOpenRouterSystemOneModelIdsFromDatabase),
+    getModelIdToProviderSlugsIndex(),
+  ]);
+  if (!allowed || input.openRouterDisabled) return allowed;
+  if (classifiers.coldDefault || classifiers.value.size === 0 || providerIndex.size === 0) {
+    throw new Error('Classifier catalog unavailable');
+  }
+  return allowed;
+}
+
+async function evaluateClassifiers({
   policy,
   privacy,
   openRouterDisabled,
@@ -68,7 +88,6 @@ export async function evaluateAllowedClassifiers({
   const modelPolicy = policy && policyNeedsCandidateEvaluation(policy) ? policy : null;
   if (!modelPolicy && !isDataCollectionExplicitlyDisallowed(privacy)) return undefined;
   const modelIds = [...(await getOpenRouterSystemOneModelIdsFromDatabase())];
-  if (modelIds.length === 0) throw new Error('No System One models in the catalog');
   const targets = await Promise.all(modelIds.map(resolveOpenRouterModelAlias));
   const providerLookup = createBatchedProviderLookup([...new Set(targets)]);
   const allowed: AllowedClassifiers = {};

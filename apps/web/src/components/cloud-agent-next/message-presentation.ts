@@ -48,37 +48,51 @@ export function commitsByMessageAnchor(
   messages: readonly StoredMessage[],
   commits: readonly SessionCommit[]
 ): ReadonlyMap<string, readonly SessionCommit[]> {
-  const messagesById = new Map(messages.map(message => [message.info.id, message]));
   const byAnchor = new Map<string, SessionCommit[]>();
-  const seen = new Set<string>();
-  const time = (commit: SessionCommit) => {
+  if (commits.length === 0) return byAnchor;
+
+  const messagesById = new Map<string, StoredMessage>();
+  const assistantTurns = new Map<string, Map<string, { id: string; incomplete: boolean }[]>>();
+  for (const message of messages) {
+    const info = message.info;
+    messagesById.set(info.id, message);
+    if (info.role !== 'assistant') continue;
+    let byParent = assistantTurns.get(info.sessionID);
+    if (!byParent) {
+      byParent = new Map();
+      assistantTurns.set(info.sessionID, byParent);
+    }
+    let turn = byParent.get(info.parentID);
+    if (!turn) {
+      turn = [];
+      byParent.set(info.parentID, turn);
+    }
+    turn.push({ id: info.id, incomplete: info.time.completed === undefined });
+  }
+
+  const parsedTime = (commit: SessionCommit) => {
     const value = Date.parse(commit.committedAt ?? commit.timestamp ?? '');
     return Number.isFinite(value) ? value : 0;
   };
-  const ordered = [...commits].sort(
-    (a, b) => time(a) - time(b) || a.commitHash.localeCompare(b.commitHash)
-  );
+  const ordered = commits
+    .map(commit => ({ commit, time: parsedTime(commit) }))
+    .sort((a, b) => a.time - b.time || a.commit.commitHash.localeCompare(b.commit.commitHash))
+    .map(entry => entry.commit);
+
+  const seen = new Set<string>();
   for (const commit of ordered) {
     if (seen.has(commit.commitHash)) continue;
     seen.add(commit.commitHash);
-    const assistant = messagesById.get(commit.messageId);
-    let anchor = assistant?.info.role === 'assistant' ? assistant.info.id : undefined;
+    const direct = messagesById.get(commit.messageId);
+    const directInfo = direct?.info;
+    let anchor = directInfo?.role === 'assistant' ? directInfo.id : undefined;
     if (!anchor && commit.messageId === commit.userMessageId) {
       const user = messagesById.get(commit.userMessageId);
-      if (user?.info.role !== 'user') continue;
-      const turn = messages.filter(
-        message =>
-          message.info.role === 'assistant' &&
-          message.info.parentID === user.info.id &&
-          message.info.sessionID === user.info.sessionID
-      );
-      if (
-        turn.some(
-          message => message.info.role === 'assistant' && message.info.time.completed === undefined
-        )
-      )
-        continue;
-      anchor = turn.at(-1)?.info.id ?? user.info.id;
+      const userInfo = user?.info;
+      if (userInfo?.role !== 'user') continue;
+      const turn = assistantTurns.get(userInfo.sessionID)?.get(userInfo.id);
+      if (turn?.some(message => message.incomplete)) continue;
+      anchor = turn?.at(-1)?.id ?? userInfo.id;
     }
     if (!anchor) continue;
     const anchored = byAnchor.get(anchor) ?? [];

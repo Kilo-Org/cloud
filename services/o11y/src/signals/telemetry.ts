@@ -14,11 +14,13 @@
  */
 import { z } from 'zod';
 
-import { SurfaceSchema } from '@kilocode/app-shared/observability';
+import { SurfaceSchema, type Surface } from '@kilocode/app-shared/observability';
+import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
 import {
   isRepetitionLoop,
+  normalizeReasonSlug,
   REPETITION_MIN_FAILS,
   type ActorLoopAggregate,
   type RefusalAggregate,
@@ -26,6 +28,7 @@ import {
   type RouteFailureAggregate,
 } from './detectors';
 import { WAF_DENY_ACTION_VALUES } from './noise-filters';
+import type { ExtraRefusalSourceId } from './state-types';
 
 export const SIGNAL_DATASET = 'vercel';
 export const SIGNAL_PROJECTS = ['kilocode-app', 'kilocode-ai-gateway'] as const;
@@ -59,6 +62,10 @@ function aplString(value: string): string {
 
 function aplList(values: readonly string[]): string {
   return values.map(aplString).join(', ');
+}
+
+function timeBounds(window: TelemetryWindow): string {
+  return `| where _time >= datetime(${new Date(window.startMs).toISOString()}) and _time < datetime(${new Date(window.endMs).toISOString()})`;
 }
 
 /**
@@ -185,6 +192,7 @@ const RefusalRowSchema = z
   })
   .transform((row): RefusalAggregate & { project: SignalProject } => ({
     ...row,
+    source: 'vercel',
     // The query window is exactly one refusal window: its distinct actors are the peak.
     peakWindowActors: row.distinctActors,
   }));
@@ -209,6 +217,220 @@ export function readRefusals(
     maxRows: MAX_TELEMETRY_ROWS,
   });
 }
+
+// structured refusal sources ----------------------------------------------------
+
+function normalizeStructuredReason(raw: string | null | undefined): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const reason = normalizeReasonSlug(raw);
+  return reason === '' ? undefined : reason;
+}
+
+export function kiloAuditRefusalApl(window: TelemetryWindow): string {
+  return [
+    "['kilo-audit']",
+    timeBounds(window),
+    "| where tostring(['data.outcome']) in ('denied', 'failure')",
+    STS_DENIED_PROBE_APL_EXCLUSION,
+    "| extend event = tostring(type), detail = tostring(['data.outcomeDetail']), attrReason = tostring(column_ifexists('data.attributes.reason', '')), src = tostring(source), actorId = tostring(['data.actor.id']), cnt = toint(column_ifexists('data.attributes.count', 1))",
+    '| extend reason = iff(isnotempty(detail), detail, attrReason), weight = iff(isnull(cnt) or cnt < 1, 1, cnt)',
+    '| where isnotempty(event)',
+    '| summarize weight = max(weight), actorId = take_any(actorId) by id, src, event, reason',
+    '| summarize failCount = tolong(sum(weight)), distinctActors = dcountif(actorId, isnotempty(actorId)) by src, event, reason',
+    ROW_CAP,
+  ].join('\n');
+}
+
+const KiloAuditRefusalRowSchema = z
+  .object({
+    src: z.string(),
+    event: z.string(),
+    reason: z.string().nullish(),
+    failCount: count,
+    distinctActors: count,
+  })
+  .transform((row): RefusalAggregate => {
+    const reason = normalizeStructuredReason(row.reason);
+    const surface: Surface =
+      row.src.includes(':uts:') ||
+      row.src.includes(':sts:') ||
+      row.src.includes(':internal-read-proxy:')
+        ? 'worker'
+        : 'api';
+    return {
+      route: '/kilo-audit',
+      status: 403,
+      event: row.event,
+      ...(reason === undefined ? {} : { reason }),
+      source: 'kilo_audit',
+      surface,
+      failCount: row.failCount,
+      distinctActors: row.distinctActors,
+      peakWindowActors: row.distinctActors,
+    };
+  });
+
+export function readKiloAuditRefusals(
+  client: AxiomClient,
+  window: TelemetryWindow
+): Promise<AxiomQueryResult<RefusalAggregate>> {
+  return client({
+    apl: kiloAuditRefusalApl(window),
+    ...window,
+    rowSchema: KiloAuditRefusalRowSchema,
+    maxRows: MAX_TELEMETRY_ROWS,
+  });
+}
+
+export function vercelEventRefusalApl(window: TelemetryWindow): string {
+  return [
+    `['${SIGNAL_DATASET}']`,
+    timeBounds(window),
+    `| where ['vercel.environment'] == 'production' and ['vercel.projectName'] in (${aplList(SIGNAL_PROJECTS)}) and isnotempty(message) and message startswith '{'`,
+    '| extend parsed = parse_json(message)',
+    '| extend event = tostring(parsed.event), reason = iff(isnotempty(tostring(parsed.reason)), tostring(parsed.reason), tostring(parsed.code))',
+    "| where isnotempty(event) and (event contains 'refused' or event contains 'denied' or event contains 'failed' or event contains 'mismatch' or event contains 'missing' or event contains 'dead_lettered')",
+    "| summarize failCount = count() by project = tostring(['vercel.projectName']), event, reason",
+    ROW_CAP,
+  ].join('\n');
+}
+
+const VercelEventRefusalRowSchema = z
+  .object({
+    project: SignalProjectSchema,
+    event: z.string(),
+    reason: z.string().nullish(),
+    failCount: count,
+  })
+  .transform((row): RefusalAggregate => {
+    const reason = normalizeStructuredReason(row.reason);
+    return {
+      route: '/vercel-events',
+      status: 403,
+      event: row.event,
+      ...(reason === undefined ? {} : { reason }),
+      source: 'vercel_events',
+      surface: row.project === 'kilocode-ai-gateway' ? 'gateway' : 'api',
+      failCount: row.failCount,
+      distinctActors: 0,
+      peakWindowActors: 0,
+    };
+  });
+
+export function readVercelEventRefusals(
+  client: AxiomClient,
+  window: TelemetryWindow
+): Promise<AxiomQueryResult<RefusalAggregate>> {
+  return client({
+    apl: vercelEventRefusalApl(window),
+    ...window,
+    rowSchema: VercelEventRefusalRowSchema,
+    maxRows: MAX_TELEMETRY_ROWS,
+  });
+}
+
+export function cloudflareLogpushRefusalApl(window: TelemetryWindow): string {
+  return [
+    "['cloudflare-logpush']",
+    timeBounds(window),
+    "| where isnotempty(ScriptName) and toint(['Event.Response.Status']) >= 500",
+    "| summarize failCount = count() by script = tostring(ScriptName), status = toint(['Event.Response.Status'])",
+    ROW_CAP,
+  ].join('\n');
+}
+
+const CloudflareLogpushRefusalRowSchema = z
+  .object({
+    script: z.string().min(1),
+    status: z.number().int().min(400).max(599),
+    failCount: count,
+  })
+  .transform((row): RefusalAggregate => {
+    const reason = normalizeStructuredReason(`http_${row.status}`);
+    return {
+      route: '/cloudflare-logpush',
+      status: row.status,
+      event: `worker.http_error.${row.script}`,
+      ...(reason === undefined ? {} : { reason }),
+      source: 'cloudflare_logpush',
+      surface: 'worker',
+      failCount: row.failCount,
+      distinctActors: 0,
+      peakWindowActors: 0,
+    };
+  });
+
+export function readCloudflareLogpushRefusals(
+  client: AxiomClient,
+  window: TelemetryWindow
+): Promise<AxiomQueryResult<RefusalAggregate>> {
+  return client({
+    apl: cloudflareLogpushRefusalApl(window),
+    ...window,
+    rowSchema: CloudflareLogpushRefusalRowSchema,
+    maxRows: MAX_TELEMETRY_ROWS,
+  });
+}
+
+export function cloudflareWorkersUtsRefusalApl(window: TelemetryWindow): string {
+  return [
+    "['cloudflare-workers-uts']",
+    timeBounds(window),
+    "| where isnotempty(body) and tostring(body) startswith '{'",
+    '| extend parsed = parse_json(tostring(body))',
+    '| extend event = tostring(parsed.event), reason = iff(isnotempty(tostring(parsed.reason)), tostring(parsed.reason), tostring(parsed.code))',
+    "| where isnotempty(event) and (event contains 'refused' or event contains 'denied' or event contains 'failed' or event contains 'mismatch' or event contains 'unavailable')",
+    '| summarize failCount = count() by event, reason',
+    ROW_CAP,
+  ].join('\n');
+}
+
+const CloudflareWorkersUtsRefusalRowSchema = z
+  .object({
+    event: z.string(),
+    reason: z.string().nullish(),
+    failCount: count,
+  })
+  .transform((row): RefusalAggregate => {
+    const reason = normalizeStructuredReason(row.reason);
+    return {
+      route: '/cloudflare-workers-uts',
+      status: 403,
+      event: row.event,
+      ...(reason === undefined ? {} : { reason }),
+      source: 'cloudflare_workers_uts',
+      surface: 'worker',
+      failCount: row.failCount,
+      distinctActors: 0,
+      peakWindowActors: 0,
+    };
+  });
+
+export function readCloudflareWorkersUtsRefusals(
+  client: AxiomClient,
+  window: TelemetryWindow
+): Promise<AxiomQueryResult<RefusalAggregate>> {
+  return client({
+    apl: cloudflareWorkersUtsRefusalApl(window),
+    ...window,
+    rowSchema: CloudflareWorkersUtsRefusalRowSchema,
+    maxRows: MAX_TELEMETRY_ROWS,
+  });
+}
+
+export type ExtraRefusalSourceReader = (
+  client: AxiomClient,
+  window: TelemetryWindow
+) => Promise<AxiomQueryResult<RefusalAggregate>>;
+
+export const EXTRA_REFUSAL_SOURCE_READERS: Readonly<
+  Record<ExtraRefusalSourceId, ExtraRefusalSourceReader>
+> = {
+  kilo_audit: readKiloAuditRefusals,
+  vercel_events: readVercelEventRefusals,
+  cloudflare_logpush: readCloudflareLogpushRefusals,
+  cloudflare_workers_uts: readCloudflareWorkersUtsRefusals,
+};
 
 // deployments -------------------------------------------------------------------
 

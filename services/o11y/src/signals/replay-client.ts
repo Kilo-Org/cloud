@@ -64,6 +64,7 @@ import {
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
   type RefusalKeySighting,
+  type RefusalSourceId,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -650,6 +651,8 @@ export function createReplayAxiomClient(deps: {
 export type ReplaySignalRunCommit = {
   nowMs: number;
   baseline: SignalBaselineRecord;
+  /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
+  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
   refusalSightings: RefusalKeySighting[];
@@ -676,6 +679,7 @@ function isStale(stored: number | null, next: number): boolean {
  */
 export function createReplaySignalState(): ReplaySignalState {
   let baseline: SignalBaselineRecord | null = null;
+  const sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>> = {};
   const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
   const served = new Map<
     string,
@@ -742,6 +746,9 @@ export function createReplaySignalState(): ReplaySignalState {
     snapshot() {
       return {
         baseline: baseline === null ? null : { ...baseline },
+        ...(Object.keys(sourceBaselines).length === 0
+          ? {}
+          : { sourceBaselines: structuredClone(sourceBaselines) }),
         episodes: [...episodes.values()]
           .map(entry => structuredClone(entry.record))
           .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint)),
@@ -765,6 +772,12 @@ export function createReplaySignalState(): ReplaySignalState {
     },
     commit(commit) {
       baseline = { ...commit.baseline };
+      if (commit.sourceBaselines !== undefined) {
+        for (const [source, record] of Object.entries(commit.sourceBaselines)) {
+          if (record === undefined) continue;
+          sourceBaselines[source as RefusalSourceId] = { ...record };
+        }
+      }
       for (const episode of commit.episodes) {
         // Validated on write as in the Durable Object: a row the next load would reject is
         // never stored, so it cannot replace a good row and take its history with it.
@@ -772,6 +785,7 @@ export function createReplaySignalState(): ReplaySignalState {
           episode: episode.episode,
           finding: episode.finding,
           dispatchedOpen: episode.dispatchedOpen,
+          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
         } satisfies StoredSignalEpisode);
         if (!valid.success) continue;
         episodes.set(episode.fingerprint, {
@@ -859,11 +873,38 @@ export function checkBaselineLeadIn(args: {
   };
 }
 
+const REPLAY_SOURCE_STATUS_RANK: Readonly<Record<string, number>> = {
+  ok: 0,
+  skipped: 1,
+  unavailable: 2,
+  error: 3,
+};
+
+/**
+ * Merge one tick's per-source statuses into the replay run's summary, keeping
+ * the worst status ever observed for each source (`error` > `unavailable` >
+ * `ok`), so a source that failed mid-replay is never hidden by a later tick.
+ */
+export function mergeReplaySourceStatus(
+  current: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>
+): Record<string, string> {
+  const merged: Record<string, string> = { ...current };
+  for (const [source, status] of Object.entries(next)) {
+    const prior = merged[source];
+    const rank = REPLAY_SOURCE_STATUS_RANK[status] ?? 2;
+    const priorRank = prior === undefined ? -1 : (REPLAY_SOURCE_STATUS_RANK[prior] ?? 2);
+    if (rank > priorRank) merged[source] = status;
+  }
+  return merged;
+}
+
 export type ReplayTickResult = {
   atMs: number;
   /** False when any detector read was incomplete: the tick observed nothing for it. */
   complete: boolean;
   detectorStatus: Record<string, string>;
+  sourceStatus: Record<string, string>;
   baselineComplete: boolean;
   findings: number;
   schemaErrors: number;
@@ -886,10 +927,25 @@ export async function runReplayTick(args: {
   client: AxiomClient;
   state: ReplaySignalState;
   nowMs: number;
+  /** Refusal sources to query; defaults to every source. */
+  sources?: readonly RefusalSourceId[];
 }): Promise<ReplayTickResult> {
   const snapshot = args.state.snapshot();
-  const evaluation = await evaluateSignals(args.client, snapshot, args.nowMs);
-  const baselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
+  const evaluation = await evaluateSignals(
+    args.client,
+    snapshot,
+    args.nowMs,
+    args.sources === undefined ? {} : { sources: args.sources }
+  );
+  const backfillUnhealthy =
+    evaluation.backfillGap !== undefined ||
+    (evaluation.sourceBackfillGaps?.length ?? 0) > 0 ||
+    Object.values(evaluation.sourceBaselines).some(
+      baseline => baseline !== undefined && baseline.backfillFailures > 0
+    );
+  const vercelBaselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
+  const baselineComplete =
+    vercelBaselineComplete && evaluation.incompleteSources.size === 0 && !backfillUnhealthy;
   const episodes = new Map<string, StoredSignalEpisode>(
     snapshot.episodes.map(({ fingerprint, ...episode }) => [fingerprint, episode])
   );
@@ -908,7 +964,13 @@ export async function runReplayTick(args: {
     {
       findings: evaluation.findings,
       observedDetectors: evaluation.observedDetectors,
-      baselineDetectors: new Set(baselineComplete ? [] : DETECTORS),
+      baselineDetectors: new Set(
+        vercelBaselineComplete
+          ? []
+          : DETECTORS.filter(detector => detector !== 'new_refusal_reason')
+      ),
+      baselineSources: evaluation.incompleteSources,
+      unavailableSources: evaluation.unavailableSources,
       episodes,
     },
     config,
@@ -917,6 +979,7 @@ export async function runReplayTick(args: {
   args.state.commit({
     nowMs: args.nowMs,
     baseline: evaluation.baseline,
+    sourceBaselines: evaluation.sourceBaselines,
     episodes: [...summary.changed].map(([fingerprint, episode]) => ({ fingerprint, ...episode })),
     servedSightings: evaluation.servedSightings,
     refusalSightings: deliverableRefusalSightings(evaluation, episodes, summary.changed),
@@ -924,6 +987,7 @@ export async function runReplayTick(args: {
   });
   const complete =
     Object.values(evaluation.detectorStatus).every(status => status === 'ok') &&
+    !backfillUnhealthy &&
     summary.dispatchErrors === 0 &&
     summary.deferred === 0 &&
     summary.schemaErrors === 0;
@@ -931,6 +995,7 @@ export async function runReplayTick(args: {
     atMs: args.nowMs,
     complete,
     detectorStatus: evaluation.detectorStatus,
+    sourceStatus: evaluation.sourceStatus,
     baselineComplete,
     findings: evaluation.findings.length,
     schemaErrors: summary.schemaErrors,

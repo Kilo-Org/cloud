@@ -4,6 +4,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { hasBitbucketWorkspaceDisconnectingMetadata } from './metadata';
 
 const CanonicalWorkspaceUuidSchema = z
   .string()
@@ -52,6 +53,7 @@ export function isEligibleBitbucketWorkspaceIntegration(
     | 'suspended_at'
     | 'auth_invalid_at'
     | 'github_disconnected_at'
+    | 'metadata'
   >,
   organizationId: string
 ): boolean {
@@ -64,6 +66,7 @@ export function isEligibleBitbucketWorkspaceIntegration(
     integration.integration_status === 'active' &&
     integration.suspended_at === null &&
     integration.auth_invalid_at === null &&
-    integration.github_disconnected_at === null
+    integration.github_disconnected_at === null &&
+    !hasBitbucketWorkspaceDisconnectingMetadata(integration.metadata)
   );
 }

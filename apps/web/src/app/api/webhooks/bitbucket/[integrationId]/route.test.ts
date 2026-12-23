@@ -486,6 +486,28 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     }
   });
 
+  it('rejects a fenced integration whose disconnect retirement has not completed', async () => {
+    const integration = await insertIntegrationAndConfig();
+    await db
+      .update(platform_integrations)
+      .set({ metadata: { displayName: 'Acme Workspace', disconnecting: true } })
+      .where(eq(platform_integrations.id, integration.id));
+
+    try {
+      const response = await callWebhook(integration, webhookRequest(integration));
+
+      expect(response.status).toBe(404);
+      await expect(organizationReviews()).resolves.toHaveLength(0);
+      await expect(organizationWebhookEvents()).resolves.toHaveLength(0);
+      expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(platform_integrations)
+        .set({ metadata: { displayName: 'Acme Workspace' } })
+        .where(eq(platform_integrations.id, integration.id));
+    }
+  });
+
   it('acknowledges an unselected repository without persistence or provider access', async () => {
     const integration = await insertIntegrationAndConfig([OTHER_REPOSITORY_UUID]);
 

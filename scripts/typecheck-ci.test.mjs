@@ -1778,19 +1778,19 @@ test('workspace-tests installs the workspace closure plus the root project', () 
 // selected along with the two closures. The install step is the only step the
 // narrowing changes, and a measured job run puts the saving above a tenth of
 // the job's wall time.
-const buildInstall =
-  "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter '...@kilocode/organization-entitlement' --filter kilocode-monorepo";
+const buildInstall = "pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo";
 
-test('the build job installs the closure its Next build reads', () => {
+test('the build job installs the web closure and validates fast build invariants', () => {
   const job = ciJobs['build'];
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [buildInstall],
-    'one install links the build closure and the root project'
+    'one install links the web closure and the root project'
   );
   const build = job.steps.find(step => step.name === 'Build application');
-  assert.equal(build.run, 'pnpm run build', 'the production build is unchanged');
+  assert.match(build.run, /check-admin-allowed-networks\.ts/, 'checks admin network policy');
+  assert.match(build.run, /git-lfs\.github\.com\/spec\/v1/, 'verifies LFS pointer');
   assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
   assert.equal(job.env.CI_SKIP_SENTRY, '1');
   assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');

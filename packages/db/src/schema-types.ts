@@ -3159,15 +3159,48 @@ export type CodeReviewThreadResolutionBinding = {
   candidates: CodeReviewThreadResolutionCandidate[];
 };
 
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD = 'outputMode' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER = 'provider' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO = 'kilo' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODES = [
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+] as const;
+
+export const ManualCodeReviewOutputModeSchema = z.enum(MANUAL_CODE_REVIEW_OUTPUT_MODES);
+
+export type ManualCodeReviewOutputMode = z.infer<typeof ManualCodeReviewOutputModeSchema>;
+
 export const ManualCodeReviewConfigSchema = z
   .object({
     agentConfig: CodeReviewAgentConfigSchema,
     instructions: z.string().max(4_000).nullable(),
-    outputMode: z.enum(['provider', 'kilo']),
+    [MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD]: ManualCodeReviewOutputModeSchema,
   })
   .strict();
 
 export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema>;
+
+type ManualCodeReviewOutputModeConfig = Pick<ManualCodeReviewConfig, 'outputMode'>;
+
+/**
+ * Whether a stored manual review config publishes to the provider. An absent
+ * config is an automatic review, which publishes. This is the single in-memory
+ * source of truth for the decision; the SQL predicate and dispatch/retry
+ * branches reuse it or its constants.
+ */
+export function isProviderPublishingManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config === null || config.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+/** Whether a stored manual review config is the local-only Kilo output mode. */
+export function isLocalKiloManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config?.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO;
+}
 
 // --- Security types ---
 

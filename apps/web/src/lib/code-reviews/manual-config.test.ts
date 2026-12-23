@@ -1,10 +1,22 @@
 import {
+  isLocalKiloManualCodeReview,
+  isProviderPublishingManualCodeReview,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODES,
   ManualCodeReviewConfigSchema,
+  ManualCodeReviewOutputModeSchema,
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
 import { describe, expect, it } from '@jest/globals';
 
-import { getManualCodeReviewConfig, getManualCodeReviewConfigForDetail } from './manual-config';
+import {
+  getManualCodeReviewConfig,
+  getManualCodeReviewConfigForDetail,
+  isLocalKiloCodeReview,
+  shouldPublishCodeReviewToProvider,
+} from './manual-config';
 
 function validConfig(): ManualCodeReviewConfig {
   return {
@@ -52,6 +64,94 @@ describe('getManualCodeReviewConfigForDetail', () => {
 
   it('returns null for a malformed stored shape instead of failing the load', () => {
     expect(getManualCodeReviewConfigForDetail({ manual_config: legacyConfig() })).toBeNull();
+  });
+});
+
+describe('shouldPublishCodeReviewToProvider', () => {
+  it('publishes an absent config', () => {
+    expect(shouldPublishCodeReviewToProvider({ manual_config: null })).toBe(true);
+    expect(shouldPublishCodeReviewToProvider({ manual_config: undefined })).toBe(true);
+  });
+
+  it('publishes a provider config', () => {
+    expect(
+      shouldPublishCodeReviewToProvider({
+        manual_config: { ...validConfig(), outputMode: 'provider' },
+      })
+    ).toBe(true);
+  });
+
+  it('does not publish a kilo config', () => {
+    expect(
+      shouldPublishCodeReviewToProvider({ manual_config: { ...validConfig(), outputMode: 'kilo' } })
+    ).toBe(false);
+  });
+
+  it('throws on a malformed config instead of silently publishing', () => {
+    expect(() => shouldPublishCodeReviewToProvider({ manual_config: legacyConfig() })).toThrow();
+  });
+});
+
+describe('isLocalKiloCodeReview', () => {
+  it('is false for absent and provider configs', () => {
+    expect(isLocalKiloCodeReview({ manual_config: null })).toBe(false);
+    expect(isLocalKiloCodeReview({ manual_config: undefined })).toBe(false);
+    expect(
+      isLocalKiloCodeReview({ manual_config: { ...validConfig(), outputMode: 'provider' } })
+    ).toBe(false);
+  });
+
+  it('is true for a kilo config', () => {
+    expect(isLocalKiloCodeReview({ manual_config: { ...validConfig(), outputMode: 'kilo' } })).toBe(
+      true
+    );
+  });
+
+  it('throws on a malformed config instead of silently classifying it', () => {
+    expect(() => isLocalKiloCodeReview({ manual_config: legacyConfig() })).toThrow();
+  });
+});
+
+describe('canonical manual review output mode contract', () => {
+  it('exports the stored field name and output mode values', () => {
+    expect(MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD).toBe('outputMode');
+    expect(MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER).toBe('provider');
+    expect(MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO).toBe('kilo');
+    expect(MANUAL_CODE_REVIEW_OUTPUT_MODES).toEqual(['provider', 'kilo']);
+    expect(ManualCodeReviewOutputModeSchema.options).toEqual(['provider', 'kilo']);
+  });
+
+  it('treats absent and provider configs as provider-publishing, not local-Kilo', () => {
+    for (const config of [null, { outputMode: 'provider' as const }]) {
+      expect(isProviderPublishingManualCodeReview(config)).toBe(true);
+      expect(isLocalKiloManualCodeReview(config)).toBe(false);
+    }
+  });
+
+  it('treats kilo configs as local-Kilo and not provider-publishing', () => {
+    const config = { outputMode: 'kilo' as const };
+    expect(isProviderPublishingManualCodeReview(config)).toBe(false);
+    expect(isLocalKiloManualCodeReview(config)).toBe(true);
+  });
+
+  it('matches the review-level helpers for every stored shape', () => {
+    const cases: Array<{ manual_config: unknown; publishes: boolean; localKilo: boolean }> = [
+      { manual_config: null, publishes: true, localKilo: false },
+      {
+        manual_config: { ...validConfig(), outputMode: 'provider' },
+        publishes: true,
+        localKilo: false,
+      },
+      {
+        manual_config: { ...validConfig(), outputMode: 'kilo' },
+        publishes: false,
+        localKilo: true,
+      },
+    ];
+    for (const { manual_config, publishes, localKilo } of cases) {
+      expect(shouldPublishCodeReviewToProvider({ manual_config })).toBe(publishes);
+      expect(isLocalKiloCodeReview({ manual_config })).toBe(localKilo);
+    }
   });
 });
 

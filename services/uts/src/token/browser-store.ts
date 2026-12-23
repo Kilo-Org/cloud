@@ -3,6 +3,7 @@ import {
   KILO_WEB_CLIENT_ID,
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type UtsDecisionBinding,
@@ -216,6 +217,12 @@ export async function mintBrowserToken(
       if (input.revokeKid === undefined) return { outcome: 'step_up_required' };
       decisionBinding = { action: 'revoke_kid', kid: input.revokeKid };
     }
+  } else if (scope === UTS_RECOVERY_CLEAR_SCOPE && input.recoveryClear !== undefined) {
+    decisionBinding = {
+      action: 'recovery_clear',
+      subject: input.recoveryClear.subject,
+      operation_id: input.recoveryClear.operation_id,
+    };
   }
   if (touch) {
     const [touched] = await tx

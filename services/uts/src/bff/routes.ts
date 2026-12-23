@@ -3,6 +3,8 @@ import {
   BFF_ORG_RESOURCE_SCOPES,
   BrowserInheritedMembershipSchema,
   type BrowserInheritedMembership,
+  BrowserRecoveryClearTargetSchema,
+  type BrowserRecoveryClearTarget,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type TicketResponse,
@@ -10,6 +12,7 @@ import {
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -25,6 +28,7 @@ import {
   UTS_DEVICE_REVOKE_PATH,
   UTS_DEVICE_LIST_PATH,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_LINK_HANDOFF_PARAM,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
@@ -134,6 +138,17 @@ const inheritedMembershipScopes = new Set<string>([
   ...BFF_ORG_RESOURCE_SCOPES,
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
 ]);
+const RecoveryClearTargetSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid recovery clear target' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserRecoveryClearTargetSchema);
 
 /**
  * The answer to a statement that refused the call. A prepared hold that masks an active account
@@ -268,6 +283,29 @@ async function mintSessionToken(
   } else if (revokeKidParam.status !== 'absent') {
     return oauthError('invalid_request', 400, 'revoke_kid names no other scope');
   }
+  let recoveryClear: BrowserRecoveryClearTarget | undefined;
+  const recoveryClearParam = params.one(UTS_BROWSER_RECOVERY_CLEAR_PARAM);
+  if (recoveryClearParam.status !== 'absent') {
+    if (scope.data !== UTS_RECOVERY_CLEAR_SCOPE) {
+      return oauthError('invalid_request', 400, 'recovery_clear names no other scope');
+    }
+    if (recoveryClearParam.status !== 'present' || typeof recoveryClearParam.value !== 'string') {
+      return oauthError(
+        'invalid_request',
+        400,
+        'recovery_clear must name one subject and operation id'
+      );
+    }
+    const parsedTarget = RecoveryClearTargetSchema.safeParse(recoveryClearParam.value);
+    if (!parsedTarget.success) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'recovery_clear must name one subject and operation id'
+      );
+    }
+    recoveryClear = parsedTarget.data;
+  }
   const result = await deps.sessions(sessions =>
     sessions.mint({
       ...input,
@@ -277,6 +315,7 @@ async function mintSessionToken(
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
       ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
       ...(revokeKid === undefined ? {} : { revokeKid }),
+      ...(recoveryClear === undefined ? {} : { recoveryClear }),
       ...(entry.subjects.kind === 'staff'
         ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
         : {}),

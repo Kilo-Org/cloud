@@ -203,6 +203,10 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
       );
       const staffAccessToken = await mintOperatorBrowserToken(ctx, {
         scope: UTS_RECOVERY_CLEAR_SCOPE,
+        recoveryClear: {
+          subject: input.userId,
+          operation_id: input.operationId,
+        },
         unavailable: recoveryUnavailable,
       });
       const result = await utsCredentialRecoveryOperator.clearCredentialRecovery({

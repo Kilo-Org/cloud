@@ -1,5 +1,6 @@
 import type {
   BrowserInheritedMembership,
+  BrowserRecoveryClearTarget,
   DeviceGrant,
   UtsEnvironment,
   UtsOAuthProvider,
@@ -106,6 +107,12 @@ export type MintInput = HandleInput & {
   confirmationCodeHash?: Uint8Array;
   /** The signing-key kid to bind into `decision_binding` (`uts:keys.revoke-kid` scope only). */
   revokeKid?: string;
+  /**
+   * The credential-recovery clear target to bind into `decision_binding`
+   * (`uts:recovery.clear` scope only). Optional during the expand rollout while older Web
+   * instances still mint unbound tokens.
+   */
+  recoveryClear?: BrowserRecoveryClearTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
 };

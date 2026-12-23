@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
+import { UTS_RECOVERY_CLEAR_SCOPE } from '@kilocode/uts-contracts';
 import { rootRouter } from '@/routers/root-router';
 import {
   ALLOWED_ADMIN_ADDRESS,
@@ -281,6 +282,16 @@ describe('admin.utsRecovery.clear', () => {
             outcome: 'cleared',
             sourceVersion: 42,
           });
+          expect(mint).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+              scope: UTS_RECOVERY_CLEAR_SCOPE,
+              recoveryClear: {
+                subject: subject.id,
+                operation_id: OPERATION_ID,
+              },
+            })
+          );
           expect(clearCredentialRecovery).toHaveBeenCalledWith({
             subject: subject.id,
             sourceVersion: 41,
@@ -351,6 +362,16 @@ describe('admin.utsRecovery.clear', () => {
             outcome: 'cleared',
             sourceVersion: 42,
           });
+          expect(mint).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+              scope: UTS_RECOVERY_CLEAR_SCOPE,
+              recoveryClear: {
+                subject: subject.id,
+                operation_id: OPERATION_ID,
+              },
+            })
+          );
           expect(clearCredentialRecovery).toHaveBeenCalledWith({
             subject: subject.id,
             sourceVersion: 41,

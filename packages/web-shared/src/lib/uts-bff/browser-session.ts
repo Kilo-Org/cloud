@@ -10,6 +10,7 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   firstPartyClient,
@@ -299,6 +300,7 @@ function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
     target.revokeKid !== undefined ||
+    target.recoveryClear !== undefined ||
     target.org !== undefined ||
     !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
@@ -384,6 +386,7 @@ export async function mintFromRequestSession(
     target.org,
     target.cloudSession,
     target.revokeKid,
+    target.recoveryClear,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
     session.generation,
@@ -482,6 +485,16 @@ async function mintSessionToken(
       claims.decision_binding === undefined ||
       claims.decision_binding.action !== 'revoke_kid' ||
       claims.decision_binding.kid !== input.target.revokeKid)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    (input.target.scope === UTS_RECOVERY_CLEAR_SCOPE ||
+      input.target.recoveryClear !== undefined) &&
+    claims.decision_binding !== undefined &&
+    (input.target.recoveryClear === undefined ||
+      claims.decision_binding.action !== 'recovery_clear' ||
+      claims.decision_binding.subject !== input.target.recoveryClear.subject ||
+      claims.decision_binding.operation_id !== input.target.recoveryClear.operation_id)
   ) {
     rejectedClaim = 'decision_binding';
   } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';

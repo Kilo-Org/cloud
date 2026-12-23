@@ -2,15 +2,17 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  type LatencyBatch,
+  type LatencySample,
+  MAX_BATCH_SAMPLES,
+  MAX_PAYLOAD_BYTES,
+} from '@kilocode/app-shared/observability';
+import {
   createLatencyBuffer,
   createLatencyFetch,
   FLUSH_INTERVAL_MS,
   LATENCY_REQUEST_ID_HEADER,
-  type LatencyBatch,
   type LatencyBuffer,
-  type LatencySample,
-  MAX_BATCH_SAMPLES,
-  MAX_PAYLOAD_BYTES,
   trpcProceduresFromUrl,
 } from '@/lib/telemetry/request-latency';
 

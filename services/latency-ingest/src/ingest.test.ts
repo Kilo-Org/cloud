@@ -3,18 +3,13 @@ import { readFileSync } from 'node:fs';
 // so import Node's explicitly to keep the two types identical.
 import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import {
-  handleLatencyIngest,
-  MAX_BATCH_SAMPLES,
-  MAX_PAYLOAD_BYTES,
-  MAX_VERSION_LENGTH,
-  type LatencyIngestDeps,
-} from './ingest.js';
+import { handleLatencyIngest, MAX_VERSION_LENGTH, type LatencyIngestDeps } from './ingest.js';
 import worker, { type LatencyIngestEnv } from './index.js';
 
 const ENDPOINT = 'https://latency.kiloapps.io/v1/latency';

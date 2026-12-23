@@ -1,7 +1,7 @@
+import { type LatencyBatch, type LatencySample } from '@kilocode/app-shared/observability';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { postLatencyBatch, resolveLatencyIngestUrl } from '@/lib/telemetry/latency-ingest';
-import { type LatencyBatch, type LatencySample } from '@/lib/telemetry/request-latency';
 
 // A mutable config so one suite can flip the endpoint to "unset" without a
 // second module registry; the mock's getter keeps the module binding live.

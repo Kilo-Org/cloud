@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CLIENT_ID,
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
@@ -171,6 +172,16 @@ function stepUpForMint(
   if (input.scope === UTS_KEYS_REVOKE_KID_SCOPE) {
     if (input.revokeKid === undefined) return { outcome: 'step_up_required' };
     return { decisionBinding: { action: 'revoke_kid', kid: input.revokeKid } };
+  }
+  if (input.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE && input.readProxyMint !== undefined) {
+    return {
+      decisionBinding: {
+        action: 'read_proxy_mint',
+        service: input.readProxyMint.service,
+        ttl_days: input.readProxyMint.ttl_days,
+        params_hash: input.readProxyMint.params_hash,
+      },
+    };
   }
   return {};
 }

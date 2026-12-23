@@ -294,9 +294,11 @@ import {
 } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
+  BrowserReadProxyMintTargetSchema,
   BrowserRecoveryClearTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
@@ -3295,6 +3297,78 @@ describe('client vs server UTS access-token claim schemas', () => {
       { ...valid, action: 'recovery_clear' },
     ]) {
       expect(BrowserRecoveryClearTargetSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('accepts a read_proxy_mint decision binding only on the internal-read-proxy staff scope', () => {
+    const staffManage = {
+      ...baseClaims,
+      aud: 'internal-read-proxy',
+      client_id: 'kilo-web',
+      scope: 'internal-read-proxy:staff.manage',
+    };
+    const binding = {
+      action: 'read_proxy_mint',
+      service: 'db',
+      ttl_days: 7,
+      params_hash: 'a'.repeat(64),
+    };
+    expect(UtsAccessTokenClaimsSchema.safeParse(staffManage).success).toBe(true);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...staffManage, decision_binding: binding }).success
+    ).toBe(true);
+    for (const decision_binding of [
+      { ...binding, service: 'unknown-service' },
+      { ...binding, ttl_days: 14 },
+      { ...binding, params_hash: 'A'.repeat(64) },
+      { ...binding, params_hash: 'a'.repeat(63) },
+      { action: 'read_proxy_mint', service: 'db', ttl_days: 7 },
+      { ...binding, extra: true },
+      { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      {
+        action: 'secret_crud_approve',
+        request_id: '00000000-0000-4000-8000-000000000009',
+        nonce: 'n'.repeat(32),
+      },
+    ]) {
+      expect(
+        UtsAccessTokenClaimsSchema.safeParse({ ...staffManage, decision_binding }).success
+      ).toBe(false);
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
+    ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...baseClaims,
+        aud: 'sts',
+        client_id: 'kilo-web',
+        scope: 'sts:secret-crud.approve',
+        decision_binding: binding,
+      }).success
+    ).toBe(false);
+  });
+
+  it('validates the read_proxy_mint browser-mint target schema strictly', () => {
+    expect(UTS_BROWSER_READ_PROXY_MINT_PARAM).toBe('read_proxy_mint');
+    const valid = {
+      service: 'r2',
+      ttl_days: 1,
+      params_hash: '0123456789abcdef'.repeat(4),
+    };
+    expect(BrowserReadProxyMintTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, service: 'not-a-service' },
+      { ...valid, ttl_days: 14 },
+      { ...valid, params_hash: 'not-a-hash' },
+      { ...valid, params_hash: '0123456789ABCDEF'.repeat(4) },
+      { service: valid.service, ttl_days: valid.ttl_days },
+      { ...valid, action: 'read_proxy_mint' },
+    ]) {
+      expect(BrowserReadProxyMintTargetSchema.safeParse(invalid).success).toBe(false);
     }
   });
 

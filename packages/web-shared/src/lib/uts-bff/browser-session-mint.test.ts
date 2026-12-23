@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { SignJWT } from 'jose';
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CLIENT_ID,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
@@ -531,6 +532,140 @@ describe('mintFromRequestSession', () => {
     });
     expect(b.kind === 'issued' && b.claims.decision_binding).toEqual({
       action: 'recovery_clear',
+      ...targetB,
+    });
+  });
+
+  test('validates read_proxy_mint decision_binding when present while dual-accepting unbound tokens', async () => {
+    const readProxyMint = {
+      service: 'r2' as const,
+      ttl_days: 7 as const,
+      params_hash: 'a'.repeat(64),
+    };
+    const otherHash = 'b'.repeat(64);
+    const target: AccountTokenTarget = {
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      readProxyMint,
+    };
+
+    const bound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        aud: 'internal-read-proxy',
+        scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+        decision_binding: { action: 'read_proxy_mint', ...readProxyMint },
+      }),
+    });
+    expect(bound.kind).toBe('issued');
+
+    const unbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        aud: 'internal-read-proxy',
+        scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      }),
+    });
+    expect(unbound.kind).toBe('issued');
+
+    const unexpectedBindingWithoutTarget = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+      setup: issuedSetup({
+        aud: 'internal-read-proxy',
+        scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+        decision_binding: { action: 'read_proxy_mint', ...readProxyMint },
+      }),
+    });
+    expect(unexpectedBindingWithoutTarget).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+
+    for (const mismatched of [
+      { action: 'read_proxy_mint', ...readProxyMint, service: 'db' },
+      { action: 'read_proxy_mint', ...readProxyMint, ttl_days: 30 },
+      { action: 'read_proxy_mint', ...readProxyMint, params_hash: otherHash },
+    ]) {
+      const refused = await mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target,
+        setup: issuedSetup({
+          aud: 'internal-read-proxy',
+          scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+          decision_binding: mismatched,
+        }),
+      });
+      expect(refused).toEqual({
+        kind: 'refused',
+        reason: 'unavailable',
+        rejectedClaim: 'decision_binding',
+      });
+    }
+
+    const wrongScopeUnbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: 'uts:pats.manage', readProxyMint },
+      setup: issuedSetup({ scope: 'uts:pats.manage' }),
+    });
+    expect(wrongScopeUnbound).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+  });
+
+  test('never coalesces concurrent mints across distinct readProxyMint targets', async () => {
+    const targetA = { service: 'db' as const, ttl_days: 1 as const, params_hash: 'a'.repeat(64) };
+    const targetB = { service: 'r2' as const, ttl_days: 7 as const, params_hash: 'b'.repeat(64) };
+    const mint = jest.fn(async (_handle: string, target: AccountTokenTarget) => ({
+      kind: 'ok' as const,
+      value: {
+        token: await token({
+          aud: 'internal-read-proxy',
+          scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+          decision_binding: { action: 'read_proxy_mint', ...target.readProxyMint },
+        }),
+        sessionDeadline: DEADLINE,
+      },
+    }));
+    const setup = setupWith(mint as unknown as () => Promise<KiloWebOutcome<MintedToken>>);
+
+    const [a, b] = await Promise.all([
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, readProxyMint: targetA },
+        setup,
+      }),
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE, readProxyMint: targetB },
+        setup,
+      }),
+    ]);
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(a.kind === 'issued' && a.claims.decision_binding).toEqual({
+      action: 'read_proxy_mint',
+      ...targetA,
+    });
+    expect(b.kind === 'issued' && b.claims.decision_binding).toEqual({
+      action: 'read_proxy_mint',
       ...targetB,
     });
   });

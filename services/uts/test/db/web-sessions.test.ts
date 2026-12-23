@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
@@ -1338,6 +1339,85 @@ describe('read and token', () => {
       staff: { accountIds: new Set(['someone-else']) },
     });
     expect(nonStaff).toEqual({ outcome: 'staff_required' });
+  });
+
+  it('binds read_proxy_mint into decisionBinding after fresh read-proxy step-up while dual-accepting unbound mints', async () => {
+    const readProxyMint = {
+      service: 'r2' as const,
+      ttl_days: 7 as const,
+      params_hash: 'a'.repeat(64),
+    };
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:internal-read-proxy:staff.manage'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: 'read_proxy_mint',
+        ...readProxyMint,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    const nonStaff = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set(['someone-else']) },
+    });
+    expect(nonStaff).toEqual({ outcome: 'staff_required' });
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
   });
 
   it('refuses an idle, expired or blocked session', async () => {

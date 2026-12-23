@@ -544,7 +544,12 @@ export function isClosingDelimiterQuote(
   // (nextQuote opens a new quoted value) from `password: " aGVsbG8="` (nextQuote closes a value).
   const afterNextQuote = nextQuote.index + (escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1);
   const nextClose = findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth);
-  if (nextClose.kind !== 'eol') return true;
+  if (nextClose.kind === 'found') {
+    const betweenNext = text.slice(afterNextQuote, nextClose.index);
+    return (
+      !INTER_FIELD_DELIMITERS_RE.test(betweenNext) && !TRAILING_KEY_ASSIGN_RE.test(betweenNext)
+    );
+  }
   const nextCh = text[afterNextQuote];
   return (
     nextCh !== undefined &&

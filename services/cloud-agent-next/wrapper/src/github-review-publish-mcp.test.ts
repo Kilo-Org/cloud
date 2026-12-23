@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
   composeReviewSummary,
   createGitHubReviewPublisher,
@@ -552,6 +553,137 @@ describe('createGitHubReviewPublisher', () => {
     );
     const error = await caught(publish('Hello', new AbortController().signal));
     expect(error).toMatchObject({ code: 'rate_limited' });
+  });
+  test('fails closed when the comment list body is truncated or malformed', async () => {
+    for (const body of [
+      '[{"id":1,"body":"existing","user":{"id":9001}}',
+      '<html><body>temporarily unavailable</body></html>',
+      'plain text',
+    ]) {
+      const { publish, calls } = makePublisher(
+        () =>
+          new Response(body, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+      );
+      const error = await caught(publish('Hello', new AbortController().signal));
+      expect(error).toMatchObject({ code: 'unverified' });
+      expect(calls.some(call => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+    }
+  });
+
+  test('fails closed when the comment list body is empty', async () => {
+    const { publish, calls } = makePublisher(() => new Response('', { status: 200 }));
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'unverified' });
+    expect(calls.some(call => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+  });
+
+  test('fails closed when the comment list body is not an array', async () => {
+    for (const body of [{ id: 1 }, 'text', 42, null]) {
+      const { publish, calls } = makePublisher(() => jsonResponse(body));
+      const error = await caught(publish('Hello', new AbortController().signal));
+      expect(error).toMatchObject({ code: 'unverified' });
+      expect(calls.some(call => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+    }
+  });
+
+  test('fails closed and aborts siblings when a later concurrent page is truncated', async () => {
+    let siblingAborted = false;
+    const { publish, calls } = makePublisher(call => {
+      if (call.method === 'GET' && call.url.includes('/issues/42/comments?')) {
+        const page = Number(/[?&]page=(\d+)/.exec(call.url)?.[1] ?? '1');
+        if (page === 1) {
+          return jsonResponse([], 200, commentLinks([2, 'next'], [3, 'last']));
+        }
+        if (page === 2) {
+          return new Response('[{"id":1', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Promise<Response>((_, reject) => {
+          const signal = call.signal;
+          if (!signal) {
+            reject(new Error('missing signal'));
+            return;
+          }
+          const onAbort = () => {
+            siblingAborted = true;
+            reject(new Error('aborted'));
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const error = await caught(publish('Hello', new AbortController().signal));
+    expect(error).toMatchObject({ code: 'unverified' });
+    expect(siblingAborted).toBe(true);
+    expect(calls.some(call => call.method === 'POST' || call.method === 'PATCH')).toBe(false);
+  });
+
+  test('fails closed against a loopback HTTP stub that truncates the comment list', async () => {
+    const requests: string[] = [];
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = req.url ?? '';
+      requests.push(`${req.method ?? ''} ${url}`);
+      if (req.method === 'GET' && url.includes('/issues/42/comments?')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('[{"id":1,"body":"existing","user":{"id":9001}}');
+        return;
+      }
+      if (req.method === 'POST' && url.endsWith('/issues/42/comments')) {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 77,
+            body: '<!-- kilo-review -->\n\nHello',
+            user: { id: 9001 },
+          })
+        );
+        return;
+      }
+      if (req.method === 'GET' && url.endsWith('/issues/comments/77')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 77,
+            body: '<!-- kilo-review -->\n\nHello',
+            user: { id: 9001 },
+            html_url: 'https://example.test/77',
+          })
+        );
+        return;
+      }
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('missing port');
+      const publish = createGitHubReviewPublisher({
+        target: TARGET,
+        token: 'ghs_test',
+        apiBaseUrl: `http://127.0.0.1:${address.port}`,
+        sleep: async () => {},
+        fetchImpl: fetch,
+      });
+      const error = await caught(publish('Hello', new AbortController().signal));
+      expect(error).toMatchObject({ code: 'unverified' });
+      expect(requests).toEqual(['GET /repos/acme/widgets/issues/42/comments?per_page=100&page=1']);
+    } finally {
+      await new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
   });
 
   test('single short page without Link header stops after one list request', async () => {

@@ -502,7 +502,10 @@ export function createGitHubReviewPublisher(
         `/repos/${target.repo}/issues/${target.pullRequestNumber}/comments?per_page=${ISSUE_COMMENTS_PER_PAGE}&page=${page}`,
         { signal: requestSignal, retryAllowed: true }
       );
-      const pageItems = Array.isArray(response.json) ? response.json : [];
+      if (!Array.isArray(response.json)) {
+        throw new GitHubReviewPublishError('unverified', 'invalid comment list response');
+      }
+      const pageItems = response.json;
       const pageComments: GitHubComment[] = [];
       for (const item of pageItems) {
         const parsed = GitHubCommentSchema.safeParse(item);

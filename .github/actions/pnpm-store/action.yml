@@ -28,7 +28,10 @@ runs:
         if [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
           echo "available=true" >> "$GITHUB_OUTPUT"
           if [ -f /run/kwf-warm/pnpm-store/.ready ]; then
-            echo "populated=true" >> "$GITHUB_OUTPUT"
+            used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-0}" -lt 85 ]; then
+              echo "populated=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
         fi
 
@@ -65,10 +68,12 @@ runs:
         MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.main_cache.outputs.cache-hit != 'true' }}
       run: |
         if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
-          if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+          used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+          if [ ! -f /run/kwf-warm/pnpm-store/.ready ] || [ "${used_pct:-0}" -ge 85 ]; then
             (
               flock -x 9
-              if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
+              used_pct=$(df -P /run/kwf-warm/pnpm-store | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+              if [ ! -f /run/kwf-warm/pnpm-store/.ready ] || [ "${used_pct:-0}" -ge 85 ]; then
                 find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
                 if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
                   cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/

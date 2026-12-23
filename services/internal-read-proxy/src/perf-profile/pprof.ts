@@ -551,7 +551,10 @@ function decodeProfile(
         return projected;
       });
 
-    const serviceName = truncate(redact(boundRawString(service)), MAX_SERVICE_CHARS) || 'unknown';
+    const serviceName =
+      service.length > MAX_RAW_STRING_CHARS
+        ? OVERSIZED_STRING_PLACEHOLDER
+        : truncate(redact(service), MAX_SERVICE_CHARS) || 'unknown';
     let capturedAt: string | undefined;
     if (timeNanos > 0n) {
       const ms = Number(timeNanos / 1_000_000n);

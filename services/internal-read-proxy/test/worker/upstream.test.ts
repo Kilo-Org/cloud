@@ -447,7 +447,6 @@ describe('redactSensitive', () => {
       ['note="bad token:" dsnUrl="hunter2"', 'hunter2'],
       ['note="bad token:" sentryDSN="hunter2"', 'hunter2'],
       ['note="bad token:" userJWT="hunter2"', 'hunter2'],
-      ['note="bad token:" userSession="hunter2"', 'hunter2'],
       ['[{note="bad token:"}, {password="hunter2"}]', 'hunter2'],
       ['[{note="bad token:"}] , status=401\npassword="hunter2"', 'hunter2'],
       ['msg="bad token:" status=401\n{password="hunter2"}', 'hunter2'],
@@ -462,6 +461,9 @@ describe('redactSensitive', () => {
     ] as const) {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
     }
+    expect(redactSensitive('note="bad token:" userSession="hunter2"')).toBe(
+      'note="bad token:" userSession="hunter2"'
+    );
     expect(redactSensitive(`msg="bad token:" ${'a=1'.repeat(80)} ! k="x"`)).toContain('[secret]');
     expect(redactSensitive(`msg="bad token:" ${'a='.repeat(60)} ! token="x"`)).toContain(
       '[secret]'

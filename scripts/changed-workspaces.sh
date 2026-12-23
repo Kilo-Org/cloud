@@ -20,6 +20,7 @@ set -euo pipefail
 #   scripts/changed-workspaces.sh --exclude services/cloud-agent-next --exclude apps/web  # skip specific dirs
 #   scripts/changed-workspaces.sh --include services/latency-ingest  # also select a dir
 
+script_dir=$(cd "$(dirname "$0")" && pwd)
 excludes=()
 includes=()
 while [[ $# -gt 0 ]]; do
@@ -99,14 +100,11 @@ if [ -n "$selection" ]; then
 else
   # Standalone path for a local run without detector output, for example when
   # the root dependencies are not installed. The selection is unknown, so cover
-  # every workspace rather than drop a suite.
-  candidate_dirs=$(pnpm ls --json -r --depth -1 2>/dev/null | node -e "
-    const pkgs = JSON.parse(require('fs').readFileSync('/dev/stdin','utf8'));
-    for (const p of pkgs) {
-      if (!p.path) continue;
-      const rel = require('path').relative(process.cwd(), p.path);
-      if (rel && rel !== '.') console.log(rel);
-    }
+  # every workspace rather than drop a suite. The discovery reads
+  # pnpm-workspace.yaml directly, so it needs no pnpm install.
+  candidate_dirs=$(DETECTOR="$script_dir/affected-workspaces.mjs" node --input-type=module -e "
+    const { workspaceDirs } = await import(process.env.DETECTOR);
+    for (const dir of workspaceDirs()) console.log(dir);
   ")
   echo "warning: workspace detection produced no selection; selecting every workspace with tests" >&2
 fi

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 # Cancel in-progress runs when a new commit is pushed to the same PR
 concurrency:
@@ -24,6 +25,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       extension: ${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
@@ -60,13 +62,30 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      # On canonical main pushes, verify via GitHub API whether a merge_group
+      # extension CI run already succeeded for the exact Git tree SHA at
+      # HEAD^{tree}. Fails closed to full CI on direct pushes, admin bypasses,
+      # or any API error.
+      - name: Verify canonical merge-queue CI reuse on main
+        id: main_reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_TREE_REUSE_WORKFLOW: extension-ci.yml
+        run: |
+          res=$(node scripts/ci/verify-main-tree-reuse.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
       # Resolve the exact diff base once: HEAD^1 on a pull_request merge commit,
-      # github.event.before on a main push. Fetch a missing non-PR base commit
-      # lazily, matching ci.yml and kilo-app-ci.yml.
+      # github.event.before on a main push, merge_group.base_sha in the queue.
+      # Fetch a missing base commit lazily, matching ci.yml and kilo-app-ci.yml.
       - name: Fetch diff base
         id: base
+        if: steps.main_reuse.outputs.reused != 'true'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -75,6 +94,8 @@ jobs:
             base=$(git rev-parse HEAD^1)
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             base="${PR_BASE_SHA:-}"
+          elif [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
+            base="${MERGE_GROUP_BASE_SHA:-}"
           else
             base="${PUSH_BEFORE_SHA:-}"
           fi
@@ -92,6 +113,7 @@ jobs:
       # transient resets; a persistent failure still fails the job.
       - name: Detect dependency-input changes
         id: filter_resources
+        if: steps.main_reuse.outputs.reused != 'true'
         continue-on-error: true
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
@@ -120,6 +142,7 @@ jobs:
       # The input set comes from the detector, so it stays in one place.
       - name: Detect dependency-input changes against the detector base
         id: resources_base
+        if: steps.main_reuse.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
         run: |
@@ -150,11 +173,14 @@ jobs:
       # js-yaml fails the detector, and scripts/changed-workspaces.sh then
       # selects every workspace with tests, so a wrong skip cannot drop a check.
       - name: Install root dependencies
-        if: steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'
+        if: >-
+          steps.main_reuse.outputs.reused != 'true' &&
+          (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
       - name: Detect explicit changes
         id: filter
+        if: steps.main_reuse.outputs.reused != 'true'
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         with:
           filters: |
@@ -198,6 +224,7 @@ jobs:
 
       - name: Detect affected workspaces
         id: workspaces
+        if: steps.main_reuse.outputs.reused != 'true'
         run: |
           matrix=$(scripts/changed-workspaces.sh)
           echo "extension=$(jq -r 'any(.[]; .dir == "apps/extension")' <<< "$matrix")" >> "$GITHUB_OUTPUT"

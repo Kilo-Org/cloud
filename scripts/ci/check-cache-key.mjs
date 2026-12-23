@@ -5,8 +5,13 @@
 //   node scripts/ci/check-cache-key.mjs --kind <test|typecheck|lint> \
 //     --target <workspace-or-group> --os <os> --arch <arch> \
 //     [--shard <shard>] [--dirs <json-array>]
+//   node scripts/ci/check-cache-key.mjs --batch-workspaces --kind <kind> \
+//     --os <os> --arch <arch> [--workspaces <json-array>] [--shard <shard>]
 //
-// Prints `key=<cache-key>` and `cacheable=true|false` to stdout. The key hashes
+// Prints `key=<cache-key>` and `cacheable=true|false` to stdout. In
+// `--batch-workspaces` mode it prints one JSON array of `{target, key, cacheable}`
+// entries, one per workspace (all workspaces when `--workspaces` is omitted), so
+// a per-workspace pass cache computes every key in one process. The key hashes
 // the check kind, target, shard, runner OS and architecture, the root inputs
 // every check reads, and `git rev-parse HEAD:<dir>` for the target workspace's
 // transitive dependency closure (including cross-workspace relative references
@@ -15,19 +20,22 @@
 // check without a cache entry.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 import {
   lintGroupForWorkspace,
   packageTypecheckGroups,
   relativeReferences,
+  workspaceDirs,
 } from '../affected-workspaces.mjs';
 
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
 
-export const ROOT_FILES = [
+// Root inputs every check kind reads: dependency resolution, Node, and the key
+// computation itself. A change here can move any check kind's result.
+const SHARED_ROOT_FILES = [
   '.nvmrc',
   'pnpm-lock.yaml',
   'package.json',
@@ -35,10 +43,6 @@ export const ROOT_FILES = [
   'patches',
   'tsconfig.json',
   'tsconfig.base.json',
-  '.oxlintrc.json',
-  'oxlint-plugin-drizzle.js',
-  'tools/oxlint',
-  'apps/mobile/.oxlintrc.json',
   '.github/actions/trpc-declarations',
   '.github/actions/harness-sdk-build',
   '.github/actions/ttsc-plugin-cache',
@@ -46,12 +50,29 @@ export const ROOT_FILES = [
   'scripts/harness-sdk-build-key.mjs',
   'scripts/trpc-declaration-key.mjs',
   'scripts/ttsc-plugin-key.mjs',
-  'scripts/typecheck-all.sh',
-  'scripts/lint-all.sh',
   'scripts/affected-workspaces.mjs',
   'scripts/ci/check-cache-key.mjs',
+];
+
+// Lint reads the oxlint config, its plugins, and the lint workflow; none of
+// those can change a type program, a test result, or a build artifact.
+const LINT_ROOT_FILES = [
+  '.oxlintrc.json',
+  'oxlint-plugin-drizzle.js',
+  'tools/oxlint',
+  'apps/mobile/.oxlintrc.json',
+  'scripts/lint-all.sh',
   '.github/workflows/ci.yml',
 ];
+
+// Typecheck reads the orchestration script on top of the shared inputs.
+const TYPECHECK_ROOT_FILES = ['scripts/typecheck-all.sh'];
+
+export const ROOT_FILES_BY_KIND = {
+  test: SHARED_ROOT_FILES,
+  typecheck: [...SHARED_ROOT_FILES, ...TYPECHECK_ROOT_FILES],
+  lint: [...SHARED_ROOT_FILES, ...LINT_ROOT_FILES],
+};
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json', '.jsonc'];
 
@@ -66,13 +87,18 @@ function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
+    if (flag === '--batch-workspaces') {
+      args.batchWorkspaces = true;
+      continue;
+    }
     if (
       flag !== '--kind' &&
       flag !== '--target' &&
       flag !== '--os' &&
       flag !== '--arch' &&
       flag !== '--shard' &&
-      flag !== '--dirs'
+      flag !== '--dirs' &&
+      flag !== '--workspaces'
     ) {
       throw new Error(`unknown argument: ${flag}`);
     }
@@ -80,87 +106,34 @@ function parseArgs(argv) {
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     args[flag.slice(2)] = value;
   }
-  for (const required of ['kind', 'target', 'os', 'arch']) {
-    if (!args[required]) throw new Error(`missing --${required}`);
+  const required = ['kind', 'os', 'arch'];
+  if (!args.batchWorkspaces) required.unshift('target');
+  for (const name of required) {
+    if (!args[name]) throw new Error(`missing --${name}`);
   }
   if (!['test', 'typecheck', 'lint'].includes(args.kind)) {
     throw new Error(`unsupported kind: ${args.kind}`);
   }
-  if (args.dirs !== undefined) {
-    const parsed = JSON.parse(args.dirs);
+  for (const field of ['dirs', 'workspaces']) {
+    if (args[field] === undefined) continue;
+    const parsed = JSON.parse(args[field]);
     if (!Array.isArray(parsed) || parsed.some(entry => typeof entry !== 'string')) {
-      throw new Error('--dirs must be a JSON array of strings');
+      throw new Error(`--${field} must be a JSON array of strings`);
     }
-    args.dirs = parsed;
+    args[field] = parsed;
   }
   return args;
 }
 
-function parseWorkspacePatterns(text) {
-  const patterns = [];
-  let inPackages = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^packages:\s*(?:#.*)?$/.test(line)) {
-      inPackages = true;
-      continue;
-    }
-    if (!inPackages) continue;
-    if (/^\s*#/.test(line)) continue;
-    if (/^\S/.test(line)) break;
-    const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
-    if (item) patterns.push(item[1]);
-  }
-  return patterns;
-}
-
-function expandWorkspacePattern(root, pattern) {
-  if (pattern.startsWith('!')) return [];
-  const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
-  let current = [''];
-  for (const segment of segments) {
-    const next = [];
-    if (!segment.includes('*')) {
-      for (const base of current) next.push(base ? `${base}/${segment}` : segment);
-    } else {
-      const escaped = segment
-        .split('*')
-        .map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-        .join('.*');
-      const matcher = new RegExp(`^${escaped}$`);
-      for (const base of current) {
-        let entries;
-        try {
-          entries = readdirSync(join(root, base), { withFileTypes: true });
-        } catch (error) {
-          if (error?.code === 'ENOENT') continue;
-          throw error;
-        }
-        for (const entry of entries) {
-          if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.'))
-            continue;
-          if (matcher.test(entry.name)) next.push(base ? `${base}/${entry.name}` : entry.name);
-        }
-      }
-    }
-    current = next;
-  }
-  return current.filter(relative => existsSync(join(root, relative, 'package.json')));
-}
-
 function loadWorkspaces(root) {
-  let yaml;
   let snapshot;
   try {
-    yaml = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
     snapshot = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   } catch {
     return null;
   }
   if (!snapshot || typeof snapshot !== 'object') return null;
-  const dirs = new Set();
-  for (const pattern of parseWorkspacePatterns(yaml)) {
-    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
-  }
+  const dirs = new Set(workspaceDirs(root));
   if (dirs.size === 0) return null;
 
   const byDir = new Map();
@@ -396,7 +369,7 @@ export function computeCheckCacheKey({
     const resolved = resolveTarget(kind, target, workspaces, dirs);
     if (!resolved) return uncacheable;
     // Repository-wide policy suites inspect arbitrary repo files via join(repoRoot, ...)
-    // beyond ROOT_FILES and relative imports; fail closed regardless of whether target
+    // beyond ROOT_FILES_BY_KIND and relative imports; fail closed regardless of whether target
     // was passed by package name or workspace directory.
     if (
       kind === 'test' &&
@@ -464,7 +437,8 @@ export function computeCheckCacheKey({
 
     const rootEntries = [];
     const paths = new Set();
-    for (const path of ROOT_FILES) {
+    const rootFiles = ROOT_FILES_BY_KIND[kind] ?? SHARED_ROOT_FILES;
+    for (const path of rootFiles) {
       if (existsSync(join(cwd, path))) {
         rootEntries.push([path, 'present']);
         paths.add(path);
@@ -570,10 +544,40 @@ export function computeCheckCacheKey({
   }
 }
 
+export function computeCheckCacheKeys({
+  kind,
+  targets,
+  os,
+  arch,
+  shard = '',
+  cwd = process.cwd(),
+}) {
+  let list = targets;
+  if (!list) {
+    const workspaces = loadWorkspaces(cwd);
+    list = workspaces ? workspaces.allDirs : [];
+  }
+  return list.map(target => {
+    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd });
+    return { target, key: result.key, cacheable: result.cacheable };
+  });
+}
+
 function main() {
   let result = { cacheable: false, key: '' };
   try {
     const args = parseArgs(process.argv.slice(2));
+    if (args.batchWorkspaces) {
+      const entries = computeCheckCacheKeys({
+        kind: args.kind,
+        targets: args.workspaces,
+        os: args.os,
+        arch: args.arch,
+        shard: args.shard ?? '',
+      });
+      process.stdout.write(`${JSON.stringify(entries)}\n`);
+      return;
+    }
     result = computeCheckCacheKey(args);
   } catch {
     result = { cacheable: false, key: '' };

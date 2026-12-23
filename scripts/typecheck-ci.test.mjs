@@ -1362,7 +1362,11 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
   );
   assert.equal(installs.length, 1, 'one install');
-  assert.equal(installs[0].run, 'pnpm install --frozen-lockfile');
+  assert.equal(
+    installs[0].run,
+    "pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'kilo-extension...' --filter 'kilo-app...' --filter 'web...' --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo",
+    'the install links the declaration, extension, mobile and harness SDK closures'
+  );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
 
   const installIndex = job.steps.indexOf(installs[0]);
@@ -1528,7 +1532,13 @@ test('the changes job installs the root project only for a dependency input', ()
   const mount = steps.find(step => step.name === 'Mount pnpm store');
   const install = steps.find(step => step.name === 'Install root dependencies');
   const affected = steps.find(step => step.id === 'affected');
+  const setupPnpm = steps.find(step => step.name === 'Setup pnpm');
   assert.ok(filtersStep, 'changes: the local path filters step is missing');
+  assert.equal(
+    setupPnpm.if,
+    "steps.filters.outputs.manifests == 'true'",
+    'pnpm starts only for the dependency-input install; the detector reads manifests directly'
+  );
   assert.equal(mount.if, "steps.filters.outputs.manifests == 'true'");
   assert.equal(install.if, "steps.filters.outputs.manifests == 'true'");
   assert.ok(
@@ -1850,11 +1860,12 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const dbJob = ciJobs['test-scripts-db'];
   assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
-  assert.deepEqual(scriptJob.strategy, {
-    'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4] },
-  });
-  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
+  assert.equal(scriptJob.strategy, undefined, 'the script suite runs unsharded on one runner');
+  assert.equal(scriptJob.name, undefined, 'the script suite publishes the single job id');
+  assert.equal(
+    scriptJob['runs-on'],
+    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
+  );
   assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
   assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
@@ -1882,8 +1893,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   };
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
-  assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts --shard="$SHARD/4"');
+  assert.equal(scriptRun.env, undefined, 'the unsharded runner reads no matrix shard');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
@@ -2279,11 +2290,12 @@ test('the kilo-app CI consumers install the app closure', () => {
   );
 });
 
-// The extension's unit suite runs in extension-ci.yml for a pull request and a
-// main push, and that workflow has no merge_queue trigger: the ci.yml row is the
-// merge-queue gate, and it installs and tests nothing on the events the other
-// workflow covers. The row stays in the matrix either way, so the check still
-// reports and the required `test` passes while its steps are skipped.
+// The extension's unit suite runs in extension-ci.yml for a pull request, main
+// push and merge queue; the ci.yml row still runs in the merge queue because
+// its required `test` context is the gate, and skips its steps on the events
+// whose extension checks are reported by extension CI. The row stays in the
+// matrix either way, so the check still reports and the required `test` passes
+// while its steps are skipped.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const cached = "steps.check_cache.outputs.cache-hit != 'true'";
@@ -2300,7 +2312,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   assert.doesNotMatch(
     matrix.run,
     /--exclude apps\/extension/,
-    'the merge queue has no other extension gate, so the row stays in the matrix'
+    'the required test context on the merge queue needs this row, so it stays in the matrix'
   );
 
   const extensionCi = load(
@@ -2308,8 +2320,8 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.deepEqual(
     Object.keys(extensionCi.on).sort(),
-    ['pull_request', 'push'],
-    'extension CI covers the events the ci.yml row now defers on'
+    ['merge_group', 'pull_request', 'push'],
+    'extension CI covers pull requests, the merge queue and main pushes'
   );
   const verify = extensionCi.jobs.verify.steps.find(
     step => step.run === `pnpm --filter ${extension.name} verify`
@@ -2323,6 +2335,73 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
     assert.ok(commands.includes(command), `the retained job keeps ${command}`);
   }
+});
+
+test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI', () => {
+  for (const [file, jobName, workflow] of [
+    ['kilo-app-ci.yml', 'mobile-changes', 'kilo-app-ci.yml'],
+    ['extension-ci.yml', 'changes', 'extension-ci.yml'],
+  ]) {
+    const job = workflows[file].jobs[jobName];
+    const reuse = job.steps.find(step => step.id === 'main_reuse');
+    assert.ok(reuse, `${file}: ${jobName} verifies merge-queue tree reuse`);
+    assert.equal(
+      reuse.if,
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'"
+    );
+    assert.equal(reuse.env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(reuse.env.MAIN_TREE_REUSE_WORKFLOW, workflow);
+    assert.match(reuse.run, /node scripts\/ci\/verify-main-tree-reuse\.mjs/);
+    assert.equal(job.permissions?.actions, 'read', `${file}: the reuse API read is allowed`);
+  }
+  const mobile = workflows['kilo-app-ci.yml'].jobs['mobile-changes'];
+  assert.equal(
+    mobile.steps.some(
+      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
+    ),
+    false,
+    'mobile change detection reads manifests directly and needs no pnpm setup'
+  );
+  assert.equal(
+    mobile.steps.some(step => step.uses === './.github/actions/pnpm-store'),
+    false,
+    'mobile change detection installs nothing, so it mounts no pnpm store'
+  );
+  const extensionChanges = workflows['extension-ci.yml'].jobs.changes;
+  assert.equal(
+    extensionChanges.steps.find(step => step.id === 'base').env.MERGE_GROUP_BASE_SHA,
+    '${{ github.event.merge_group.base_sha }}'
+  );
+});
+
+test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
+  const job = ciJobs['mobile-ssh-rust'];
+  assert.equal(
+    job['runs-on'],
+    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
+  );
+  const targetCache = job.steps.find(
+    step =>
+      String(step.uses).startsWith('actions/cache@') &&
+      step.with?.path === 'apps/mobile/modules/kilo-ssh/rust/target'
+  );
+  assert.ok(targetCache, 'the Rust clippy and test builds share a cached target tree');
+  assert.match(targetCache.with.key, /cargo-target-/);
+  assert.equal(
+    targetCache.with['restore-keys'].trim(),
+    '${{ runner.os }}-${{ runner.arch }}-cargo-target-'
+  );
+});
+
+test('the typecheck script caps the native compiler threads per workspace', () => {
+  const source = readFileSync(rootScript, 'utf8');
+  assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
+  assert.match(
+    source,
+    /--workspace-concurrency=4/,
+    'four workspace compilers fit an 8-vCPU runner'
+  );
+  assert.doesNotMatch(source, /--workspace-concurrency=8/);
 });
 
 test('the STS suite partitions are in the required test fan-in', () => {
@@ -2691,7 +2770,7 @@ const extensionTypecheck = 'pnpm --filter kilo-extension run typecheck';
 const selectedTypecheck = names =>
   `pnpm -r ${names.map(name => `--filter ${name}`).join(' ')} ${workspaceFilters} run typecheck`;
 const packageGroupCommand = names =>
-  `pnpm -r --no-sort --workspace-concurrency=8 ${names.map(name => `--filter ${name}`).join(' ')} run typecheck`;
+  `pnpm -r --no-sort --workspace-concurrency=4 ${names.map(name => `--filter ${name}`).join(' ')} run typecheck`;
 const detectorCall = 'node scripts/affected-workspaces.mjs base --worktree';
 const workspaceRuns = result => result.commands.filter(command => command.startsWith('pnpm -r'));
 
@@ -2902,7 +2981,7 @@ test('a changes-only run rebuilds the harness SDK when its build config changed'
 test('a group checks every workspace when the selection is a full check', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
   const packages1Expected = [
-    'pnpm -r --no-sort --workspace-concurrency=8',
+    'pnpm -r --no-sort --workspace-concurrency=4',
     '--filter !kilocode-monorepo',
     '--filter !web',
     '--filter !@kilocode/trpc',
@@ -2944,7 +3023,7 @@ test('a group typechecks the packages the selection names', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(workspaceRuns(result), [
-    'pnpm -r --no-sort --workspace-concurrency=8 --filter ai-gateway run typecheck',
+    'pnpm -r --no-sort --workspace-concurrency=4 --filter ai-gateway run typecheck',
   ]);
   const other = runTypecheck(t, {
     root: true,
@@ -2975,7 +3054,7 @@ test('the local packages group keeps checking every other workspace', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(workspaceRuns(result), [
-    `pnpm -r --no-sort --workspace-concurrency=8 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
+    `pnpm -r --no-sort --workspace-concurrency=4 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
   ]);
 });
 
@@ -3003,8 +3082,9 @@ test('the web group stays out of a selection that names neither program', t => {
   assert.deepEqual(result.commands, []);
 });
 
-// extension-ci.yml has no merge-queue trigger, so the trpc row is the
-// extension's only gate on a queue entry: the leg must stay there.
+// The ci.yml trpc row is the extension's required typecheck gate on a queue
+// entry, because extension-ci's own checks are not required contexts: the leg
+// must stay there.
 test('the trpc group typechecks the extension for a merge queue entry', t => {
   const result = runTypecheck(t, {
     root: true,
@@ -3048,8 +3128,9 @@ test('the trpc group keeps the extension when extension CI selects nothing', t =
   assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
-// Only the two events extension-ci.yml runs on may hand the compile over. A
-// local invocation carries no event name, and the row keeps the leg there.
+// Only a pull request and a main push may hand the compile to extension-ci.yml;
+// the merge queue keeps the ci.yml leg for the required typecheck gate. A local
+// invocation carries no event name, and the row keeps the leg there.
 test('the trpc group typechecks the extension when the event is unknown', t => {
   const result = runTypecheck(t, {
     root: true,

@@ -62,7 +62,7 @@ export async function verifyMainTreeReuse(
     repository = process.env.GITHUB_REPOSITORY ?? '',
     token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? '',
     apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
-    workflowFile = 'ci.yml',
+    workflowFile = process.env.MAIN_TREE_REUSE_WORKFLOW ?? 'ci.yml',
   } = {},
   {
     localTreeSha = readLocalTreeSha,
@@ -76,6 +76,10 @@ export async function verifyMainTreeReuse(
   if (!token) {
     return { reused: false, reason: 'missing-token' };
   }
+  const workflow = /^[A-Za-z0-9._-]+\.ya?ml$/.test(workflowFile) ? workflowFile : '';
+  if (!workflow) {
+    return { reused: false, reason: 'invalid-workflow' };
+  }
   const targetTree = localTreeSha();
   if (!SHA_RE.test(targetTree)) {
     return { reused: false, reason: 'unreadable-local-tree' };
@@ -84,7 +88,7 @@ export async function verifyMainTreeReuse(
   let data;
   try {
     data = await fetchJson(
-      `${apiBase}/repos/${CANONICAL_REPO}/actions/workflows/${workflowFile}/runs?event=merge_group&status=success&per_page=30`,
+      `${apiBase}/repos/${CANONICAL_REPO}/actions/workflows/${workflow}/runs?event=merge_group&status=success&per_page=30`,
       token,
       fetchImpl
     );

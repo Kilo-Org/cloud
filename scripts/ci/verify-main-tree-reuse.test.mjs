@@ -94,6 +94,36 @@ test('rejects non-queue branches, non-success conclusions, fork head_repository,
   assert.equal(result.reason, 'no-matching-merge-group-tree');
 });
 
+test('queries the workflow named by MAIN_TREE_REUSE_WORKFLOW', async () => {
+  const previous = process.env.MAIN_TREE_REUSE_WORKFLOW;
+  process.env.MAIN_TREE_REUSE_WORKFLOW = 'kilo-app-ci.yml';
+  try {
+    const requested = [];
+    const result = await verifyMainTreeReuse(
+      { ...baseEnv },
+      {
+        localTreeSha: () => TREE,
+        localCommitTreeSha: () => '',
+        fetchImpl: async url => {
+          requested.push(url);
+          if (url.includes('/runs?')) {
+            return new Response(JSON.stringify({ workflow_runs: [makeRun()] }), { status: 200 });
+          }
+          if (url.endsWith(`/git/commits/${HEAD_SHA}`)) {
+            return new Response(JSON.stringify({ tree: { sha: TREE } }), { status: 200 });
+          }
+          return new Response(null, { status: 404 });
+        },
+      }
+    );
+    assert.equal(result.reused, true);
+    assert.match(requested[0], /actions\/workflows\/kilo-app-ci\.yml\/runs\?/);
+  } finally {
+    if (previous === undefined) delete process.env.MAIN_TREE_REUSE_WORKFLOW;
+    else process.env.MAIN_TREE_REUSE_WORKFLOW = previous;
+  }
+});
+
 test('fails closed on API errors', async () => {
   const result = await verifyMainTreeReuse(baseEnv, {
     localTreeSha: () => TREE,
@@ -110,4 +140,11 @@ test('fails closed on API errors', async () => {
   });
   assert.equal(thrown.reused, false);
   assert.equal(thrown.reason, 'api-error');
+
+  const invalidWorkflow = await verifyMainTreeReuse(
+    { ...baseEnv, workflowFile: '../ci.yml' },
+    { localTreeSha: () => TREE }
+  );
+  assert.equal(invalidWorkflow.reused, false);
+  assert.equal(invalidWorkflow.reason, 'invalid-workflow');
 });

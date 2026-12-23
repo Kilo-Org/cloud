@@ -9,7 +9,9 @@ import { load } from 'js-yaml';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
+const detectJobName = 'catalog-detect';
 const prJobName = 'catalog-pr';
+const prResultJobName = 'catalog-pr-result';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
 // The index always mints its token through STS; there is no stored-token path.
@@ -111,8 +113,8 @@ const kiloInstallCommand = [
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
-const changeGate = "steps.catalog_changes.outputs.catalog == 'true'";
-const prepareChangeGate = "steps.merge_changes.outputs.catalog == 'true'";
+const changeGate = "needs.catalog-detect.outputs.catalog == 'true'";
+const prepareChangeGate = "needs.catalog-detect.outputs.catalog == 'true'";
 const mergeChangeGate = "needs.catalog-prepare.outputs.catalog == 'true'";
 // The paths the change-detection step must recognise. The workflow-path
 // entries tolerate the grep escaping (`\.yml`, `\.test\.mjs`) so the required
@@ -421,17 +423,58 @@ function webTestFilterPaths() {
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [prJobName, prepareJobName, mergeJobName, stsIndexJobName],
-    'exactly the PR job, preparation, merge job and the index job'
+    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, stsIndexJobName],
+    'exactly the fast detection job, the PR jobs, preparation, merge job and the index job'
   );
+  const detect = workflow.jobs[detectJobName];
   const pr = workflow.jobs[prJobName];
+  const prResult = workflow.jobs[prResultJobName];
   const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
 
   // Triggers: PRs on every branch head (the check is required and must always
-  // report); pushes on main only.
-  assert.equal(pr.if, "github.event_name == 'pull_request'", `${prJobName}: PR-event only`);
+  // report); pushes on main only. The 2-vCPU detection job gates the heavy
+  // 8-vCPU jobs, and the PR job still publishes `catalog (PR)`.
+  assert.equal(
+    detect.if,
+    "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')",
+    `${detectJobName}: runs for PRs and main pushes`
+  );
+  assert.equal(
+    detect['runs-on'],
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}",
+    `${detectJobName}: fast detection runs on the 2-vCPU runner`
+  );
+  assert.equal(detect.outputs.catalog, '${{ steps.catalog_changes.outputs.catalog }}');
+  assert.equal(
+    pr.if,
+    "github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'",
+    `${prJobName}: PR-event only, gated on catalog-relevant changes`
+  );
+  assert.equal(pr.needs, detectJobName);
   assert.deepEqual(pr.permissions, { contents: 'read' });
+  assert.equal(
+    prResult.name,
+    'catalog (PR)',
+    'the required context is published by the lightweight aggregator'
+  );
+  assert.deepEqual(
+    prResult.needs,
+    [detectJobName, prJobName],
+    'the aggregator waits for detection and the dump'
+  );
+  assert.equal(prResult.if, "${{ !cancelled() && github.event_name == 'pull_request' }}");
+  assert.deepEqual(prResult.permissions, { contents: 'read' });
+  assert.equal(
+    prResult['runs-on'],
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+  const prResultStep = findStep(
+    prResult,
+    step => step.name === 'Check catalog PR results',
+    'the aggregator carries detection and dump failures'
+  );
+  assert.match(prResultStep.run ?? '', /failure|cancelled/);
   const prCheckout = findStep(pr, step => /\/checkout@/.test(step.uses ?? ''), 'PR checkout');
   assert.equal(prCheckout.with['persist-credentials'], false);
   const prepareCheckout = findStep(
@@ -446,13 +489,18 @@ function validate(workflow) {
     'preparation needs only HEAD and its parent'
   );
   assert.equal(prepareCheckout.with?.filter, 'blob:none', 'preparation skips unrelated blobs');
-  assert.equal(prepare.if, mergeGate, 'only main pushes prepare a catalog workspace');
+  assert.equal(prepare.needs, detectJobName);
+  assert.equal(
+    prepare.if,
+    `${mergeGate} && needs.catalog-detect.outputs.catalog == 'true'`,
+    'only main pushes with catalog-relevant changes prepare a catalog workspace'
+  );
   assert.equal(
     merge.if,
     verifierGate,
     'the required verifier runs on main even if preparation fails'
   );
-  assert.equal(merge.needs, prepareJobName);
+  assert.deepEqual(merge.needs, [detectJobName, prepareJobName]);
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
@@ -467,48 +515,33 @@ function validate(workflow) {
     'push must not filter by path: the merge job is required on main and must always report'
   );
 
-  // The job always reports, but only catalog-relevant changes pay for the dump.
-  const gate = findStep(pr, step => step.id === 'catalog_changes', 'change-detection step');
+  // The fast job owns the catalog paths; both heavy jobs gate every
+  // post-checkout step on its answer, and the PR job names the required check.
+  const gate = findStep(detect, step => step.id === 'catalog_changes', 'change-detection step');
   for (const fragment of catalogPathFragments) {
     assert.match(gate.run ?? '', fragment, `change-detection step must recognise ${fragment}`);
   }
-  const gateIndex = pr.steps.indexOf(gate);
-  for (const step of pr.steps.slice(gateIndex + 1)) {
-    assert.match(
-      step.if ?? '',
-      new RegExp(changeGate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${step.name ?? step.uses}: every post-detection step must be gated on catalog-relevant changes`
-    );
-  }
-
-  // The merge job runs on every main push but gates the dump and the upsert on
-  // the same catalog paths, so an unrelated main push stays cheap (requirement
-  // 9/22) without leaving the required check "Expected".
-  const mergeDetect = findStep(
-    prepare,
-    step => step.id === 'merge_changes',
-    'merge change-detection step'
-  );
-  for (const fragment of catalogPathFragments) {
-    assert.match(
-      mergeDetect.run ?? '',
-      fragment,
-      `merge change-detection step must recognise ${fragment}`
-    );
-  }
-  const mergeGateIndex = prepare.steps.indexOf(mergeDetect);
-  for (const step of prepare.steps.slice(mergeGateIndex + 1)) {
-    assert.ok(
-      step.if?.includes(prepareChangeGate),
-      `${step.name ?? step.uses} escapes the prepare gate`
-    );
+  for (const [jobName, job, owner] of [
+    [prJobName, pr, detectJobName],
+    [prepareJobName, prepare, detectJobName],
+  ]) {
+    for (const step of job.steps.filter(candidate => !/\/checkout@/.test(candidate.uses ?? ''))) {
+      assert.equal(
+        step.if?.includes(owner === detectJobName ? changeGate : prepareChangeGate),
+        true,
+        `${jobName}: ${step.name ?? step.uses}: every post-checkout step must be gated on catalog-relevant changes`
+      );
+    }
   }
   const prepError = findStep(
     merge,
     step => step.name === 'Require catalog workspace preparation',
     'preparation failures are not skipped'
   );
-  assert.equal(prepError.if, "needs.catalog-prepare.result != 'success'");
+  assert.equal(
+    prepError.if,
+    "needs.catalog-detect.result != 'success' || (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')"
+  );
   assert.equal(prepError.run, 'exit 1');
   for (const step of merge.steps.filter(step => step !== prepError)) {
     assert.ok(
@@ -868,22 +901,12 @@ function validate(workflow) {
  * Vectorize upsert.
  */
 function uncoveredCatalogInputs(workflow) {
-  const pr = findStep(
-    workflow.jobs[prJobName],
+  const detectStep = findStep(
+    workflow.jobs[detectJobName],
     step => step.id === 'catalog_changes',
-    'PR change-detection step'
+    'change-detection step'
   );
-  const mergeStep = findStep(
-    workflow.jobs[prepareJobName],
-    step => step.id === 'merge_changes',
-    'merge change-detection step'
-  );
-  const prPattern = detectionPattern(pr, prJobName);
-  assert.equal(
-    detectionPattern(mergeStep, prepareJobName),
-    prPattern,
-    'the PR and merge change-detection patterns must stay identical'
-  );
+  const prPattern = detectionPattern(detectStep, detectJobName);
 
   const catalogPaths = new RegExp(prPattern);
   const webTestPaths = webTestFilterPaths().map(globToRegExp);
@@ -1145,12 +1168,12 @@ for (const [name, defect] of [
   ],
   [
     'change-detection gate removed',
-    workflow => dropStep(workflow, prJobName, step => step.id === 'catalog_changes'),
+    workflow => dropStep(workflow, detectJobName, step => step.id === 'catalog_changes'),
   ],
   [
     'change-detection drops a catalog path',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
+      const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^services/kilo-mcp/', '^services/other/');
     },
   ],
@@ -1163,8 +1186,8 @@ for (const [name, defect] of [
   ],
   ['push paths filter added', workflow => (workflow.on.push.paths = ['apps/web/src/**'])],
   [
-    'merge change-detection step removed',
-    workflow => dropStep(workflow, prepareJobName, step => step.id === 'merge_changes'),
+    'change-detection job removed',
+    workflow => delete workflow.jobs[detectJobName],
   ],
   [
     'merge dump step escapes the gate',
@@ -1182,16 +1205,9 @@ for (const [name, defect] of [
     workflow => dropStep(workflow, mergeJobName, step => step.run === mergeSkillCommand),
   ],
   [
-    'skill path dropped from the PR change detection',
+    'skill path dropped from the change detection',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
-      step.run = step.run.replace('^\\.kilo/skills/', '^\\.kilo/other/');
-    },
-  ],
-  [
-    'skill path dropped from the merge change detection',
-    workflow => {
-      const step = workflow.jobs[prepareJobName].steps.find(item => item.id === 'merge_changes');
+      const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^\\.kilo/skills/', '^\\.kilo/other/');
     },
   ],
@@ -1307,15 +1323,10 @@ for (const [name, defect] of [
 
 test('derived coverage check rejects a schema workspace dropped from the patterns', () => {
   const workflow = readWorkflow();
-  for (const [jobName, stepId] of [
-    [prJobName, 'catalog_changes'],
-    [prepareJobName, 'merge_changes'],
-  ]) {
-    const step = workflow.jobs[jobName].steps.find(item => item.id === stepId);
-    const widened = step.run.replaceAll('^packages/(app-shared|', '^packages/(not-app-shared|');
-    assert.notEqual(widened, step.run, `${jobName}: the app-shared alternative must exist`);
-    step.run = widened;
-  }
+  const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
+  const widened = step.run.replaceAll('^packages/(app-shared|', '^packages/(not-app-shared|');
+  assert.notEqual(widened, step.run, `${detectJobName}: the app-shared alternative must exist`);
+  step.run = widened;
   assert.ok(
     uncoveredCatalogInputs(workflow).some(entry => entry.startsWith('packages/app-shared/src/')),
     'dropping app-shared from the patterns must be reported as uncovered'

@@ -10,9 +10,11 @@ name: Kilo MCP catalog
 #   The dump preserves author-edited summaries, and this job never touches
 #   Vectorize or the embedding script.
 #   `catalog (PR)` is a REQUIRED check on main, so this workflow runs on every
-#   PR (no pull_request path filter). The job is always reported; the
-#   change-detection step gates the heavy work on the catalog's source paths so
-#   an unrelated PR still gets a fast, green check instead of "Expected".
+#   PR (no pull_request path filter). A fast 2-vCPU detection job gates the
+#   heavy 8-vCPU dump on the catalog's source paths, and a lightweight
+#   aggregator always reports `catalog (PR)` so an unrelated PR gets a fast,
+#   green check instead of "Expected" while a detection or dump failure still
+#   fails the required context.
 # - Merge job: gated to main pushes only, so PRs structurally cannot reach it
 #   (requirement 10). The workflow triggers on every main push — the merge job
 #   is required on main and must always report — and its own change-detection
@@ -52,9 +54,69 @@ permissions:
   contents: read
 
 jobs:
+  # Fast change detection on a 2-vCPU runner: the heavy 8-vCPU PR dump and
+  # main-push preparation start only when a catalog source path changed. The
+  # checkout is shallow and blobless because the diff compares trees only.
+  catalog-detect:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      catalog: ${{ steps.catalog_changes.outputs.catalog }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+
+      # The pattern covers two kinds of input: the artifacts themselves, and
+      # every workspace the router sources read schemas from — a schema-only
+      # change there changes catalog.json without touching apps/web.
+      # scripts/kilo-mcp-catalog.test.mjs derives that second set from the
+      # routers' imports and fails when a workspace is missing.
+      - name: Detect catalog-relevant changes
+        id: catalog_changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="$BASE_SHA"
+          # On a pull request the checkout is the tested merge commit, so its
+          # first parent is the exact base this PR merges onto; diffing the
+          # event's base tip would include main commits the PR did not change.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
+            base=HEAD^1
+          fi
+          # A multi-commit push can place `before` outside the two-commit
+          # checkout; fetch that commit's trees lazily.
+          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+            if ! git fetch --no-tags --filter=blob:none --depth=1 origin "$base" > /dev/null 2>&1; then
+              echo "::warning::Could not fetch base commit $base for catalog change detection"
+            fi
+          fi
+          # If the base object is unavailable (first push, forced push, unknown
+          # base), run the catalog work rather than skip it: a false "no changes"
+          # would break the required check's promise, while a redundant dump is
+          # harmless.
+          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$base" HEAD \
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "catalog=false" >> "$GITHUB_OUTPUT"
+          fi
+
   catalog-pr:
-    name: catalog (PR)
-    if: github.event_name == 'pull_request'
+    needs: catalog-detect
+    if: github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'
     # The dump compiles and runs the web catalog generators, which are
     # CPU-bound; the mirrored checkout avoids the cold base history clone.
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
@@ -72,46 +134,12 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      # The job always reports (required check); only the catalog's own paths
-      # justify the expensive dump. The pattern must cover two kinds of input:
-      # the artifacts themselves, and every workspace the router sources read
-      # schemas from — a schema-only change there changes catalog.json without
-      # touching apps/web. scripts/kilo-mcp-catalog.test.mjs derives that second
-      # set from the routers' imports and fails when a workspace is missing, and
-      # also asserts this pattern equals the merge job's.
-      - name: Detect catalog-relevant changes
-        id: catalog_changes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          # On a pull request the checkout is the tested merge commit, so its
-          # first parent is the exact base this PR merges onto; diffing the
-          # event's base tip would include main commits the PR did not change.
-          base="$BASE_SHA"
-          if git rev-parse --verify HEAD^2 > /dev/null 2>&1; then
-            base=HEAD^1
-          fi
-          # If the base object is unavailable, run the catalog work rather than
-          # skip it: a false "no changes" would break the required check's
-          # promise, while a redundant dump is harmless.
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            echo "catalog=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --name-only "$base" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
-            echo "catalog=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "catalog=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup pnpm
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Setup Node
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -128,44 +156,44 @@ jobs:
       # enabled, as they are for the merge job, so the web closure's postinstalls
       # run the way they do there.
       - name: Install dependencies
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter cloud-agent-next --filter kilocode-monorepo
 
       - name: Check catalog workflow wiring
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: node --test scripts/kilo-mcp-catalog.test.mjs
 
       - name: Check trusted catalog publisher boundaries
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: python3 scripts/catalog-pr-publish_test.py
 
       # Same dummies the jest suite already tolerates (ci.yml does the same for
       # the production build). The PR dump uses the repository's fixture env.
       - name: Setup dummy env
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         working-directory: apps/web
         run: cp .env.test .env
 
       - name: Check failure before writing a catalog with a missing summary
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: node --test scripts/kilo-mcp-catalog-runtime.test.mjs
 
       - name: Regenerate catalog.json
         id: dump
-        if: steps.catalog_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         continue-on-error: true
         run: pnpm --filter web script src/scripts/mcp-catalog/dump.ts -- --require-committed-summaries
 
       # A failed dump has already printed its error. Never regenerate from its output.
       - name: Regenerate kilo-mcp skill
-        if: steps.catalog_changes.outputs.catalog == 'true' && steps.dump.outcome == 'success'
+        if: needs.catalog-detect.outputs.catalog == 'true' && steps.dump.outcome == 'success'
         run: pnpm --filter web script src/scripts/mcp-catalog/skill.ts
 
       # Drift covers both generated artifacts: a hand-edited skill marks the PR
       # stale exactly like a stale catalog.
       - name: Detect catalog and skill drift
         id: drift
-        if: steps.catalog_changes.outputs.catalog == 'true' && steps.dump.outcome == 'success'
+        if: needs.catalog-detect.outputs.catalog == 'true' && steps.dump.outcome == 'success'
         run: |
           if git diff --exit-code -- services/kilo-mcp/catalog.json .kilo/skills/kilo-mcp/SKILL.md > /dev/null; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -178,14 +206,14 @@ jobs:
       # (requirement 6).
       - name: Export catalog and skill patch (fork PRs)
         if: >-
-          steps.catalog_changes.outputs.catalog == 'true' &&
+          needs.catalog-detect.outputs.catalog == 'true' &&
           steps.drift.outputs.changed == 'true' &&
           github.event.pull_request.head.repo.id != github.event.repository.id
         run: git diff -- services/kilo-mcp/catalog.json .kilo/skills/kilo-mcp/SKILL.md > catalog.patch
 
       - name: Upload catalog patch artifact
         if: >-
-          steps.catalog_changes.outputs.catalog == 'true' &&
+          needs.catalog-detect.outputs.catalog == 'true' &&
           steps.drift.outputs.changed == 'true' &&
           github.event.pull_request.head.repo.id != github.event.repository.id
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
@@ -196,7 +224,7 @@ jobs:
       # The publisher reads this result as bounded data from the exact completed run.
       - name: Prepare catalog result for the publisher
         if: >-
-          steps.catalog_changes.outputs.catalog == 'true' &&
+          needs.catalog-detect.outputs.catalog == 'true' &&
           (steps.drift.outputs.changed == 'true' ||
           (steps.dump.outcome == 'failure' && github.event.pull_request.head.repo.id != github.event.repository.id))
         env:
@@ -228,7 +256,7 @@ jobs:
 
       - name: Upload catalog publisher result
         if: >-
-          steps.catalog_changes.outputs.catalog == 'true' &&
+          needs.catalog-detect.outputs.catalog == 'true' &&
           (steps.drift.outputs.changed == 'true' ||
           (steps.dump.outcome == 'failure' && github.event.pull_request.head.repo.id != github.event.repository.id))
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
@@ -240,7 +268,7 @@ jobs:
 
       - name: Fail a missing or stale catalog
         if: >-
-          steps.catalog_changes.outputs.catalog == 'true' &&
+          needs.catalog-detect.outputs.catalog == 'true' &&
           (steps.dump.outcome == 'failure' || steps.drift.outputs.changed == 'true')
         env:
           DUMP_FAILED: ${{ steps.dump.outcome == 'failure' }}
@@ -252,23 +280,45 @@ jobs:
           fi
           exit 1
 
+  # The required `catalog (PR)` context always reports on a pull request. The
+  # heavy dump job above runs only when detection found catalog paths; a failed
+  # detection or dump fails this aggregator instead of vanishing as a skipped
+  # check.
+  catalog-pr-result:
+    name: catalog (PR)
+    needs: [catalog-detect, catalog-pr]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check catalog PR results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
+            exit 1
+          fi
+
   catalog-prepare:
     # This job installs packages and the CLI but cannot read the STS bundle.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: catalog-detect
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
     # Same-run handoff to the required catalog-merge check.
     outputs:
-      catalog: ${{ steps.merge_changes.outputs.catalog }}
+      catalog: ${{ needs.catalog-detect.outputs.catalog }}
       artifact: ${{ steps.package.outputs.artifact }}
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
       # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1; the
-      # blobless filter skips unrelated file contents, and the detection step
-      # fetches the pre-push commit only when it is not already present.
+      # blobless filter skips unrelated file contents.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -276,44 +326,12 @@ jobs:
           fetch-depth: 2
           filter: blob:none
 
-      # Only catalog-relevant pushes pay for the dump and Vectorize upsert. The pattern is the
-      # PR job's, byte for byte — scripts/kilo-mcp-catalog.test.mjs asserts the
-      # equality and derives the workspace set the router sources read.
-      - name: Detect catalog-relevant changes
-        id: merge_changes
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          # A multi-commit push can place `before` outside the two-commit
-          # checkout; fetch that commit's trees lazily (same blobless filter).
-          # If it is still unavailable (first push, forced push, unknown
-          # `before`), run the catalog work rather than skip it: a false
-          # "no changes" would break the required check's promise, while a
-          # redundant dump is harmless.
-          before="$BEFORE_SHA"
-          if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
-            if ! git fetch --no-tags --filter=blob:none --depth=1 origin "$before" > /dev/null 2>&1; then
-              echo "::warning::Could not fetch base commit $before for catalog change detection"
-            fi
-            if ! git rev-parse --verify "${before}^{commit}" > /dev/null 2>&1; then
-              echo "catalog=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          if git diff --name-only "$before" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
-            echo "catalog=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "catalog=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Setup pnpm
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Setup Node
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -325,7 +343,7 @@ jobs:
       # release or falls back to the registry.
       - name: Resolve Kilo CLI version
         id: kilo_cli_version
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         timeout-minutes: 2
         env:
           # Fail an attempt fast and retry here instead, so a bad connection
@@ -357,7 +375,7 @@ jobs:
       # costs the registry install and never fails the job.
       - name: Restore Kilo CLI
         id: kilo_cli_cache
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         continue-on-error: true
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
@@ -369,7 +387,7 @@ jobs:
       # Same budget as the PR job: a slow download gets to finish, and a stalled
       # registry request costs minutes instead of the job timeout.
       - name: Install Kilo CLI
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         timeout-minutes: 14
         env:
           KILO_CLI_PREFIX: ${{ runner.temp }}/kilo-cli
@@ -423,12 +441,12 @@ jobs:
       # from `cloud-agent-next`, so that project must be installed for its
       # `zod` to resolve to the workspace version rather than the hoisted one.
       - name: Install web dependencies
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter web... --filter cloud-agent-next
 
       - name: Pack catalog workspace
         id: package
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         run: |
           set -euo pipefail
           find . -path ./.git -prune -o -type d -name node_modules -prune -print0 |
@@ -440,7 +458,7 @@ jobs:
           echo "artifact=catalog-workspace-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Hand over catalog workspace
-        if: steps.merge_changes.outputs.catalog == 'true'
+        if: needs.catalog-detect.outputs.catalog == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.package.outputs.artifact }}
@@ -453,7 +471,7 @@ jobs:
 
   catalog-merge:
     name: catalog + Vectorize (main)
-    needs: catalog-prepare
+    needs: [catalog-detect, catalog-prepare]
     # The required check must report a preparation failure instead of skipping.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
@@ -468,7 +486,9 @@ jobs:
       catalog: ${{ needs.catalog-prepare.outputs.catalog }}
     steps:
       - name: Require catalog workspace preparation
-        if: needs.catalog-prepare.result != 'success'
+        if: >-
+          needs.catalog-detect.result != 'success' ||
+          (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')
         run: exit 1
 
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b

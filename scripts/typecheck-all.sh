@@ -23,6 +23,12 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# The Go-based tsgo compiler spawns a worker per host CPU by default; when the
+# host reports many cores, every concurrent workspace compiles with that many
+# threads and they thrash each other. Two threads per compiler and four
+# workspace compilers fit an 8-vCPU runner without oversubscribing it.
+export GOMAXPROCS=2
+
 # WXT generates the tsconfig apps/extension/tsconfig.json extends during its
 # postinstall (`wxt prepare`). An install with scripts disabled (`--ignore-scripts`)
 # skips that hook, so prepare the extension before any typecheck that includes it.
@@ -190,7 +196,7 @@ if [ -n "$group" ]; then
         --filter '!kilo-extension'
       )
       if [ "$full" = true ]; then
-        pnpm -r --no-sort --workspace-concurrency=8 "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=4 "${workspace_typecheck_filters[@]}" "${excluded[@]}" run typecheck
         exit 0
       fi
       filters=()
@@ -202,7 +208,7 @@ if [ -n "$group" ]; then
         esac
       done <<< "$selected_packages"
       if [ ${#filters[@]} -gt 0 ]; then
-        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=4 "${filters[@]}" run typecheck
       fi
       ;;
     packages-1 | packages-2)
@@ -250,7 +256,7 @@ if [ -n "$group" ]; then
         done <<< "$selected_packages"
       fi
       if [ ${#filters[@]} -gt 0 ]; then
-        pnpm -r --no-sort --workspace-concurrency=8 "${filters[@]}" run typecheck
+        pnpm -r --no-sort --workspace-concurrency=4 "${filters[@]}" run typecheck
       fi
       ;;
     *) echo "Unknown group: $group" >&2; exit 1 ;;

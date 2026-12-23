@@ -62,6 +62,7 @@ function baseProps(
     showUsageControls: true,
     coverage: null,
     granularity: 'hour',
+    showAccountFilter: true,
     accountFilter: 'all',
     onAccountFilterChange: () => {},
     costSource: 'cost',

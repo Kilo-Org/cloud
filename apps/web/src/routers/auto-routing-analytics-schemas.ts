@@ -183,6 +183,7 @@ export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSche
  * present, zero-filled when it has no usage.
  */
 export const AutoRoutingSummaryOutputSchema = SummaryOutputSchema.omit({
+  distinctBots: true,
   freeRequestCount: true,
   byokRequestCount: true,
 }).extend({

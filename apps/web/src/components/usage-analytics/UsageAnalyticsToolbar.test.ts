@@ -55,6 +55,7 @@ function baseProps(
     showUsageControls: true,
     coverage: null,
     granularity: 'hour',
+    showAccountFilter: true,
     accountFilter: 'all',
     onAccountFilterChange: () => {},
     costSource: 'cost',
@@ -138,12 +139,12 @@ describe('UsageAnalyticsToolbar', () => {
 });
 
 describe('Accounts filter', () => {
-  it('is offered only when the view spans several users', () => {
+  it('is offered only when there are bots to tell apart', () => {
     const render = (overrides: Partial<UsageAnalyticsSidebarProps>) =>
       renderToStaticMarkup(React.createElement(UsageAnalyticsToolbar, baseProps(overrides)));
 
     expect(selectValueLabels(render({ accountFilter: 'people' }))).toContain('People Only');
-    expect(render({ isOrgWideView: false })).not.toContain('Accounts');
+    expect(render({ showAccountFilter: false })).not.toContain('Accounts');
   });
 
   it('is summarized on mobile when it narrows the report', () => {

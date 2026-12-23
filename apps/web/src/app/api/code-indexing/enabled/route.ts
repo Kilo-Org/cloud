@@ -68,7 +68,7 @@ export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
       await getCodeIndexOrganizationId(ctx, {}, { actionClass: 'platform_read' });
       return NextResponse.json({ enabled: true });
     }
-    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId);
+    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId.toLowerCase());
     return NextResponse.json({ enabled: org.settings?.code_indexing_enabled === true });
   } catch (error) {
     return refusalResponse(error, organizationId !== null && organizationId !== '');

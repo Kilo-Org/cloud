@@ -13,9 +13,9 @@ type CodeIndexingSsoContext = {
 };
 
 /**
- * Attaches an unproven browser-SSO context to a legacy human bearer so the live organization
- * SSO policy is enforced. Browser sessions and UTS bearers keep their own provenance, while bots,
- * delegated workloads, and internal service assertions stay exempt.
+ * Attaches an unproven browser-SSO context to a legacy human token so the live organization SSO
+ * policy is enforced. Browser sessions and UTS browser sessions keep their own provenance, while
+ * bots, scoped authorities, and internal service assertions stay exempt.
  */
 export function codeIndexingSsoContext<T extends CodeIndexingSsoContext>(ctx: T): T {
   if (
@@ -26,10 +26,13 @@ export function codeIndexingSsoContext<T extends CodeIndexingSsoContext>(ctx: T)
   ) {
     return ctx;
   }
+  // A derived `delegated_workload` kind can come from a user-mintable legacy token source, so
+  // only explicit bot, scoped-authority, and service-assertion provenance stays exempt.
+  // The explicit fields below come from the verified credential or account, not its token
+  // metadata.
   if (
     ctx.user.is_bot ||
     ctx.botId !== undefined ||
-    ctx.credential === 'delegated_workload' ||
     ctx.delegatedWorkload === true ||
     ctx.cloudAgentAuthority !== undefined ||
     ctx.credential === 'service_assertion' ||

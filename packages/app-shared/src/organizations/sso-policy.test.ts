@@ -79,6 +79,16 @@ describe('decideOrganizationSsoPolicy', () => {
     });
   });
 
+  it('finds a row keyed by canonical spelling when the requested id has another case', () => {
+    const requestedId = ORGANIZATION_ID.toUpperCase();
+    const policy = decideOrganizationSsoPolicy(
+      input([organization({ id: ORGANIZATION_ID })]),
+      requestedId
+    );
+
+    expect(policy).toEqual({ status: 'not_required', organizationId: requestedId });
+  });
+
   it('requires SSO from the organization’s own claimed domain', () => {
     const policy = decideOrganizationSsoPolicy(
       input(

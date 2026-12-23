@@ -215,7 +215,11 @@ export function decideOrganizationSsoPolicy(
   { organizationsById, authoritiesByDomain }: OrganizationSsoInput,
   organizationId: string
 ): EffectiveOrganizationSsoPolicy {
-  const organization = organizationsById.get(organizationId);
+  // Kilo organization ids are case-insensitive UUIDs; the loader keys rows by the database's
+  // canonical spelling.
+  const organization =
+    organizationsById.get(organizationId) ??
+    organizationsById.get(kiloOrganizationId(organizationId));
   if (!organization || organization.deletedAt) {
     return {
       status: 'misconfigured',

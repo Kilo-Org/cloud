@@ -278,15 +278,18 @@ async function resolveCodeIndexOrganization(
   const organizationId = requestedCodeIndexOrganizationId(ctx, input) || undefined;
   assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
+    // Membership and live SSO policy resolve against the canonical UUID, while the index
+    // namespace keeps the credential's own spelling.
+    const resolvedOrganizationId = organizationId.toLowerCase();
     const resolved = await resolveOrganizationAccessAndFetchOrg(
       codeIndexingSsoContext(ctx),
-      organizationId,
+      resolvedOrganizationId,
       {
         roles: access.roles,
         auditReason: 'organization_fetch',
         membershipRows: await loadEffectiveMembershipRowsWithOrganization(
           ctx.user.id,
-          organizationId
+          resolvedOrganizationId
         ),
       }
     );
@@ -300,7 +303,7 @@ async function resolveCodeIndexOrganization(
     return {
       organizationId,
       staffTarget:
-        resolved.access.kind === 'member' ? null : organizationActionTarget(organizationId),
+        resolved.access.kind === 'member' ? null : organizationActionTarget(resolvedOrganizationId),
     };
   }
 

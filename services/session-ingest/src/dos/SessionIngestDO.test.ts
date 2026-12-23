@@ -447,7 +447,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('pushes on first claim and never again', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -458,7 +458,7 @@ describe('SessionIngestDO session-ready push', () => {
     });
 
     // Re-claims (CLI reconnect, UserConnectionDO eviction) must not re-push.
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -467,7 +467,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('forwards an undefined title when none is supplied', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -482,7 +482,7 @@ describe('SessionIngestDO session-ready push', () => {
     const { durableObject, sendSessionReadyNotification, rows, settle } = makeHarness();
     rows.set('deleted', { value: 'true' });
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
     await settle();
 
     expect(sendSessionReadyNotification).not.toHaveBeenCalled();

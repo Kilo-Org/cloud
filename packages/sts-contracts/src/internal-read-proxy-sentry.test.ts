@@ -50,16 +50,26 @@ describe('Sentry request contracts', () => {
 
   it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
     for (const query of [
-      '"hello world"',
+      '',
       'level:"error level"',
       '(level:"error")',
       'level:"error" is:unhandled',
       'level:[error,warning]',
       '(level:[error])',
+      'is:unresolved AND level:error',
+      'is:unresolved OR level:error',
+      '!is:resolved +release:"1.0" -has:browser',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(true);
     }
     for (const query of [
+      '"hello world"',
+      'second term',
+      'second',
+      'release:"ok" AND',
+      'OR release:"ok"',
+      'release:"ok" AND OR level:error',
+      'level:',
       'level:"error',
       '"hello world',
       'level:"error"extra',

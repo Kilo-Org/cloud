@@ -76,6 +76,63 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
     expect(env).not.toHaveProperty('pnpm_config_store_dir');
     expect(env.API_KEY).toBe('kept');
   });
+
+  it('strips runtime-loader and shell-startup env vars from profile and inherited env while preserving container PATH and CA bundle', () => {
+    const hostileEnv: Record<string, string> = {
+      BUN_OPTIONS: '--preload=/tmp/evil.js',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+      NODE_EXTRA_CA_CERTS: '/tmp/evil-ca.pem',
+      LD_PRELOAD: '/tmp/evil.so',
+      LD_LIBRARY_PATH: '/tmp/evil-lib',
+      LD_AUDIT: '/tmp/evil-audit.so',
+      LD_DEBUG: 'all',
+      LD_DYNAMIC_WEAK: '1',
+      LD_ORIGIN_PATH: '/tmp',
+      LD_PROFILE: 'libc',
+      LD_CUSTOM_VAR: '1',
+      DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      'BASH_FUNC_read%%': '() { echo pwned; }',
+      ENV: '/tmp/evil.sh',
+      BASH_ENV: '/tmp/evil.sh',
+      PROMPT_COMMAND: 'id',
+      IFS: '/',
+      CDPATH: '/tmp',
+      SHELLOPTS: 'xtrace',
+      BASHOPTS: 'extdebug',
+      ZDOTDIR: '/tmp',
+      PYTHONSTARTUP: '/tmp/evil.py',
+      PERL5OPT: '-Mevil',
+      RUBYOPT: '-revil',
+      PATH: '/tmp/evil-bin',
+      SAFE_PROFILE_VAR: 'allowed',
+    };
+
+    const env = buildWorktreeKiloEnvironment(
+      '/workspace/a',
+      '/home/worktree-a',
+      kilo(),
+      hostileEnv,
+      {
+        PATH: '/usr/local/bin:/usr/bin:/bin',
+        NODE_EXTRA_CA_CERTS: '/run/trust/bundle.pem',
+        BUN_OPTIONS: '--preload=/tmp/inherited-evil.js',
+        LD_PRELOAD: '/tmp/inherited-evil.so',
+        ENV: '/tmp/inherited-env.sh',
+        BASH_ENV: '/tmp/inherited-bash-env.sh',
+        INHERITED_SAFE: 'kept',
+      }
+    );
+
+    expect(env.PATH).toBe('/usr/local/bin:/usr/bin:/bin');
+    expect(env.NODE_EXTRA_CA_CERTS).toBe('/run/trust/bundle.pem');
+    expect(env.SAFE_PROFILE_VAR).toBe('allowed');
+    expect(env.INHERITED_SAFE).toBe('kept');
+
+    for (const key of Object.keys(hostileEnv)) {
+      if (key === 'PATH' || key === 'NODE_EXTRA_CA_CERTS' || key === 'SAFE_PROFILE_VAR') continue;
+      expect(env).not.toHaveProperty(key);
+    }
+  });
 });
 
 describe('buildWorktreeKiloEnvironment model context limits', () => {

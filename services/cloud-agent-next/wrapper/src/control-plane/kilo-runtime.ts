@@ -333,6 +333,12 @@ export async function defaultSpawnKiloProcess(
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
   const preparedEnv = prepareKiloServerSpawnEnv(env);
+  const postGateEnv: Record<string, string> = {};
+  if (preparedEnv.env.BUN_OPTIONS !== undefined) {
+    postGateEnv.BUN_OPTIONS = preparedEnv.env.BUN_OPTIONS;
+  }
+  if (preparedEnv.env.BASH_ENV !== undefined) postGateEnv.BASH_ENV = preparedEnv.env.BASH_ENV;
+  if (preparedEnv.env.ENV !== undefined) postGateEnv.ENV = preparedEnv.env.ENV;
   // Own process group via the owned-process scope's detached spawn.
   let proc: ReturnType<typeof processes.spawn>;
   try {
@@ -342,6 +348,7 @@ export async function defaultSpawnKiloProcess(
         ...preparedEnv.env,
         ...credential.env,
       },
+      postGateEnv,
     });
   } catch (error) {
     preparedEnv.cleanup();

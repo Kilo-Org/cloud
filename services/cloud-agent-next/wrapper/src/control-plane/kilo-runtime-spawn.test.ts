@@ -16,7 +16,11 @@ type FakeChild = EventEmitter & {
 type SpawnCall = {
   command: string;
   args: string[];
-  options: { cwd?: string; env?: Record<string, string> };
+  options: {
+    cwd?: string;
+    env?: Record<string, string>;
+    postGateEnv?: Readonly<Record<string, string>>;
+  };
 };
 
 let readyLine = '';
@@ -112,6 +116,15 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0]?.command).toBe('fake-kilo');
     expect(spawnCalls[0]?.args).toEqual(['serve', '--hostname=127.0.0.1', '--port=0']);
+    const spawnedEnv = spawnCalls[0]?.options.env;
+    expect(spawnedEnv?.BUN_OPTIONS).toBeDefined();
+    expect(spawnedEnv?.BASH_ENV).toBeDefined();
+    expect(spawnedEnv?.ENV).toBeDefined();
+    expect(spawnCalls[0]?.options.postGateEnv).toEqual({
+      BUN_OPTIONS: spawnedEnv?.BUN_OPTIONS ?? '',
+      BASH_ENV: spawnedEnv?.BASH_ENV ?? '',
+      ENV: spawnedEnv?.ENV ?? '',
+    });
     expect(recordedPorts).toEqual([43210]);
     expect(result.pid).toBe(4321);
     expect(result.url).toBe('https://example.test:43210');

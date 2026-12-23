@@ -30,10 +30,10 @@ import {
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
-  RESERVED_ENV_VARS,
-  RESERVED_ENV_VAR_PREFIXES,
   buildSystemGitConfigEnv,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  isStrippedInheritedEnvVar,
   type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
@@ -127,16 +127,11 @@ export function buildWorktreeKiloEnvironment(
   }
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  // The platform sets the control-runtime and session-identity names, and
-  // supplies its own HOME and XDG paths below.
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  const isRuntimeOwned = (name: string): boolean =>
-    reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
 
   for (const [name, value] of Object.entries(inherited)) {
     if (
       value !== undefined &&
-      !isRuntimeOwned(name) &&
+      !isStrippedInheritedEnvVar(name) &&
       !INHERITED_GIT_CREDENTIALS.has(name) &&
       !isStrippedGitConfigEnvVar(name)
     ) {
@@ -144,10 +139,8 @@ export function buildWorktreeKiloEnvironment(
     }
   }
   for (const [name, value] of Object.entries(environment)) {
-    const runtimeOwned =
-      reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
     if (
-      (!runtimeOwned || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
+      (!isReservedProfileEnvVar(name) || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
       !isStrippedGitConfigEnvVar(name)
     ) {
       env[name] = value;

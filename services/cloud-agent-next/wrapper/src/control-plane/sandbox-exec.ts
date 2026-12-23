@@ -13,8 +13,7 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
-  RESERVED_ENV_VARS,
-  RESERVED_ENV_VAR_PREFIXES,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 
@@ -163,8 +162,7 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
 /** True when one workload name is platform-owned and must never be passed through. */
 export function isReservedWorkloadEnvVar(name: string): boolean {
   return (
-    (RESERVED_ENV_VARS as readonly string[]).includes(name) ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix)) ||
+    isReservedProfileEnvVar(name) ||
     INHERITED_GIT_CREDENTIALS.has(name) ||
     isStrippedGitConfigEnvVar(name)
   );

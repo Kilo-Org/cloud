@@ -20,19 +20,77 @@ export function defaultControlHomeRoots(): string[] {
 
 type LogFile = { path: string; name: string; mtime: number };
 
-async function logFiles(wrapperLogPath: string, homeRoots: readonly string[]): Promise<LogFile[]> {
+function isSafeArchiveSegment(name: string): boolean {
+  return (
+    name.length > 0 &&
+    !name.startsWith('-') &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  );
+}
+
+function isTrustedDirectoryStat(
+  stat: { isDirectory(): boolean; uid: number; mode: number } | undefined,
+  expectedUid: number | undefined
+): boolean {
+  if (!stat?.isDirectory()) return false;
+  if (expectedUid !== undefined && stat.uid !== expectedUid) return false;
+  if ((stat.mode & 0o002) !== 0) return false;
+  return true;
+}
+
+function resolveStagedPath(stagingRoot: string, name: string): string | undefined {
+  if (
+    name.length === 0 ||
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.includes('\\') ||
+    name.includes('\0')
+  ) {
+    return undefined;
+  }
+  for (const segment of name.split('/')) {
+    if (!isSafeArchiveSegment(segment)) return undefined;
+  }
+  const stagedPath = path.resolve(stagingRoot, name);
+  const rel = path.relative(stagingRoot, stagedPath);
+  if (
+    rel.length === 0 ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return undefined;
+  }
+  return stagedPath;
+}
+
+async function logFiles(
+  wrapperLogPath: string,
+  homeRoots: readonly string[],
+  expectedUid: number | undefined
+): Promise<LogFile[]> {
   const native: LogFile[] = [];
   for (const root of homeRoots) {
+    const rootStat = await lstat(root).catch(() => undefined);
+    if (!isTrustedDirectoryStat(rootStat, expectedUid)) continue;
     const homes = await readdir(root, { withFileTypes: true }).catch(() => []);
     for (const home of homes) {
-      if (!home.isDirectory()) continue;
+      if (!home.isDirectory() || !isSafeArchiveSegment(home.name)) continue;
+      const homeDir = path.join(root, home.name);
+      const homeStat = await lstat(homeDir).catch(() => undefined);
+      if (!isTrustedDirectoryStat(homeStat, expectedUid)) continue;
       for (const runtime of ['kilo', 'kilo2']) {
-        let directory = path.join(root, home.name);
+        let directory = homeDir;
         let valid = true;
         for (const part of ['.local', 'share', runtime, 'log']) {
           directory = path.join(directory, part);
           const stat = await lstat(directory).catch(() => undefined);
-          if (!stat?.isDirectory()) {
+          if (!isTrustedDirectoryStat(stat, expectedUid)) {
             valid = false;
             break;
           }
@@ -40,23 +98,29 @@ async function logFiles(wrapperLogPath: string, homeRoots: readonly string[]): P
         if (!valid) continue;
         const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
         for (const entry of entries) {
-          if (!entry.isFile()) continue;
+          if (!entry.isFile() || !isSafeArchiveSegment(entry.name)) continue;
           const filePath = path.join(directory, entry.name);
           const stat = await lstat(filePath).catch(() => undefined);
           if (!stat?.isFile()) continue;
+          if (expectedUid !== undefined && stat.uid !== expectedUid) continue;
           native.push({ path: filePath, name: path.relative(root, filePath), mtime: stat.mtimeMs });
         }
       }
     }
   }
   native.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path));
-  return [{ path: wrapperLogPath, name: path.basename(wrapperLogPath), mtime: 0 }, ...native];
+  const wrapperLogName = path.basename(wrapperLogPath);
+  const files: LogFile[] = isSafeArchiveSegment(wrapperLogName)
+    ? [{ path: wrapperLogPath, name: wrapperLogName, mtime: 0 }]
+    : [];
+  return [...files, ...native];
 }
 
 async function captureFile(
   filePath: string,
   maxBytes: number,
-  redact: (text: string) => string
+  redact: (text: string) => string,
+  expectedUid: number | undefined
 ): Promise<Buffer | undefined> {
   const file = await open(
     filePath,
@@ -66,6 +130,7 @@ async function captureFile(
   try {
     const stat = await file.stat();
     if (!stat.isFile()) return undefined;
+    if (expectedUid !== undefined && stat.uid !== expectedUid) return undefined;
     const start = Math.max(0, stat.size - maxBytes);
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
@@ -98,10 +163,13 @@ export async function collectControlFileLogArchive(input: {
   homeRoots: readonly string[];
   redact: (text: string) => string;
   signal: AbortSignal;
+  expectedUid?: number;
 }): Promise<Uint8Array | undefined> {
   const staging = await mkdtemp(path.join(os.tmpdir(), 'kilo-control-logs-'));
   try {
-    const files = await logFiles(input.wrapperLogPath, input.homeRoots);
+    const stagingRoot = path.resolve(staging);
+    const expectedUid = input.expectedUid ?? process.getuid?.();
+    const files = await logFiles(input.wrapperLogPath, input.homeRoots, expectedUid);
     const entries: TarArchiveEntry[] = [];
     let remaining = MAX_CONTENT_BYTES - Buffer.byteLength(OMITTED);
     for (const [index, file] of files.entries()) {
@@ -111,11 +179,18 @@ export async function collectControlFileLogArchive(input: {
         entries.push({ directory: staging, name: 'TRUNCATED.txt' });
         break;
       }
-      const body = await captureFile(file.path, Math.min(MAX_FILE_BYTES, remaining), input.redact);
+      const stagedPath = resolveStagedPath(stagingRoot, file.name);
+      if (!stagedPath) continue;
+      const body = await captureFile(
+        file.path,
+        Math.min(MAX_FILE_BYTES, remaining),
+        input.redact,
+        expectedUid
+      );
       if (!body) continue;
       input.signal.throwIfAborted();
-      await mkdir(path.dirname(path.join(staging, file.name)), { recursive: true, mode: 0o700 });
-      await writeFile(path.join(staging, file.name), body, { mode: 0o600 });
+      await mkdir(path.dirname(stagedPath), { recursive: true, mode: 0o700 });
+      await writeFile(stagedPath, body, { mode: 0o600 });
       remaining -= body.byteLength;
       entries.push({ directory: staging, name: file.name });
     }

@@ -12,10 +12,7 @@ import {
   readBrowserSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
-import {
-  endUtsBrowserSessionsOf,
-  requiresUtsSignOutConfirmation,
-} from '@/lib/auth/uts-sign-out-everywhere';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -26,10 +23,10 @@ import {
   retireBrowserAuthority,
   ownsBrowserReservation,
   completedBrowserEnd,
-  endInitialBrowserSession,
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -59,12 +56,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   holdsWebAuthority: jest.fn(async () => false),
 }));
 let mockEnvironment = 'development';
-let mockSwitchOff = false;
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  // The bare call asks whether UTS_BROWSER_SESSIONS is on.
-  browserSessionSetup: (...args: unknown[]) =>
-    args.length === 0 && mockSwitchOff
+  browserSessionSetup: () =>
+    utsBrowserSessionEnvironment() === null
       ? null
       : {
           appOrigin: 'https://app.example.test',
@@ -92,7 +87,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   retireBrowserAuthority: jest.fn(),
   ownsBrowserReservation: jest.fn(),
   completedBrowserEnd: jest.fn(),
-  endInitialBrowserSession: jest.fn(),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/end' }),
@@ -101,7 +95,6 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
   endUtsBrowserSessionsOf: jest.fn(),
-  requiresUtsSignOutConfirmation: jest.fn(() => true),
 }));
 
 const origin = 'https://app.example.test';
@@ -154,9 +147,7 @@ function replaceBrowser() {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.mocked(requiresUtsSignOutConfirmation).mockReturnValue(true);
   mockEnvironment = 'development';
-  mockSwitchOff = false;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   pending = new Map();
@@ -538,8 +529,7 @@ test('a generation that already holds its live sign-out receipts refuses another
   expect(await response.json()).toEqual({ status: 'fresh_action_required' });
 });
 
-test('an unconfirmed initial-binding rollback keeps the pepper and every cookie for a retry', async () => {
-  mockSwitchOff = true;
+test('an unconfirmed initial-binding legacy sign-out keeps the pepper and every cookie for a retry', async () => {
   const legacy =
     '__Secure-next-auth.session-token.0=legacy-part; __Secure-next-auth.session-token.1=legacy-end';
   const expectedCookies = [
@@ -562,26 +552,17 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   expect(unconfirmed.status).toBe(503);
   expect(await unconfirmed.json()).toEqual({ status: 'retry' });
   expect(unconfirmed.headers.getSetCookie()).toEqual([]);
-  expect(endInitialBrowserSession).not.toHaveBeenCalled();
+  expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', oldUser.id, 'pepper:none');
 
-  jest.mocked(endInitialBrowserSession).mockResolvedValueOnce(true);
   const confirmed = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
   expect(confirmed.status).toBe(200);
   expect(await confirmed.json()).toEqual({ status: 'ended' });
   expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
-  expect(endInitialBrowserSession).toHaveBeenCalledWith(
-    cookie,
-    true,
-    initial,
-    oldUser.id,
-    null,
-    true
-  );
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
-test('local rollback sign-out revokes the named session and its proofs before clearing cookies', async () => {
-  mockSwitchOff = true;
+test('local legacy sign-out revokes the named session and its proofs before clearing cookies', async () => {
   const legacyCookie = '__Secure-next-auth.session-token=legacy-fixture';
   const cookie = `${legacyCookie}; __Host-kilo-web-binding-${bindingHash}=${originalBinding}`;
   jest.mocked(readBrowserAuthority).mockResolvedValue({
@@ -594,8 +575,7 @@ test('local rollback sign-out revokes the named session and its proofs before cl
     webSessionId,
     webSessionPepper: null,
     authFailedResponse: null,
-  });
-  jest.mocked(endInitialBrowserSession).mockResolvedValue(true);
+  } as never);
   jest
     .mocked(revokeWebSessionById)
     .mockRejectedValueOnce(new Error('Revocation store unavailable'));
@@ -626,53 +606,37 @@ test('local rollback sign-out revokes the named session and its proofs before cl
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a rollback initial binding still requires UTS confirmation', async () => {
-  const savedSessions = process.env.UTS_BROWSER_SESSIONS;
-  delete process.env.UTS_BROWSER_SESSIONS;
+test('an unregistered deployment returns 404 without mutating state', async () => {
+  const savedDeployment = {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+  Object.assign(process.env, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
   try {
-    mockSwitchOff = true;
     const legacy =
       '__Secure-next-auth.session-token.0=legacy-part; __Secure-next-auth.session-token.1=legacy-end';
-    const expectedCookies = [
-      '__Secure-next-auth.session-token.0=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
-      '__Secure-next-auth.session-token.1=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
-    ];
     const cookie = `${legacy}; __Host-kilo-web-binding-${bindingHash}=${originalBinding}`;
-    const initial = { ...authority, state: 'initial', user_id: null, family: null } as const;
-    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority: initial });
-    jest.mocked(getUserFromAuth).mockResolvedValue({
-      user: oldUser,
-      webSessionPepper: null,
-      authFailedResponse: null,
-    } as never);
-    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
-
-    const unconfirmed = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
-    expect(unconfirmed.status).toBe(503);
-    expect(await unconfirmed.json()).toEqual({ status: 'retry' });
-    expect(unconfirmed.headers.getSetCookie()).toEqual([]);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', oldUser.id, 'pepper:none');
-    expect(endInitialBrowserSession).not.toHaveBeenCalled();
+    const response = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
+    expect(response.status).toBe(404);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
     expect(revokeWebSessions).not.toHaveBeenCalled();
-
-    jest.mocked(endInitialBrowserSession).mockResolvedValueOnce(true);
-    const confirmed = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
-    expect(confirmed.status).toBe(200);
-    expect(await confirmed.json()).toEqual({ status: 'ended' });
-    expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
-    // The retry names the same batch the first attempt committed.
-    expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
-      ['development', oldUser.id, 'pepper:none'],
-      ['development', oldUser.id, 'pepper:none'],
-    ]);
   } finally {
-    if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = savedSessions;
+    if (savedDeployment.VERCEL === '1') process.env.VERCEL = '1';
+    else delete process.env.VERCEL;
+    if (savedDeployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = savedDeployment.VERCEL_ENV;
+    if (savedDeployment.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = savedDeployment.VERCEL_TARGET_ENV;
   }
 });
 
 test('a legacy sign-out bound to another rendered account is refused before any mutation', async () => {
-  mockSwitchOff = true;
   const legacy =
     '__Secure-next-auth.session-token.0=legacy-part; __Secure-next-auth.session-token.1=legacy-end';
   const cookie = `${legacy}; __Host-kilo-web-binding-${bindingHash}=${originalBinding}`;
@@ -680,7 +644,7 @@ test('a legacy sign-out bound to another rendered account is refused before any 
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority: initial });
   jest.mocked(getUserFromAuth).mockResolvedValue({
     user: oldUser,
-    webSessionPepper: 'pepper-a',
+    webSessionPepper: null,
     authFailedResponse: null,
   } as never);
 
@@ -693,22 +657,17 @@ test('a legacy sign-out bound to another rendered account is refused before any 
   // No cookie expires and nothing is ended: the newer sign-in stays intact for its own action.
   expect(changed.headers.getSetCookie()).toEqual([]);
   expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
-  expect(endInitialBrowserSession).not.toHaveBeenCalled();
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(recordAuthEvent).not.toHaveBeenCalled();
 
   // The account the page rendered still completes its own sign-out.
-  jest.mocked(endInitialBrowserSession).mockResolvedValueOnce(true);
   const own = await call(
     { action: 'prepare', revokeAllBrowsers: true, expectedUserId: oldUser.id },
     cookie
   );
   expect(own.status).toBe(200);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-    'development',
-    oldUser.id,
-    'pepper:pepper-a'
-  );
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', oldUser.id, 'pepper:none');
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
 test('a scoped prepare bound to another rendered account issues no receipt and ends nothing', async () => {
@@ -929,15 +888,14 @@ test('outside production a this-browser sign-out after a failed sign out everywh
   expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
 });
 
-test('in production a bridge sign out everywhere prepared before a rollback answers 503 until UTS confirms', async () => {
+test('in production a bridge sign out everywhere answers 503 until UTS confirms', async () => {
   mockEnvironment = 'production';
   authority = { ...authority, family: 'nextauth' };
   const commit = await prepare();
-  mockSwitchOff = true;
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
-  const rolledBack = await call(commit);
-  expect(rolledBack.status).toBe(503);
-  expect(rolledBack.headers.getSetCookie()).toEqual([]);
+  const unconfirmed = await call(commit);
+  expect(unconfirmed.status).toBe(503);
+  expect(unconfirmed.headers.getSetCookie()).toEqual([]);
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 
   expect((await call(commit)).status).toBe(200);
@@ -948,15 +906,14 @@ test('in production a bridge sign out everywhere prepared before a rollback answ
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
-test('a bridge sign out everywhere that rotated the pepper still needs UTS after UTS_BROWSER_SESSIONS is turned off', async () => {
+test('a bridge sign out everywhere that rotated the pepper retries UTS until confirmed', async () => {
   authority = { ...authority, family: 'nextauth' };
   const commit = await prepare();
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
   expect((await call(commit)).status).toBe(503);
-  mockSwitchOff = true;
-  const rolledBack = await call(commit);
-  expect(rolledBack.status).toBe(503);
-  expect(rolledBack.headers.getSetCookie()).toEqual([]);
+  const retry = await call(commit);
+  expect(retry.status).toBe(503);
+  expect(retry.headers.getSetCookie()).toEqual([]);
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 
   expect((await call(commit)).status).toBe(200);

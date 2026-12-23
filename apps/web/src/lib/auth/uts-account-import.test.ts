@@ -50,7 +50,6 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
-    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
   });
 });
@@ -253,8 +252,12 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
 });
 
 it('enqueues only when Web account copy is enabled', async () => {
-  delete process.env.UTS_BROWSER_SESSIONS;
-  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
+  Object.assign(process.env, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+    UTS_ACCOUNT_IMPORT_LAZY: 'on',
+  });
   const user = await insertTestUser();
   const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
   const readQueue = () =>
@@ -265,7 +268,9 @@ it('enqueues only when Web account copy is enabled', async () => {
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).not.toHaveBeenCalled();
     expect(await readQueue()).toBeUndefined();
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    delete process.env.VERCEL;
+    process.env.VERCEL_ENV = 'development';
+    process.env.VERCEL_TARGET_ENV = 'development';
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).toHaveBeenCalled();
     expect(await readQueue()).toMatchObject({ status: 'pending' });

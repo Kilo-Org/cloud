@@ -116,13 +116,19 @@ function expireHeartbeat() {
   );
 }
 const previous = {
-  browserSessions: process.env.UTS_BROWSER_SESSIONS,
   hold: process.env.UTS_WEB_AUTHORITY_HOLD,
+  deployment: {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  },
 };
 let fixture: string | undefined;
 
 async function setup(addGithub?: string, passkeys: string[] = []) {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
   const user = await insertTestUserAndGoogleAuth({
@@ -359,8 +365,15 @@ proof('Web hold source adapters with a real UTS receiver', () => {
   });
   afterEach(async () => {
     afterPrepare = undefined;
-    if (previous.browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = previous.browserSessions;
+    if (previous.deployment.VERCEL === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previous.deployment.VERCEL;
+    if (previous.deployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previous.deployment.VERCEL_ENV;
+    if (previous.deployment.VERCEL_TARGET_ENV === undefined) {
+      delete process.env.VERCEL_TARGET_ENV;
+    } else {
+      process.env.VERCEL_TARGET_ENV = previous.deployment.VERCEL_TARGET_ENV;
+    }
     if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
     else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
     if (fixture) {
@@ -897,7 +910,11 @@ proof('Web hold source adapters with a real UTS receiver', () => {
 
   it('preserves the hold fence for a block with copy off', async () => {
     const subject = await setup();
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    Object.assign(process.env, {
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     expireHeartbeat();
     await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).rejects.toThrow(
       'Could not confirm the authority change. Try again shortly.'

@@ -43,7 +43,6 @@ beforeEach(() => {
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
@@ -135,7 +134,11 @@ describe('SignUpPage', () => {
   });
 
   it('keeps the NextAuth create form when the deployment does not serve UTS sign-in', async () => {
-    Object.assign(process.env, { UTS_BROWSER_SESSIONS: undefined });
+    Object.assign(process.env, {
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     const html = renderToStaticMarkup(
       await SignUpPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
     );

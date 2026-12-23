@@ -114,6 +114,32 @@ const publishBrowserAuthorityActual = jest.requireActual<{
   publishBrowserAuthority: typeof publishBrowserAuthority;
 }>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
+const DEPLOYMENT_ENV_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+type DeploymentEnvironment = Record<(typeof DEPLOYMENT_ENV_VARIABLES)[number], string | undefined>;
+const UNSERVED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+
+function captureDeploymentEnvironment(): DeploymentEnvironment {
+  return {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+}
+
+function restoreDeploymentEnvironment(saved: DeploymentEnvironment): void {
+  if (saved.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+  if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
+}
+
+const initialDeploymentEnvironment = captureDeploymentEnvironment();
 
 let uts: FakeUts;
 
@@ -127,9 +153,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
-  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
+  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
+  restoreDeploymentEnvironment(initialDeploymentEnvironment);
 });
 
 const firstPair = (setCookie: string) => setCookie.split(';')[0];
@@ -374,9 +400,9 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('start is absent while UTS_BROWSER_SESSIONS is off: the NextAuth sign-in serves', async () => {
-    const prior = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+  test('start is absent outside a serving deployment: the NextAuth sign-in serves', async () => {
+    const prior = captureDeploymentEnvironment();
+    Object.assign(process.env, UNSERVED_DEPLOYMENT);
     try {
       const response = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
       expect(response.status).toBe(404);
@@ -385,8 +411,7 @@ describe('UTS browser session routes', () => {
       expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
       expect(await response.text()).toContain('Sign-in is not available');
     } finally {
-      if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = prior;
+      restoreDeploymentEnvironment(prior);
     }
   });
 
@@ -1100,14 +1125,15 @@ describe('UTS browser session routes', () => {
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
 
-  test('a UTS_BROWSER_SESSIONS rollback stops a pending UTS flow and keeps the NextAuth fallback', async () => {
+  test('a deployment rollback stops a pending UTS flow and keeps the NextAuth fallback', async () => {
     const owner = await insertTestUser();
     const flow = await pendingBrowserFlow(owner.id);
     const cookie = `${flow.binding}; ${flow.transaction}`;
     const before = await readBrowserAuthority(cookie, false);
     if (before.kind !== 'initial') throw new Error('Expected a pending initial authority');
     const callsBefore = uts.calls.length;
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    const prior = captureDeploymentEnvironment();
+    Object.assign(process.env, UNSERVED_DEPLOYMENT);
     try {
       const replayed = await flow.request();
       expect(replayed.status).toBe(404);
@@ -1129,7 +1155,7 @@ describe('UTS browser session routes', () => {
         family: 'nextauth',
       });
       // The disabled 404 consumed nothing: the same original flow now publishes.
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+      restoreDeploymentEnvironment(prior);
       const published = await flow.request();
       expect(published.status).toBe(303);
       expect(
@@ -1139,7 +1165,7 @@ describe('UTS browser session routes', () => {
       ).toBe(true);
       expect(uts.calls.some(call => call.path === '/token')).toBe(true);
     } finally {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+      restoreDeploymentEnvironment(prior);
     }
   });
 

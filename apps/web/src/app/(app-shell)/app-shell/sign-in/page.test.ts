@@ -32,20 +32,32 @@ const globalWithReact = globalThis as typeof globalThis & { React?: typeof React
 globalWithReact.React = React;
 
 const state = jest.mocked(getBrowserSessionState);
-const savedSwitch = process.env.UTS_BROWSER_SESSIONS;
+const savedDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+
+function restoreDeployment() {
+  if (savedDeployment.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (savedDeployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = savedDeployment.VERCEL_ENV;
+  if (savedDeployment.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = savedDeployment.VERCEL_TARGET_ENV;
+}
 
 beforeEach(() => {
   state.mockReset();
   mockRedirect.mockClear();
+  restoreDeployment();
   mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=value' }));
   mockHasNextAuthCookie.mockReturnValue(true);
   state.mockResolvedValue({ status: 'signed_out' });
-  process.env.UTS_BROWSER_SESSIONS = savedSwitch;
 });
 
 afterEach(() => {
-  if (savedSwitch === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = savedSwitch;
+  restoreDeployment();
   jest.restoreAllMocks();
 });
 
@@ -62,16 +74,19 @@ test('a signed-in browser returns to the app, even with the reauth opt-in', asyn
   await expect(page()).rejects.toThrow('NEXT_REDIRECT:/app-shell');
 });
 
-test('with UTS_BROWSER_SESSIONS off renders only the NextAuth form', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+test('on an unregistered Vercel preview deployment renders only the NextAuth form', async () => {
+  Object.assign(process.env, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
   const html = renderToStaticMarkup(await page());
   expect(html).toContain('nextauth-form');
   expect(html).not.toContain('uts-entry');
   expect(mockRedirect).not.toHaveBeenCalled();
 });
 
-test('with UTS_BROWSER_SESSIONS on renders only the UTS entry', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+test('on a local development deployment renders only the UTS entry', async () => {
   const html = renderToStaticMarkup(await page());
   expect(html).toContain('uts-entry');
   expect(html).not.toContain('nextauth-form');
@@ -89,7 +104,6 @@ test.each([17, null])('keeps an unavailable session on the retry page (%s)', asy
 test.each(['none', 'same-origin'])(
   'redirects a %s arrival with no session to reconnect straight to the UTS start',
   async fetchSite => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
     mockHasNextAuthCookie.mockReturnValue(false);
     mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': fetchSite }));
     await expect(page()).rejects.toThrow(
@@ -102,7 +116,6 @@ test.each(['none', 'same-origin'])(
 );
 
 test('keeps the reconnect button for a direct arrival that still holds a NextAuth session', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   mockHasNextAuthCookie.mockReturnValue(true);
   mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none' }));
   const html = renderToStaticMarkup(await page());
@@ -118,7 +131,6 @@ test.each([
 ])(
   'keeps the button for a speculative %s arrival instead of auto-redirecting',
   async (_label, extra) => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
     mockHasNextAuthCookie.mockReturnValue(false);
     mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'none', ...extra }));
     const html = renderToStaticMarkup(await page());

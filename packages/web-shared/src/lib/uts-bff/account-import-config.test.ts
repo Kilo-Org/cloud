@@ -7,24 +7,17 @@ const production = {
   VERCEL_TARGET_ENV: 'production',
 };
 
-it('keeps copying during a Web browser rollback, but not in previews', () => {
+it('enables copying in registered production and local environments, but not unregistered Vercel environments', () => {
   expect(webAccountCopyEnabled(production)).toBe(true);
-  expect(webAccountCopyEnabled({ ...production, UTS_BROWSER_SESSIONS: 'off' })).toBe(true);
+  expect(webAccountCopyEnabled({ NODE_ENV: 'development' })).toBe(true);
+  expect(webAccountCopyEnabled({ NODE_ENV: 'test' })).toBe(true);
   expect(
     webAccountCopyEnabled({
       ...production,
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'preview',
-      UTS_BROWSER_SESSIONS: 'on',
     })
   ).toBe(false);
-});
-
-it.each(['development', 'test'])('requires UTS browser opt-in in %s', nodeEnv => {
-  const local = { NODE_ENV: nodeEnv };
-  expect(webAccountCopyEnabled(local)).toBe(false);
-  expect(webAccountCopyEnabled({ ...local, UTS_BROWSER_SESSIONS: 'off' })).toBe(false);
-  expect(webAccountCopyEnabled({ ...local, UTS_BROWSER_SESSIONS: 'on' })).toBe(true);
 });
 
 it('selects only the configured live drain scope and fails closed otherwise', () => {

@@ -78,10 +78,19 @@ afterEach(() => {
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
-  test.each(['on', 'off'])('refuses extra session path segments with UTS %s', async mode => {
+  test.each([
+    [
+      'a serving deployment',
+      { VERCEL: undefined, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const,
+    ],
+    [
+      'an unregistered Vercel preview deployment',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+    ],
+  ])('refuses extra session path segments on %s', async (_case, env) => {
     const replaced = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: mode,
+      ...env,
     });
     try {
       const request = new NextRequest('https://app.kilo.ai/api/auth/session/extra');
@@ -97,8 +106,14 @@ describe('GET /api/auth/[...nextauth]', () => {
   });
 
   test.each([
-    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
-    ['on a preview deployment', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    [
+      'on a preview deployment',
+      { VERCEL: undefined, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+    ],
+    [
+      'on an unregistered Vercel preview deployment',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+    ],
   ])('every NextAuth action is served by NextAuth as before when %s', async (_case, env) => {
     const replaced = jest.replaceProperty(process, 'env', { ...process.env, ...env });
     try {
@@ -128,7 +143,9 @@ describe('GET /api/auth/[...nextauth]', () => {
   test('callback wrapper adds X-Frame-Options DENY and Referrer-Policy no-referrer while keeping Set-Cookie on NextAuth responses', async () => {
     const replaced = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: undefined,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
     });
     mockNextAuthHttpHandler.mockResolvedValueOnce(
       new Response(null, {
@@ -159,7 +176,9 @@ describe('GET /api/auth/[...nextauth]', () => {
   test('issues a sign-in-bound attribution proof cookie when a session redirects to /users/after-sign-in', async () => {
     const replaced = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: undefined,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
     });
     mockNextAuthHttpHandler.mockImplementationOnce(async () => {
       claimAfterSignInAttributionProofUser('proof-user');
@@ -216,7 +235,9 @@ describe('GET /api/auth/[...nextauth]', () => {
   ])('does not emit an attribution proof cookie %s', async (_case, headers) => {
     const replaced = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: undefined,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
     });
     mockNextAuthHttpHandler.mockImplementationOnce(async () => {
       claimAfterSignInAttributionProofUser('proof-user');
@@ -565,10 +586,19 @@ describe('GET /api/auth/[...nextauth]', () => {
     }
   );
 
-  test.each(['on', 'off'])('rejects unsafe errors before dispatch with UTS %s', async mode => {
+  test.each([
+    [
+      'a serving deployment',
+      { VERCEL: undefined, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const,
+    ],
+    [
+      'an unregistered Vercel preview deployment',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+    ],
+  ])('rejects unsafe errors before dispatch on %s', async (_case, env) => {
     const replaced = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: mode,
+      ...env,
     });
     try {
       for (const cookie of ['', 'kilo-web-authority-fixture=value']) {

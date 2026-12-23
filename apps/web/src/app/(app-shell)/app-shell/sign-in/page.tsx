@@ -26,8 +26,8 @@ export const metadata: Metadata = {
 /**
  * Device auth runs before the app has a session, so it cannot mint a hand-off token. This is the
  * one shell page that starts from an unauthenticated browser, with a callback path restricted to
- * the shell and device auth. Where `UTS_BROWSER_SESSIONS` does not select UTS it is the NextAuth
- * SSO form, with no marketing aside and no link that leaves the shell, as before; where it does, a
+ * the shell and device auth. On unregistered deployments where UTS is not served it is the NextAuth
+ * SSO form, with no marketing aside and no link that leaves the shell, as before; where UTS serves, a
  * button navigates to the UTS sign-in start, which returns to that callback path. Like the SSO
  * form, it renders no link.
  */

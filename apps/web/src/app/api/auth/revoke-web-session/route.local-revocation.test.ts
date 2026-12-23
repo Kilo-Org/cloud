@@ -13,12 +13,10 @@ const mockAuth = jest.mocked(getUserFromAuth);
 
 let events: AuthActionEvent[];
 let revokeSpy: jest.SpyInstance;
-const savedSessions = process.env.UTS_BROWSER_SESSIONS;
 
 beforeEach(() => {
   events = [];
   jest.clearAllMocks();
-  delete process.env.UTS_BROWSER_SESSIONS;
   setAuthActionSinkForTest(event => events.push(event));
   revokeSpy = jest
     .spyOn(db, 'transaction')
@@ -28,8 +26,6 @@ beforeEach(() => {
 afterEach(() => {
   revokeSpy?.mockRestore();
   setAuthActionSinkForTest(null);
-  if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = savedSessions;
 });
 
 function revokeRequest(body: unknown) {

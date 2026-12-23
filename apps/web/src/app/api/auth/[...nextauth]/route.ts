@@ -179,8 +179,8 @@ async function replacingStaleUtsSession(
 }
 
 /**
- * The NextAuth sign-in, entry and session exactly as before, wherever `UTS_BROWSER_SESSIONS` does
- * not select UTS (switch off, or a deployment without a registered UTS callback). A browser held
+ * The NextAuth sign-in, entry and session exactly as before, on any deployment without a
+ * registered UTS callback. A browser held
  * by a scoped (app-bound) authority keeps its scoped answers and reauthentication.
  */
 async function nextAuthHandler(

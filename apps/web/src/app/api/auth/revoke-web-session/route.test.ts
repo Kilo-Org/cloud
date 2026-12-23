@@ -47,21 +47,31 @@ const mockAuth = jest.mocked(getUserFromAuth);
 
 let events: AuthActionEvent[];
 
-// The tracked test environment serves UTS browser sessions, which queues a UTS end for every
-// account. These cases audit the legacy revocation, whose pepper rotation is the whole sign-out
-// where no UTS end is queued.
-const savedSessions = process.env.UTS_BROWSER_SESSIONS;
+// An unregistered Vercel deployment serves no UTS browser sign-in, so no UTS end is queued for
+// any account. These cases audit the legacy revocation, whose pepper rotation is the whole
+// sign-out.
+const savedDeployment = {
+  vercel: process.env.VERCEL,
+  environment: process.env.VERCEL_ENV,
+  target: process.env.VERCEL_TARGET_ENV,
+};
 
 beforeEach(() => {
   events = [];
-  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
   setAuthActionSinkForTest(event => events.push(event));
 });
 
 afterEach(() => {
   setAuthActionSinkForTest(null);
-  if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = savedSessions;
+  if (savedDeployment.vercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = savedDeployment.vercel;
+  if (savedDeployment.environment === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = savedDeployment.environment;
+  if (savedDeployment.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = savedDeployment.target;
 });
 
 function revokeRequest(body?: unknown) {

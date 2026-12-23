@@ -379,9 +379,13 @@ describe('a successful acceptance', () => {
     const user = await insertTestUser();
     const env = process.env as Record<string, string | undefined>;
     const previousOverride = env.APP_URL_OVERRIDE;
-    const previousBrowserSessions = env.UTS_BROWSER_SESSIONS;
+    const previousVercel = env.VERCEL;
+    const previousVercelEnv = env.VERCEL_ENV;
+    const previousVercelTargetEnv = env.VERCEL_TARGET_ENV;
     env.APP_URL_OVERRIDE = 'http://app.example.test:8080';
-    env.UTS_BROWSER_SESSIONS = 'off';
+    env.VERCEL = '1';
+    env.VERCEL_ENV = 'preview';
+    env.VERCEL_TARGET_ENV = 'preview';
     try {
       legacySession(user, { authProvider: 'workos' });
       requestWith({
@@ -403,8 +407,12 @@ describe('a successful acceptance', () => {
     } finally {
       if (previousOverride === undefined) delete env.APP_URL_OVERRIDE;
       else env.APP_URL_OVERRIDE = previousOverride;
-      if (previousBrowserSessions === undefined) delete env.UTS_BROWSER_SESSIONS;
-      else env.UTS_BROWSER_SESSIONS = previousBrowserSessions;
+      if (previousVercel === undefined) delete env.VERCEL;
+      else env.VERCEL = previousVercel;
+      if (previousVercelEnv === undefined) delete env.VERCEL_ENV;
+      else env.VERCEL_ENV = previousVercelEnv;
+      if (previousVercelTargetEnv === undefined) delete env.VERCEL_TARGET_ENV;
+      else env.VERCEL_TARGET_ENV = previousVercelTargetEnv;
     }
   });
 
@@ -434,8 +442,11 @@ describe('a successful acceptance', () => {
 });
 
 describe.each([
-  ['with the switch off', { UTS_BROWSER_SESSIONS: undefined }],
-  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' }],
+  [
+    'in an unregistered Vercel preview deployment',
+    { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
+  ],
+  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' } as const],
 ])('the NextAuth browser session %s', (_case, env) => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, ...env });

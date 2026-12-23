@@ -28,7 +28,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
-const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const browserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const digest = 'b'.repeat(64);
 const actor = 'system:fixture';
@@ -39,7 +43,6 @@ const effects = [
 let fixture: string | undefined;
 
 async function setup() {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const user = await insertTestUser();
   fixture = user.id;
@@ -81,8 +84,12 @@ function mutationFor(subject: string) {
 }
 
 afterEach(async () => {
-  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (browserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = browserEnv.VERCEL;
+  if (browserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = browserEnv.VERCEL_ENV;
+  if (browserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = browserEnv.VERCEL_TARGET_ENV;
   if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
   else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   if (fixture) {
@@ -169,7 +176,9 @@ it('commits the unconfirmed-mailbox marker with the held primary address move', 
 
 describe('durable Web authority hold', () => {
   it('does not run while account copy is off', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     await expect(drainWebAuthorityHold()).resolves.toBe('disabled');
   });
 

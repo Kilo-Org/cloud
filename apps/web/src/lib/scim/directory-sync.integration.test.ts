@@ -192,8 +192,19 @@ function trackOrganization(id: string): string {
   return id;
 }
 
+function enableBrowserSessions() {
+  delete process.env.VERCEL;
+  process.env.VERCEL_ENV = 'development';
+  process.env.VERCEL_TARGET_ENV = 'development';
+}
+
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
   suffix = randomUUID();
   directoryId = `directory_${suffix}`;
   directoryGroupId = `directory_group_${suffix}`;
@@ -1124,7 +1135,8 @@ describe('upsertDirectorySubOrganization', () => {
     const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();
     const previous = process.env;
-    process.env = { ...previous, UTS_BROWSER_SESSIONS: 'on' };
+    process.env = { ...previous };
+    enableBrowserSessions();
     try {
       // A version row a previous release wrote for the retired organization stream. Nothing
       // reads it now, so it must not refuse the rebind. Seeding the root above already
@@ -1902,10 +1914,10 @@ describe('upsertDirectoryUser', () => {
     });
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY: 'on',
       UTS_ACCOUNT_IMPORT: 'on',
     });
+    enableBrowserSessions();
 
     const bound = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -1990,10 +2002,10 @@ describe('upsertDirectoryUser', () => {
 
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY: 'on',
       UTS_ACCOUNT_IMPORT: 'on',
     });
+    enableBrowserSessions();
 
     await expect(
       upsertDirectoryUser(externalId, {
@@ -2053,10 +2065,10 @@ describe('upsertDirectoryUser', () => {
     });
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY: 'on',
       UTS_ACCOUNT_IMPORT: 'on',
     });
+    enableBrowserSessions();
 
     const taken = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -2114,10 +2126,10 @@ describe('upsertDirectoryUser', () => {
 
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY: 'on',
       UTS_ACCOUNT_IMPORT: 'on',
     });
+    enableBrowserSessions();
 
     await expect(
       upsertDirectoryUser(externalId, {
@@ -2950,7 +2962,6 @@ describe('directory membership', () => {
 
   describe('membership-removed events', () => {
     const authorityEnv = {
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY_HOLD: 'on',
     };
 
@@ -2983,6 +2994,7 @@ describe('directory membership', () => {
       const [manualChildId] = await seedManualChildren(parentId, 1, 'manual-event');
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const result = await removeDirectoryMembership({ directoryGroupId, externalId });
 
@@ -3034,6 +3046,7 @@ describe('directory membership', () => {
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const failure = await removeDirectoryMembership({ directoryGroupId, externalId }).catch(
           (error: unknown) => error
@@ -3171,7 +3184,6 @@ describe('revokeAllDirectoryMemberships', () => {
 
   describe('membership-removed authority events', () => {
     const authorityEnv = {
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY_HOLD: 'on',
     };
 
@@ -3207,6 +3219,7 @@ describe('revokeAllDirectoryMemberships', () => {
       const { userId, organizationIds } = await offboardTwoSiblings();
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
         const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
@@ -3269,6 +3282,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .returning({ id: kiloclaw_instances.id });
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
 
@@ -3327,6 +3341,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const failure = await revokeAllDirectoryMemberships(externalId, { directoryId }).catch(
           (error: unknown) => error
@@ -3375,6 +3390,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const result = await revokeAllDirectoryMemberships(externalId, { directoryId });
 
@@ -3426,6 +3442,7 @@ describe('revokeAllDirectoryMemberships', () => {
         .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
       const previous = process.env;
       process.env = { ...previous, ...authorityEnv };
+      enableBrowserSessions();
       try {
         const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
         const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });

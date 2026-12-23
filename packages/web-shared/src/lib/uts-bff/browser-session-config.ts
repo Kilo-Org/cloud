@@ -4,25 +4,20 @@ import type { TRPCError } from '@trpc/server';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 
 /**
- * The switch and the cookie names of the `kilo-web` browser sessions (design 5.1, 5.5). This
+ * The serving environment and cookie names of `kilo-web` browser sessions (design 5.1, 5.5). This
  * module stays light, so the session read can ask whether the deployment serves UTS browser
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` selects UTS browser sign-in, and only in the deployments UTS registers a
- * `kilo-web` callback for: Vercel production and a process outside Vercel (local development and
- * tests: `VERCEL` unset, and `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the
- * value the tracked `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A
- * deployment is `production` or `preview`, so a Vercel build with a missing variable never gets
- * cookies without the `__Host-` prefix. Any other value, and every other deployment (a preview),
- * keeps the NextAuth sign-in and session exactly as before. The UTS issuer reads the same switch
- * name for its `kilo-web` authorization. Scoped read and end still use their registered deployment.
+ * UTS browser sign-in is served in every deployment UTS registers a `kilo-web` callback for:
+ * Vercel production (`VERCEL_ENV=production` and `VERCEL_TARGET_ENV=production`) and a process
+ * outside Vercel (local development and tests: `VERCEL` unset, and `VERCEL_ENV` and
+ * `VERCEL_TARGET_ENV` each unset or `development`). Unregistered Vercel deployments return `null`
+ * so a build without confirmed production labels never sets cookies without the `__Host-` prefix.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
-  return runtime.UTS_BROWSER_SESSIONS === 'on'
-    ? utsBrowserSessionServingEnvironment(runtime)
-    : null;
+  return utsBrowserSessionServingEnvironment(runtime);
 }
 
 export function utsBrowserSessionServingEnvironment(

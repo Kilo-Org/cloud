@@ -1405,7 +1405,9 @@ describe('handleKiloPassInvoicePaid', () => {
     });
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
-      UTS_BROWSER_SESSIONS: 'off',
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
     });
     const cancel = jest.fn();
     try {

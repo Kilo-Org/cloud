@@ -709,9 +709,14 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(await startRes.json()).toEqual({ error: 'START_UNAVAILABLE' });
   });
 
-  it('registers connect intent even when UTS_BROWSER_SESSIONS is off (preview/rollback)', async () => {
+  it('registers connect intent even when browser sessions are off (preview/rollback)', async () => {
     const prior = process.env;
-    process.env = { ...prior, UTS_BROWSER_SESSIONS: 'off', VERCEL_TARGET_ENV: 'preview' };
+    process.env = {
+      ...prior,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    };
     try {
       await authorizeConnect();
       expect(browser.registerOpenAiConnectIntent).toHaveBeenCalledTimes(1);

@@ -113,6 +113,27 @@ const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
+const DEPLOYMENT_ENV_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+type DeploymentEnvironment = Record<(typeof DEPLOYMENT_ENV_VARIABLES)[number], string | undefined>;
+
+function captureDeploymentEnvironment(): DeploymentEnvironment {
+  return {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+}
+
+function restoreDeploymentEnvironment(saved: DeploymentEnvironment): void {
+  if (saved.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+  if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
+}
+
+const initialDeploymentEnvironment = captureDeploymentEnvironment();
 
 let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
@@ -129,9 +150,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  for (const name of SWITCH_VARIABLES) delete process.env[name];
-  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
+  for (const name of SWITCH_VARIABLES) delete process.env[name];
+  restoreDeploymentEnvironment(initialDeploymentEnvironment);
 });
 
 /** A real callback through the fake UTS and the app's own admission. */
@@ -233,15 +254,16 @@ describe('the retired NextAuth cookie', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  test.each([
-    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
-    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
-    ['a preview deployment', { VERCEL_TARGET_ENV: 'preview' }],
-  ])('where %s, a NextAuth session signs the browser in exactly as before', async (_case, env) => {
+  test('where the deployment serves no UTS browser sessions, a NextAuth session signs the browser in exactly as before', async () => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
-    jest.replaceProperty(process, 'env', { ...process.env, ...env });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     fetchSpy.mockClear();
     requestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(legacyUser);
@@ -255,7 +277,7 @@ describe('the retired NextAuth cookie', () => {
     });
     expect(await getUserFromAuthOrRedirect()).toMatchObject({ id: legacyUser.id });
     expect(mockRedirect).not.toHaveBeenCalled();
-    // The UTS cookie is not read where the switch does not select UTS.
+    // The UTS cookie is not read where the deployment serves no UTS browser sessions.
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // A rotated pepper still ends that NextAuth session.

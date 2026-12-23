@@ -68,11 +68,12 @@ const OPTIONS_RATE_LIMIT_ID = 'passkey-authentication-options';
 const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
 
 /**
- * The unmarked request uses the native one-time ticket flow. With `UTS_BROWSER_SESSIONS` on,
- * browser passkeys can only confirm an existing UTS session; new browser sign-ins start at UTS.
- * With it off, a browser an earlier UTS sign-in bound keeps today's answers: a signed-out (ended)
- * binding reauthenticates with its passkey into a NextAuth session, and an unconfirmed request on
- * a never-used (initial) binding keeps the native ticket.
+ * The unmarked request uses the native one-time ticket flow. On deployments serving UTS browser
+ * sessions (production and local development), browser passkeys can only confirm an existing UTS
+ * session; new browser sign-ins start at UTS. On unregistered deployments, a browser an earlier
+ * UTS sign-in bound keeps today's answers: a signed-out (ended) binding reauthenticates with its
+ * passkey into a NextAuth session, and an unconfirmed request on a never-used (initial) binding
+ * keeps the native ticket.
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `PasskeyVerificationError` code on refusal, 429 when the client exceeds the

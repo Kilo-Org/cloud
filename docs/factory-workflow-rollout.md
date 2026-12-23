@@ -15,7 +15,7 @@ export FACTORY_WORKFLOW_DEV_DEPLOYMENT=local-factory
 export FACTORY_WORKFLOW_DEV_ORGANIZATION_ID=11111111-1111-4111-8111-111111111111
 export FACTORY_IDENTITY_DEV_ORGANIZATION_IDS=$FACTORY_WORKFLOW_DEV_ORGANIZATION_ID
 export FACTORY_GITHUB_DEV_ORIGIN=http://127.0.0.1:4790
-export UTS_BROWSER_SESSIONS=on EMAIL_SIGNUPS_ENABLED=true
+export EMAIL_SIGNUPS_ENABLED=true
 ```
 
 1. Follow [local setup](../DEVELOPMENT.md) with a disposable PostgreSQL and Redis. Run `pnpm dev:mock-github` in a separate terminal. Run `KILO_PORT_OFFSET=auto pnpm dev:env nextjs`, `pnpm test:db`, then set `KILO_DEV_ORIGIN` to the generated Web origin (including offset). Put the above settings in the worktree's ignored, mode-0600 `.env.development.local` **after** environment generation, without the `export` keyword, using the actual generated values, not shell expressions. Keep them out of tmux arguments. Use a fresh tmux server or ensure it has no conflicting environment. Run `KILO_PORT_OFFSET=auto pnpm dev:start nextjs`. Check `pnpm dev:status --json` for Web, Git Token Service and the [local identity stack](../DEVELOPMENT.md#local-identity-stack). The launcher pins Web and Git Token Service to loopback, rejects a conflicting Web origin, disables Web dev request traces for this session and writes only identity settings to Git Token Service's private dev vars. Use a trusted machine and dedicated browser profile: localhost cookies span ports, so Factory and UTS must be trusted local processes. Factory does not forward browser cookies to either adapter. Never use a tunnel or untrusted localhost service. Remove the added entries after testing.
@@ -54,7 +54,7 @@ VALUES ('33333333-3333-4333-8333-333333333333','<subject>','owner');
 
 ## Local Consent Handoff
 
-Start the [local identity stack](../DEVELOPMENT.md#local-identity-stack) and run Web on loopback with `UTS_BROWSER_SESSIONS=on` and local Redis for approval state. Use a synthetic organization in the Sandbox allowlists and the local Factory workflow policy in UTS. Set `FACTORY_WORKFLOW_DEV_DEPLOYMENT`, `FACTORY_WORKFLOW_DEV_ORGANIZATION_ID`, and `FACTORY_WORKFLOW_DEV_HANDOFF_SECRET` on Web. Use a dedicated secret of 32 random bytes encoded as unpadded base64url. Share it with the local Factory **server** only, never with Designer or the browser. Do not use these settings to enable a Vercel deployment.
+Start the [local identity stack](../DEVELOPMENT.md#local-identity-stack) and run Web on loopback with local Redis for approval state. Use a synthetic organization in the Sandbox allowlists and the local Factory workflow policy in UTS. Set `FACTORY_WORKFLOW_DEV_DEPLOYMENT`, `FACTORY_WORKFLOW_DEV_ORGANIZATION_ID`, and `FACTORY_WORKFLOW_DEV_HANDOFF_SECRET` on Web. Use a dedicated secret of 32 random bytes encoded as unpadded base64url. Share it with the local Factory **server** only, never with Designer or the browser. Do not use these settings to enable a Vercel deployment.
 
 Factory must persist an immutable pending activation before it calls `POST /api/internal/factory/workflow-approval` with the handoff bearer and the following body. Use its verified Kilo subject, a positive pinned workflow revision, UUIDs for organization and all three Factory IDs, and a lowercase `owner/repo` approved for that organization. Do not send a generic target or scopes.
 

@@ -236,9 +236,9 @@ function acceptsBrowserSessions(): boolean {
  * session. With the JWT strategy the read only parses and re-serializes request
  * cookies, so a throw means the cookies are unusable, for example a malformed
  * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
- * session token. Any other failure is rethrown so it stays visible. Only where
- * `UTS_BROWSER_SESSIONS` does not select UTS does a bare NextAuth session sign
- * anyone in; where it does, that cookie is the retired browser credential.
+ * session token. Any other failure is rethrown so it stays visible. Only on
+ * unregistered deployments without UTS browser sessions does a bare NextAuth
+ * session sign anyone in; where UTS serves, that cookie is the retired browser credential.
  */
 async function readSession(
   cookieHeader: string | null,

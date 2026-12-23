@@ -1,8 +1,5 @@
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  utsBrowserSessionEnvironment,
-  utsBrowserSessionServingEnvironment,
-} from './browser-session-config';
+import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 /**
  * Drain scope for the UTS account-import outbox. Production configuration (`utsAccountImportDrain`)
@@ -14,10 +11,7 @@ export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string 
 export function webAccountCopyEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return (
-    utsBrowserSessionServingEnvironment(env) === 'production' ||
-    utsBrowserSessionEnvironment(env) !== null
-  );
+  return utsBrowserSessionServingEnvironment(env) !== null;
 }
 
 export function getWebCopyRpId(): string {

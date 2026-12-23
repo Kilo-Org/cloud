@@ -135,7 +135,12 @@ import {
   setAuthActionSinkForTest,
   type AuthActionEvent,
 } from '@/lib/auth/auth-audit';
-import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
+import {
+  noteUtsAuthMethodReceipt,
+  observeUtsAuthMethod,
+  recordAcceptedUtsAccountImport,
+  utsAuthMethodReceipt,
+} from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -226,11 +231,12 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 const originalEnv = process.env;
 beforeEach(() => {
   mockCredentialSession = null;
-  process.env = { ...originalEnv };
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
-  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env = {
+    ...originalEnv,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  };
 });
 afterEach(() => {
   process.env = originalEnv;
@@ -1523,18 +1529,14 @@ describe('sign-in audit rows', () => {
         profile: claims,
       };
     };
-    const stalled = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const settled = { success: true, user, isNew: false } as const;
-    mockCreateOrUpdateUser
-      .mockImplementationOnce(async () => {
-        stalled.resolve();
-        await release.promise;
-        return settled;
-      })
-      .mockResolvedValueOnce(settled);
     const older = callback('example.test');
     const newer = callback();
+    // In production UTS always serves browser sign-in, so a bare NextAuth signIn callback without
+    // a browser attempt is refused instead of settling directly.
+    setValidTurnstileCookie();
+    await expect(signIn(older)).resolves.toBe('/users/sign_in?error=SIGN-IN-UNFINISHED');
+
+    const method = { provider: 'google' as const, provider_account_id: subject };
     const fixedTime = new Date().toISOString();
     const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
     const allowReservation = Promise.withResolvers<void>();
@@ -1544,40 +1546,60 @@ describe('sign-in audit rows', () => {
       .mockImplementationOnce((...args) =>
         allowReservation.promise.then(() => transaction(...args))
       );
-    setValidTurnstileCookie();
-    const olderResult = Promise.resolve(signIn(older));
+    let olderReceiptId: string | undefined;
     try {
-      await Promise.race([
-        stalled.promise,
-        olderResult.then((result: string | boolean) => {
-          throw new Error(`Expected legacy account settlement, got ${result}`);
-        }),
-      ]);
+      olderReceiptId = noteUtsAuthMethodReceipt(older.account ?? null);
+      expect(olderReceiptId).toBeDefined();
       expect(holdReservation).toHaveBeenCalledTimes(1);
       holdReservation.mockRestore();
-      setValidTurnstileCookie();
-      await expect(signIn(newer)).resolves.toBe(true);
-      await issueSession(newer);
+
+      const newerReceiptId = noteUtsAuthMethodReceipt(newer.account ?? null);
+      expect(newerReceiptId).toBeDefined();
       const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
       expect(newerReceipt).toMatchObject({
         observedAt: fixedTime,
         receiptOrder: expect.any(String),
       });
+      await recordAcceptedUtsAccountImport(
+        user.id,
+        method,
+        async () =>
+          newerReceipt && newer.account
+            ? observeUtsAuthMethod(
+                method,
+                newer.account,
+                newer.profile,
+                async () => [],
+                newerReceipt
+              )
+            : undefined,
+        newerReceiptId
+      );
+
       allowReservation.resolve();
       const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
       if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
         throw Error('Missing receipts');
       expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
+      await recordAcceptedUtsAccountImport(
+        user.id,
+        method,
+        async () =>
+          older.account
+            ? observeUtsAuthMethod(
+                method,
+                older.account,
+                older.profile,
+                async () => [],
+                olderReceipt
+              )
+            : undefined,
+        olderReceiptId
+      );
     } finally {
       holdReservation.mockRestore();
       allowReservation.resolve();
-      release.resolve();
-      try {
-        await expect(olderResult).resolves.toBe(true);
-        await issueSession(older);
-      } finally {
-        clock.mockRestore();
-      }
+      clock.mockRestore();
     }
     expect(
       await db.query.user_auth_provider.findFirst({

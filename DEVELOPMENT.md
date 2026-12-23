@@ -255,13 +255,12 @@ the flag lets a non-development process present the loopback workload identity i
 Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes that
 `beforeSend` keeps; a dropped event sends none.
 
-1. Start the local stack with the UTS browser sign-in selected on the development
-   server. The development server otherwise signs in through the retired NextAuth
-   path, which does not create the interactive UTS session. The UTS browser cookies
-   belong to `localhost` and work on every `localhost` port later:
+1. Start the local stack (UTS browser sign-in is always enabled on the local
+   development server). The UTS browser cookies belong to `localhost` and work on
+   every `localhost` port later:
 
    ```bash
-   printf 'UTS_BROWSER_SESSIONS=on\nEMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
+   printf 'EMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
    pnpm dev:start
    ```
 
@@ -334,7 +333,6 @@ Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes th
    KILO_PORT_OFFSET=auto pnpm dev:start local-auth postgres redis redis-http
    cd apps/web
    env STS_URL=http://localhost:8825 \
-     UTS_BROWSER_SESSIONS=on \
      STS_LOCAL_IDENTITY_ENABLED=true \
      STS_LOCAL_IDENTITY_FILE=../../.wrangler/dev-auth/web.identity \
      STS_LOCAL_WORKLOAD=web \

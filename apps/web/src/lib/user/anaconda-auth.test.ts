@@ -59,7 +59,12 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
+  });
   mockCapture.mockReset();
 });
 

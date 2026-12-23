@@ -233,5 +233,33 @@ describe('UTS reader workload-oidc service account admission', () => {
       );
       expect(malformed).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
     }
+
+    const cimdClientId = 'https://client.example.com/oauth/client.json';
+    const validCimd = await signedReader.read(
+      mint({ sub: 'user-human-123', client_id: cimdClientId }),
+      new Request(signedDeployment.resource, { method: 'POST' }),
+      signedDeployment,
+      () => {}
+    );
+    expect(validCimd).toMatchObject({ kind: 'accepted' });
+    if (validCimd.kind === 'accepted') {
+      expect(validCimd.props.clientId).toBe(cimdClientId);
+    }
+
+    for (const malformedClientId of [
+      'https://client.example.com:8443/oauth/client.json',
+      'https://client.example.com/oauth/client.json?',
+      'https://client.example.com/oauth/client.json#',
+      'https://client.example.com/oauth/client.json?x=1',
+      'https://CLIENT.example.com/oauth/client.json',
+    ]) {
+      const malformedClient = await signedReader.read(
+        mint({ sub: 'user-human-123', client_id: malformedClientId }),
+        new Request(signedDeployment.resource, { method: 'POST' }),
+        signedDeployment,
+        () => {}
+      );
+      expect(malformedClient).toMatchObject({ kind: 'refused', reason: 'client_not_allowed' });
+    }
   });
 });

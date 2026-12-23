@@ -26,7 +26,10 @@ import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { AccessTokenKeys } from '../account/bearer';
 import {
+  createIdentityStoreSession,
   type IdentityStore,
+  identityStoreForSession,
+  releaseIdentityStore,
   SHARED_OPERATION_DEADLINE_MS,
   type UtsDb,
   withIdentityStore,
@@ -52,6 +55,7 @@ import {
   botLeaseGrant,
   workflowGrantBinding,
   workflowGrantBindings,
+  type OrgBinding,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
@@ -127,15 +131,21 @@ export type BotRuntimeStore = {
   revoke(input: Lease, store?: IdentityStore): Promise<z.infer<typeof Revoked> | null>;
 };
 
+type ReadBinding = (grantId: string) => Promise<OrgBinding | null>;
+type ReadBindings = (grantIds: readonly string[]) => Promise<Map<string, OrgBinding>>;
+type ReleaseStore = () => void;
+
 export function botRuntimeDelegations(
   connection: string,
   context: WaitUntil,
   ports: AuthorityPorts
 ): BotRuntimeStore {
-  const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
-    withIdentityStore(connection, context, work, {
+  const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) => {
+    const session = createIdentityStoreSession(connection, context, {
       operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
     });
+    return session.scope(() => work(identityStoreForSession(session)));
+  };
   const usingStore = <Result>(
     store: IdentityStore | undefined,
     work: (store: IdentityStore) => Promise<Result>
@@ -144,10 +154,15 @@ export function botRuntimeDelegations(
     return usingStore(store, shared => shared.transaction(work));
   }
   /** The grant owner's live membership and original WorkOS connection, read before the transaction names them. */
-  async function authorityOf(store: IdentityStore, grantId: string) {
-    const binding = await store.drizzle(db => workflowGrantBinding(db, grantId));
+  async function authorityOf(readBinding: ReadBinding, release: ReleaseStore, grantId: string) {
+    const binding = await readBinding(grantId);
     if (binding === null) return null;
     const connectionId = binding.ssoConnectionId ?? null;
+    if (binding.orgId === null && connectionId === null) {
+      return { authority: null, sessionSso: null };
+    }
+    // The binding read is done: release the held primary connection before the outbound reads.
+    release();
     const [authority, sessionSso] = await Promise.all([
       resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
       connectionId === null
@@ -158,7 +173,8 @@ export function botRuntimeDelegations(
   }
   /** The memberships and original WorkOS connection an automation source rests on, read before its transaction. */
   async function automationAuthorities(
-    store: IdentityStore,
+    readBindings: ReadBindings,
+    release: ReleaseStore,
     source: AutomationRuntimeSource
   ): Promise<AutomationAuthorities> {
     const org = source.organizationId;
@@ -174,9 +190,17 @@ export function botRuntimeDelegations(
       return pending;
     };
     const principal = org === null ? Promise.resolve(null) : resolve(source.subject, org);
-    const bindings = store.drizzle(db =>
-      workflowGrantBindings(db, rootId === null ? [source.grantId] : [source.grantId, rootId])
+    // The principal lookup starts while the binding read runs. Mark it handled so an early
+    // rejection does not surface as unhandled before the bindings phase settles.
+    void principal.catch(() => undefined);
+    const bindingsRead = readBindings(
+      rootId === null ? [source.grantId] : [source.grantId, rootId]
     );
+    const bindings = bindingsRead.then(resolved => {
+      // Release the held lookup connection before any outbound authority call derived from it.
+      release();
+      return resolved;
+    });
     const orgAuthority = bindings.then(bindings => {
       const owner = org === null ? undefined : bindings.get(source.grantId.toLowerCase());
       return owner === undefined || org === null ? null : resolve(owner.accountId, org);
@@ -208,8 +232,13 @@ export function botRuntimeDelegations(
     };
   }
   /** What a delegation lease rests on, read before its transaction opens. */
-  async function leaseAuthority(store: IdentityStore, environment: string, id: string) {
-    const lease = await store.drizzle(db => botLeaseGrant(db, environment, id));
+  async function leaseAuthority(
+    readLease: () => Promise<{ grantId: string; automationSource: unknown } | null>,
+    readBinding: ReadBinding,
+    readBindings: ReadBindings,
+    release: ReleaseStore
+  ) {
+    const lease = await readLease();
     if (lease === null) return null;
     const parsed =
       lease.automationSource === null
@@ -217,12 +246,12 @@ export function botRuntimeDelegations(
         : AutomationRuntimeSourceSchema.safeParse(lease.automationSource);
     if (parsed?.success === true) {
       return {
-        authorities: await automationAuthorities(store, parsed.data),
+        authorities: await automationAuthorities(readBindings, release, parsed.data),
         authority: null,
         sessionSso: null,
       };
     }
-    const resolved = await authorityOf(store, lease.grantId);
+    const resolved = await authorityOf(readBinding, release, lease.grantId);
     return {
       authorities: null,
       authority: resolved?.authority ?? null,
@@ -230,15 +259,20 @@ export function botRuntimeDelegations(
     };
   }
   /** What an already-read delegation lease rests on, without re-reading the lease row. */
-  async function leaseAuthorityOf(store: IdentityStore, link: RuntimeLink) {
+  async function leaseAuthorityOf(
+    readBinding: ReadBinding,
+    readBindings: ReadBindings,
+    release: ReleaseStore,
+    link: RuntimeLink
+  ) {
     if ('scope' in link) {
       return {
-        authorities: await automationAuthorities(store, link),
+        authorities: await automationAuthorities(readBindings, release, link),
         authority: null,
         sessionSso: null,
       };
     }
-    const resolved = await authorityOf(store, link.grantId);
+    const resolved = await authorityOf(readBinding, release, link.grantId);
     return {
       authorities: null,
       authority: resolved?.authority ?? null,
@@ -247,18 +281,39 @@ export function botRuntimeDelegations(
   }
   return {
     withStore,
-    register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper, tokenIssuedAt }) =>
-      withIdentityStore(connection, context, async store => {
-        const lifetime =
-          tokenIssuedAt === undefined
-            ? null
-            : Math.min(300, Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000));
-        if (lifetime !== null && lifetime < 1) return { status: 'invalid_grant' };
-        const authorities = 'scope' in link ? await automationAuthorities(store, link) : null;
-        const botAuthorities = authorities === null ? await authorityOf(store, link.grantId) : null;
-        const authority = botAuthorities?.authority ?? null;
-        const sessionSso = botAuthorities?.sessionSso ?? null;
-        return store.transaction(async tx => {
+    register: async ({
+      environment,
+      id,
+      link,
+      scope,
+      issuedAt,
+      kid,
+      deadline,
+      pepper,
+      tokenIssuedAt,
+    }) => {
+      const lifetime =
+        tokenIssuedAt === undefined
+          ? null
+          : Math.min(300, Math.floor((deadline.getTime() - tokenIssuedAt.getTime()) / 1000));
+      if (lifetime !== null && lifetime < 1) return { status: 'invalid_grant' };
+      const run = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
+        withIdentityStore(connection, context, work, {
+          operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
+        });
+      const readBinding: ReadBinding = grantId =>
+        run(store => store.drizzle(db => workflowGrantBinding(db, grantId)));
+      const readBindings: ReadBindings = grantIds =>
+        run(store => store.drizzle(db => workflowGrantBindings(db, grantIds)));
+      const release: ReleaseStore = () => undefined;
+      const authorities =
+        'scope' in link ? await automationAuthorities(readBindings, release, link) : null;
+      const botAuthorities =
+        authorities === null ? await authorityOf(readBinding, release, link.grantId) : null;
+      const authority = botAuthorities?.authority ?? null;
+      const sessionSso = botAuthorities?.sessionSso ?? null;
+      return run(store =>
+        store.transaction(async tx => {
           await lockBotRuntime(tx, environment, id);
           if ((await lockRuntimePepper(tx, environment)) !== pepper.generation) {
             return { status: 'pepper_unavailable' };
@@ -411,8 +466,9 @@ export function botRuntimeDelegations(
               token_id: tokenId,
             }),
           };
-        });
-      }),
+        })
+      );
+    },
     read: ({ environment, id }, sharedStore) =>
       usingStore(sharedStore, async store =>
         store.drizzle(async db => {
@@ -512,14 +568,32 @@ export function botRuntimeDelegations(
           return link.success ? link.data : null;
         })
       ),
-    issue: ({ environment, id, pepper, issuedAt, link }, sharedStore) =>
-      usingStore(sharedStore, async store => {
-        const lease =
-          link === undefined
-            ? await leaseAuthority(store, environment, id)
-            : await leaseAuthorityOf(store, link);
-        if (lease === null) return null;
-        return store.transaction(async tx => {
+    issue: async ({ environment, id, pepper, issuedAt, link }, sharedStore) => {
+      const readVia = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
+        sharedStore === undefined
+          ? withIdentityStore(connection, context, work, {
+              operationDeadlineMillis: SHARED_OPERATION_DEADLINE_MS,
+            })
+          : work(sharedStore);
+      const readBinding: ReadBinding = grantId =>
+        readVia(store => store.drizzle(db => workflowGrantBinding(db, grantId)));
+      const readBindings: ReadBindings = grantIds =>
+        readVia(store => store.drizzle(db => workflowGrantBindings(db, grantIds)));
+      const release: ReleaseStore = () => {
+        if (sharedStore !== undefined) releaseIdentityStore(sharedStore);
+      };
+      const lease =
+        link === undefined
+          ? await leaseAuthority(
+              () => readVia(store => store.drizzle(db => botLeaseGrant(db, environment, id))),
+              readBinding,
+              readBindings,
+              release
+            )
+          : await leaseAuthorityOf(readBinding, readBindings, release, link);
+      if (lease === null) return null;
+      return readVia(store =>
+        store.transaction(async tx => {
           const live =
             lease.authorities !== null
               ? await liveAutomationLease(tx, environment, id, lease.authorities)
@@ -563,8 +637,9 @@ export function botRuntimeDelegations(
             lifetime_seconds: lifetime,
             token_id: tokenId,
           });
-        });
-      }),
+        })
+      );
+    },
     revoke: ({ environment, id }, store) =>
       transaction(async tx => {
         await lockBotRuntime(tx, environment, id);

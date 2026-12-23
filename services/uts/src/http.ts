@@ -95,7 +95,7 @@ import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache
 import { browserSessionWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
-import { type AccountPorts, identityStoreAccount } from './account/store';
+import { type AccountPorts, accountAccess } from './account/store';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
@@ -640,10 +640,7 @@ function accountDeps(
   };
   return {
     config,
-    account: work =>
-      withIdentityStore(binding.connectionString, ctx, store =>
-        work(identityStoreAccount(store, ports))
-      ),
+    account: work => accountAccess(binding.connectionString, ctx, ports)(work),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),

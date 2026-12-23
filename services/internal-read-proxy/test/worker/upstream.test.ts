@@ -444,6 +444,13 @@ describe('redactSensitive', () => {
       ['note="bad token:" key="hunter2"', 'hunter2'],
       ['note="bad token:" session_id="hunter2"', 'hunter2'],
       ['note="bad token:" database_url="hunter2"', 'hunter2'],
+      ['note="bad token:" dsnUrl="hunter2"', 'hunter2'],
+      ['note="bad token:" sentryDSN="hunter2"', 'hunter2'],
+      ['note="bad token:" userJWT="hunter2"', 'hunter2'],
+      ['note="bad token:" userSession="hunter2"', 'hunter2'],
+      ['[{note="bad token:"}, {password="hunter2"}]', 'hunter2'],
+      ['[{note="bad token:"}] , status=401\npassword="hunter2"', 'hunter2'],
+      ['msg="bad token:" status=401\n{password="hunter2"}', 'hunter2'],
       [
         `level=warn msg="invalid token:" status=401\n${'x'.repeat(4200)}\nlevel=info password="hunter2"`,
         'hunter2',

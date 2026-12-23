@@ -131,6 +131,43 @@ describe('createMarkdownParseCache', () => {
     expect(cache.size).toBe(0);
     expect(cache.sourceUnits).toBe(0);
   });
+
+  it('deeply freezes admitted trees including deep, shared, and cyclic references', () => {
+    const cache = createMarkdownParseCache();
+    const shared = { type: 'shared' };
+    const root: Record<string, unknown> = { type: 'root', shared, again: shared };
+    root.self = root;
+    let leaf: Record<string, unknown> = { type: 'leaf' };
+    root.child = leaf;
+    for (let i = 0; i < 20_000; i += 1) {
+      leaf.child = { type: 'node' };
+      leaf = leaf.child as Record<string, unknown>;
+    }
+    const bytes = new Uint8Array([1, 2, 3]);
+    root.bytes = bytes;
+
+    cache.set('deep', root as unknown as MarkdownParseTree);
+
+    expect(cache.get('deep')).toBe(root);
+    expect(Object.isFrozen(root)).toBe(true);
+    expect(Object.isFrozen(shared)).toBe(true);
+    expect(Object.isFrozen(leaf)).toBe(true);
+    expect(Object.isFrozen(bytes)).toBe(false);
+  });
+
+  it('does not freeze entries when maxEntries is zero or the source is oversized', () => {
+    const disabled = createMarkdownParseCache({ maxEntries: 0, maxSourceUnits: 100 });
+    const disabledTree = parseNode('disabled');
+    disabled.set('a', disabledTree);
+    expect(disabled.size).toBe(0);
+    expect(Object.isFrozen(disabledTree)).toBe(false);
+
+    const bounded = createMarkdownParseCache({ maxEntries: 8, maxSourceUnits: 5 });
+    const oversizedTree = parseNode('oversized');
+    bounded.set('too long source', oversizedTree);
+    expect(bounded.size).toBe(0);
+    expect(Object.isFrozen(oversizedTree)).toBe(false);
+  });
 });
 
 describe('markdown parse cache plugin with the real remark parser', () => {
@@ -150,22 +187,43 @@ describe('markdown parse cache plugin with the real remark parser', () => {
     }
   });
 
-  it('falls back to parsing when a cached tree cannot be cloned', () => {
+  it('returns the cached immutable tree directly on hits without calling structuredClone', () => {
     const cache = createMarkdownParseCache();
     const calls: ParserCalls = { count: 0 };
-    const source = '**clone fallback**';
+    const source = '**cached tree**';
     const baseline = uncachedRender(source);
-    cachedRender(source, cache, calls);
-    const clone = jest.spyOn(globalThis, 'structuredClone').mockImplementation(() => {
-      throw new Error('Clone unavailable');
-    });
+    const clone = jest.spyOn(globalThis, 'structuredClone');
     try {
       expect(cachedRender(source, cache, calls)).toBe(baseline);
-      expect(calls.count).toBe(2);
+      expect(cachedRender(source, cache, calls)).toBe(baseline);
+      expect(calls.count).toBe(1);
       expect(cache.size).toBe(1);
+      expect(clone).not.toHaveBeenCalled();
     } finally {
       clone.mockRestore();
     }
+  });
+
+  it('returns the same frozen parse tree reference on every cache hit', () => {
+    const cache = createMarkdownParseCache();
+    let parserCalls = 0;
+    const tree = parseNode('root');
+    const processor = {
+      parser: (_document: string) => {
+        parserCalls += 1;
+        return tree;
+      },
+    };
+    const plugin = createMarkdownParseCachePlugin(cache);
+    plugin.call(processor as never);
+
+    const first = processor.parser('doc');
+    const second = processor.parser('doc');
+
+    expect(first).toBe(tree);
+    expect(second).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(parserCalls).toBe(1);
   });
 
   it('reuses the cached parse on a repeat render without touching the original parser', () => {
@@ -206,15 +264,15 @@ describe('markdown parse cache plugin with the real remark parser', () => {
     expect(calls.count).toBe(1);
   });
 
-  it('snapshots the pristine parse and isolates the cached tree from later mutations', () => {
+  it('rejects strict-mode mutation of the cached tree and leaves it unchanged', () => {
     const cache = createMarkdownParseCache();
     const calls: ParserCalls = { count: 0 };
     const source = 'pristine markdown body';
 
-    cachedRender(source, cache, calls, [createMutationPlugin()]);
+    expect(() => cachedRender(source, cache, calls, [createMutationPlugin()])).toThrow(TypeError);
     expect(cache.get(source)?.data).toBeUndefined();
 
-    cachedRender(source, cache, calls, [createMutationPlugin()]);
+    expect(() => cachedRender(source, cache, calls, [createMutationPlugin()])).toThrow(TypeError);
     expect(cache.get(source)?.data).toBeUndefined();
     expect(calls.count).toBe(1);
   });

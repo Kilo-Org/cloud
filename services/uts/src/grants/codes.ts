@@ -3,6 +3,7 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   isOidcScope,
@@ -199,7 +200,7 @@ export async function issueCode(
       scopes.length !== 1 ||
       audiences.length !== 1 ||
       audiences[0] !== 'kilo-api' ||
-      redirectUri !== 'com.kilocode.kiloapp:/oauth/callback')
+      redirectUri !== KILO_MOBILE_REDIRECT_URI)
   ) {
     return { outcome: 'invalid_scope' };
   }

@@ -27,7 +27,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_NATIVE_LOOPBACK_CALLBACK_PATH,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { type Page, chromium } from 'playwright';
@@ -45,10 +53,11 @@ const chromiumPath = process.env.UTS_E2E_CHROMIUM;
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = `e2e:passkey-${randomUUID()}`;
-const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
-const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
+const MOBILE_REDIRECT = KILO_MOBILE_REDIRECT_URI;
+const CLI_HOST = '127.0.0.1';
+const CLI_REDIRECT = `http://${CLI_HOST}:4100${KILO_NATIVE_LOOPBACK_CALLBACK_PATH}`;
 /** Scopes the registry gives both the CLI and the mobile app. */
-const SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
+const SCOPES = `${SESSION_SYNC_GRANTS_EXCHANGE_SCOPE} ${EVENT_SERVICE_SUBSCRIBE_SCOPE}`;
 const DAY_SECONDS = 86_400;
 
 /** Every credential value the run handles; none may appear in an audit row. */
@@ -277,7 +286,7 @@ async function main() {
     page,
     authorizeUrl({
       response_type: 'code',
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       redirect_uri: MOBILE_REDIRECT,
       code_challenge: sha256(verifier).toString('base64url'),
       code_challenge_method: 'S256',
@@ -311,7 +320,7 @@ async function main() {
       grant_type: 'authorization_code',
       code,
       redirect_uri: MOBILE_REDIRECT,
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       code_verifier: verifier,
       device_label: 'E2E phone',
       device_platform: 'ios',
@@ -348,8 +357,8 @@ async function main() {
     {
       grant_type: 'refresh_token',
       refresh_token: mobileGrant,
-      client_id: 'kilo-mobile',
-      scope: 'event-service:events.subscribe',
+      client_id: KILO_MOBILE_CLIENT_ID,
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     },
     await mobile.proof('/token')
   );
@@ -367,11 +376,11 @@ async function main() {
   const cliVerifier = randomBytes(32).toString('base64url');
   const cliUrl = authorizeUrl({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CLI_REDIRECT,
     code_challenge: sha256(cliVerifier).toString('base64url'),
     code_challenge_method: 'S256',
-    scope: 'event-service:events.subscribe',
+    scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     state: 'cli-e2e',
     dpop_jkt: cli.jkt,
   });
@@ -410,7 +419,7 @@ async function main() {
   const stale = await context.request.get(
     authorizeUrl({
       response_type: 'code',
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       redirect_uri: MOBILE_REDIRECT,
       code_challenge: sha256(verifier).toString('base64url'),
       code_challenge_method: 'S256',
@@ -430,8 +439,8 @@ async function main() {
   // 4. Device grant: the CLI asks, polls, the user approves on the device page.
   const authorize = async () => {
     const started = await post('/device_authorization', {
-      client_id: 'kilo-cli',
-      scope: 'event-service:events.subscribe',
+      client_id: KILO_CLI_CLIENT_ID,
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     });
     check(started.status === 200, 'device authorization');
     const parsed = DeviceAuthorizationSchema.parse(started.body);
@@ -598,7 +607,7 @@ async function main() {
       {
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
         device_code: authorization.device_code,
-        client_id: 'kilo-cli',
+        client_id: KILO_CLI_CLIENT_ID,
         device_label: 'E2E headless',
         device_platform: 'linux',
       },
@@ -716,7 +725,7 @@ async function main() {
     {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       device_code: authorization.device_code,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
     },
     await thief.proof('/token')
   );
@@ -735,7 +744,7 @@ async function main() {
   const issued = await post(
     '/tickets',
     {
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       refresh_token: mobileGrant,
       purpose: 'stream',
       resource: 'urn:kilo:service:event-service',

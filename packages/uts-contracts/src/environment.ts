@@ -25,6 +25,9 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
+/** The synthetic account the development hand-off signs in. */
+export const DEV_ACCOUNT_ID = `dev:${UTS_MINT_DEPLOYMENTS.development}`;
+
 /** Path of the UTS key set on the feed Worker's origin. */
 export const UTS_JWKS_PATH = '/.well-known/jwks.json';
 

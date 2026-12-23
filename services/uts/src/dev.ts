@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
+import { DEV_ACCOUNT_ID, encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
@@ -142,8 +142,7 @@ function devAuthority(env: DevEnv): Pick<MintOptions, 'ssoAuthority' | 'orgsDire
   };
 }
 
-/** The synthetic account the development hand-off signs in. */
-export const DEV_ACCOUNT_ID = 'dev:uts-local';
+export { DEV_ACCOUNT_ID };
 
 /**
  * `POST /__dev/manager/write` runs the rotation job's manager steps against the stand-in manager

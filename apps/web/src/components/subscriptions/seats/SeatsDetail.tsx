@@ -58,7 +58,7 @@ export function SeatsDetail({ organizationId }: { organizationId: string }) {
   const billingQuery = useQuery(
     trpc.organizations.subscription.getBillingHistory.queryOptions(
       { organizationId },
-      { enabled: !!organizationId }
+      { enabled: !!organizationId, trpc: { context: { skipBatch: true } } }
     )
   );
   const kiloPassQuery = useQuery(
@@ -70,10 +70,13 @@ export function SeatsDetail({ organizationId }: { organizationId: string }) {
 
   const fetchMoreBilling = useCallback(
     (cursor: string) =>
-      trpcClient.organizations.subscription.getBillingHistory.query({
-        organizationId,
-        cursor,
-      }),
+      trpcClient.organizations.subscription.getBillingHistory.query(
+        {
+          organizationId,
+          cursor,
+        },
+        { context: { skipBatch: true } }
+      ),
     [trpcClient, organizationId]
   );
   const billing = useCursorPagination({

@@ -1,7 +1,186 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ScheduledSeatCountNotice, SeatCountChangeMessage, SeatUpdateActions } from './SeatsDetail';
+import {
+  SeatsDetail,
+  ScheduledSeatCountNotice,
+  SeatCountChangeMessage,
+  SeatUpdateActions,
+} from './SeatsDetail';
 import { getScheduledSeatDecrease } from './scheduled-seat-decrease';
+
+type QueryOptionsInput = {
+  trpc?: { context?: { skipBatch?: boolean } };
+  enabled?: boolean;
+};
+
+type CursorPaginationOptions = {
+  fetchMore: (cursor: string) => Promise<unknown>;
+};
+
+const mockUseQuery = jest.fn();
+const mockGetSubscriptionQueryOptions = jest.fn((input: unknown, options?: QueryOptionsInput) => ({
+  queryKey: ['subscription', input],
+  ...options,
+}));
+const mockGetBillingHistoryQueryOptions = jest.fn(
+  (input: unknown, options?: QueryOptionsInput) => ({
+    queryKey: ['billing', input],
+    ...options,
+  })
+);
+const mockGetKiloPassSummaryQueryOptions = jest.fn(
+  (input: unknown, options?: QueryOptionsInput) => ({
+    queryKey: ['kiloPass', input],
+    ...options,
+  })
+);
+const mockFetchMoreBilling = jest.fn(async () => ({
+  entries: [],
+  cursor: null,
+  hasMore: false,
+}));
+let mockCursorPaginationOptions: CursorPaginationOptions | undefined;
+let mockBillingState: {
+  data: undefined;
+  isLoading: boolean;
+  isPending: boolean;
+};
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (...args: unknown[]) => mockUseQuery(...args),
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({
+    organizations: {
+      subscription: {
+        get: { queryOptions: mockGetSubscriptionQueryOptions, queryKey: () => [] },
+        getBillingHistory: {
+          queryOptions: mockGetBillingHistoryQueryOptions,
+          queryKey: () => [],
+        },
+        getCustomerPortalUrl: { mutate: jest.fn() },
+        cancel: { mutate: jest.fn() },
+        cancelBillingCycleChange: { mutate: jest.fn() },
+        stopCancellation: { mutate: jest.fn() },
+        updateSeats: { mutate: jest.fn() },
+        changeBillingCycle: { mutate: jest.fn() },
+      },
+      kiloPass: {
+        summary: { queryOptions: mockGetKiloPassSummaryQueryOptions },
+        pathKey: () => [],
+      },
+    },
+  }),
+  useRawTRPCClient: () => ({
+    organizations: {
+      subscription: {
+        getBillingHistory: { query: mockFetchMoreBilling },
+      },
+    },
+  }),
+}));
+
+jest.mock('@/components/subscriptions/useCursorPagination', () => ({
+  useCursorPagination: (options: CursorPaginationOptions) => {
+    mockCursorPaginationOptions = options;
+    return { entries: [], hasMore: false, isLoadingMore: false, loadMore: jest.fn() };
+  },
+}));
+
+jest.mock('@/components/subscriptions/BillingHistoryTable', () => ({
+  BillingHistoryTable: () => null,
+}));
+
+jest.mock('@/components/subscriptions/DetailPageHeader', () => ({
+  DetailPageHeader: () => null,
+}));
+
+jest.mock('@/components/payment/CreditExpiryNotice', () => ({
+  CreditExpiryNotice: () => null,
+  usePaidCreditPolicyReady: () => true,
+}));
+
+jest.mock('@/components/ui/confirm', () => ({
+  useConfirm: () => jest.fn(),
+}));
+
+jest.mock('@/app/api/organizations/hooks', () => ({
+  useOrganizationWithMembers: () => ({ data: { name: 'Acme', plan: 'teams' } }),
+}));
+
+const subscriptionData = {
+  subscription: {
+    status: 'active',
+    items: { data: [] },
+    schedule: null,
+    cancel_at_period_end: false,
+  },
+  totalSeats: 5,
+  seatsUsed: 2,
+  paidSeatItemId: null,
+  nextSeatCount: null,
+  nextSeatCountEffectiveAt: null,
+};
+
+describe('SeatsDetail', () => {
+  beforeEach(() => {
+    mockUseQuery.mockReset();
+    mockGetSubscriptionQueryOptions.mockClear();
+    mockGetBillingHistoryQueryOptions.mockClear();
+    mockGetKiloPassSummaryQueryOptions.mockClear();
+    mockFetchMoreBilling.mockClear();
+    mockCursorPaginationOptions = undefined;
+    mockBillingState = { data: undefined, isLoading: true, isPending: true };
+
+    mockUseQuery.mockImplementation((options?: { queryKey?: unknown[] }) => {
+      const key = options?.queryKey?.[0];
+      if (key === 'subscription') {
+        return { data: subscriptionData, isLoading: false };
+      }
+      if (key === 'billing') {
+        return mockBillingState;
+      }
+      return { data: undefined, isLoading: false };
+    });
+  });
+
+  function render() {
+    return renderToStaticMarkup(React.createElement(SeatsDetail, { organizationId: 'org-1' }));
+  }
+
+  test('queries billing history unbatched while subscription details stay batched', () => {
+    render();
+
+    expect(mockGetBillingHistoryQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org-1' },
+      { enabled: true, trpc: { context: { skipBatch: true } } }
+    );
+    expect(mockGetSubscriptionQueryOptions).toHaveBeenCalledWith(
+      { organizationId: 'org-1' },
+      { enabled: true }
+    );
+  });
+
+  test('renders primary seat details while billing history is still loading', () => {
+    const html = render();
+
+    expect(html).toContain('Subscription details');
+    expect(html).not.toContain('Loading subscription...');
+  });
+
+  test('loads additional billing history pages unbatched', async () => {
+    render();
+
+    await mockCursorPaginationOptions?.fetchMore('cursor-1');
+
+    expect(mockFetchMoreBilling).toHaveBeenCalledWith(
+      { organizationId: 'org-1', cursor: 'cursor-1' },
+      { context: { skipBatch: true } }
+    );
+  });
+});
 
 describe('SeatCountChangeMessage', () => {
   function render(currentSeats: number, newSeats: number, hasKiloPass = false) {

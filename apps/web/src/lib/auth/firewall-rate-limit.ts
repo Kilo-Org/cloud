@@ -1,92 +1,17 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
-import { captureMessage } from '@sentry/nextjs';
-import { checkRateLimit } from '@vercel/firewall';
 import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
+import {
+  reportFirewallRateLimitIssue,
+  runFirewallRateLimitCheck,
+} from '@kilocode/web-shared/lib/firewall-rate-limit';
 
-/**
- * A limiter that cannot answer affects every request an instance serves, so
- * one report a minute raises the alarm just as well as one per request.
- * Reporting per request would flood Sentry at exactly the moment the limiter
- * is not working.
- *
- * The throttle is per instance and per rule id, so a fleet of N instances
- * reports up to N times a minute for each affected rule. That is the ceiling
- * worth paying for module-level timestamps.
- */
-const RATE_LIMIT_REPORT_INTERVAL_MS = 60_000;
-const lastReportAt = new Map<string, number>();
-
-/**
- * Emits one error-level Sentry message per rule id per interval. Callers that
- * report a limiter answer on their own share this throttle, so the whole app
- * keeps a single reporting cadence.
- */
-export function reportFirewallRateLimitIssue(
-  rateLimitId: WebFirewallRateLimitId,
-  source: string,
-  message: string
-): void {
-  const now = Date.now();
-  if (now - (lastReportAt.get(rateLimitId) ?? 0) >= RATE_LIMIT_REPORT_INTERVAL_MS) {
-    lastReportAt.set(rateLimitId, now);
-    captureMessage(message, {
-      level: 'error',
-      tags: { source },
-    });
-  }
-}
-
-/**
- * Extracts only the routing headers `@vercel/firewall` needs (`host`,
- * `x-real-ip`, `x-forwarded-for`). Passing a full `Request` copies every
- * header as `x-rr-*`, which would forward credentials such as `authorization`
- * or `cookie` to the firewall endpoint.
- */
-export function firewallRateLimitHeaders(request: Request): {
-  host: string;
-  'x-real-ip': string;
-  'x-forwarded-for': string;
-} {
-  // A missing, relative, or malformed URL (test doubles, nonstandard
-  // callers) must not throw: fall back to the `host` header, then to ''.
-  let host = '';
-  try {
-    host = new URL(request.url).host;
-  } catch {
-    host = typeof request.headers?.get === 'function' ? (request.headers.get('host') ?? '') : '';
-  }
-  return firewallRateLimitHeadersFrom(request.headers, host);
-}
-
-/**
- * The same routing-header allowlist for a caller that holds bare headers
- * instead of a `Request`. Credential-bearing headers never cross into the
- * firewall SDK through either entry point.
- */
-export function firewallRateLimitHeadersFrom(
-  headers: Headers | Record<string, string | string[] | undefined>,
-  fallbackHost = ''
-): {
-  host: string;
-  'x-real-ip': string;
-  'x-forwarded-for': string;
-} {
-  const get = (name: string): string => {
-    if (headers instanceof Headers) return headers.get(name) ?? '';
-    for (const [key, value] of Object.entries(headers)) {
-      if (key.toLowerCase() === name) {
-        return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
-      }
-    }
-    return '';
-  };
-  return {
-    host: get('host') || fallbackHost,
-    'x-real-ip': get('x-real-ip'),
-    'x-forwarded-for': get('x-forwarded-for'),
-  };
-}
+export {
+  __test__,
+  firewallRateLimitHeaders,
+  firewallRateLimitHeadersFrom,
+  reportFirewallRateLimitIssue,
+} from '@kilocode/web-shared/lib/firewall-rate-limit';
 
 /**
  * The result of a firewall rate-limit check. `unavailable` means the limiter
@@ -137,16 +62,11 @@ export async function checkFirewallRateLimit(
   // The allowlist is enforced here, at the one boundary every caller crosses:
   // a full `Request` or header collection handed in by a caller can never
   // forward credential-bearing headers to the firewall endpoint.
-  const safeHeaders = request
-    ? firewallRateLimitHeaders(request)
-    : headers
-      ? firewallRateLimitHeadersFrom(headers)
-      : undefined;
-  let result: Awaited<ReturnType<typeof checkRateLimit>>;
+  let result: Awaited<ReturnType<typeof runFirewallRateLimitCheck>>;
   try {
-    result = await checkRateLimit(rateLimitId, {
+    result = await runFirewallRateLimitCheck(rateLimitId, {
       ...options,
-      ...(safeHeaders ? { headers: safeHeaders } : {}),
+      ...(request ? { request } : headers ? { headers } : {}),
     });
   } catch (error) {
     if (!unavailableOnThrow) {
@@ -212,10 +132,3 @@ export function firewallRateLimitRefusal(
   }
   return null;
 }
-
-/** Clears the report throttle between tests that share this module instance. */
-export const __test__ = {
-  resetReportThrottle(): void {
-    lastReportAt.clear();
-  },
-};

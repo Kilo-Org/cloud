@@ -552,6 +552,49 @@ describe('fetchPullRequestByNumber', () => {
     });
   });
 
+  it('derives stack size from pull_requests when the REST payload includes the array', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: {
+          number: 2,
+          position: 9,
+          size: 99,
+          pull_requests: [{ number: 1 }, { number: 7 }, { number: 8 }],
+        },
+      }),
+    });
+
+    await expect(fetchPullRequestByNumber(fetchParams)).resolves.toMatchObject({
+      stackNumber: 2,
+      stackPosition: 2,
+      stackSize: 3,
+    });
+  });
+
+  it('maps incoherent or PR-absent stack metadata to null fields', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: { number: 2, position: 4, size: 3 },
+      }),
+    });
+    await expect(fetchPullRequestByNumber(fetchParams)).resolves.toMatchObject({
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: { number: 2, pull_requests: [{ number: 1 }, { number: 8 }] },
+      }),
+    });
+    await expect(fetchPullRequestByNumber(fetchParams)).resolves.toMatchObject({
+      stackNumber: null,
+      stackPosition: null,
+      stackSize: null,
+    });
+  });
+
   it('reports an empty head repo when the head repository is gone (deleted fork)', async () => {
     mockPullsGet.mockResolvedValue({
       data: githubPrPayload({

@@ -1276,4 +1276,163 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_size: 2,
     });
   });
+
+  async function seedParentChild(args: { parentPr: number; childPr: number; prefix: string }) {
+    const parentWorktree = unique(`wt-${args.prefix}-parent`);
+    const childWorktree = unique(`wt-${args.prefix}-child`);
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique(`ses-${args.prefix}-parent`),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: args.parentPr,
+      branch: 'feature/parent',
+    });
+    await seedSession({
+      sessionId: unique(`ses-${args.prefix}-child`),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: args.childPr,
+      branch: 'feature/child',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: args.parentPr,
+      branch: 'feature/parent',
+    });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: args.childPr,
+      branch: 'feature/child',
+      baseRef: 'feature/parent',
+    });
+  }
+
+  it('does not overwrite a PR retargeted while the Stacks API call is in flight', async () => {
+    await seedParentChild({ parentPr: 4001, childPr: 4002, prefix: 'retarget' });
+    let fetched = false;
+    const fetchImpl = jest.fn(async () => {
+      if (!fetched) {
+        fetched = true;
+        await db
+          .update(github_branch_pull_requests)
+          .set({ pr_base_ref: 'feature/retargeted' })
+          .where(
+            and(
+              eq(github_branch_pull_requests.git_url, GIT_URL),
+              eq(github_branch_pull_requests.pr_number, 4002),
+              eq(github_branch_pull_requests.owned_by_user_id, OWNER.userId)
+            )
+          );
+      }
+      return stackResponse({
+        status: 201,
+        number: 91,
+        pullRequests: [{ number: 4001 }, { number: 4002 }],
+      });
+    }) as unknown as typeof fetch;
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 4002, headRef: 'feature/child', baseRef: 'feature/parent' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(await readCache(4002)).toMatchObject({
+      pr_base_ref: 'feature/retargeted',
+      stack_number: null,
+      stack_position: null,
+      stack_size: null,
+    });
+  });
+
+  it('does not downgrade a newer stack membership written while the API call is in flight', async () => {
+    await seedParentChild({ parentPr: 4101, childPr: 4102, prefix: 'newer-stack' });
+    let fetched = false;
+    const fetchImpl = jest.fn(async () => {
+      if (!fetched) {
+        fetched = true;
+        await db
+          .update(github_branch_pull_requests)
+          .set({ stack_number: 99, stack_position: 1, stack_size: 3 })
+          .where(
+            and(
+              eq(github_branch_pull_requests.git_url, GIT_URL),
+              eq(github_branch_pull_requests.pr_number, 4102),
+              eq(github_branch_pull_requests.owned_by_user_id, OWNER.userId)
+            )
+          );
+      }
+      return stackResponse({
+        status: 201,
+        number: 92,
+        pullRequests: [{ number: 4101 }, { number: 4102 }],
+      });
+    }) as unknown as typeof fetch;
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 4102, headRef: 'feature/child', baseRef: 'feature/parent' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(await readCache(4102)).toMatchObject({
+      stack_number: 99,
+      stack_position: 1,
+      stack_size: 3,
+    });
+  });
+
+  it('still persists stack membership when only unrelated columns changed concurrently', async () => {
+    await seedParentChild({ parentPr: 4201, childPr: 4202, prefix: 'unrelated' });
+    let fetched = false;
+    const fetchImpl = jest.fn(async () => {
+      if (!fetched) {
+        fetched = true;
+        await db
+          .update(github_branch_pull_requests)
+          .set({ review_decision_pending: true })
+          .where(
+            and(
+              eq(github_branch_pull_requests.git_url, GIT_URL),
+              eq(github_branch_pull_requests.pr_number, 4202),
+              eq(github_branch_pull_requests.owned_by_user_id, OWNER.userId)
+            )
+          );
+      }
+      return stackResponse({
+        status: 201,
+        number: 93,
+        pullRequests: [{ number: 4201 }, { number: 4202 }],
+      });
+    }) as unknown as typeof fetch;
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 4202, headRef: 'feature/child', baseRef: 'feature/parent' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(await readCache(4202)).toMatchObject({
+      review_decision_pending: true,
+      stack_number: 93,
+      stack_position: 2,
+      stack_size: 2,
+    });
+  });
 });

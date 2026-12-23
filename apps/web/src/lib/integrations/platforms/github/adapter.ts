@@ -19,6 +19,7 @@ import {
   getGitHubAppWebhookSecret,
 } from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
+import { normalizePrStack } from './pr-stack-cache';
 import { isGitHubIpAllowListDenial } from './ip-allow-list';
 import { lastLinkedPage } from './link-header';
 import {
@@ -2073,11 +2074,14 @@ export async function fetchPullRequestByNumber(params: {
       }
     }
 
-    const stack = (
-      pr as typeof pr & {
-        stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
-      }
-    ).stack;
+    const stack = normalizePrStack(
+      (
+        pr as typeof pr & {
+          stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
+        }
+      ).stack,
+      pr.number
+    );
     return {
       number: pr.number,
       htmlUrl: pr.html_url,
@@ -2093,9 +2097,9 @@ export async function fetchPullRequestByNumber(params: {
       baseRef: pr.base.ref,
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
-      stackNumber: stack?.number ?? null,
-      stackPosition: stack?.position ?? null,
-      stackSize: stack?.size ?? null,
+      stackNumber: stack.number,
+      stackPosition: stack.position,
+      stackSize: stack.size,
       ...(commitShas ? { commitShas } : {}),
     };
   } catch (error) {

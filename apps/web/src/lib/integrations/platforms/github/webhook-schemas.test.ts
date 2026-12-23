@@ -86,7 +86,20 @@ describe('PullRequestPayloadSchema stack metadata', () => {
     });
     const parsed = PullRequestPayloadSchema.parse(payload);
     expect(parsed.pull_request.base.ref).toBe('feature/a');
+    expect(parsed.changes).toEqual({ base: { ref: { from: 'main' } } });
   });
+
+  it.each([null, 'malformed', [], { base: null }, { base: { ref: { from: 'main' } } }])(
+    'accepts changes %j without rejecting the delivery',
+    changes => {
+      expect(
+        PullRequestPayloadSchema.safeParse({
+          ...pullRequestPayload({ action: 'edited' }),
+          changes,
+        }).success
+      ).toBe(true);
+    }
+  );
 });
 
 describe('InstallationDeletedWebhookPayloadSchema', () => {

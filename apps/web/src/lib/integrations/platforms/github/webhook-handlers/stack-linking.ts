@@ -14,6 +14,7 @@ import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/gi
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
+import { parseGitHubStackMembership, persistPrStackMembership } from '../pr-stack-cache';
 import {
   tenantCachePredicate,
   tenantSessionPredicate,
@@ -124,25 +125,12 @@ function parseStackData(data: unknown): {
   stackNumber: number | null;
   pullRequests: StackPullRequest[];
 } | null {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
-  const record = data as Record<string, unknown>;
-  const stackNumber =
-    typeof record.number === 'number' && Number.isInteger(record.number) ? record.number : null;
-  // The Stacks API response names the array `pull_requests`. There is no `size`
-  // field to trust: the array length is the stack size.
-  const raw = record.pull_requests;
-  if (!Array.isArray(raw)) return null;
-  const pullRequests: StackPullRequest[] = [];
-  for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null) return null;
-    const pr = entry as Record<string, unknown>;
-    if (typeof pr.number !== 'number' || !Number.isInteger(pr.number)) return null;
-    const base =
-      typeof pr.base === 'object' && pr.base !== null ? (pr.base as Record<string, unknown>) : null;
-    const baseRef = base && typeof base.ref === 'string' ? base.ref : null;
-    pullRequests.push({ number: pr.number, baseRef });
-  }
-  return { stackNumber, pullRequests };
+  const parsed = parseGitHubStackMembership(data);
+  if (parsed === null || parsed.pullRequests === null) return null;
+  return {
+    stackNumber: parsed.number,
+    pullRequests: parsed.pullRequests,
+  };
 }
 
 async function callStackApi(args: {
@@ -336,38 +324,6 @@ async function eligibleChildren(
     .limit(MAX_ELIGIBLE_CHILDREN);
 }
 
-async function persistStackMembership(args: {
-  gitUrl: string;
-  owner: WebhookInstallationOwner;
-  stackNumber: number | null;
-  fallbackStackNumber: number | null;
-  pullRequests: StackPullRequest[];
-}): Promise<void> {
-  const stackNumber = args.stackNumber ?? args.fallbackStackNumber;
-  if (stackNumber === null) return;
-  // The array is bottom-to-top and its length is the stack size. Do not read a
-  // `size` field from the response.
-  const size = args.pullRequests.length;
-  for (const [index, pullRequest] of args.pullRequests.entries()) {
-    await db
-      .update(github_branch_pull_requests)
-      .set({
-        stack_number: stackNumber,
-        stack_position: index + 1,
-        stack_size: size,
-        ...(pullRequest.baseRef === null ? {} : { pr_base_ref: pullRequest.baseRef }),
-        updated_at: sql`now()`,
-      })
-      .where(
-        and(
-          eq(github_branch_pull_requests.git_url, args.gitUrl),
-          eq(github_branch_pull_requests.pr_number, pullRequest.number),
-          tenantCachePredicate(args.owner)
-        )
-      );
-  }
-}
-
 type PairOutcome = 'linked' | 'skipped' | 'soft';
 
 async function attemptPair(args: PairArgs): Promise<PairOutcome> {
@@ -491,12 +447,13 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     return 'soft';
   }
 
-  await persistStackMembership({
+  await persistPrStackMembership({
     gitUrl: args.gitUrl,
     owner: args.owner,
     stackNumber: parsed.stackNumber,
     fallbackStackNumber: parentStackNumber,
     pullRequests: parsed.pullRequests,
+    expectedByPrNumber: args.cacheByPrNumber,
   });
   logExceptInTest('stack link: linked', {
     repo: args.gitUrl,

@@ -596,6 +596,48 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     );
   });
 
+  it('persists the canonically normalized stack tuple through the compare-and-set upsert', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({ stackNumber: 3, stackPosition: 2, stackSize: 3 })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ stack_number: 3, stack_position: 2, stack_size: 3 })
+    );
+    const set = lastUpsertConfig().set;
+    expect(new PgDialect().sqlToQuery(set.stack_number as SQL).params).toEqual([3]);
+    expect(new PgDialect().sqlToQuery(set.stack_position as SQL).params).toEqual([2]);
+    expect(new PgDialect().sqlToQuery(set.stack_size as SQL).params).toEqual([3]);
+  });
+
+  it('clears incoherent fetched stack metadata to null in the compare-and-set upsert', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({ stackNumber: 3, stackPosition: 4, stackSize: 2 })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ stack_number: null, stack_position: null, stack_size: null })
+    );
+    const set = lastUpsertConfig().set;
+    expect(new PgDialect().sqlToQuery(set.stack_size as SQL)).toEqual({ sql: 'null', params: [] });
+  });
+
   it('claims the refresh budget with the exact user tenant, installation, app, repo, and PR scope', async () => {
     mockLimit.mockResolvedValueOnce([
       makeCachedRow({ session: { pr_link_verified_at: VERIFIED_AT } }),

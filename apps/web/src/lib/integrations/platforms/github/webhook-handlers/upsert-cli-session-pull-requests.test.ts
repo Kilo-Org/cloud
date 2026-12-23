@@ -45,13 +45,20 @@ function makePayload(overrides: {
   /** Head repository full name — set to a fork to model a cross-repo PR. */
   headRepo?: string;
   baseRef?: string;
-  stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
+  stack?: {
+    number?: number | null;
+    position?: number | null;
+    size?: number | null;
+    pull_requests?: Array<{ number: number; base?: { ref?: string } }>;
+  } | null;
   /** The `stacked` action carries the stack at the payload top level. */
   topLevelStack?: {
     number?: number | null;
     position?: number | null;
     size?: number | null;
+    pull_requests?: Array<{ number: number; base?: { ref?: string } }>;
   } | null;
+  changes?: unknown;
 }): PullRequestPayload {
   const repo = overrides.repo ?? REPO;
   const headRepo = overrides.headRepo ?? repo;
@@ -86,6 +93,7 @@ function makePayload(overrides: {
       owner: { login: repo.split('/')[0] ?? 'owner' },
     },
     installation: { id: 1 },
+    ...(overrides.changes === undefined ? {} : { changes: overrides.changes }),
   };
 }
 
@@ -372,6 +380,208 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
       stack_number: null,
       stack_position: null,
       stack_size: null,
+    });
+  });
+
+  it('derives stack size from pull_requests.length and position from its index', async () => {
+    const branch = 'feature/pull-requests-stack';
+    await seedSession({ branch, owner: testOwner, prNumber: 140 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 140,
+        headRef: branch,
+        headSha: 'sha-140',
+        baseRef: 'feature/base',
+        topLevelStack: {
+          number: 8,
+          position: 9,
+          size: 99,
+          pull_requests: [{ number: 139 }, { number: 140 }, { number: 141, base: { ref: 'x' } }],
+        },
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 140 });
+    expect(row).toMatchObject({ stack_number: 8, stack_position: 2, stack_size: 3 });
+  });
+
+  it('preserves stack metadata and base ref on delayed non-authoritative deliveries', async () => {
+    const branch = 'feature/delayed-stack';
+    await seedSession({ branch, owner: testOwner, prNumber: 141 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 141,
+        headRef: branch,
+        headSha: 'sha-141',
+        baseRef: 'feature/parent',
+        topLevelStack: { number: 8, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'opened',
+        prNumber: 141,
+        headRef: branch,
+        headSha: 'sha-141',
+        baseRef: 'feature/stale-open-base',
+      }),
+      testOwner
+    );
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'synchronize',
+        prNumber: 141,
+        headRef: branch,
+        headSha: 'sha-141-new',
+        baseRef: 'feature/parent',
+        stack: { number: null, position: null, size: null },
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 141 });
+    expect(row).toMatchObject({
+      pr_base_ref: 'feature/parent',
+      stack_number: 8,
+      stack_position: 2,
+      stack_size: 3,
+    });
+  });
+
+  it('preserves stack metadata on a non-retargeting edited event and clears on changes.base', async () => {
+    const branch = 'feature/edited-retarget';
+    await seedSession({ branch, owner: testOwner, prNumber: 142 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 142,
+        headRef: branch,
+        headSha: 'sha-142',
+        baseRef: 'feature/parent',
+        topLevelStack: { number: 10, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 142,
+        headRef: branch,
+        headSha: 'sha-142',
+        baseRef: 'feature/parent',
+        title: 'renamed',
+      }),
+      testOwner
+    );
+    let [row] = await readUserRow({ userId: testUserId, prNumber: 142 });
+    expect(row).toMatchObject({ stack_number: 10, stack_position: 2, stack_size: 3 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'edited',
+        prNumber: 142,
+        headRef: branch,
+        headSha: 'sha-142',
+        baseRef: 'feature/parent',
+        changes: { base: { ref: { from: 'feature/parent' } } },
+        // Retargeting clears the stack even if the payload still carries it.
+        stack: { number: 10, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+    [row] = await readUserRow({ userId: testUserId, prNumber: 142 });
+    expect(row).toMatchObject({ stack_number: null, stack_position: null, stack_size: null });
+  });
+
+  it('clears stack metadata on an authoritative stacked unstack even on redelivery', async () => {
+    const branch = 'feature/unstacked';
+    await seedSession({ branch, owner: testOwner, prNumber: 143 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 143,
+        headRef: branch,
+        headSha: 'sha-143',
+        baseRef: 'feature/parent',
+        topLevelStack: { number: 11, position: 2, size: 2 },
+      }),
+      testOwner
+    );
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'stacked',
+        prNumber: 143,
+        headRef: branch,
+        headSha: 'sha-143',
+        baseRef: 'feature/parent',
+        topLevelStack: null,
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 143 });
+    expect(row).toMatchObject({ stack_number: null, stack_position: null, stack_size: null });
+  });
+
+  it('does not let stale opened or open/draft deliveries overwrite newer stack columns', async () => {
+    const branch = 'feature/stale-delivery';
+    await seedSession({ branch, owner: testOwner, prNumber: 144 });
+
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'closed',
+        prNumber: 144,
+        state: 'closed',
+        merged: true,
+        headRef: branch,
+        headSha: 'sha-144',
+        baseRef: 'feature/parent',
+        stack: { number: 12, position: 2, size: 3 },
+      }),
+      testOwner
+    );
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'opened',
+        prNumber: 144,
+        headRef: branch,
+        headSha: 'sha-144',
+        baseRef: 'main',
+        stack: { number: 1, position: 1, size: 2 },
+      }),
+      testOwner
+    );
+    await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'converted_to_draft',
+        prNumber: 144,
+        state: 'open',
+        draft: true,
+        headRef: branch,
+        headSha: 'sha-144',
+        baseRef: 'main',
+        stack: { number: 1, position: 1, size: 2 },
+      }),
+      testOwner
+    );
+
+    const [row] = await readUserRow({ userId: testUserId, prNumber: 144 });
+    expect(row).toMatchObject({
+      pr_state: 'merged',
+      pr_base_ref: 'feature/parent',
+      stack_number: 12,
+      stack_position: 2,
+      stack_size: 3,
     });
   });
 

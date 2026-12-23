@@ -127,6 +127,10 @@ import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/i
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
+import {
+  buildRefreshStackConflictSet,
+  normalizePrStack,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
 import {
   pullRequestUrlMatchesRepo,
@@ -3131,6 +3135,14 @@ export const cliSessionsV2Router = createTRPCRouter({
         : github_branch_pull_requests.pr_review_decision;
 
       const normalizedGitUrl = normalizeGitUrl(gitUrl);
+      const refreshStack = normalizePrStack(
+        {
+          number: fetched.stackNumber ?? null,
+          position: fetched.stackPosition ?? null,
+          size: fetched.stackSize ?? null,
+        },
+        fetched.number
+      );
 
       const ownerValues = session.organization_id
         ? {
@@ -3171,9 +3183,9 @@ export const cliSessionsV2Router = createTRPCRouter({
           review_decision_fetching_at: null,
           pr_last_synced_at: sql`now()`,
           pr_base_ref: fetched.baseRef ?? null,
-          stack_number: fetched.stackNumber ?? null,
-          stack_position: fetched.stackPosition ?? null,
-          stack_size: fetched.stackSize ?? null,
+          stack_number: refreshStack.number,
+          stack_position: refreshStack.position,
+          stack_size: refreshStack.size,
         })
         .onConflictDoUpdate({
           target: conflictTarget,
@@ -3200,9 +3212,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             pr_last_synced_at: sql`now()`,
             updated_at: sql`now()`,
             pr_base_ref: sql`excluded.pr_base_ref`,
-            stack_number: sql`excluded.stack_number`,
-            stack_position: sql`excluded.stack_position`,
-            stack_size: sql`excluded.stack_size`,
+            ...buildRefreshStackConflictSet(refreshStack),
           },
         })
         .returning({

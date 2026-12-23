@@ -212,6 +212,9 @@ export const PullRequestPayloadSchema = z.object({
   sender: GitHubSenderSchema.optional(),
   // The `stacked` action carries the stack at the payload's top level.
   stack: GitHubStackSchema.nullable().optional(),
+  // `edited` deliveries may carry `changes.base` when the PR is retargeted.
+  // Accept any shape so malformed changes never reject the whole delivery.
+  changes: z.unknown().optional(),
 });
 
 // GitHub author_association values from webhook payloads

@@ -1,7 +1,7 @@
 'use client';
 
 import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { cn } from '@/lib/utils';
 import {
   useSetBuiltinAgentsMutation,
@@ -24,36 +25,46 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { SettingHint } from './SettingHint';
 
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
+
 type BuiltinAgentsSectionProps = {
   organizationId?: string;
   settings: CloudAgentSettingsData;
 };
 
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
+  const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
+  const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
+  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
+  const hasSavedSubagentModel = CLOUD_AGENT_BUILTIN_AGENTS.some(
+    agent => agent.kind === 'subagent' && agents[agent.slug]?.model !== undefined
+  );
+  const modelCatalogEnabled = modelCatalogRequested || hasSavedSubagentModel;
   const {
     data: modelsData,
     isLoading: modelsLoading,
     error: modelsError,
-  } = useModelSelectorList(undefined);
-  const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
-  const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
+  } = useModelSelectorList(undefined, modelCatalogEnabled, 'member', MODEL_CATALOG_CACHE_OPTIONS);
+  const requestModelCatalog = useCallback(() => setModelCatalogRequested(true), []);
 
   useEffect(() => {
     if (!setBuiltinAgents.isPending) setAgents(settings.builtinAgents);
   }, [settings.builtinAgents, setBuiltinAgents.isPending]);
 
-  const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })),
-    [modelsData]
-  );
+  const modelOptions = useMemo<ModelOption[]>(() => {
+    if (!modelCatalogEnabled) return [];
+    return (modelsData?.data ?? []).map(model => ({
+      id: model.id,
+      name: modelNameWithRetirement(model),
+      isFree: model.isFree,
+      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+      hasUserByokAvailable: model.hasUserByokAvailable,
+      variants: findModelVariantKeys(model.opencode, model.id),
+    }));
+  }, [modelsData, modelCatalogEnabled]);
 
   // Only a successful catalog response proves a saved model is gone. While the
   // list loads, or a refresh fails while React Query keeps the last response,
@@ -238,6 +249,7 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
                         variant: undefined,
                       })
                     }
+                    onLoadModels={requestModelCatalog}
                     isLoading={modelsLoading}
                     disabled={setBuiltinAgents.isPending}
                     variant="compact"

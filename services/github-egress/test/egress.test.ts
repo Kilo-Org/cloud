@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { createServer, request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import {
@@ -17,14 +17,17 @@ import {
   createEgress,
   type EgressLogLine,
   type EgressRequest,
+  type EgressResponse,
   type EgressVerifier,
 } from '../src/egress';
 import type { LimitConfig } from '../src/limits';
+import { createEgressServer } from '../src/server';
 import {
   UpstreamError,
   createUpstream,
   type Upstream,
   type UpstreamRequest,
+  type UpstreamResponse,
 } from '../src/upstream';
 import { serviceToken, testIssuer, verifiersFor, type TestIssuer } from './issuer';
 
@@ -45,11 +48,22 @@ const DEFAULT_LIMITS: LimitConfig = {
 type ForwardCall = { request: UpstreamRequest; responseTooLarge: () => void };
 
 type Setup = {
-  egress: (request: EgressRequest) => Promise<Response>;
+  egress: (request: EgressRequest) => Promise<EgressResponse>;
   lines: EgressLogLine[];
   calls: ForwardCall[];
   advance: (ms: number) => void;
 };
+
+function responseOf(
+  body: string | Readable | null,
+  init: { status?: number; headers?: Record<string, string> } = {}
+): UpstreamResponse {
+  return {
+    status: init.status ?? 200,
+    headers: new Headers(init.headers),
+    body: typeof body === 'string' ? Readable.from([Buffer.from(body)]) : body,
+  };
+}
 
 function setup(
   options: {
@@ -66,7 +80,7 @@ function setup(
     options.forward ??
     (async (request, hooks) => {
       calls.push({ request, responseTooLarge: hooks.responseTooLarge });
-      return new Response('{"ok":true}', {
+      return responseOf('{"ok":true}', {
         status: 200,
         headers: {
           'content-type': 'application/json',
@@ -150,12 +164,17 @@ async function readAll(body: Readable | null): Promise<string> {
   return Buffer.concat(chunks).toString();
 }
 
+async function readJson(response: EgressResponse): Promise<unknown> {
+  return JSON.parse(await readAll(response.body));
+}
+
 describe('/healthz', () => {
   it('answers without credentials and without a log line', async () => {
     const { egress, lines } = setup();
     const response = await egress(request({ token: null, org: null, target: '/healthz' }));
     expect(response.status).toBe(200);
-    await expect(response.text()).resolves.toBe('ok\n');
+    expect(response.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
+    await expect(readAll(response.body)).resolves.toBe('ok\n');
     expect(lines).toEqual([]);
   });
 });
@@ -170,7 +189,7 @@ describe('forwarding', () => {
     );
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
+    await expect(readJson(response)).resolves.toEqual({ ok: true });
     expect(calls).toHaveLength(1);
     const call = calls[0].request;
     expect(call.host).toBe('api.github.com');
@@ -264,7 +283,7 @@ describe('forwarding', () => {
     const { egress } = setup({
       forward: async () => {
         forwarded += 1;
-        return new Response('moved', {
+        return responseOf('moved', {
           status: 302,
           headers: { location: 'https://evil.example/', 'content-type': 'text/plain' },
         });
@@ -276,7 +295,7 @@ describe('forwarding', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBeNull();
     expect(forwarded).toBe(1);
-    await expect(response.text()).resolves.toBe('moved');
+    await expect(readAll(response.body)).resolves.toBe('moved');
   });
 
   it('forwards only the response headers on the allowlist', async () => {
@@ -288,6 +307,22 @@ describe('forwarding', () => {
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('location')).toBeNull();
     expect(response.headers.get('x-secret')).toBeNull();
+  });
+
+  it('forwards the upstream native Readable body without bridging or wrapping', async () => {
+    const upstreamBody = Readable.from([Buffer.from('chunk')]);
+    const { egress } = setup({
+      forward: async () => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        body: upstreamBody,
+      }),
+    });
+    const response = await egress(request());
+
+    expect(response.body).toBe(upstreamBody);
+    expect(response.body).toBeInstanceOf(Readable);
+    await expect(readAll(response.body)).resolves.toBe('chunk');
   });
 });
 
@@ -325,7 +360,7 @@ describe('content encoding', () => {
 
     expect(response.status).toBe(400);
     expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_invalid_request');
-    await expect(response.json()).resolves.toEqual({ error: 'content_encoding_not_allowed' });
+    await expect(readJson(response)).resolves.toEqual({ error: 'content_encoding_not_allowed' });
     expect(lines[1]).toMatchObject({
       reason: 'egress_invalid_request',
       code: 'content_encoding_not_allowed',
@@ -359,9 +394,43 @@ describe('caller authentication', () => {
     const response = await egress(request({ token: expired }));
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(readJson(response)).resolves.toEqual({ error: 'invalid_token' });
     expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'expired' });
     expect(lines[0]).toMatchObject({ caller: null, org: null });
     expect(lines[1]).toMatchObject({ caller: null, org: null });
+  });
+
+  it('passes the verifier failure response headers through unchanged', async () => {
+    const base = verifiersFor(issuer)[0]!;
+    const verifier: EgressVerifier = {
+      ...base,
+      verifier: {
+        ...base.verifier,
+        verify: async () => ({
+          ok: false,
+          status: 401,
+          error: 'invalid_token',
+          reason: 'expired',
+          headers: {
+            'cache-control': 'no-store',
+            'content-type': 'application/problem+json',
+            'x-verifier-detail': 'verifier-header',
+          },
+          body: { error: 'invalid_token' },
+        }),
+      },
+    };
+    const { egress, lines } = setup({ verifiers: [verifier] });
+    const response = await egress(request({ token: restToken }));
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('content-type')).toBe('application/problem+json');
+    expect(response.headers.get('x-verifier-detail')).toBe('verifier-header');
+    expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_auth_rejected');
+    expect(response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER)).toBe(REQUEST_ID);
+    await expect(readJson(response)).resolves.toEqual({ error: 'invalid_token' });
+    expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'expired' });
   });
 
   it('refuses a token minted for another scope', async () => {
@@ -578,9 +647,9 @@ describe('limits', () => {
       limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
       forward: async request => {
         calls += 1;
-        if (calls > 1) return new Response(null, { status: 200 });
+        if (calls > 1) return responseOf(null, { status: 200 });
         if (request.signal.aborted) throw new UpstreamError('aborted');
-        return await new Promise<Response>((_resolve, reject) => {
+        return await new Promise<UpstreamResponse>((_resolve, reject) => {
           request.signal.addEventListener('abort', () => reject(new UpstreamError('aborted')), {
             once: true,
           });
@@ -598,7 +667,7 @@ describe('limits', () => {
   it('bounds in-flight requests per caller until the body ends', async () => {
     const { egress, lines } = setup({
       limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
-      forward: async () => new Response(new ReadableStream<Uint8Array>(), { status: 200 }),
+      forward: async () => responseOf(new Readable({ read() {} })),
     });
 
     const first = await egress(request());
@@ -607,7 +676,31 @@ describe('limits', () => {
     expect(limited.status).toBe(503);
     expect(lines.at(-1)).toMatchObject({ code: 'busy_caller' });
 
-    await first.body?.cancel();
+    const firstBody = first.body;
+    if (firstBody === null) throw new Error('expected a response body');
+    const closed = once(firstBody, 'close');
+    firstBody.destroy();
+    await closed;
+    expect((await egress(request())).status).toBe(200);
+  });
+
+  it('releases the in-flight slot when the forwarded body ends normally', async () => {
+    const upstreamBody = new PassThrough();
+    let calls = 0;
+    const { egress } = setup({
+      limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
+      forward: async () => {
+        calls += 1;
+        return responseOf(calls === 1 ? upstreamBody : null);
+      },
+    });
+
+    const first = await egress(request());
+    expect(first.body).toBe(upstreamBody);
+    expect((await egress(request())).status).toBe(503);
+
+    upstreamBody.end('done');
+    await expect(readAll(first.body)).resolves.toBe('done');
     expect((await egress(request())).status).toBe(200);
   });
 });
@@ -639,7 +732,7 @@ describe('upstream failures', () => {
       forward: async () => {
         calls += 1;
         if (calls === 1) throw new UpstreamError('timeout');
-        return new Response('ok', { status: 200 });
+        return responseOf('ok');
       },
     });
     const first = await egress(request());
@@ -684,7 +777,7 @@ describe('upstream failures', () => {
 
       expect(response.status).toBe(502);
       expect(response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER)).toBe('egress_unavailable');
-      await expect(response.json()).resolves.toEqual({ error: 'connect_failed' });
+      await expect(readJson(response)).resolves.toEqual({ error: 'connect_failed' });
       expect(body.destroyed).toBe(false);
       body.end();
     } finally {
@@ -696,24 +789,21 @@ describe('upstream failures', () => {
 
   it('logs a response that exceeds the streamed limit', async () => {
     const { egress, lines } = setup({
-      forward: async (_request, hooks) =>
-        new Response(
-          new ReadableStream<Uint8Array>(
-            {
-              pull(controller) {
-                hooks.responseTooLarge();
-                controller.error(new Error('response_too_large'));
-              },
-            },
+      forward: async (_request, hooks) => ({
+        status: 200,
+        headers: new Headers(),
+        body: new Readable({
+          read() {
             // The hook fires on the first read, as the transport's byte counter does, not when
             // the stream is created.
-            { highWaterMark: 0 }
-          ),
-          { status: 200 }
-        ),
+            hooks.responseTooLarge();
+            this.destroy(new Error('response_too_large'));
+          },
+        }),
+      }),
     });
     const response = await egress(request());
-    await expect(response.arrayBuffer()).rejects.toThrow();
+    await expect(readAll(response.body)).rejects.toThrow();
     expect(lines.map(line => line.event)).toEqual([
       GITHUB_EGRESS_REQUEST_EVENT,
       GITHUB_EGRESS_DENIED_EVENT,
@@ -727,21 +817,18 @@ describe('upstream failures', () => {
 
   it('logs one correlated line when the upstream body resets', async () => {
     const { egress, lines } = setup({
-      forward: async () =>
-        new Response(
-          new ReadableStream<Uint8Array>(
-            {
-              pull(controller) {
-                controller.error(new Error('reset'));
-              },
-            },
-            { highWaterMark: 0 }
-          ),
-          { status: 200 }
-        ),
+      forward: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: new Readable({
+          read() {
+            this.destroy(new Error('reset'));
+          },
+        }),
+      }),
     });
     const response = await egress(request());
-    await expect(response.arrayBuffer()).rejects.toThrow();
+    await expect(readAll(response.body)).rejects.toThrow();
 
     expect(lines.map(line => line.event)).toEqual([
       GITHUB_EGRESS_REQUEST_EVENT,
@@ -756,16 +843,73 @@ describe('upstream failures', () => {
 
   it('logs a caller disconnect with its own code', async () => {
     const { egress, lines } = setup({
-      forward: async () => new Response(new ReadableStream<Uint8Array>(), { status: 200 }),
+      forward: async () => responseOf(new Readable({ read() {} })),
     });
     const response = await egress(request());
-    await response.body?.cancel();
+    const body = response.body;
+    if (body === null) throw new Error('expected a response body');
+    const closed = once(body, 'close');
+    body.destroy();
+    await closed;
 
     expect(lines.map(line => line.event)).toEqual([
       GITHUB_EGRESS_REQUEST_EVENT,
       GITHUB_EGRESS_DENIED_EVENT,
     ]);
     expect(lines[1]).toMatchObject({ code: 'client_closed' });
+  });
+
+  it('logs a caller disconnect during streaming as client_closed and releases the slot', async () => {
+    const upstreamBody = new PassThrough();
+    let calls = 0;
+    const { egress, lines } = setup({
+      limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
+      forward: async () => {
+        calls += 1;
+        return responseOf(calls === 1 ? upstreamBody : null);
+      },
+    });
+    const server = createEgressServer(egress);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        const clientRequest = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: REST_TARGET,
+            headers: {
+              [GITHUB_EGRESS_AUTHORIZATION_HEADER]: `Bearer ${restToken}`,
+              [GITHUB_EGRESS_ORGANIZATION_HEADER]: ORG,
+              [GITHUB_EGRESS_REQUEST_ID_HEADER]: REQUEST_ID,
+              authorization: GITHUB_AUTHORIZATION,
+            },
+            agent: false,
+          },
+          resolve
+        );
+        clientRequest.once('error', reject);
+        clientRequest.end();
+      });
+      expect(response.statusCode).toBe(200);
+
+      const closed = new Promise<void>(resolve => upstreamBody.once('close', () => resolve()));
+      response.destroy();
+      await closed;
+
+      expect(lines.map(line => line.event)).toEqual([
+        GITHUB_EGRESS_REQUEST_EVENT,
+        GITHUB_EGRESS_DENIED_EVENT,
+      ]);
+      expect(lines[1]).toMatchObject({ code: 'client_closed' });
+
+      expect((await egress(request())).status).toBe(200);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
 

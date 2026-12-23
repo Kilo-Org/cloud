@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
   GITHUB_EGRESS_DENIED_EVENT,
@@ -14,7 +14,7 @@ import {
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
 import { createLimits, type LimitConfig, type Limits } from './limits';
-import { UpstreamError, type Upstream } from './upstream';
+import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
 
 /** The caller slug is the path's first segment and the scope's permission part. */
 const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -80,6 +80,12 @@ export type EgressRequest = {
   headers: Headers;
   body: Readable | null;
   signal: AbortSignal;
+};
+
+export type EgressResponse = {
+  status: number;
+  headers: Headers;
+  body: Readable | null;
 };
 
 export type EgressDeps = {
@@ -155,30 +161,39 @@ function pickVerifier(
   return forAudience.find(entry => entry.issuer === issuer) ?? forAudience[0];
 }
 
+function jsonResponse(status: number, body: unknown, headers: Headers): EgressResponse {
+  headers.set('content-type', 'application/json');
+  return {
+    status,
+    headers,
+    body: Readable.from([Buffer.from(JSON.stringify(body))]),
+  };
+}
+
 function refusalResponse(
   status: number,
   reason: GitHubEgressReason,
   code: string,
   requestId: string,
   retryAfterSeconds?: number
-): Response {
+): EgressResponse {
   const headers = new Headers({
     'cache-control': 'no-store',
     [GITHUB_EGRESS_REFUSAL_HEADER]: reason,
     [GITHUB_EGRESS_REQUEST_ID_HEADER]: requestId,
   });
   if (retryAfterSeconds !== undefined) headers.set('retry-after', String(retryAfterSeconds));
-  return Response.json({ error: code }, { status, headers });
+  return jsonResponse(status, { error: code }, headers);
 }
 
-/** Releases the in-flight slot when the streamed body ends, fails or is cancelled. */
+/** Releases the in-flight slot when the streamed body ends, fails or is closed. */
 function releaseOnEnd(
-  body: ReadableStream<Uint8Array>,
+  body: Readable,
+  signal: AbortSignal,
   release: () => void,
   onError: () => void,
   onCancel: () => void
-): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
+): Readable {
   let released = false;
   const settle = (): boolean => {
     if (released) return false;
@@ -186,28 +201,47 @@ function releaseOnEnd(
     release();
     return true;
   };
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const chunk = await reader.read();
-        if (chunk.done) {
-          settle();
-          controller.close();
-        } else {
-          controller.enqueue(chunk.value);
-        }
-      } catch (error) {
-        // A cancel that lands first already logged the disconnect and ended this exchange.
-        if (!settle()) return;
-        onError();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      if (settle()) onCancel();
-      await reader.cancel(reason);
-    },
-  });
+  const cleanup = (): void => {
+    body.removeListener('end', onEnd);
+    body.removeListener('error', onErrorEvent);
+    body.removeListener('close', onClose);
+  };
+  const onEnd = (): void => {
+    settle();
+    cleanup();
+  };
+  const onErrorEvent = (): void => {
+    // A close that lands first already logged the disconnect and ended this exchange.
+    if (!settle()) return;
+    cleanup();
+    // A client disconnect tears the forwarded body down with a pipeline error; that is still
+    // a caller cancellation, not an upstream reset.
+    if (signal.aborted) onCancel();
+    else onError();
+  };
+  const onClose = (): void => {
+    if (!settle()) return;
+    cleanup();
+    onCancel();
+  };
+  if (body.destroyed) {
+    // The terminal event may have fired before these listeners attached.
+    if (settle()) {
+      if (body.errored) {
+        if (signal.aborted) onCancel();
+        else onError();
+      } else if (!body.readableEnded) onCancel();
+    }
+    return body;
+  }
+  if (body.readableEnded) {
+    settle();
+    return body;
+  }
+  body.once('end', onEnd);
+  body.once('error', onErrorEvent);
+  body.once('close', onClose);
+  return body;
 }
 
 /**
@@ -215,7 +249,9 @@ function releaseOnEnd(
  * per-caller and per-organization limits, forwards the request, and writes one log line per
  * request. It never logs a header, body, path or query.
  */
-export function createEgress(deps: EgressDeps): (request: EgressRequest) => Promise<Response> {
+export function createEgress(
+  deps: EgressDeps
+): (request: EgressRequest) => Promise<EgressResponse> {
   const now = deps.now ?? Date.now;
   const requestIdOf = deps.requestId ?? (() => randomUUID());
   const limits: Limits = createLimits(deps.limits, now);
@@ -254,14 +290,21 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
       reason: GitHubEgressReason,
       code: string,
       retryAfterSeconds?: number
-    ): Response => {
+    ): EgressResponse => {
       emitRequest(status);
       emitDenied(reason, code);
       return refusalResponse(status, reason, code, requestId, retryAfterSeconds);
     };
 
     if (request.method === 'GET' && request.target === '/healthz') {
-      return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
+      return {
+        status: 200,
+        headers: new Headers({
+          'content-type': 'text/plain;charset=UTF-8',
+          'cache-control': 'no-store',
+        }),
+        body: Readable.from([Buffer.from('ok\n')]),
+      };
     }
 
     const target = parseTarget(request.target);
@@ -313,7 +356,11 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
       response.headers.set(GITHUB_EGRESS_REQUEST_ID_HEADER, requestId);
       emitRequest(verified.status);
       emitDenied(reason, verified.reason);
-      return response;
+      return {
+        status: response.status,
+        headers: response.headers,
+        body: response.body === null ? null : Readable.fromWeb(response.body),
+      };
     }
     if (verified.caller.kind !== 'service' || verified.caller.workload !== target.caller) {
       return refuse(403, 'egress_auth_rejected', 'caller_mismatch');
@@ -352,7 +399,7 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
 
     let tooLargeLogged = false;
-    let upstream: Response;
+    let upstream: UpstreamResponse;
     try {
       upstream = await deps.forward(
         {
@@ -375,7 +422,7 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
       if (request.signal.aborted) {
         emitRequest(null);
         emitDenied('egress_unavailable', 'caller_aborted');
-        return new Response(null, { status: 502 });
+        return { status: 502, headers: new Headers(), body: null };
       }
       const code = error instanceof UpstreamError ? error.code : 'connection_failed';
       switch (code) {
@@ -390,7 +437,7 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
         case 'aborted':
           emitRequest(null);
           emitDenied('egress_unavailable', 'caller_aborted');
-          return new Response(null, { status: 502 });
+          return { status: 502, headers: new Headers(), body: null };
         default:
           return refuse(502, 'egress_unavailable', 'connect_failed');
       }
@@ -406,11 +453,14 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     emitRequest(upstream.status);
     if (upstream.body === null) {
       release();
-      return new Response(null, { status: upstream.status, headers: responseHeaders });
+      return { status: upstream.status, headers: responseHeaders, body: null };
     }
-    return new Response(
-      releaseOnEnd(
+    return {
+      status: upstream.status,
+      headers: responseHeaders,
+      body: releaseOnEnd(
         upstream.body,
+        request.signal,
         release,
         () => {
           // The size cap already wrote its own denial for this exchange.
@@ -418,7 +468,6 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
         },
         () => emitDenied('egress_unavailable', 'client_closed')
       ),
-      { status: upstream.status, headers: responseHeaders }
-    );
+    };
   };
 }

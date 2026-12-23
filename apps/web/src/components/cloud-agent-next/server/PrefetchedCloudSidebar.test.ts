@@ -61,6 +61,21 @@ beforeEach(() => {
 });
 afterEach(() => jest.useRealTimers());
 
+it('defaults optional children to null', async () => {
+  const { userId, organizationId, updatedSince, preferences } = scope;
+  const page = await PrefetchedCloudSidebar({
+    userId,
+    organizationId,
+    updatedSince,
+    preferences,
+  });
+  expect(page.props.children).toBeNull();
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  client.clear();
+});
+
 it('hydrates workspace counts and standalone sessions without details or a separate order request', async () => {
   const page = await PrefetchedCloudSidebar(scope);
   const client = new QueryClient();

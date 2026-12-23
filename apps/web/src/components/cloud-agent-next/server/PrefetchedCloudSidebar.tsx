@@ -30,9 +30,9 @@ type SidebarScope = {
  * keys, so it renders its rows during SSR instead of a loading skeleton.
  */
 export async function PrefetchedCloudSidebar({
-  children,
+  children = null,
   ...scope
-}: SidebarScope & { children: ReactNode }) {
+}: SidebarScope & { children?: ReactNode }) {
   const queryClient = new QueryClient();
   const deadlineAt = Date.now() + SIDEBAR_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;

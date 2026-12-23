@@ -24,24 +24,25 @@ export default async function OrgCloudAgentLayout({
       userId={user.id}
       organizationId={organizationId}
     >
-      <PrefetchedCloudSidebar
-        userId={user.id}
-        organizationId={organizationId}
-        updatedSince={updatedSince}
-        preferences={preferences}
-      >
-        {/* Empty, not a loading message: the page streams in complete. */}
-        <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
-          <CloudSidebarLayout
-            currentUserId={user.id}
-            organizationId={organizationId}
-            sidebarUpdatedSince={updatedSince}
-            sidebarPreferences={preferences}
-          >
-            {children}
-          </CloudSidebarLayout>
-        </Suspense>
-      </PrefetchedCloudSidebar>
+      <Suspense fallback={null}>
+        <PrefetchedCloudSidebar
+          userId={user.id}
+          organizationId={organizationId}
+          updatedSince={updatedSince}
+          preferences={preferences}
+        />
+      </Suspense>
+      {/* Empty, not a loading message: the page streams in complete. */}
+      <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
+        <CloudSidebarLayout
+          currentUserId={user.id}
+          organizationId={organizationId}
+          sidebarUpdatedSince={updatedSince}
+          sidebarPreferences={preferences}
+        >
+          {children}
+        </CloudSidebarLayout>
+      </Suspense>
     </CloudAgentProvider>
   );
 }

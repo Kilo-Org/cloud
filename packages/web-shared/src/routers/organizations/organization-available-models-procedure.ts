@@ -35,33 +35,37 @@ export async function loadAvailableModelsForOrganization(params: {
 }): Promise<OpenRouterModelsResponse> {
   const { userId, organizationId, audience, headersList, fromDb, allowNonMember = true } = params;
 
-  const result = await getAvailableModelsForOrganization(
-    organizationId,
-    {
-      type: 'member',
-      kiloUserId: userId,
-      // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
-      // owners, who hold no membership row and belong to no group; they resolve
-      // against organization-level policy instead of being rejected.
-      allowNonMember,
-    },
-    audience,
-    {
-      countryCode: requestCountryCode(headersList),
-      fromDb,
-      scopeProvidersToMember: params.scopeProvidersToMember,
-    }
-  );
-  const routers = await listUsableCustomRouters({
-    userId,
-    organizationId,
-  }).catch(error => {
-    captureException(error, {
-      tags: { endpoint: 'organizations/models' },
-      extra: { action: 'listing_custom_routers', organizationId },
-    });
-    return [];
-  });
+  // The caller is already admitted, and the custom router list does not depend
+  // on the catalog, so both loads overlap.
+  const [result, routers] = await Promise.all([
+    getAvailableModelsForOrganization(
+      organizationId,
+      {
+        type: 'member',
+        kiloUserId: userId,
+        // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
+        // owners, who hold no membership row and belong to no group; they resolve
+        // against organization-level policy instead of being rejected.
+        allowNonMember,
+      },
+      audience,
+      {
+        countryCode: requestCountryCode(headersList),
+        fromDb,
+        scopeProvidersToMember: params.scopeProvidersToMember,
+      }
+    ),
+    listUsableCustomRouters({
+      userId,
+      organizationId,
+    }).catch(error => {
+      captureException(error, {
+        tags: { endpoint: 'organizations/models' },
+        extra: { action: 'listing_custom_routers', organizationId },
+      });
+      return [];
+    }),
+  ]);
   return {
     ...result,
     data: addCustomRouterModels(

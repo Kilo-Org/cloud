@@ -119,20 +119,25 @@ export async function getAvailableModelsForOrganization(
   // branch. Tagging still applies to the composed list below, ChatGPT first.
   const [
     responseData,
-    { byokKeys, directByokCatalogServing },
+    { byokKeys, directByokCatalogServing, directByokModels },
+    customLlms,
     chatGptEligibility,
     claudeEligibility,
   ] = await Promise.all([
     getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
     getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
-      async byokKeys => ({
-        byokKeys,
-        directByokCatalogServing: await getAllowedDirectByokCatalogServing(
-          organizationId,
-          policy,
-          byokKeys
-        ),
-      })
+      async byokKeys => {
+        const [directByokCatalogServing, directByokModels] = await Promise.all([
+          getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys),
+          getDirectByokModels(byokKeys),
+        ]);
+        return { byokKeys, directByokCatalogServing, directByokModels };
+      }
+    ),
+    listAvailableCustomLlms(
+      organizationId,
+      context.groups.map(group => group.id),
+      countryCode
     ),
     chatGptOwner ? prepareOpenAiChatGptByokEligibility(chatGptOwner) : Promise.resolve(null),
     prepareClaudeBillingByokEligibility({ kind: 'organization', organizationId }),
@@ -164,14 +169,8 @@ export async function getAvailableModelsForOrganization(
     availableModels.push(buildAutoModelCatalogEntry(ORG_AUTO_MODEL));
   }
 
-  availableModels.push(...(await getDirectByokModels(byokKeys)));
-  availableModels.push(
-    ...(await listAvailableCustomLlms(
-      organizationId,
-      context.groups.map(group => group.id),
-      countryCode
-    ))
-  );
+  availableModels.push(...directByokModels);
+  availableModels.push(...customLlms);
 
   if (chatGptEligibility?.kind === 'active') {
     availableModels = await chatGptEligibility.tagModels(availableModels);

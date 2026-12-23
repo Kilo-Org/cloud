@@ -26,6 +26,10 @@ import {
   sanitizeForPostgres,
   sanitizeGitUrl,
 } from './cli-sessions-router';
+import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
+import type * as SessionOwnershipModule from '@/lib/cloud-agent/session-ownership';
+import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 
 const signedSessionBlobUrls = {
   api_conversation_history_blob_url: 'https://signed-url.example.com/api_conversation_history',
@@ -48,6 +52,26 @@ jest.mock('@/lib/r2/cli-sessions', () => {
     generateSignedUrls: jest.fn(),
     deleteBlobs: jest.fn(),
     copyBlobs: jest.fn(),
+  };
+});
+
+jest.mock('@/lib/cloud-agent/session-ownership', () => {
+  const actual = jest.requireActual<typeof SessionOwnershipModule>(
+    '@/lib/cloud-agent/session-ownership'
+  );
+  return {
+    ...actual,
+    verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(actual.verifyOrgOwnsSessionV2ByCloudAgentId),
+  };
+});
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: jest.fn(actual.ensureOrganizationAccess),
   };
 });
 
@@ -1510,6 +1534,148 @@ describe('cli-sessions-router', () => {
         await db
           .delete(cli_sessions_v2)
           .where(eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId));
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, testOrganization.id),
+              eq(organization_memberships.kilo_user_id, regularUser.id)
+            )
+          );
+      }
+    });
+
+    it('should reject moving a session whose cloud agent link changes after it is read', async () => {
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganization.id,
+        kilo_user_id: regularUser.id,
+        role: 'owner',
+      });
+      const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+      const replacementCloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+      await db.insert(cli_sessions_v2).values({
+        session_id: `ses_${crypto.randomUUID()}`,
+        kilo_user_id: regularUser.id,
+        organization_id: testOrganization.id,
+        cloud_agent_session_id: cloudAgentSessionId,
+      });
+      const [linkedSession] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: regularUser.id,
+          title: 'Linked personal session',
+          created_on_platform: 'vscode',
+          cloud_agent_session_id: cloudAgentSessionId,
+        })
+        .returning({ session_id: cliSessions.session_id });
+
+      const verifyOrg = jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId);
+      const actualVerifyOrg = jest.requireActual<typeof SessionOwnershipModule>(
+        '@/lib/cloud-agent/session-ownership'
+      ).verifyOrgOwnsSessionV2ByCloudAgentId;
+
+      try {
+        verifyOrg.mockImplementationOnce(async () => {
+          await db
+            .update(cliSessions)
+            .set({ cloud_agent_session_id: replacementCloudAgentSessionId })
+            .where(eq(cliSessions.session_id, linkedSession.session_id));
+          return { kiloSessionId: `ses_${crypto.randomUUID()}` };
+        });
+
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessions.update({
+            session_id: linkedSession.session_id,
+            organization_id: testOrganization.id,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+        const [stored] = await db
+          .select({
+            organization_id: cliSessions.organization_id,
+            cloud_agent_session_id: cliSessions.cloud_agent_session_id,
+          })
+          .from(cliSessions)
+          .where(eq(cliSessions.session_id, linkedSession.session_id));
+        expect(stored).toEqual({
+          organization_id: null,
+          cloud_agent_session_id: replacementCloudAgentSessionId,
+        });
+      } finally {
+        verifyOrg.mockReset().mockImplementation(actualVerifyOrg);
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, linkedSession.session_id));
+        await db
+          .delete(cli_sessions_v2)
+          .where(
+            inArray(cli_sessions_v2.cloud_agent_session_id, [
+              cloudAgentSessionId,
+              replacementCloudAgentSessionId,
+            ])
+          );
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, testOrganization.id),
+              eq(organization_memberships.kilo_user_id, regularUser.id)
+            )
+          );
+      }
+    });
+
+    it('should reject moving an unlinked session when a cloud agent link appears after it is read', async () => {
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganization.id,
+        kilo_user_id: regularUser.id,
+        role: 'owner',
+      });
+      const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+      const [unlinkedSession] = await db
+        .insert(cliSessions)
+        .values({
+          kilo_user_id: regularUser.id,
+          title: 'Unlinked personal session',
+          created_on_platform: 'vscode',
+        })
+        .returning({ session_id: cliSessions.session_id });
+
+      const ensureOrg = jest.mocked(ensureOrganizationAccess);
+      const actualEnsureOrg = jest.requireActual<typeof OrganizationUtilsModule>(
+        '@kilocode/web-shared/routers/organizations/utils'
+      ).ensureOrganizationAccess;
+
+      try {
+        ensureOrg.mockImplementationOnce(async () => {
+          await db
+            .update(cliSessions)
+            .set({ cloud_agent_session_id: cloudAgentSessionId })
+            .where(eq(cliSessions.session_id, unlinkedSession.session_id));
+          return 'owner' as const;
+        });
+
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.cliSessions.update({
+            session_id: unlinkedSession.session_id,
+            organization_id: testOrganization.id,
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+        const [stored] = await db
+          .select({
+            organization_id: cliSessions.organization_id,
+            cloud_agent_session_id: cliSessions.cloud_agent_session_id,
+          })
+          .from(cliSessions)
+          .where(eq(cliSessions.session_id, unlinkedSession.session_id));
+        expect(stored).toEqual({
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+        });
+      } finally {
+        ensureOrg.mockReset().mockImplementation(actualEnsureOrg);
+        await db.delete(cliSessions).where(eq(cliSessions.session_id, unlinkedSession.session_id));
         await db
           .delete(organization_memberships)
           .where(

@@ -845,15 +845,15 @@ export const cliSessionsRouter = createTRPCRouter({
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
     await assertCliSessionTenant(ctx, existingSession);
+    const organizationChanged =
+      input.organization_id !== undefined &&
+      input.organization_id !== existingSession.organization_id;
     if (input.organization_id !== undefined) {
       assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
       if (input.organization_id) {
         await ensureOrganizationAccess(ctx, input.organization_id);
       }
-      if (
-        input.organization_id !== existingSession.organization_id &&
-        existingSession.cloud_agent_session_id
-      ) {
+      if (organizationChanged && existingSession.cloud_agent_session_id) {
         await assertCloudAgentSessionOwnership(
           ctx,
           input.organization_id ?? null,
@@ -861,6 +861,7 @@ export const cliSessionsRouter = createTRPCRouter({
         );
       }
     }
+    const observedCloudAgentSessionId = existingSession.cloud_agent_session_id;
     const [updatedSession] = await db
       .update(cliSessions)
       .set({ ...fields })
@@ -868,7 +869,14 @@ export const cliSessionsRouter = createTRPCRouter({
         and(
           eq(cliSessions.session_id, session_id),
           eq(cliSessions.kilo_user_id, ctx.user.id),
-          sessionTenantCondition(existingSession.organization_id)
+          sessionTenantCondition(existingSession.organization_id),
+          ...(organizationChanged
+            ? [
+                observedCloudAgentSessionId === null
+                  ? isNull(cliSessions.cloud_agent_session_id)
+                  : eq(cliSessions.cloud_agent_session_id, observedCloudAgentSessionId),
+              ]
+            : [])
         )
       )
       .returning(commonSessionFields);

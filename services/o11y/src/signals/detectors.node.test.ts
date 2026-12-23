@@ -79,6 +79,10 @@ describe('route normalization', () => {
     );
     expect(normalizeRoute('/invite/jane.doe@example.com/accept')).toBe('/invite/[email]/accept');
     expect(normalizeRoute('/invite/jane.doe%40example.com/accept')).toBe('/invite/[email]/accept');
+    expect(normalizeRoute('/api/users/550e8400-e29b-41d4-a716-44665544000%30/sessions')).toBe(
+      '/api/users/[id]/sessions'
+    );
+    expect(normalizeRoute('/api/orgs/%31%32%33%34%35/members')).toBe('/api/orgs/[id]/members');
     // Static and version segments pass through unchanged.
     expect(normalizeRoute('/v1/chat/completions')).toBe('/v1/chat/completions');
     expect(normalizeRoute('/api/trpc/auth.signIn')).toBe('/api/trpc/auth.signIn');
@@ -172,16 +176,17 @@ describe('route normalization', () => {
   });
 
   it('merges percent-encoded route variants in detector aggregation', () => {
-    const aggregate = { method: 'GET', okCount: 0, failCount: 10, failingActors: 3 };
+    const canonical = { method: 'GET', okCount: 0, failCount: 10, failingActors: 3 };
+    const encoded = { ...canonical, failingActors: 5 };
     const worked = new Set([servedKey('GET', '/github/link')]);
     const [finding] = evaluateZeroSuccess(
       [
-        { ...aggregate, route: '/github/link' },
-        { ...aggregate, route: '/github/%6cink' },
+        { ...canonical, route: '/github/link' },
+        { ...encoded, route: '/github/%6cink' },
       ],
       { workedPrior7d: worked, windowMinutes: 15 }
     );
-    expect(finding?.evidence).toMatchObject({ failCount: 20, distinctActors: 3 });
+    expect(finding?.evidence).toMatchObject({ failCount: 20, distinctActors: 5 });
     expect(finding?.evidence.route).toBe('/github/link');
   });
 

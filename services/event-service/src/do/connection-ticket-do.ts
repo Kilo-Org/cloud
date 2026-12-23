@@ -25,6 +25,25 @@ export type { UtsSession };
 
 const encoder = new TextEncoder();
 
+const legacyTicketKey = 'ticket';
+const ticketKeyPrefix = 'ticket:';
+const shardMarkerKey = '_shard';
+const TICKET_SWEEP_BUCKET_MS = 10_000;
+const STORAGE_LIST_PAGE_SIZE = 128;
+const STORAGE_DELETE_BATCH_SIZE = 128;
+
+async function ticketStorageKey(secret: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(secret));
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(
+    ''
+  );
+  return `${ticketKeyPrefix}${hex}`;
+}
+
+function bucketSweepAt(expiresAt: number): number {
+  return Math.ceil(expiresAt / TICKET_SWEEP_BUCKET_MS) * TICKET_SWEEP_BUCKET_MS;
+}
+
 function secretsMatch(stored: string, presented: string): boolean {
   const a = encoder.encode(stored);
   const b = encoder.encode(presented);
@@ -43,22 +62,34 @@ function secretsMatch(stored: string, presented: string): boolean {
  * matching, unexpired secret returns the `userId`.
  */
 export class ConnectionTicketDO extends DurableObject<Env> {
-  async mint(input: TicketMintRequest): Promise<void> {
-    await Promise.all([
-      this.ctx.storage.put<TicketState>('ticket', input),
-      this.ctx.storage.setAlarm(input.expiresAt),
-    ]);
+  private isShardCached = false;
+  private mintGeneration = 0;
+
+  private async resolveIsShard(): Promise<boolean> {
+    if (this.isShardCached) return true;
+    if ((await this.ctx.storage.get<boolean>(shardMarkerKey)) === true) {
+      this.isShardCached = true;
+      return true;
+    }
+    return false;
   }
 
-  async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
-    // The object is single-use: reading the ticket and deleting all state in the same
-    // turn lets Durable Object input gates serialize concurrent redemptions without a
-    // transaction. `deleteAll()` also clears the SQLite metadata Cloudflare keeps for
-    // the object, which a bare `delete()` left behind for every per-connect object.
-    const stored = await this.ctx.storage.get<TicketState>('ticket');
-    const parsed = ticketStateSchema.safeParse(stored);
-    await Promise.all([this.ctx.storage.deleteAlarm(), this.ctx.storage.deleteAll()]);
+  private async scheduleAlarmAt(targetMs: number): Promise<void> {
+    const now = Date.now();
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || existing <= now || targetMs < existing) {
+      await this.ctx.storage.setAlarm(targetMs);
+    }
+  }
 
+  private async deleteKeysInBatches(keys: string[]): Promise<void> {
+    for (let index = 0; index < keys.length; index += STORAGE_DELETE_BATCH_SIZE) {
+      await this.ctx.storage.delete(keys.slice(index, index + STORAGE_DELETE_BATCH_SIZE));
+    }
+  }
+
+  private consumeResponse(stored: unknown, secret: string): ConnectionTicketConsumeResponse | null {
+    const parsed = ticketStateSchema.safeParse(stored);
     if (
       !parsed.success ||
       parsed.data.expiresAt <= Date.now() ||
@@ -83,11 +114,121 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     };
   }
 
+  async mint(input: TicketMintRequest, options?: { sharded?: boolean }): Promise<void> {
+    if (options?.sharded === true) {
+      const key = await ticketStorageKey(input.secret);
+      const firstWrite = !this.isShardCached;
+      this.isShardCached = true;
+      this.mintGeneration += 1;
+      await this.ctx.storage.put<TicketState | boolean>(
+        firstWrite ? { [shardMarkerKey]: true, [key]: input } : { [key]: input }
+      );
+      await this.scheduleAlarmAt(bucketSweepAt(input.expiresAt));
+      return;
+    }
+    // Dual-write the legacy slot so rolled-back code can still redeem, and never mark a
+    // legacy per-ticket object as a shard. Issue the legacy write and alarm in the same
+    // turn while SHA-256 derives the keyed slot.
+    const keyPromise = ticketStorageKey(input.secret);
+    const legacyWrite = this.ctx.storage.put<TicketState>(legacyTicketKey, input);
+    const alarmWrite = this.ctx.storage.setAlarm(input.expiresAt);
+    const key = await keyPromise;
+    await Promise.all([legacyWrite, alarmWrite, this.ctx.storage.put<TicketState>(key, input)]);
+  }
+
+  async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
+    const key = await ticketStorageKey(secret);
+    if (await this.resolveIsShard()) {
+      // A shard holds many tickets at once: burn only the matching key and leave the
+      // marker, alarm, and every sibling ticket untouched.
+      const stored = await this.ctx.storage.get<TicketState>(key);
+      if (stored === undefined) return null;
+      await this.ctx.storage.delete(key);
+      return this.consumeResponse(stored, secret);
+    }
+
+    // The object is single-use: reading the ticket and deleting all state in the same
+    // turn lets Durable Object input gates serialize concurrent redemptions without a
+    // transaction. `deleteAll()` also clears the SQLite metadata Cloudflare keeps for
+    // the object, which a bare `delete()` left behind for every per-connect object.
+    // The legacy slot stays authoritative on a legacy object; the keyed copy covers an
+    // interrupted dual-write.
+    const legacy = await this.ctx.storage.get<TicketState>(legacyTicketKey);
+    const stored = legacy !== undefined ? legacy : await this.ctx.storage.get<TicketState>(key);
+    await Promise.all([this.ctx.storage.deleteAlarm(), this.ctx.storage.deleteAll()]);
+    return this.consumeResponse(stored, secret);
+  }
+
   async alarm(): Promise<void> {
-    const stored = await this.ctx.storage.get<TicketState>('ticket');
+    if (await this.resolveIsShard()) {
+      await this.sweepShard();
+      return;
+    }
+
+    const stored = await this.ctx.storage.get<TicketState>(legacyTicketKey);
     const parsed = ticketStateSchema.safeParse(stored);
-    if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.storage.deleteAll();
+    if (parsed.success) {
+      if (parsed.data.expiresAt <= Date.now()) {
+        await this.ctx.storage.deleteAll();
+      }
+      return;
+    }
+
+    // No usable legacy slot: keep the object alive only if a keyed ticket is still live.
+    let nextExpiry: number | null = null;
+    const page = await this.ctx.storage.list<TicketState>({ prefix: ticketKeyPrefix });
+    for (const [, value] of page) {
+      const keyed = ticketStateSchema.safeParse(value);
+      if (keyed.success && keyed.data.expiresAt > Date.now()) {
+        nextExpiry =
+          nextExpiry === null ? keyed.data.expiresAt : Math.min(nextExpiry, keyed.data.expiresAt);
+      }
+    }
+    if (nextExpiry !== null) {
+      await this.scheduleAlarmAt(bucketSweepAt(nextExpiry));
+      return;
+    }
+    await this.ctx.storage.deleteAll();
+  }
+
+  private async sweepShard(): Promise<void> {
+    const now = Date.now();
+    const genBefore = this.mintGeneration;
+    const expiredKeys: string[] = [];
+    let nextExpiry: number | null = null;
+    let startAfter: string | undefined;
+
+    while (true) {
+      const page = await this.ctx.storage.list<TicketState>({
+        prefix: ticketKeyPrefix,
+        limit: STORAGE_LIST_PAGE_SIZE,
+        ...(startAfter !== undefined ? { startAfter } : {}),
+      });
+      let lastKey: string | undefined;
+      for (const [key, value] of page) {
+        lastKey = key;
+        const parsed = ticketStateSchema.safeParse(value);
+        if (parsed.success && parsed.data.expiresAt > now) {
+          nextExpiry =
+            nextExpiry === null
+              ? parsed.data.expiresAt
+              : Math.min(nextExpiry, parsed.data.expiresAt);
+        } else {
+          expiredKeys.push(key);
+        }
+      }
+      if (page.size < STORAGE_LIST_PAGE_SIZE) break;
+      startAfter = lastKey;
+    }
+
+    if (expiredKeys.length > 0) {
+      await this.deleteKeysInBatches(expiredKeys);
+    }
+    if (nextExpiry !== null) {
+      await this.scheduleAlarmAt(bucketSweepAt(nextExpiry));
+    } else if (this.mintGeneration === genBefore) {
+      // Keep the shard and its marker warm; never `deleteAll()` a named shard.
+      await this.ctx.storage.deleteAlarm();
     }
   }
 }

@@ -5,6 +5,12 @@ const encoder = new TextEncoder();
  * names this use and never overlaps the input to a signed token.
  */
 const TICKET_MAC_DOMAIN = 'event-service:connection-ticket:v1';
+const TICKET_MAC_DOMAIN_V2 = 'event-service:connection-ticket:v2';
+
+/** Warm shard DOs share one object per shard, so tickets are stored under per-secret keys. */
+export const CONNECTION_TICKET_SHARD_COUNT = 16;
+
+const SHARD_BYTE_MASK = 0x0f;
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
 const HEX_PATTERN = /^[0-9a-f]+$/;
@@ -19,6 +25,16 @@ export type ParsedConnectionTicket = {
 
 function macInput(objectId: string, expiresAt: number): Uint8Array<ArrayBufferLike> {
   return encoder.encode(`${TICKET_MAC_DOMAIN}\0${objectId}\0${expiresAt.toString(16)}`);
+}
+
+function macInputV2(
+  objectId: string,
+  expiresAt: number,
+  secret: string
+): Uint8Array<ArrayBufferLike> {
+  return encoder.encode(
+    `${TICKET_MAC_DOMAIN_V2}\0${objectId}\0${expiresAt.toString(16)}\0${secret}`
+  );
 }
 
 async function importMacKey(secret: string): Promise<CryptoKey> {
@@ -60,6 +76,18 @@ export async function signConnectionTicket(
   return `${objectId}_${expiresAt.toString(16)}_${toHex(new Uint8Array(signature))}`;
 }
 
+/** Sign a v2 ticket prefix whose MAC binds the ticket secret, so forged secrets fail at the MAC. */
+export async function signConnectionTicketV2(
+  keySecret: string,
+  objectId: string,
+  expiresAt: number,
+  secret: string
+): Promise<string> {
+  const key = await importMacKey(keySecret);
+  const signature = await crypto.subtle.sign('HMAC', key, macInputV2(objectId, expiresAt, secret));
+  return `${objectId}_${expiresAt.toString(16)}_${toHex(new Uint8Array(signature))}`;
+}
+
 /** Parse the signed prefix and secret without reading the key or touching a Durable Object. */
 export function parseConnectionTicket(ticket: string): ParsedConnectionTicket | null {
   const parts = ticket.split('.');
@@ -84,10 +112,26 @@ export async function verifyConnectionTicket(
   parsed: ParsedConnectionTicket
 ): Promise<boolean> {
   const key = await importMacKey(keySecret);
-  return crypto.subtle.verify(
-    'HMAC',
-    key,
-    fromHex(parsed.macHex),
-    macInput(parsed.objectId, parsed.expiresAt)
-  );
+  const signature = fromHex(parsed.macHex);
+  if (
+    await crypto.subtle.verify(
+      'HMAC',
+      key,
+      signature,
+      macInputV2(parsed.objectId, parsed.expiresAt, parsed.secret)
+    )
+  ) {
+    return true;
+  }
+  return crypto.subtle.verify('HMAC', key, signature, macInput(parsed.objectId, parsed.expiresAt));
+}
+
+export function connectionTicketShardName(shard: number): string {
+  return `ticket-shard-${shard}`;
+}
+
+/** Pick a shard uniformly from one CSPRNG byte; 256 is a multiple of 16, so no bias. */
+export function pickConnectionTicketShard(): number {
+  const byte = crypto.getRandomValues(new Uint8Array(1))[0];
+  return byte & SHARD_BYTE_MASK;
 }

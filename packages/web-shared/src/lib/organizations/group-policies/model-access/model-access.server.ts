@@ -265,17 +265,6 @@ export async function isModelAllowedForProviderKey(
   return decision.allowed;
 }
 
-export function isDecisionRouteAllowed(
-  decision: EffectiveModelDecision,
-  providerSlug: string
-): boolean {
-  return (
-    decision.allowed &&
-    (!decision.eligibleProviderRoutes ||
-      decision.eligibleProviderRoutes.has(normalizeInferenceProviderId(providerSlug)))
-  );
-}
-
 export async function isModelRouteAllowed(
   policy: EffectiveOrganizationModelPolicy,
   modelId: string,
@@ -283,7 +272,11 @@ export async function isModelRouteAllowed(
   providerLookup: ProviderLookup = getProviderSlugsForModel
 ) {
   const decision = await getEffectiveModelDecision(policy, modelId, providerLookup);
-  return isDecisionRouteAllowed(decision, providerSlug);
+  return (
+    decision.allowed &&
+    (!decision.eligibleProviderRoutes ||
+      decision.eligibleProviderRoutes.has(normalizeInferenceProviderId(providerSlug)))
+  );
 }
 
 /**

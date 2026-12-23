@@ -12,13 +12,21 @@ import {
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   getEffectiveModelDecision,
-  isDecisionRouteAllowed,
   isModelAllowedForProviderKey,
   resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
   type EffectiveModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+
+function isDecisionRouteAllowed(decision: EffectiveModelDecision, providerSlug: string): boolean {
+  return (
+    decision.allowed &&
+    (!decision.eligibleProviderRoutes ||
+      decision.eligibleProviderRoutes.has(normalizeInferenceProviderId(providerSlug)))
+  );
+}
 
 export async function handleModelsByProviderRequest(request: Request) {
   await connection();

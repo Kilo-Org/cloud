@@ -3,7 +3,6 @@ import type {
   EffectiveModelDecision,
   EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import type * as ModelAccessModule from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.server';
 
 // The snapshot cache belongs to the handler module, so every test loads its own
@@ -39,30 +38,24 @@ jest.mock('@kilocode/web-shared/lib/model-allow.server', () => ({
 }));
 jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
-  () => {
-    const actual = jest.requireActual<typeof ModelAccessModule>(
-      '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server'
-    ) as typeof ModelAccessModule;
-    return {
-      isDecisionRouteAllowed: actual.isDecisionRouteAllowed,
-      resolveOrganizationMemberModelPolicy: jest.fn(
-        async (): Promise<EffectiveOrganizationModelPolicy> => ({
-          requireModelInCurrentSnapshot: true,
-          organizationModelDenyList: [],
-          memberGrant: {
-            mode: 'selected',
-            includeOrganizationBaseline: false,
-            modelAllowList: new Set<string>(),
-            providerAllowList: new Set(['alpha']),
-          },
-          policyRevision: 1,
-          customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
-        })
-      ),
-      getEffectiveModelDecision: mockGetEffectiveModelDecision,
-      isModelAllowedForProviderKey: jest.fn(async () => false),
-    };
-  }
+  () => ({
+    resolveOrganizationMemberModelPolicy: jest.fn(
+      async (): Promise<EffectiveOrganizationModelPolicy> => ({
+        requireModelInCurrentSnapshot: true,
+        organizationModelDenyList: [],
+        memberGrant: {
+          mode: 'selected',
+          includeOrganizationBaseline: false,
+          modelAllowList: new Set<string>(),
+          providerAllowList: new Set(['alpha']),
+        },
+        policyRevision: 1,
+        customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
+      })
+    ),
+    getEffectiveModelDecision: mockGetEffectiveModelDecision,
+    isModelAllowedForProviderKey: jest.fn(async () => false),
+  })
 );
 
 async function loadHandlers() {

@@ -567,6 +567,17 @@ describe('mixed bundled and inline continuity settings', () => {
     expect(
       await continuity.admits(claimRequest('anthropic', bundledSettings.attestations.anthropic!))
     ).toBe('refused');
+
+    const { apple: _omittedApple, ...versionsWithoutApple } = versions;
+    const omittedBundled = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versionsWithoutApple),
+    });
+    const readOmitted = await omittedBundled.read();
+    expect(readOmitted.apple?.status).toBe('invalid');
+    expect(
+      await omittedBundled.admits(claimRequest('apple', bundledSettings.attestations.apple!))
+    ).toBe('refused');
   });
 
   it('reads and admits inline attestations with bundled versions', async () => {

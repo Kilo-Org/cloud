@@ -1,8 +1,16 @@
 'use client';
 
-import { useState, useCallback, createContext, useContext, useMemo, type ReactNode } from 'react';
+import React, {
+  useState,
+  useCallback,
+  createContext,
+  useContext,
+  useMemo,
+  type ReactNode,
+} from 'react';
 
 import { Sparkles, Loader2 } from 'lucide-react';
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import { Button } from '@/components/ui/button';
 import type { SuggestionAction } from '@kilocode/cloud-agent-sdk';
 
@@ -104,39 +112,51 @@ export function SuggestionCard({ requestId, text, actions }: SuggestionCardProps
 
         {error && <div className="text-xs text-red-500">{error}</div>}
 
-        {/* Action buttons — one per suggested action, plus a Dismiss */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Actions — each shows the full prompt that clicking it submits */}
+        <div className="space-y-2">
           {actions.map((action, index) => {
             const isPending = pending?.kind === 'accept' && pending.index === index;
             return (
-              <Button
-                key={`${action.label}-${index}`}
-                size="sm"
-                variant={index === 0 ? 'default' : 'outline'}
-                onClick={() => {
-                  void onAccept(index);
-                }}
-                disabled={pending !== null}
-                title={action.description}
-                className="gap-1.5"
-              >
-                {isPending && <Loader2 className="h-3 w-3 animate-spin" />}
-                {action.label}
-              </Button>
+              <div key={`${action.label}-${index}`} className="space-y-1.5">
+                <Button
+                  size="sm"
+                  variant={index === 0 ? 'default' : 'outline'}
+                  onClick={() => {
+                    void onAccept(index);
+                  }}
+                  disabled={pending !== null}
+                  className="h-auto max-w-full gap-1.5 whitespace-normal break-words text-left"
+                >
+                  {isPending && <Loader2 className="h-3 w-3 shrink-0 animate-spin" />}
+                  {displaySafeText(action.label)}
+                </Button>
+                {action.description && (
+                  <div className="text-muted-foreground text-xs break-words">
+                    {displaySafeText(action.description)}
+                  </div>
+                )}
+                <pre className="bg-muted overflow-x-auto rounded px-2 py-1 text-xs">
+                  <code className="break-words whitespace-pre-wrap">
+                    {displaySafeText(action.prompt)}
+                  </code>
+                </pre>
+              </div>
             );
           })}
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              void onDismiss();
-            }}
-            disabled={pending !== null}
-            className="gap-1.5"
-          >
-            {pending?.kind === 'dismiss' && <Loader2 className="h-3 w-3 animate-spin" />}
-            Dismiss
-          </Button>
+          <div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                void onDismiss();
+              }}
+              disabled={pending !== null}
+              className="gap-1.5"
+            >
+              {pending?.kind === 'dismiss' && <Loader2 className="h-3 w-3 animate-spin" />}
+              Dismiss
+            </Button>
+          </div>
         </div>
       </div>
     </div>

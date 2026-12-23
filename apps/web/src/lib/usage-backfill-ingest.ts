@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   USAGE_QUEUE_DEPTH_PATH,
@@ -9,12 +10,15 @@ import {
 } from '@kilocode/app-shared/observability';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { USAGE_BACKFILL_HEALTH_KEY } from '@kilocode/web-shared/lib/redis-keys';
-import { fetchO11yJson } from '@/lib/o11y-client';
+import { fetchO11yJson, O11yRequestError } from '@/lib/o11y-client';
 import type { BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 const MINUTE = 60_000;
 const MAX_AGE = 90_000;
 const STOP_BACKLOG = 10_000;
+const RECOVERY_BACKLOG = 5_000;
+const PROBE_BUDGET_MS = 8_000;
+const RETRY_DELAY_MS = 200;
 const minute = (ms: number) => Math.floor(ms / MINUTE);
 const Health = z.object({
   observedAtMs: z.int().nonnegative(),
@@ -26,6 +30,7 @@ const Health = z.object({
       'ingest_stale',
       'queue_backlog_critical',
       'writer_unavailable',
+      'writer_no_recent_success',
       'writer_overloaded',
       'writer_persistence_errors',
       'ingest_recovering',
@@ -38,31 +43,79 @@ type Health = z.infer<typeof Health>;
 function readHealth(raw: string | null): Health | null {
   if (raw === null || raw.startsWith('probing:')) return null;
   try {
-    return Health.parse(JSON.parse(raw));
+    const health = Health.parse(JSON.parse(raw));
+    if (health.hold === null || health.healthySinceMs !== null) {
+      if (
+        !health.writer?.recentSuccesses ||
+        health.backlog === null ||
+        health.backlog >= STOP_BACKLOG
+      )
+        return null;
+    }
+    return health;
   } catch {
     // Replace an obsolete snapshot only through the normal cold-start hold.
     return null;
   }
 }
 
-function pressure(writer: Health['writer']) {
-  if (!writer) return null;
-  if (writer.failed > 0) return 'writer_persistence_errors';
-  if (writer.rejected >= 10) return 'writer_overloaded';
+function overloaded(writer: Health['writer']) {
+  if (!writer || !writer.rejected) return false;
+  const attempts = writer.rejected + writer.failed + writer.estimatedSuccesses;
+  return writer.rejected * 100 >= attempts;
+}
+
+// Only retry a failed monitoring read. A valid response, even a stop, is final.
+async function monitor<T>(
+  source: 'queue' | 'writer',
+  deadline: number,
+  telemetry: BackfillTelemetry,
+  read: (signal: AbortSignal) => Promise<T>
+) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const signal = AbortSignal.timeout(remaining);
+    try {
+      const data = await read(signal);
+      if (Date.now() < deadline) return data;
+      telemetry.log('ingest_monitor_error', { source, attempt, timeout: true, retry: false });
+      return null;
+    } catch (error) {
+      const status = error instanceof O11yRequestError ? error.status : null;
+      const transient = status === 408 || status === 429 || (status !== null && status >= 500);
+      const retry =
+        transient && !signal.aborted && attempt === 1 && Date.now() + RETRY_DELAY_MS < deadline;
+      telemetry.log('ingest_monitor_error', {
+        source,
+        attempt,
+        status,
+        timeout: signal.aborted,
+        retry,
+      });
+      if (!retry) return null;
+      await sleep(RETRY_DELAY_MS);
+    }
+  }
   return null;
 }
 
 // A repeated probe can stop an active run or break recovery, but cannot count a
 // second writer window, refresh the bucket timestamp or release a hold.
-async function observe(previous: Health | null): Promise<Health> {
-  const signal = AbortSignal.timeout(8_000);
-  const queue = await fetchO11yJson({
-    path: USAGE_QUEUE_DEPTH_PATH,
-    schema: UsageQueueDepthSchema,
-    signal,
-    errorMessage: 'Cannot read usage queue',
-    parseErrorMessage: 'Invalid usage queue depth',
-  }).catch(() => null);
+async function observe(
+  previous: Health | null,
+  deadline: number,
+  telemetry: BackfillTelemetry
+): Promise<Health> {
+  const queue = await monitor('queue', deadline, telemetry, signal =>
+    fetchO11yJson({
+      path: USAGE_QUEUE_DEPTH_PATH,
+      schema: UsageQueueDepthSchema,
+      signal,
+      errorMessage: 'Cannot read usage queue',
+      parseErrorMessage: 'Invalid usage queue depth',
+    })
+  );
   const now = Date.now();
   const backlog = queue?.backlog ?? null;
   const stale =
@@ -82,40 +135,63 @@ async function observe(previous: Health | null): Promise<Health> {
   }
   const bucket = minute(observedAtMs);
   if (previous && bucket === minute(previous.observedAtMs)) {
-    return backlog >= 5_000 && previous.healthySinceMs !== null
+    return backlog >= RECOVERY_BACKLOG && previous.healthySinceMs !== null
       ? { ...previous, healthySinceMs: null, backlog }
       : previous;
+  }
+  const counts = await monitor('writer', deadline, telemetry, signal =>
+    fetchO11yJson({
+      path: USAGE_WRITER_COUNTS_PATH,
+      schema: UsageWriterObservationSchema,
+      signal,
+      errorMessage: 'Cannot read usage writer',
+      parseErrorMessage: 'Invalid usage writer counts',
+    })
+  );
+  if (!counts)
+    return {
+      observedAtMs,
+      backlog,
+      writer: null,
+      hold: 'writer_unavailable',
+      healthySinceMs: null,
+    };
+  const checkedAt = Date.now();
+  const evidenceAtMs = Math.min(observedAtMs, counts.observedAtMs);
+  if (
+    minute(counts.observedAtMs) !== bucket ||
+    counts.observedAtMs > checkedAt ||
+    checkedAt - evidenceAtMs >= MAX_AGE
+  ) {
+    return { observedAtMs, backlog, writer: null, hold: 'ingest_stale', healthySinceMs: null };
   }
   const adjacent =
     previous &&
     bucket === minute(previous.observedAtMs) + 1 &&
-    observedAtMs - previous.observedAtMs < MAX_AGE
+    checkedAt - previous.observedAtMs < MAX_AGE
       ? previous
       : null;
-  const counts = await fetchO11yJson({
-    path: USAGE_WRITER_COUNTS_PATH,
-    schema: UsageWriterObservationSchema,
-    signal,
-    errorMessage: 'Cannot read usage writer',
-    parseErrorMessage: 'Invalid usage writer counts',
-  }).catch(() => null);
-  const writer =
-    counts && minute(counts.observedAtMs) === bucket && counts.observedAtMs <= Date.now()
-      ? counts.writer
-      : null;
-  const trouble = pressure(writer);
-  const healthy = backlog < 5_000 && writer && writer.recentSuccesses > 0 && !trouble;
-  const healthySinceMs = healthy ? (adjacent?.healthySinceMs ?? observedAtMs) : null;
+  const { writer } = counts;
+  const healthy =
+    backlog < RECOVERY_BACKLOG &&
+    writer.recentSuccesses > 0 &&
+    !writer.failed &&
+    !overloaded(writer);
+  const healthySinceMs = healthy ? (adjacent?.healthySinceMs ?? evidenceAtMs) : null;
   let hold: Health['hold'] = null;
-  if (trouble && pressure(adjacent?.writer ?? null)) hold = trouble;
-  else if (!writer || !writer.recentSuccesses) hold = 'writer_unavailable';
-  else if (
-    adjacent?.hold !== null &&
-    (healthySinceMs === null || observedAtMs - healthySinceMs < 2 * MINUTE)
-  ) {
+  if (writer.failed && adjacent?.writer?.failed) hold = 'writer_persistence_errors';
+  else if (overloaded(writer) && overloaded(adjacent?.writer ?? null)) hold = 'writer_overloaded';
+  else if (!writer.recentSuccesses) hold = 'writer_no_recent_success';
+  else if (adjacent?.hold !== null && (!healthy || adjacent?.healthySinceMs == null)) {
     hold = 'ingest_recovering';
   }
-  return { observedAtMs, backlog, writer, hold, healthySinceMs };
+  return {
+    observedAtMs: evidenceAtMs,
+    backlog,
+    writer,
+    hold,
+    healthySinceMs,
+  };
 }
 
 // The cron lock is best effort. Only the latest probe can publish a decision.
@@ -124,7 +200,10 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', 120)
 return 1`;
 
-export async function ingestSafety(telemetry: BackfillTelemetry) {
+export async function ingestSafety(telemetry: BackfillTelemetry, runDeadline: number) {
+  // Do not consume a pass and publish a false outage for a truncated end-of-run probe.
+  const deadline = Date.now() + PROBE_BUDGET_MS;
+  if (deadline > runDeadline) return { stop: 'budget' } as const;
   telemetry.context.phase = 'ingest';
   let health: Health | undefined;
   try {
@@ -134,7 +213,7 @@ export async function ingestSafety(telemetry: BackfillTelemetry) {
     const token = `probing:${randomUUID()}`;
     const raw = await redis.set(USAGE_BACKFILL_HEALTH_KEY, token, { get: true, ex: 120 });
     const previous = readHealth(raw);
-    health = await observe(previous);
+    health = await observe(previous, deadline, telemetry);
     const saved = await redis.eval(
       SAVE,
       [USAGE_BACKFILL_HEALTH_KEY],

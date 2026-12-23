@@ -20,6 +20,7 @@ import {
   PolicySettingOverridesSchema,
   PolicySettingsStateSchema,
 } from './policy-settings';
+import { isConcreteModelId } from './virtual-auto-model';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -593,7 +594,7 @@ export const RefreshBenchmarkProfilesRequestSchema = z.object({
   failedOnly: z.boolean().optional(),
   entries: z
     .array(
-      BenchmarkPairSchema.refine(entry => !entry.model.startsWith('~'), {
+      BenchmarkPairSchema.refine(entry => isConcreteModelId(entry.model), {
         message: 'Refresh requires concrete model IDs.',
       })
     )

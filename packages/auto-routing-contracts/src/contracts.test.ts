@@ -1059,6 +1059,27 @@ describe('RefreshBenchmarkProfilesRequestSchema duplicate pairs', () => {
       ).success
     ).toBe(true);
   });
+
+  it.each([
+    '~openai/latest',
+    'kilo-auto/efficient',
+    'KILO-AUTO/balanced',
+    'kilo-auto/custom/mine',
+    'client:ollama/qwen3:32b',
+  ])('rejects non-concrete model id %s', model => {
+    const result = RefreshBenchmarkProfilesRequestSchema.safeParse(
+      request([{ model, variant: null }])
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['entries', 0],
+          message: 'Refresh requires concrete model IDs.',
+        })
+      );
+    }
+  });
 });
 
 describe('admin run cost contracts', () => {

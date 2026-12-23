@@ -50,6 +50,7 @@ function fixture(
     instanceType?: AwsEc2InstanceType;
     tierSupported?: boolean;
     serialize?: <T>(run: () => Promise<T>) => Promise<T>;
+    rpcTimeoutMs?: number;
     beforeGet?: () => Promise<void> | undefined;
     beforePut?: (value: AwsEc2Workspace) => void;
   } = {}
@@ -156,6 +157,7 @@ function fixture(
   });
   let currentConfig = config;
   const runtime = vi.fn(async () => ({ ec2, objects, assertTierSupport }));
+  const configuration = vi.fn(async () => currentConfig);
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -172,10 +174,11 @@ function fixture(
         if (workspace && awsEc2Ref(workspace) === ref) workspace = undefined;
       },
     },
-    configuration: async () => currentConfig,
+    configuration,
     runtime,
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
+    ...(options.rpcTimeoutMs === undefined ? {} : { rpcTimeoutMs: options.rpcTimeoutMs }),
     egress,
     now: () => now,
   };
@@ -184,6 +187,7 @@ function fixture(
     restartController: () => createAwsEc2Lifecycle(deps),
     workspace: () => awsEc2Workspace(),
     events,
+    configuration,
     runtime,
     ec2,
     egress,
@@ -228,6 +232,10 @@ function deferred<T = void>() {
     resolve = r;
   });
   return { promise, resolve };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
 }
 
 /** A queue shared by every adapter that touches one workspace storage. */
@@ -623,6 +631,8 @@ describe('EC2 retained workspace lifecycle', () => {
       ms?: number
     ) => {
       const delay = ms ?? 0;
+      // Per-RPC timeout timers are cleared once their RPC settles.
+      if (delay > 1000) return 0 as unknown as ReturnType<typeof setTimeout>;
       delays.push(delay);
       f.advanceTime(delay);
       handler();
@@ -2018,5 +2028,263 @@ describe('EC2 teardown diagnostics', () => {
         volumeCount: 0,
       }),
     ]);
+  });
+});
+
+describe('EC2 RPC timeout fault injection', () => {
+  it('times out a hung configuration RPC before storage mutation and releases the shared serializer', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { rpcTimeoutMs: 25, serialize });
+      const hung = deferred<typeof config>();
+      const called = deferred<void>();
+      f.configuration.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const reserve = f.controller.reserve(firstAllocation).then(
+        value => {
+          settled = true;
+          caught = value;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ name: 'AwsRequestError', status: 0, code: 'RpcTimedOut' });
+      expect(() => f.workspace()).toThrow('Test workspace missing');
+      await reserve;
+      await expect(f.restartController().reserve(firstAllocation)).resolves.toBeTypeOf('string');
+      expect(f.workspace().allocation.id).toBe(firstAllocation);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung runtime RPC and releases the shared serializer before trailing launch writes', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { rpcTimeoutMs: 25, serialize });
+      const ref = await f.controller.reserve(firstAllocation);
+      const hung = deferred<never>();
+      const called = deferred<void>();
+      f.runtime.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const launch = f.controller.launch(ref, startup, 5000).then(
+        value => {
+          settled = true;
+          caught = value;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ status: 0, code: 'RpcTimedOut' });
+      expect(f.workspace()).toMatchObject({
+        phase: 'starting',
+        allocation: { deadlineAt: 5000 },
+      });
+      expect(f.workspace().allocation.document).toBeUndefined();
+      expect(f.workspace().instanceId).toBeUndefined();
+      await launch;
+      await expect(f.restartController().reconcileLaunch(ref)).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung tier-support runtime RPC before RunInstances and releases the serializer', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { instanceType: 'c7i.xlarge', rpcTimeoutMs: 25, serialize });
+      const ref = await f.controller.reserve(firstAllocation);
+      const hung = deferred<void>();
+      const called = deferred<void>();
+      f.assertTierSupport.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const launch = f.controller.launch(ref, startup, 5000).then(
+        () => {
+          settled = true;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ status: 0, code: 'RpcTimedOut' });
+      expect(f.ec2.runInstance).not.toHaveBeenCalled();
+      expect(f.workspace().submittedAt).toBeUndefined();
+      await launch;
+      await expect(f.restartController().launch(ref, startup, 5000)).resolves.toEqual({
+        startSource: 'image',
+      });
+      expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung EC2 read without trailing storage writes and releases the shared serializer', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { rpcTimeoutMs: 25, serialize });
+      const ref = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(ref, startup, 5000);
+      await f.controller.confirmAdmission(ref);
+      const hung = deferred<AwsEc2Instance | null>();
+      const called = deferred<void>();
+      f.ec2.describeInstance.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const stop = f.controller.stop(firstAllocation).then(
+        () => {
+          settled = true;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ status: 0, code: 'RpcTimedOut' });
+      expect(f.workspace()).toMatchObject({
+        phase: 'stopping',
+        allocation: { granted: true },
+      });
+      expect(f.ec2.stop).not.toHaveBeenCalled();
+      await stop;
+      f.state('stopped');
+      await expect(f.restartController().stop(firstAllocation)).resolves.toBe('ready');
+      expect(f.workspace().phase).toBe('retained');
+      expect(f.workspace().allocation).toMatchObject({
+        granted: undefined,
+        grantPending: undefined,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung stack-proxy egress revoke before clearing the grant and releases the serializer', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { rpcTimeoutMs: 25, serialize });
+      const ref = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(ref, startup, 5000);
+      await f.controller.confirmAdmission(ref);
+      f.state('stopped');
+      const hung = deferred<'pending' | 'revoked'>();
+      const called = deferred<void>();
+      f.egress.revoke.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const stop = f.controller.stop(firstAllocation).then(
+        () => {
+          settled = true;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ status: 0, code: 'RpcTimedOut' });
+      expect(f.workspace()).toMatchObject({
+        phase: 'stopping',
+        allocation: { granted: true },
+      });
+      expect(f.workspace().allocation.grantPending).toBeUndefined();
+      await stop;
+      await expect(f.restartController().stop(firstAllocation)).resolves.toBe('ready');
+      expect(f.workspace().phase).toBe('retained');
+      expect(f.workspace().allocation).toMatchObject({
+        granted: undefined,
+        grantPending: undefined,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hung object-store launch write before marking the document ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const serialize = sharedSerializer();
+      const f = fixture(undefined, { rpcTimeoutMs: 25, serialize });
+      const ref = await f.controller.reserve(firstAllocation);
+      const hung = deferred<void>();
+      const called = deferred<void>();
+      f.objects.putLaunch.mockImplementationOnce(() => {
+        called.resolve();
+        return hung.promise;
+      });
+      let settled = false;
+      let caught: unknown;
+      const launch = f.controller.launch(ref, startup, 5000).then(
+        () => {
+          settled = true;
+        },
+        error => {
+          settled = true;
+          caught = error;
+        }
+      );
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({ status: 0, code: 'RpcTimedOut' });
+      expect(f.workspace().allocation.document).toBe('pending');
+      expect(f.events).toEqual(['run']);
+      await launch;
+      await expect(f.restartController().launch(ref, startup, 5000)).resolves.toEqual({
+        startSource: 'image',
+      });
+      expect(f.workspace().allocation.document).toBe('ready');
+      expect(f.workspace().phase).toBe('active');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1134,7 +1134,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
       if ((await listRoutes(this.db)).length !== 0) return;
-      await scheduleRetainedWorkspaceDeletion(this.allOwners, await this.owners.allocation.read());
+      await scheduleRetainedWorkspaceDeletion(
+        this.platform,
+        this.allOwners,
+        await this.owners.allocation.read()
+      );
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
@@ -1184,7 +1188,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (disk !== undefined)
         writeWorkspaceSnapshotAllocation(this.db, discardedWorkspaceDisk(disk));
       const state = await this.owners.allocation.read();
-      await scheduleRetainedWorkspaceDeletion(this.allOwners, state);
+      await scheduleRetainedWorkspaceDeletion(this.platform, this.allOwners, state);
       // The sandbox that failed the restore must not be adopted by the next
       // start; Start fresh promises a new sandbox.
       if (recovery.recovery.allocationId === state.allocationId) {

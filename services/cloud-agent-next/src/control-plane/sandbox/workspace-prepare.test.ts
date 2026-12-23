@@ -1,12 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
+import type * as WorkspaceSnapshotModule from './workspace-snapshot.js';
+import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { initialAllocationState } from './allocation.js';
 import {
   prepareCredentialRefusal,
   prepareRefusal,
   wakeDecision,
   wakeDiskRefusal,
+  workspaceDiskCanRestore,
 } from './workspace-prepare.js';
+
+const snapshotState = vi.hoisted(() => ({
+  workspaceSpec: null as unknown,
+  snapshot: null as unknown,
+  allocation: undefined as unknown,
+}));
+
+vi.mock('./workspace-spec.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceSpecModule>()),
+  readWorkspaceSpec: () => snapshotState.workspaceSpec,
+  isSandboxV1Workspace: () => false,
+}));
+vi.mock('./workspace-snapshot.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceSnapshotModule>()),
+  readWorkspaceSnapshot: () => snapshotState.snapshot,
+  readWorkspaceSnapshotAllocation: () => snapshotState.allocation,
+}));
 
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -482,5 +502,101 @@ describe('wakeDiskRefusal', () => {
     ['accepts a restored disk', { freshDisk: false, needsRebuiltLayers: true }, null],
   ])('%s', (_name, facts, expected) => {
     expect(answer(wakeDiskRefusal(facts))).toBe(expected);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+}
+
+describe('workspaceDiskCanRestore', () => {
+  function restoreFixture() {
+    snapshotState.workspaceSpec = null;
+    snapshotState.snapshot = null;
+    snapshotState.allocation = {
+      allocationId: 'allocation-1',
+      runtimeIdentity: 'runtime-1',
+      owner: {
+        sandboxId: 'sbx_test',
+        workspaceId: WORKSPACE_ID,
+        directory: '/workspace',
+        userId: 'user-1',
+        orgId: null,
+      },
+      idleConnectionId: 'connection-1',
+      prepared: true,
+      lastMutationAt: 0,
+    };
+    const availableCalled = deferred<void>();
+    const hung = deferred<boolean>();
+    const available = vi.fn(() => {
+      availableCalled.resolve();
+      return hung.promise;
+    });
+    const owners = {
+      teardown: { releaseStarted: vi.fn(() => false) },
+      stop: { read: vi.fn(async () => undefined) },
+      provider: {
+        adapter: vi.fn(() => ({ retainedWorkspace: { available } })),
+      },
+    } as never;
+    const platform = {
+      sandboxId: 'sbx_test',
+      timers: () => ({ providerStopAttemptMs: 25 }),
+    } as never;
+    const workspace = {
+      workspaceId: WORKSPACE_ID,
+      spec: { directory: '/workspace', repositoryPolicy: undefined },
+    } as never;
+    return { owners, platform, workspace, available, availableCalled, hung };
+  }
+
+  it('returns true when the provider confirms the retained disk is available', async () => {
+    const fixture = restoreFixture();
+    fixture.hung.resolve(true);
+    await expect(
+      workspaceDiskCanRestore(fixture.platform, {} as never, fixture.owners, fixture.workspace)
+    ).resolves.toBe(true);
+  });
+
+  it('bounds a hung retainedWorkspace.available() check', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = restoreFixture();
+      let settled = false;
+      let rejection: unknown;
+      const check = workspaceDiskCanRestore(
+        fixture.platform,
+        {} as never,
+        fixture.owners,
+        fixture.workspace
+      ).then(
+        () => {
+          settled = true;
+        },
+        error => {
+          settled = true;
+          rejection = error;
+        }
+      );
+      await fixture.availableCalled.promise;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      expect(rejection).toBeInstanceOf(Error);
+      expect((rejection as Error).message).toBe('Retained workspace availability check timed out');
+      expect(fixture.available).toHaveBeenCalledWith(undefined);
+      await check;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

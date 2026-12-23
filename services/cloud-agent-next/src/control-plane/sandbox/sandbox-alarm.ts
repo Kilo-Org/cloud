@@ -68,9 +68,11 @@ import {
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
+  claimDueRetainedWorkspaceTeardown,
   pruneDeletedWorkspaceStopRecords,
   resumeWorkspaceTeardown,
   workspaceDeletionRetryAt,
+  type RetainedWorkspaceTeardownClaims,
   type TeardownOwners,
 } from './workspace-teardown.js';
 import { providerDeadline } from './provider-lifecycle.js';
@@ -146,6 +148,7 @@ export async function runSandboxAlarm(
   ) {
     return;
   }
+  let teardownClaims: RetainedWorkspaceTeardownClaims | undefined;
   try {
     await runAlarmObligation(
       platform,
@@ -354,6 +357,16 @@ export async function runSandboxAlarm(
           SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant,
           async () => expireWorkspacePrepareGrant(platform, db)
         );
+        // Claim due retained-workspace work before arming: a past retryAt would
+        // otherwise arm the alarm at now and defeat the attempt's backoff.
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion,
+          async () => {
+            teardownClaims = await claimDueRetainedWorkspaceTeardown(platform, db, owners);
+          }
+        );
       } finally {
         owners.teardown.postponeDueRetry();
         await armSandboxAlarm(
@@ -381,7 +394,7 @@ export async function runSandboxAlarm(
         )
       )
     );
-    await resumeWorkspaceTeardown(platform, storage, db, owners);
+    await resumeWorkspaceTeardown(platform, storage, db, owners, teardownClaims);
   }
 }
 

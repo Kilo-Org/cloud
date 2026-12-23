@@ -1,3 +1,4 @@
+import { withTimeout } from '@kilocode/worker-utils';
 import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
@@ -41,6 +42,8 @@ const AWS_LAUNCH_RECOVERY_MS = 5 * 60_000;
 const AWS_ABSENCE_SETTLE_MS = 60_000;
 const AWS_LAUNCH_POLL_INITIAL_MS = 100;
 const AWS_LAUNCH_POLL_MAX_MS = 1000;
+const AWS_EC2_RPC_TIMEOUT_MS = 30_000;
+const AWS_EC2_RPC_TIMEOUT_MESSAGE = 'AWS EC2 RPC timed out';
 
 const allocationSchema = z.object({
   id: z.uuid(),
@@ -164,10 +167,25 @@ export function createAwsEc2Lifecycle(deps: {
   egress: AwsEc2Egress;
   assertLaunchActive?(): void;
   serialize?<T>(run: () => Promise<T>): Promise<T>;
+  /** Bounds each external RPC inside the shared workspace-storage serializer. */
+  rpcTimeoutMs?: number;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
   const instanceType = deps.instanceType ?? AWS_EC2_INSTANCE_TYPE;
+  const rpcTimeoutMs = deps.rpcTimeoutMs ?? AWS_EC2_RPC_TIMEOUT_MS;
+  /** Bounds one external RPC so a hung stub cannot hold the shared serializer. */
+  async function rpc<T>(run: () => Promise<T>): Promise<T> {
+    let timedOut = false;
+    try {
+      return await withTimeout(run(), rpcTimeoutMs, AWS_EC2_RPC_TIMEOUT_MESSAGE, () => {
+        timedOut = true;
+      });
+    } catch (error) {
+      if (timedOut) throw new AwsRequestError(0, 'RpcTimedOut');
+      throw error;
+    }
+  }
   let pending = Promise.resolve();
   function serialized<T>(run: () => Promise<T>): Promise<T> {
     if (deps.serialize) return deps.serialize(run);
@@ -326,8 +344,9 @@ export function createAwsEc2Lifecycle(deps: {
   /** Revoke the grant before a stopped VM is retained or any VM is terminated. */
   async function releaseEgress(workspace: AwsEc2Workspace): Promise<AwsEc2Workspace | undefined> {
     if (!workspace.allocation.granted && !workspace.allocation.grantPending) return workspace;
-    if (!workspace.privateIp) throw new ProviderCreationError('invalid_configuration');
-    if ((await deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })) === 'pending')
+    const privateIp = workspace.privateIp;
+    if (!privateIp) throw new ProviderCreationError('invalid_configuration');
+    if ((await rpc(() => deps.egress.revoke({ ...workspace, privateIp }))) === 'pending')
       return undefined;
     return write({
       ...workspace,
@@ -343,9 +362,35 @@ export function createAwsEc2Lifecycle(deps: {
   function launchResult(workspace: AwsEc2Workspace): ProviderLaunchResult {
     return { startSource: workspace.imageId ? 'repository' : 'image' };
   }
+  function boundedRuntime(config: AwsEc2ByocConfiguration): Promise<Runtime> {
+    return rpc(() => deps.runtime(config)).then((runtime): Runtime => ({
+      ec2: {
+        describeInstance: id => rpc(() => runtime.ec2.describeInstance(id)),
+        findGeneration: (workspaceConfig, generation) =>
+          rpc(() => runtime.ec2.findGeneration(workspaceConfig, generation)),
+        describeVolume: id => rpc(() => runtime.ec2.describeVolume(id)),
+        deleteVolume: id => rpc(() => runtime.ec2.deleteVolume(id)),
+        generationVolumes: (workspaceConfig, generation) =>
+          rpc(() => runtime.ec2.generationVolumes(workspaceConfig, generation)),
+        runInstance: (...args) => rpc(() => runtime.ec2.runInstance(...args)),
+        start: id => rpc(() => runtime.ec2.start(id)),
+        stop: id => rpc(() => runtime.ec2.stop(id)),
+        terminate: id => rpc(() => runtime.ec2.terminate(id)),
+      },
+      objects: {
+        putLaunch: (key, body) => rpc(() => runtime.objects.putLaunch(key, body)),
+        deleteLaunch: key => rpc(() => runtime.objects.deleteLaunch(key)),
+        launchExists: key => rpc(() => runtime.objects.launchExists(key)),
+        cleanStopExists: key => rpc(() => runtime.objects.cleanStopExists(key)),
+        deleteCleanStop: key => rpc(() => runtime.objects.deleteCleanStop(key)),
+      },
+      assertTierSupport: (requestedInstanceType, deadlineAt) =>
+        rpc(() => runtime.assertTierSupport(requestedInstanceType, deadlineAt)),
+    }));
+  }
   function runtimeFor(workspace: AwsEc2Workspace, cache?: RuntimeCache): Promise<Runtime> {
-    if (!cache) return deps.runtime(workspace.config);
-    cache.promise ??= deps.runtime(workspace.config);
+    if (!cache) return boundedRuntime(workspace.config);
+    cache.promise ??= boundedRuntime(workspace.config);
     return cache.promise;
   }
   async function advanceLaunch(
@@ -472,7 +517,10 @@ export function createAwsEc2Lifecycle(deps: {
           allocation: { ...workspace.allocation, grantPending: true },
         });
       }
-      await deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: vm.privateIp });
+      const grantPrivateIp = vm.privateIp;
+      await rpc(() =>
+        deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: grantPrivateIp })
+      );
       workspace = await write({
         ...workspace,
         allocation: { ...workspace.allocation, granted: true, grantPending: undefined },
@@ -502,7 +550,7 @@ export function createAwsEc2Lifecycle(deps: {
       await deps.storage.delete(awsEc2Ref(workspace));
       return 'ready';
     }
-    const { ec2, objects } = await deps.runtime(workspace.config);
+    const { ec2, objects } = await runtimeFor(workspace);
     const vm = await findVm(workspace, ec2, { step: 'find_instance' });
     if (!vm) {
       if (
@@ -554,10 +602,11 @@ export function createAwsEc2Lifecycle(deps: {
     // The VM recorded its clean stop through its grant before it powered off.
     const stoppedKey = hostObjectKey(workspace, 'stopped');
     const launchDocument = workspace.allocation.document;
+    const revokePrivateIp = workspace.privateIp;
     const [cleanStopResult, revokeResult, deleteLaunchResult] = await Promise.allSettled([
       awsStep(workspace, 'read_clean_stop', () => objects.cleanStopExists(stoppedKey), observed),
-      (workspace.allocation.granted || workspace.allocation.grantPending) && workspace.privateIp
-        ? deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })
+      (workspace.allocation.granted || workspace.allocation.grantPending) && revokePrivateIp
+        ? rpc(() => deps.egress.revoke({ ...workspace, privateIp: revokePrivateIp }))
         : Promise.resolve<'revoked'>('revoked'),
       launchDocument !== undefined && launchDocument !== 'revoked'
         ? awsStep(
@@ -610,7 +659,7 @@ export function createAwsEc2Lifecycle(deps: {
       });
       return 'ready';
     }
-    const { ec2, objects } = await deps.runtime(workspace.config);
+    const { ec2, objects } = await runtimeFor(workspace);
     // A terminated VM's address can go to the next sandbox, so its grant must end first.
     const [releasedResult, vmResult] = await Promise.allSettled([
       releaseEgress(workspace),
@@ -777,7 +826,7 @@ export function createAwsEc2Lifecycle(deps: {
           !workspace.allocation.cleanStop
         )
           return undefined;
-        const { ec2 } = await deps.runtime(workspace.config);
+        const { ec2 } = await runtimeFor(workspace);
         const vm = await findVm(workspace, ec2);
         if (vm?.state !== 'stopped' || !(await checkedRoot(workspace, vm, ec2))) return undefined;
         assertAwsEc2Instance(
@@ -800,7 +849,7 @@ export function createAwsEc2Lifecycle(deps: {
           workspace.phase !== 'active'
         )
           return false;
-        const { ec2 } = await deps.runtime(workspace.config);
+        const { ec2 } = await runtimeFor(workspace);
         const vm = await findVm(workspace, ec2);
         if (vm?.state !== 'running') return false;
         assertAwsEc2Instance(
@@ -846,7 +895,7 @@ export function createAwsEc2Lifecycle(deps: {
           throw new ProviderCreationError('stopping');
         }
         if (workspace.phase !== 'retained') throw new ProviderCreationError('stopping');
-        const { ec2, objects } = await deps.runtime(workspace.config);
+        const { ec2, objects } = await runtimeFor(workspace);
         const vm = await findVm(workspace, ec2);
         if (!vm) {
           const { instanceMissingSince, submittedAt, rootVolume } = workspace;
@@ -923,7 +972,7 @@ export function createAwsEc2Lifecycle(deps: {
         )
           return awsEc2Ref(current);
         if (current && current.phase !== 'retained') throw new ProviderCreationError('stopping');
-        const config = configuration ?? (await deps.configuration());
+        const config = configuration ?? (await rpc(() => deps.configuration()));
         if (current && !sameAwsEc2StackIdentity(config, current.config))
           throw new ProviderCreationError('invalid_configuration');
         const allocation = { id: z.uuid().parse(allocationId), startedAt: now() };
@@ -972,7 +1021,7 @@ export function createAwsEc2Lifecycle(deps: {
       const providerRef = awsEc2Ref(workspace);
       if (workspace.phase === 'retained') return { status: 'terminal', providerRef };
       if (workspace.phase !== 'active') return { status: 'unknown', providerRef };
-      const vm = await findVm(workspace, (await deps.runtime(workspace.config)).ec2);
+      const vm = await findVm(workspace, (await runtimeFor(workspace)).ec2);
       if (vm?.state === 'running') return { status: 'active', providerRef };
       if (vm?.state === 'terminated' || vm?.state === 'shutting-down')
         return { status: 'terminal', providerRef };
@@ -981,7 +1030,7 @@ export function createAwsEc2Lifecycle(deps: {
     async validateAdmission(ref: string) {
       const workspace = await forRef(ref);
       if (workspace.phase !== 'active' || !workspace.instanceId) throw new ProviderStoppedError();
-      const vm = await findVm(workspace, (await deps.runtime(workspace.config)).ec2);
+      const vm = await findVm(workspace, (await runtimeFor(workspace)).ec2);
       if (!vm || vm.state !== 'running' || !workspace.allocation.granted)
         throw new ProviderStoppedError();
       assertAwsEc2Instance(
@@ -999,7 +1048,7 @@ export function createAwsEc2Lifecycle(deps: {
         let workspace = await forRef(ref);
         if (workspace.phase !== 'active') throw new ProviderStoppedError();
         if (!workspace.admitted) workspace = await write({ ...workspace, admitted: true });
-        await withdrawLaunch(workspace, (await deps.runtime(workspace.config)).objects);
+        await withdrawLaunch(workspace, (await runtimeFor(workspace)).objects);
       });
     },
     stop(allocationId: string) {

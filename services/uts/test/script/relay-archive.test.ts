@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readArchive } from '../../scripts/relay-archive';
 
 const batch = {
@@ -78,6 +78,9 @@ function makeRoot(): string {
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+const testEventId = (seq: number): string =>
+  `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
 
 describe('readArchive', () => {
   it('reads stream objects from Miniflare R2 SQLite metadata and skips dead-letter objects', () => {
@@ -203,5 +206,117 @@ describe('readArchive', () => {
 
     expect(result.objects).toBe(0);
     expect(result.archived.size).toBe(0);
+  });
+
+  it('excludes direct non-uts batches while retaining valid uts batches', () => {
+    const root = makeRoot();
+    const utsBlobId = 'uts-blob-id';
+    writeBlob(root, 'probe-bucket', utsBlobId, batch);
+    writeBlob(root, 'probe-bucket', 'sts-blob-id', { ...batch, stream: 'sts:development:0' });
+    writeBlob(root, 'probe-bucket', 'uts-other-blob-id', {
+      ...batch,
+      stream: 'uts-other:0',
+    });
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/uts.gz', blobId: utsBlobId },
+      { key: 'streams/sts:development:0/batches/sts.gz', blobId: 'sts-blob-id' },
+      { key: 'streams/uts-other:0/batches/other.gz', blobId: 'uts-other-blob-id' },
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(1);
+    expect(result.conflicts).toBe(0);
+    expect([...result.archived.keys()]).toEqual(['uts:development:0']);
+    expect(result.archived.get('sts:development:0')).toBeUndefined();
+    expect(result.archived.get('uts-other:0')).toBeUndefined();
+    expect(result.archived.get('uts:development:0')?.get(1)).toBe(batch.events[0]?.id);
+  });
+
+  it('maps multi-event batches to contiguous sequence offsets', () => {
+    const root = makeRoot();
+    const event = batch.events[0]!;
+    const first = {
+      ...batch,
+      fromSeq: 5,
+      toSeq: 7,
+      events: [
+        { ...event, id: testEventId(5) },
+        { ...event, id: testEventId(6) },
+        { ...event, id: testEventId(7) },
+      ],
+    };
+    const second = {
+      ...batch,
+      fromSeq: 10,
+      toSeq: 11,
+      events: [
+        { ...event, id: testEventId(10) },
+        { ...event, id: testEventId(11) },
+      ],
+    };
+    writeBlob(root, 'probe-bucket', 'first-blob-id', first);
+    writeBlob(root, 'probe-bucket', 'second-blob-id', second);
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/first.gz', blobId: 'first-blob-id' },
+      { key: 'streams/uts:development:0/batches/second.gz', blobId: 'second-blob-id' },
+    ]);
+
+    const result = readArchive(root);
+
+    const seqs = result.archived.get('uts:development:0')!;
+    expect(result.objects).toBe(2);
+    expect(result.conflicts).toBe(0);
+    expect([...seqs.keys()].sort((a, b) => a - b)).toEqual([5, 6, 7, 10, 11]);
+    expect(seqs.get(5)).toBe(testEventId(5));
+    expect(seqs.get(7)).toBe(testEventId(7));
+    expect(seqs.get(10)).toBe(testEventId(10));
+    expect(seqs.get(11)).toBe(testEventId(11));
+  });
+
+  it('counts overlapping sequences as conflicts and logs mismatched event ids', () => {
+    const root = makeRoot();
+    const event = batch.events[0]!;
+    const first = {
+      ...batch,
+      fromSeq: 1,
+      toSeq: 3,
+      events: [
+        { ...event, id: testEventId(1) },
+        { ...event, id: testEventId(2) },
+        { ...event, id: testEventId(3) },
+      ],
+    };
+    const second = {
+      ...batch,
+      fromSeq: 2,
+      toSeq: 4,
+      events: [
+        { ...event, id: testEventId(2) },
+        { ...event, id: testEventId(23) },
+        { ...event, id: testEventId(4) },
+      ],
+    };
+    writeBlob(root, 'probe-bucket', 'first-blob-id', first);
+    writeBlob(root, 'probe-bucket', 'second-blob-id', second);
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/first.gz', blobId: 'first-blob-id' },
+      { key: 'streams/uts:development:0/batches/second.gz', blobId: 'second-blob-id' },
+    ]);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const result = readArchive(root);
+
+      expect(result.objects).toBe(2);
+      expect(result.conflicts).toBe(2);
+      const seqs = result.archived.get('uts:development:0')!;
+      expect(seqs.get(2)).toBe(testEventId(2));
+      expect(seqs.get(3)).toBe(testEventId(23));
+      expect(seqs.get(4)).toBe(testEventId(4));
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith('MISMATCH uts:development:0 seq 3');
+    } finally {
+      log.mockRestore();
+    }
   });
 });

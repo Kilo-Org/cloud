@@ -618,10 +618,15 @@ export default function CloudChatPage({
       value: commitsAfterMessage,
     });
   }
-  const currentTodos = useMemo(
-    () => (isCurrentSession ? getCurrentTodos([...staticMessages, ...dynamicMessages]) : null),
-    [dynamicMessages, isCurrentSession, staticMessages]
+  const staticTodos = useMemo(
+    () => (isCurrentSession ? getCurrentTodos(staticMessages) : null),
+    [isCurrentSession, staticMessages]
   );
+  const dynamicTodos = useMemo(
+    () => (isCurrentSession ? getCurrentTodos(dynamicMessages) : null),
+    [dynamicMessages, isCurrentSession]
+  );
+  const currentTodos = dynamicTodos ?? staticTodos;
   const activeWorkspaceTabId =
     !filesVisible && workspaceTabs.activeTabId.startsWith('file:')
       ? CHAT_TAB_ID

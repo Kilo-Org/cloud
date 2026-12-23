@@ -281,6 +281,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       arg !== 'core.hooksPath=/dev/null' &&
       !(arg === '-c' && gitConfigArgs[index + 1] === 'core.hooksPath=/dev/null')
   );
+  const canRunRepoCommitHooks = workload !== undefined || process.getuid?.() !== 0;
   const runAutoGit = (
     args: string[],
     timeoutMs: number,
@@ -289,7 +290,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   ) =>
     runGitImpl(args, {
       cwd: workspacePath,
-      configArgs: allowRepoHooks ? commitConfigArgs : gitConfigArgs,
+      configArgs: allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: extraEnv === undefined ? hardenedBaseEnv : { ...hardenedBaseEnv, ...extraEnv },
       inheritEnv: false,

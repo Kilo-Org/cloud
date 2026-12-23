@@ -14,9 +14,20 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import { createAgentFrameReader } from './browser-agent-frames';
-import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
-import { maskIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
+import { createAgentFrameReader, readAgentFrames } from './browser-agent-frames';
+import type {
+  AgentFrameInventory,
+  AgentReadScope,
+  BrowserAgentFrame,
+} from './browser-agent-frames';
+import {
+  MASK_GEOMETRY_ERROR,
+  maskIsolatedAgentScreenshot,
+  readIsolatedScreenshotGeometry,
+} from './browser-agent-isolated-probe';
+import type { IsolatedScreenshotGeometry } from './browser-agent-isolated-probe';
+import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
+import type { ScreenshotBox } from './browser-screenshot-masking';
 import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -200,6 +211,43 @@ const contractEntryFor = (upstreamName: string): BrowserToolContractEntry | unde
  */
 const TAB_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['browser_close', 'browser_tabs']);
 
+const ISOLATED_MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
+interface IsolatedMaskProbe extends IsolatedScreenshotGeometry {
+  readonly main: BrowserAgentFrame | undefined;
+}
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+const mergeIsolatedMaskBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
+};
+
 export interface RunKiloBrowserToolInput {
   /** The model's verbatim tool arguments; absent arguments are treated as `{}`. */
   readonly arguments?: unknown;
@@ -261,7 +309,12 @@ export const runKiloBrowserTool = async ({
      */
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
-      const readFrames = options?.readFrames ?? createAgentFrameReader(session);
+      // A screenshot's own frame probes must be fresh: never reuse a preflight-cached reader.
+      const sharedReadFrames = options?.readFrames;
+      const readFrames =
+        sharedReadFrames === undefined || upstreamName === 'browser_take_screenshot'
+          ? createAgentFrameReader(session)
+          : sharedReadFrames;
       const navigateOrigins = options?.agentAccess?.navigateOrigins;
       const callScope =
         scope === undefined
@@ -272,20 +325,78 @@ export const runKiloBrowserTool = async ({
         return await session.callTool(toolName, parsedArgs.data, callScope);
       }
 
-      // Agent captures hide every frame and field the scope withholds; frame discovery overlaps the capture.
-      const [result, inventory] = await Promise.all([
-        session.callTool(toolName, parsedArgs.data, callScope),
-        readFrames(),
+      const probe = session.isolatedProbe;
+      const probeMask = async (): Promise<IsolatedMaskProbe | { readonly error: string }> => {
+        if (probe === undefined) {
+          return { error: MASK_FAILED_ERROR };
+        }
+
+        const inventory = await readAgentFrames(session);
+
+        if (!inventory.complete) {
+          return { error: MASK_GEOMETRY_ERROR };
+        }
+
+        const geometry = await readIsolatedScreenshotGeometry(
+          probe,
+          inventory.frames,
+          scope.readableOrigins
+        );
+
+        if ('error' in geometry) {
+          return geometry;
+        }
+
+        return {
+          ...geometry,
+          main: inventory.frames.find(frame => frame.parentId === undefined),
+        };
+      };
+
+      // Agent captures hide every frame and field the scope withholds; probe fresh frames both alongside
+      // the capture and again once it settles, then mask the union so a frame that appears or navigates in between stays hidden.
+      const capturePromise = session.callTool(toolName, parsedArgs.data, callScope);
+      const preProbePromise = probeMask();
+      const postProbePromise = (async () => {
+        await capturePromise;
+
+        return probeMask();
+      })();
+      const [result, preProbe, postProbe] = await Promise.all([
+        capturePromise,
+        preProbePromise,
+        postProbePromise,
       ]);
 
       if (!result.ok) {
         return result;
       }
 
+      if ('error' in preProbe) {
+        return { error: preProbe.error, ok: false };
+      }
+
+      if ('error' in postProbe) {
+        return { error: postProbe.error, ok: false };
+      }
+
+      if (
+        preProbe.main === undefined ||
+        postProbe.main === undefined ||
+        preProbe.main.id !== postProbe.main.id ||
+        preProbe.main.origin !== postProbe.main.origin
+      ) {
+        return { error: ISOLATED_MAIN_FRAME_CHANGED_ERROR, ok: false };
+      }
+
       return await maskIsolatedAgentScreenshot({
         capture: result,
-        frames: inventory.complete ? inventory.frames : [],
-        probe: inventory.complete ? session.isolatedProbe : undefined,
+        frames: postProbe.main === undefined ? [] : [postProbe.main],
+        geometry: {
+          boxes: mergeIsolatedMaskBoxes(preProbe.boxes, postProbe.boxes),
+          viewport: postProbe.viewport,
+        },
+        probe,
         readableOrigins: scope.readableOrigins,
       });
     }

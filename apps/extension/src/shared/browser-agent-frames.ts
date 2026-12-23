@@ -261,9 +261,11 @@ export const readAgentFrameTree = async (
 };
 
 /**
- * One call's frame inventory. A screenshot's grant check, its mask and its
- * withheld-origins report all need the same tree, and the tree can change
- * between them, so the call reads it once and shares the answer.
+ * Single-phase frame memoization: repeated reads within one operation (such as
+ * a snapshot asking for its root frame and then its view) share the first
+ * answer. It must not be shared across preflight, screenshot masking and
+ * post-call withheld reporting, because frames can attach or navigate in
+ * between and a stale inventory would under-report or under-mask them.
  */
 export const createAgentFrameReader = (
   session: AgentFrameSession

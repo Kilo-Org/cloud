@@ -309,7 +309,7 @@ const translate = (box: ScreenshotBox, offset: { left: number; top: number }): S
   width: box.width,
 });
 
-const MASK_GEOMETRY_ERROR =
+export const MASK_GEOMETRY_ERROR =
   'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
 
 interface MaskRect {
@@ -356,6 +356,12 @@ interface FrameMask {
   readonly hasHidden: boolean;
 }
 
+/** Viewport-relative mask boxes and the main frame's CSS viewport, when it answered. */
+export interface IsolatedScreenshotGeometry {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}
+
 /**
  * The viewport regions an agent's screenshot must black out: every frame
  * element whose document is not readable (or was never seen), and every
@@ -365,17 +371,11 @@ interface FrameMask {
  * present and readable, and a readable frame that answered no geometry fails
  * the whole capture closed.
  */
-const readIsolatedScreenshotGeometry = async (
+export const readIsolatedScreenshotGeometry = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
-): Promise<
-  | {
-      readonly boxes: readonly ScreenshotBox[];
-      readonly viewport: { readonly height: number; readonly width: number } | undefined;
-    }
-  | { readonly error: string }
-> => {
+): Promise<IsolatedScreenshotGeometry | { readonly error: string }> => {
   const mainFrame = frames.find(frame => frame.parentId === undefined);
   const isReadableOrigin = (origin: string): boolean =>
     readableOrigins.some(pattern => originPatternMatches(pattern, origin));
@@ -544,6 +544,8 @@ const deriveScreenshotScale = (
 export const maskIsolatedAgentScreenshot = async (input: {
   readonly capture: EvalTabResult;
   readonly frames: readonly IsolatedAgentFrame[];
+  /** Pre-computed mask geometry, for callers that already probed before and after capture. */
+  readonly geometry?: IsolatedScreenshotGeometry | undefined;
   readonly probe: IsolatedAgentProbe | undefined;
   readonly readableOrigins: readonly string[];
 }): Promise<EvalTabResult> => {
@@ -553,15 +555,15 @@ export const maskIsolatedAgentScreenshot = async (input: {
 
   const captured = capturedScreenshotSchema.safeParse(input.capture.value);
 
-  if (!captured.success || input.probe === undefined) {
+  if (!captured.success || (input.probe === undefined && input.geometry === undefined)) {
     return { error: MASK_FAILED_ERROR, ok: false };
   }
 
-  const mask = await readIsolatedScreenshotGeometry(
-    input.probe,
-    input.frames,
-    input.readableOrigins
-  );
+  const mask =
+    input.geometry ??
+    (input.probe === undefined
+      ? { error: MASK_FAILED_ERROR }
+      : await readIsolatedScreenshotGeometry(input.probe, input.frames, input.readableOrigins));
 
   if ('error' in mask) {
     return { error: mask.error, ok: false };

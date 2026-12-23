@@ -452,17 +452,29 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 
-  it('starts frame discovery before a pending screenshot capture settles', async () => {
+  it('starts a fresh frame probe before a pending screenshot capture settles and ignores stale readFrames', async () => {
     const call = Promise.withResolvers<BrowserToolCallResult>();
     const frameGate = Promise.withResolvers<void>();
-    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
+    const frameStarted = Promise.withResolvers<void>();
+    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: [],
+    }));
+    const isolatedProbe: IsolatedAgentProbe = async request => {
+      if (request.kind !== 'frame') {
+        return [];
+      }
+
+      frameStarted.resolve();
       await frameGate.promise;
 
-      return { childSessions: new Map(), complete: false, frames: [] };
-    });
+      return [];
+    };
     const session = {
       ...createScriptingFakeSession(),
       callTool: () => call.promise,
+      isolatedProbe,
     };
     const pending = runKiloBrowserTool({
       arguments: { scale: 'css' },
@@ -471,15 +483,229 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
       toolName: 'browser_take_screenshot',
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    const framesStarted = readFrames.mock.calls.length > 0;
+    await frameStarted.promise;
     call.resolve(capture);
     frameGate.resolve();
     const result = await pending;
 
-    expect(framesStarted).toBe(true);
+    expect(readFrames).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false });
+  });
+
+  it('ignores stale readFrames and masks a frame that navigates cross-origin during capture', async () => {
+    const SHOP = 'https://shop.example.com';
+    const PAY = 'https://pay.example.com';
+    const EVIL = 'https://evil.example.com';
+    const ownerBox = { height: 20, left: 10, top: 10, width: 30 };
+    const captureGate = Promise.withResolvers<BrowserToolCallResult>();
+    const preFrameRead = Promise.withResolvers<void>();
+    let frameReads = 0;
+    // A 200x200 PNG so the 200x200 CSS viewport proves a 1x scale for the merged mask boxes.
+    const pngBytes = new Uint8Array(24);
+    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    pngBytes.set([73, 72, 68, 82], 12);
+    const view = new DataView(pngBytes.buffer);
+    view.setUint32(16, 200);
+    view.setUint32(20, 200);
+    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: 200, width: 200 };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    const isolatedProbe: IsolatedAgentProbe = (request, frameIds) => {
+      if (request.kind === 'frame') {
+        frameReads += 1;
+        const childOrigin = frameReads === 1 ? PAY : EVIL;
+
+        if (frameReads === 1) {
+          preFrameRead.resolve();
+        }
+
+        return Promise.resolve([
+          {
+            frameId: 0,
+            result: JSON.stringify({
+              origin: SHOP,
+              parentFrameId: null,
+              url: `${SHOP}/`,
+            }),
+          },
+          {
+            frameId: 12,
+            result: JSON.stringify({
+              origin: childOrigin,
+              parentFrameId: 0,
+              url: `${childOrigin}/`,
+            }),
+          },
+        ]);
+      }
+
+      if (request.kind === 'boxes') {
+        return Promise.resolve(
+          (frameIds ?? [0]).map(frameId => ({
+            frameId,
+            result: JSON.stringify(
+              frameId === 0
+                ? {
+                    fields: [],
+                    owners: [
+                      { box: ownerBox, contentBox: ownerBox, frameId: 12, transformed: false },
+                    ],
+                    viewport: { height: 200, width: 200 },
+                  }
+                : { fields: [], owners: [] }
+            ),
+          }))
+        );
+      }
+
+      return Promise.resolve([]);
+    };
+    const staleReadFrames = vi.fn(async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: '0', origin: SHOP, url: `${SHOP}/` },
+        { id: '12', origin: PAY, parentId: '0', url: `${PAY}/` },
+      ],
+    }));
+
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+
+    try {
+      const session = {
+        ...createScriptingFakeSession(),
+        callTool: () => captureGate.promise,
+        isolatedProbe,
+      };
+      const pending = runKiloBrowserTool({
+        arguments: { scale: 'css' },
+        options: {
+          agentScope: { readableOrigins: [SHOP, PAY] },
+          readFrames: staleReadFrames,
+        },
+        session,
+        toolName: 'browser_take_screenshot',
+      });
+
+      await preFrameRead.promise;
+      captureGate.resolve({ ok: true, value: { dataUrl } });
+      const result = await pending;
+
+      expect(staleReadFrames).not.toHaveBeenCalled();
+      expect(frameReads).toBeGreaterThanOrEqual(2);
+      expect(result).toMatchObject({
+        ok: true,
+        value: { dataUrl: 'data:image/png;base64,bWFza2Vk', mediaType: 'image/png' },
+      });
+      expect(fillRect).toHaveBeenCalledWith(10, 10, 30, 20);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('fails closed when the main frame origin changes during a scripting screenshot capture', async () => {
+    const SHOP = 'https://shop.example.com';
+    const OTHER = 'https://other.example.com';
+    const captureGate = Promise.withResolvers<BrowserToolCallResult>();
+    const preFrameRead = Promise.withResolvers<void>();
+    let frameReads = 0;
+    const isolatedProbe: IsolatedAgentProbe = request => {
+      if (request.kind === 'frame') {
+        frameReads += 1;
+        const origin = frameReads === 1 ? SHOP : OTHER;
+
+        if (frameReads === 1) {
+          preFrameRead.resolve();
+        }
+
+        return Promise.resolve([
+          {
+            frameId: 0,
+            result: JSON.stringify({ origin, parentFrameId: null, url: `${origin}/` }),
+          },
+        ]);
+      }
+
+      if (request.kind === 'boxes') {
+        return Promise.resolve([
+          {
+            frameId: 0,
+            result: JSON.stringify({
+              fields: [],
+              owners: [],
+              viewport: { height: 200, width: 200 },
+            }),
+          },
+        ]);
+      }
+
+      return Promise.resolve([]);
+    };
+    const session = {
+      ...createScriptingFakeSession(),
+      callTool: () => captureGate.promise,
+      isolatedProbe,
+    };
+    const pending = runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: { agentScope: { readableOrigins: [SHOP, OTHER] } },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    await preFrameRead.promise;
+    captureGate.resolve({
+      ok: true,
+      value: { dataUrl: 'data:image/png;base64,AAAA' },
+    });
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error:
+        'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.',
+      ok: false,
+    });
   });
 });
 

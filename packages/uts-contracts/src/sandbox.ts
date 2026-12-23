@@ -4,6 +4,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
+import { SANDBOX_DESTINATION_SCOPES, utsScopeEntry } from './scopes';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -46,6 +47,20 @@ export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = STS_UTS_SANDBOX_GRANT_ISSUE.scope;
 /** The STS scope (audience `uts`) the broker mint route requires. */
 export const UTS_SANDBOX_TOKEN_MINT_SCOPE = STS_UTS_SANDBOX_TOKEN_MINT.scope;
 
+/**
+ * Whether the sandbox broker may mint `scope` for an account acting in `role`'s organization
+ * membership (or no organization when `role` is null). Both the destination allowlist and the
+ * organization-role admission come from the canonical UTS scope registry.
+ */
+export function sandboxDestinationScopeAllowed(scope: string, role: string | null): boolean {
+  if (!SANDBOX_DESTINATION_SCOPES.has(scope)) return false;
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return false;
+  if (entry.subjects.kind === 'any_user') return true;
+  if (entry.subjects.kind !== 'org_member' || role === null) return false;
+  return entry.subjects.roles === 'any' || entry.subjects.roles.some(allowed => allowed === role);
+}
+
 /** The one workload the routes admit, as the STS token names it. */
 export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
 
@@ -58,14 +73,38 @@ export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 
 /** An opaque service-object id: the session, authorization or allocation it binds. */
-const ResourceIdSchema = z.string().min(1).max(256);
+const SANDBOX_RESOURCE_ID_MAX_CODE_POINTS = 256;
+export const SandboxResourceIdSchema = z
+  .string()
+  .min(1)
+  // A service-object id is capped at 256 Unicode code points, as the store's checks and the
+  // PostgreSQL `length` constraints count them. Counting UTF-16 code units would refuse a
+  // SQL-valid id containing non-BMP characters, so allow up to twice the code units and refine
+  // only when the short-circuit cannot prove the bound.
+  .max(SANDBOX_RESOURCE_ID_MAX_CODE_POINTS * 2)
+  .refine(
+    value =>
+      value.length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS ||
+      Array.from(value).length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS,
+    `exceeds ${SANDBOX_RESOURCE_ID_MAX_CODE_POINTS} code points`
+  );
+
+/** A sandbox scope pattern; the registry decides which destinations it may name. */
+export const SandboxScopeSchema = UtsScopeSchema;
+
+/** A grant's TTL: an integer within the contract's 60-second to 24-hour bounds. */
+export const SandboxGrantTtlSchema = z
+  .number()
+  .int()
+  .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
+  .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS);
 
 /**
  * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
  * and the decimal generation of the reservation. Every grant is issued under one.
  */
-export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/).refine(key =>
-  Number.isSafeInteger(Number(key.slice(key.lastIndexOf(':') + 1)))
+export const SandboxSessionKeySchema = SandboxResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/).refine(
+  key => Number.isSafeInteger(Number(key.slice(key.lastIndexOf(':') + 1)))
 );
 
 /** Formats the canonical `<sessionId>:<generation>` sandbox session key. */
@@ -89,15 +128,11 @@ export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,
   session_id: SandboxSessionKeySchema,
-  authorization_id: ResourceIdSchema,
-  allocation_id: ResourceIdSchema,
+  authorization_id: SandboxResourceIdSchema,
+  allocation_id: SandboxResourceIdSchema,
   org: z.uuid().optional(),
-  scopes: z.array(UtsScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
-  ttl: z
-    .number()
-    .int()
-    .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
-    .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS),
+  scopes: z.array(SandboxScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
+  ttl: SandboxGrantTtlSchema,
 });
 
 /** `expires_at` is the grant's persisted expiry in epoch seconds. */
@@ -117,7 +152,7 @@ export type SandboxGrantEndRequest = z.infer<typeof SandboxGrantEndRequestSchema
 
 export const SandboxTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
-  scope: UtsScopeSchema,
+  scope: SandboxScopeSchema,
 });
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */

@@ -174,6 +174,7 @@ describe('sandbox grant store issue', () => {
       { sessionId: 'session-1\n:0' },
       { sessionId: 'session-1:01' },
       { authorizationId: '' },
+      { authorizationId: '𐀀'.repeat(257) },
     ]) {
       await expect(store.issue(input(overrides))).rejects.toMatchObject(invalidInput);
     }
@@ -181,6 +182,18 @@ describe('sandbox grant store issue', () => {
     expect(ports.orgs).not.toHaveBeenCalled();
     expect(ports.sso).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('accepts resource ids of 256 Unicode code points, including non-BMP characters', async () => {
+    const issued = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+    );
+    const id = '𐀀'.repeat(256);
+    await expect(
+      storeWith(issued.tx, authorityPorts(42)).store.issue(
+        input({ authorizationId: id, allocationId: id })
+      )
+    ).resolves.toEqual({ outcome: 'issued', grantId: 'grant-1', expiresAt: 1_800_003_600 });
   });
 
   it('rejects unsafe-integer session generations before authority resolution and accepts the max safe integer', async () => {

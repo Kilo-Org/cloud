@@ -74,9 +74,12 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  productBotUserId,
+  serviceAccountUserId,
 } from '@kilocode/uts-contracts';
 import {
   getUserFromAccountBearer,
+  getUserFromAccountBearerOrUts,
   getUserFromAuth,
   getUserFromBearerForCredentialExchange,
   type GetAuthResponse,
@@ -93,7 +96,12 @@ import {
   type KiloApiUserVerifier,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import type { User } from '@kilocode/db/schema';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -1892,4 +1900,329 @@ test('Web refuses PATs', async () => {
   expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
   expect(result.authFailedResponse?.status).toBe(401);
   expect(mockPrewarm).not.toHaveBeenCalled();
+});
+
+describe('managed service account suspension', () => {
+  async function createServiceAccountFixture(options?: {
+    status?: 'active' | 'suspended';
+    deletedAt?: string | null;
+    withServiceAccountRow?: boolean;
+  }) {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(`sa-${crypto.randomUUID()}`, owner.id, 0);
+    const serviceAccountId = crypto.randomUUID();
+    const kiloUserId = serviceAccountUserId(serviceAccountId);
+    const user = await insertTestUser({
+      id: kiloUserId,
+      is_bot: true,
+      blocked_at: null,
+      api_token_pepper: crypto.randomUUID(),
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: kiloUserId,
+      role: 'member',
+    });
+    if (options?.withServiceAccountRow !== false) {
+      await db.insert(organization_service_accounts).values({
+        id: serviceAccountId,
+        organization_id: organization.id,
+        kilo_user_id: kiloUserId,
+        name: 'Test Service Account',
+        status: options?.status ?? 'active',
+        deleted_at: options?.deletedAt ?? null,
+      });
+    }
+    return { organization, user, serviceAccountId };
+  }
+
+  test('refuses suspended service accounts on UTS organization bearer admission and admits active ones', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    };
+    const token = await utsToken({
+      sub: user.id,
+      org: organization.id,
+      client_id: 'workload-oidc',
+      bot_user: true,
+    });
+
+    bearer(token);
+    const active = await getUserFromAuth(route);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+    expect(active.organizationId).toBe(organization.id);
+
+    // Organization suspension updates only `organization_service_accounts.status`, leaving
+    // `kilocode_users.blocked_at` null and `organization_memberships` intact.
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const suspended = await getUserFromAuth(route);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    expect(suspended.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+    await expect(suspended.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_suspended)',
+    });
+
+    // Reactivating restores admission.
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'active' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const reactivated = await getUserFromAuth(route);
+    expect(reactivated.authFailedResponse).toBeNull();
+    expect(reactivated.user?.id).toBe(user.id);
+  });
+
+  test('refuses suspended service accounts on route-checked UTS organization bearer admission', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const token = await utsToken({
+      sub: user.id,
+      org: organization.id,
+      client_id: 'workload-oidc',
+      bot_user: true,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    const policy = { scope: PROFILE_READ, organizationId: organization.id };
+
+    const active = await getUserFromAccountBearerOrUts(headers, policy, 'route');
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    const suspended = await getUserFromAccountBearerOrUts(headers, policy, 'route');
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+  });
+
+  test('refuses suspended service accounts on MCP delegated organization bearer admission', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const target = 'organizations.usageStats';
+    const tenant = mcpInvokeTenantForTarget(target, [{ properties: { organizationId: {} } }]);
+    const policy: RequiredPermissions = {
+      adminOnly: false,
+      uts: {
+        scope: KILO_API_MCP_CALL_SCOPE,
+        requiresSession: true,
+        target,
+        acceptsOrganization: org =>
+          mcpInvokeTenantMatches(org, { organizationId: organization.id }, tenant),
+      },
+    };
+    const token = await utsToken({
+      sub: user.id,
+      client_id: 'workload-oidc',
+      sid: crypto.randomUUID(),
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target,
+      org: organization.id,
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+
+    bearer(token);
+    const active = await getUserFromAuth(policy);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const suspended = await getUserFromAuth(policy);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+  });
+
+  test('refuses suspended service accounts on legacy organization bearer admission and admits active ones', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const token = signTestApiToken(
+      user,
+      { organizationId: organization.id },
+      { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+    );
+
+    bearer(token, { [ORGANIZATION_ID_HEADER]: organization.id });
+    const active = await getUserFromAuth(ROUTE);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+    expect(active.organizationId).toBe(organization.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token, { [ORGANIZATION_ID_HEADER]: organization.id });
+    const suspended = await getUserFromAuth(ROUTE);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    await expect(suspended.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_suspended)',
+    });
+  });
+
+  test('fails closed for deleted, unlinked, cross-organization, and personal-scope service account bearers', async () => {
+    const deleted = await createServiceAccountFixture({
+      status: 'active',
+      deletedAt: new Date().toISOString(),
+    });
+    bearer(
+      await utsToken({
+        sub: deleted.user.id,
+        org: deleted.organization.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const deletedResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: deleted.organization.id },
+    });
+    expect(deletedResult.user).toBeNull();
+    expect(deletedResult.authFailedResponse?.status).toBe(403);
+    expect(deletedResult.utsRefusal).toEqual({ error: 'access_denied' });
+
+    const unlinked = await createServiceAccountFixture({ withServiceAccountRow: false });
+    bearer(
+      await utsToken({
+        sub: unlinked.user.id,
+        org: unlinked.organization.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const unlinkedResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: unlinked.organization.id },
+    });
+    expect(unlinkedResult.user).toBeNull();
+    expect(unlinkedResult.authFailedResponse?.status).toBe(403);
+    expect(unlinkedResult.utsRefusal).toEqual({ error: 'access_denied' });
+
+    // Even an active service account cannot authenticate without an organization context or for
+    // another organization where it has no active service-account row.
+    const active = await createServiceAccountFixture({ status: 'active' });
+    bearer(
+      await utsToken({
+        sub: active.user.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const personalUts = await getUserFromAuth(ROUTE);
+    expect(personalUts.user).toBeNull();
+    expect(personalUts.authFailedResponse?.status).toBe(403);
+    await expect(personalUts.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_org_required)',
+    });
+
+    bearer(legacyToken(active.user));
+    const personalLegacy = await getUserFromAuth(ROUTE);
+    expect(personalLegacy.user).toBeNull();
+    expect(personalLegacy.authFailedResponse?.status).toBe(403);
+    await expect(personalLegacy.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_org_required)',
+    });
+
+    const otherOwner = await insertTestUser();
+    const otherOrg = await createTestOrganization(`sa-other-${crypto.randomUUID()}`, otherOwner.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: otherOrg.id,
+      kilo_user_id: active.user.id,
+      role: 'member',
+    });
+    bearer(
+      await utsToken({
+        sub: active.user.id,
+        org: otherOrg.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const crossOrg = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: otherOrg.id },
+    });
+    expect(crossOrg.user).toBeNull();
+    expect(crossOrg.authFailedResponse?.status).toBe(403);
+    expect(crossOrg.utsRefusal).toEqual({ error: 'access_denied' });
+  });
+
+  test('still admits non-service-account organization bots that do not live in organization_service_accounts', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(`bot-${crypto.randomUUID()}`, owner.id, 0);
+    const botUser = await insertTestUser({
+      id: productBotUserId(organization.id, 'code-review'),
+      is_bot: true,
+      blocked_at: null,
+      api_token_pepper: crypto.randomUUID(),
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: botUser.id,
+      role: 'member',
+    });
+
+    bearer(
+      await utsToken({
+        sub: botUser.id,
+        org: organization.id,
+        bot_user: true,
+      })
+    );
+    const utsResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+    expect(utsResult.authFailedResponse).toBeNull();
+    expect(utsResult.user?.id).toBe(botUser.id);
+
+    bearer(
+      signTestApiToken(
+        botUser,
+        { organizationId: organization.id },
+        { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+      ),
+      { [ORGANIZATION_ID_HEADER]: organization.id }
+    );
+    const legacyResult = await getUserFromAuth(ROUTE);
+    expect(legacyResult.authFailedResponse).toBeNull();
+    expect(legacyResult.user?.id).toBe(botUser.id);
+  });
 });

@@ -1,10 +1,12 @@
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import {
   getRegistryDOStub,
+  REGISTRY_DO_NAME,
   type DailyProgress,
   type HourlyProgress,
   type InfisicalAuditCursor,
 } from './dos/RegistryDO';
+import { mintDoCapability } from './dos/capability-auth';
 import { resolveAuditEnvironment, type Env } from './env';
 import { gzipText, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
@@ -30,6 +32,26 @@ import {
   type SanitizedInfisicalAuditLog,
 } from './relay/infisical-audit';
 import { secretsFor } from './secrets';
+
+async function readCursor(env: Env): Promise<InfisicalAuditCursor> {
+  const capability = await mintDoCapability(
+    env,
+    'RegistryDO',
+    'readInfisicalAuditCursor',
+    REGISTRY_DO_NAME
+  );
+  return getRegistryDOStub(env).readInfisicalAuditCursor(capability);
+}
+
+async function writeCursor(env: Env, cursor: InfisicalAuditCursor): Promise<void> {
+  const capability = await mintDoCapability(
+    env,
+    'RegistryDO',
+    'writeInfisicalAuditCursor',
+    REGISTRY_DO_NAME
+  );
+  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor, capability);
+}
 
 /**
  * The scheduled half of IMP-04: immutable hourly archives of the Infisical EU
@@ -273,7 +295,6 @@ async function ensureDailyPart(
   http: typeof fetch,
   budget: FetchBudget
 ): Promise<void> {
-  const registry = getRegistryDOStub(env);
   const label = hourLabel(hour);
   const hourIso = hour.toISOString();
   const recorded = progress.hours[label];
@@ -291,7 +312,7 @@ async function ensureDailyPart(
         await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget);
       }
       recorded.posted = true;
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
     }
     return;
   }
@@ -319,24 +340,24 @@ async function ensureDailyPart(
         events: fetched.logs.length,
         posted: empty,
       };
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
       if (empty) return;
       await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
       progress.hours[label].posted = true;
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
       return;
     } catch (error) {
       if (isBudget(error)) {
         // The next run resumes this hour slice by slice instead of restarting it whole.
         hourSlices[label] = { hourStart: hourIso, slices: {}, gaps: [] };
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
         throw error;
       }
       if (!isPermanentWindowFailure(error)) throw error;
       delete progress.hours[label];
       sliceProgress = { hourStart: hourIso, slices: {}, gaps: [] };
       hourSlices[label] = sliceProgress;
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
     }
   }
   if (sliceProgress === undefined) throw new Error('daily_slice_progress_missing');
@@ -352,7 +373,7 @@ async function ensureDailyPart(
     async madeProgress => {
       if (madeProgress) cursor.dailyDeferredAttempts = 0;
       if (sliceProgress.gaps.length > 0) rollbackDailyThrough(cursor, progress.day);
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
     },
     http,
     budget
@@ -373,7 +394,7 @@ async function ensureDailyPart(
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   progress.hours[label] = { key, digest, events: result.events, posted: true };
   delete hourSlices[label];
-  await registry.writeInfisicalAuditCursor(cursor);
+  await writeCursor(env, cursor);
 }
 
 /** Finishes one day: writes its manifest from the exact part checkpoint and clears progress. */
@@ -449,7 +470,7 @@ async function finishDay(
     cursor.dailyProgress = null;
   }
   cursor.dailyDeferredAttempts = 0;
-  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+  await writeCursor(env, cursor);
   return { key, digest, events, parts: hours.length, gaps: gaps.length, capacityReached };
 }
 
@@ -761,7 +782,6 @@ async function deliverHourSliced(
   http: typeof fetch,
   budget: FetchBudget
 ): Promise<WindowExport> {
-  const registry = getRegistryDOStub(env);
   const hourIso = hour.toISOString();
   const progress =
     cursor.hourlyProgress?.hourStart === hourIso
@@ -784,7 +804,7 @@ async function deliverHourSliced(
       // Only an advancing slice, receipt, or gap resets the deferral counter: a budget
       // throw that completed nothing must keep counting toward the exhausted failure.
       if (madeProgress) cursor.hourlyDeferredAttempts = 0;
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
     },
     http,
     budget
@@ -835,7 +855,7 @@ async function deliverHourWhole(
   const key = infisicalHourlyKey(hour, digest);
   const archive = await putJsonl(env, key, jsonl, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
-  await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+  await writeCursor(env, cursor);
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
   cursor.pendingHourly = null;
   return { events: fetched.logs.length, bytes: fetched.bytes, archive, axiom, key };
@@ -864,12 +884,12 @@ async function deliverHour(
     if (isBudget(error)) {
       cursor.pendingHourly = null;
       cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
-      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
       throw error;
     }
     if (isPermanentWindowFailure(error)) {
       cursor.pendingHourly = null;
-      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
       return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
     }
     throw error;
@@ -953,8 +973,7 @@ export async function runInfisicalAuditExport(
   } else {
     secret = await readExportToken(env);
   }
-  const registry = getRegistryDOStub(env);
-  const cursor = await registry.readInfisicalAuditCursor();
+  const cursor = await readCursor(env);
   if ('missing' in secret) {
     // An anchored exporter that loses its token must alert, never stop silently.
     if (cursor.hourlyAnchor !== null || cursor.dailyAnchor !== null) {
@@ -973,7 +992,7 @@ export async function runInfisicalAuditExport(
     hasDailyProgressGap(cursor.dailyProgress) &&
     rollbackDailyThrough(cursor, cursor.dailyProgress.day)
   ) {
-    await registry.writeInfisicalAuditCursor(cursor);
+    await writeCursor(env, cursor);
   }
   const previousHour = addUtcHours(utcHourStart(now), -1);
   const yesterday = addUtcDays(utcDayStart(now), -1);
@@ -988,7 +1007,7 @@ export async function runInfisicalAuditExport(
 
   if (cursor.hourlyAnchor === null) {
     cursor.hourlyAnchor = previousHour.toISOString();
-    await registry.writeInfisicalAuditCursor(cursor);
+    await writeCursor(env, cursor);
   }
   const hourlyAnchor = cursorDate(cursor.hourlyAnchor) ?? previousHour;
 
@@ -1054,16 +1073,16 @@ export async function runInfisicalAuditExport(
       cursor.pendingHourly = null;
       cursor.hourlyDeferredAttempts = 0;
       settleHour(pending.hourStart);
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
     } catch (error) {
       logFailure('hourly', pendingStart, error);
       if (isPermanentWindowFailure(error)) {
-        if (gapHour(pendingStart, error)) await registry.writeInfisicalAuditCursor(cursor);
+        if (gapHour(pendingStart, error)) await writeCursor(env, cursor);
         else hourlyBlocked = true;
       } else if (isBudget(error)) {
         // A replay that never finishes counts toward the same bound as a new hour's deferrals.
         cursor.hourlyDeferredAttempts += 1;
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
         if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
           failure = 'hourly_budget_exhausted';
         } else {
@@ -1073,7 +1092,7 @@ export async function runInfisicalAuditExport(
       } else {
         failure = infisicalExportErrorDetail(error);
         try {
-          await registry.writeInfisicalAuditCursor(cursor);
+          await writeCursor(env, cursor);
         } catch {
           // Preserve the original failure when the cursor write itself is what failed.
         }
@@ -1097,13 +1116,13 @@ export async function runInfisicalAuditExport(
       hours += 1;
       cursor.hourlyDeferredAttempts = 0;
       settleHour(hourIso);
-      await registry.writeInfisicalAuditCursor(cursor);
+      await writeCursor(env, cursor);
       nextHour = windowEnd;
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
         if (!gapHour(nextHour, error)) break;
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
         nextHour = windowEnd;
         continue;
       }
@@ -1116,12 +1135,12 @@ export async function runInfisicalAuditExport(
         } else {
           deferred = true;
         }
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
         break;
       }
       failure = infisicalExportErrorDetail(error);
       try {
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
       } catch {
         // Preserve the original failure when the cursor write itself is what failed.
       }
@@ -1132,7 +1151,7 @@ export async function runInfisicalAuditExport(
   const reconcileFrom = addUtcDays(yesterday, -1);
   if (cursor.dailyAnchor === null) {
     cursor.dailyAnchor = reconcileFrom.toISOString();
-    await registry.writeInfisicalAuditCursor(cursor);
+    await writeCursor(env, cursor);
   }
   const dailyAnchor = cursorDate(cursor.dailyAnchor) ?? reconcileFrom;
   /** The day a normal scan starts from: catch up, else the 2-day lookback. */
@@ -1184,7 +1203,7 @@ export async function runInfisicalAuditExport(
           gaps: cursor.dailyGappedHours.filter(hour => hour.startsWith(dayKey(nextDay))),
         };
         cursor.dailyProgress = progress;
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
       }
       const activeProgress: DailyProgress = progress;
       for (let at = nextDay.getTime(); at < dayEnd.getTime(); at += 60 * 60 * 1000) {
@@ -1205,7 +1224,7 @@ export async function runInfisicalAuditExport(
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
           gapDailyHour(activeProgress, hour, error);
-          await registry.writeInfisicalAuditCursor(cursor);
+          await writeCursor(env, cursor);
         }
       }
       stalledHour = null;
@@ -1231,13 +1250,13 @@ export async function runInfisicalAuditExport(
         } else {
           failure = 'daily_budget_exhausted';
         }
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
         break;
       }
       if (dailySignature() > daySignatureBefore) cursor.dailyDeferredAttempts = 0;
       failure = failure ?? infisicalExportErrorDetail(error);
       try {
-        await registry.writeInfisicalAuditCursor(cursor);
+        await writeCursor(env, cursor);
       } catch {
         // Preserve the original failure when the cursor write itself is what failed.
       }

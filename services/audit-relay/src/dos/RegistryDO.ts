@@ -4,7 +4,11 @@ import type { Env } from '../env';
 import { auditRegistryNs, auditStreamNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
 import { errorName } from '../relay/error-name';
-import { getVerifierDOStub } from './VerifierDO';
+import { assertDoCapability, mintDoCapability, type DoCapabilityEnv } from './capability-auth';
+import { getVerifierDOStub, verifierName } from './VerifierDO';
+
+/** Singleton object name for `RegistryDO`, shared by stub helpers and capability binding. */
+export const REGISTRY_DO_NAME = 'registry';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -202,13 +206,20 @@ export class AckConflictError extends Error {
  * batch (R2 create-only + Axiom at-least-once make that safe) until the note lands.
  */
 export async function noteAxiomAcked(
-  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'> & DoCapabilityEnv,
   stream: string,
   fromSeq: number,
   toSeq: number,
   receipt?: AxiomAckReceipt
 ): Promise<void> {
-  const outcome = await getRegistryDOStub(env).noteAxiomAcked(stream, fromSeq, toSeq, receipt);
+  const capability = await mintDoCapability(env, 'RegistryDO', 'noteAxiomAcked', REGISTRY_DO_NAME);
+  const outcome = await getRegistryDOStub(env).noteAxiomAcked(
+    stream,
+    fromSeq,
+    toSeq,
+    receipt,
+    capability
+  );
   if (outcome === 'conflict') {
     throw new AckConflictError(stream, fromSeq, toSeq);
   }
@@ -222,10 +233,16 @@ export async function noteAxiomAcked(
  * are returned at the original input indices; transport failures propagate so the queue retries.
  */
 export async function noteAxiomAckedBatch(
-  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'> & DoCapabilityEnv,
   entries: readonly AxiomAckBatchEntry[]
 ): Promise<AxiomAckBatchResult[]> {
-  return getRegistryDOStub(env).noteAxiomAckedBatch(entries);
+  const capability = await mintDoCapability(
+    env,
+    'RegistryDO',
+    'noteAxiomAckedBatch',
+    REGISTRY_DO_NAME
+  );
+  return getRegistryDOStub(env).noteAxiomAckedBatch(entries, capability);
 }
 
 /**
@@ -234,10 +251,16 @@ export async function noteAxiomAckedBatch(
  * reporting it clean by omission.
  */
 export async function noteCustodyStream(
-  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>,
+  env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'> & DoCapabilityEnv,
   stream: string
 ): Promise<void> {
-  await getRegistryDOStub(env).noteCustodyStream(stream);
+  const capability = await mintDoCapability(
+    env,
+    'RegistryDO',
+    'noteCustodyStream',
+    REGISTRY_DO_NAME
+  );
+  await getRegistryDOStub(env).noteCustodyStream(stream, capability);
 }
 
 /** Folds acked ranges into a contiguous watermark, merging overlaps; pure and total. */
@@ -277,26 +300,56 @@ export class RegistryDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
-  async legacyHead(stream: string): Promise<number | undefined> {
+  async #legacyHead(stream: string): Promise<number | undefined> {
     return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq;
   }
 
-  async legacyFloor(stream: string): Promise<number> {
+  async #legacyFloor(stream: string): Promise<number> {
+    const capability = await mintDoCapability(
+      this.env,
+      'VerifierDO',
+      'legacyFloor',
+      verifierName(stream)
+    );
     const [head, verifierFloor] = await Promise.all([
-      this.legacyHead(stream),
-      getVerifierDOStub(this.env, stream).legacyFloor(),
+      this.#legacyHead(stream),
+      getVerifierDOStub(this.env, stream).legacyFloor(stream, capability),
     ]);
     return Math.max(head ?? 0, verifierFloor);
   }
 
+  async legacyHead(stream: string, capability?: string): Promise<number | undefined> {
+    await assertDoCapability(this.env, 'RegistryDO', 'legacyHead', REGISTRY_DO_NAME, capability);
+    return this.#legacyHead(stream);
+  }
+
+  async legacyFloor(stream: string, capability?: string): Promise<number> {
+    await assertDoCapability(this.env, 'RegistryDO', 'legacyFloor', REGISTRY_DO_NAME, capability);
+    return this.#legacyFloor(stream);
+  }
+
   /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
-  async noteCustodyStream(stream: string): Promise<void> {
+  async noteCustodyStream(stream: string, capability?: string): Promise<void> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'noteCustodyStream',
+      REGISTRY_DO_NAME,
+      capability
+    );
     if (typeof stream !== 'string' || stream === '' || stream.length > 512) return;
     await this.ctx.storage.put(`custody_stream:${stream}`, true);
   }
 
   /** Lists every stream in the durable custody inventory, bounded and fail-closed. */
-  async listCustodyStreams(): Promise<string[]> {
+  async listCustodyStreams(capability?: string): Promise<string[]> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'listCustodyStreams',
+      REGISTRY_DO_NAME,
+      capability
+    );
     const streams: string[] = [];
     let startAfter: string | undefined;
     for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
@@ -495,8 +548,16 @@ export class RegistryDO extends DurableObject<Env> {
     stream: string,
     fromSeq: number,
     toSeq: number,
-    receipt?: AxiomAckReceipt
+    receipt?: AxiomAckReceipt,
+    capability?: string
   ): Promise<'ok' | 'conflict'> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'noteAxiomAcked',
+      REGISTRY_DO_NAME,
+      capability
+    );
     if (!isValidAckRange(fromSeq, toSeq)) {
       return 'ok';
     }
@@ -518,7 +579,7 @@ export class RegistryDO extends DurableObject<Env> {
       }
     }
     // A newer floor can free space. Re-read the row in the transaction after the RPC.
-    const result = run(await this.legacyFloor(stream));
+    const result = run(await this.#legacyFloor(stream));
     const outcome = result.outcomes[0] ?? 'ok';
     if (outcome === 'overflow') throw new Error('axiom ack ahead buffer full');
     prune(result.prune);
@@ -534,8 +595,16 @@ export class RegistryDO extends DurableObject<Env> {
    * runs at most once per due stream after commit and never rejects an already-committed ack.
    */
   async noteAxiomAckedBatch(
-    entries: readonly AxiomAckBatchEntry[]
+    entries: readonly AxiomAckBatchEntry[],
+    capability?: string
   ): Promise<AxiomAckBatchResult[]> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'noteAxiomAckedBatch',
+      REGISTRY_DO_NAME,
+      capability
+    );
     const outcomes: AxiomAckBatchResult[] = entries.map(() => ({ outcome: 'ok' }));
     if (entries.length === 0) return outcomes;
 
@@ -599,7 +668,7 @@ export class RegistryDO extends DurableObject<Env> {
     if (pending.size > 0) {
       const streams = [...pending.keys()];
       const floorResults = await Promise.allSettled(
-        streams.map(stream => this.legacyFloor(stream))
+        streams.map(stream => this.#legacyFloor(stream))
       );
       const resolved = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
       const floors = new Map<string, number>();
@@ -862,7 +931,7 @@ export class RegistryDO extends DurableObject<Env> {
    * inventories (custody-only actors an archive listing can miss). Any enumeration or
    * per-stream failure throws, so the caller logs no counts at all.
    */
-  async stsBundleCustody(): Promise<{
+  async stsBundleCustody(capability?: string): Promise<{
     hotCopyParked: number;
     deadLetterAxiomOwed: number;
     directAxiomPending: number;
@@ -870,6 +939,13 @@ export class RegistryDO extends DurableObject<Env> {
     sequenceHoles: number;
     streamsChecked: number;
   }> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'stsBundleCustody',
+      REGISTRY_DO_NAME,
+      capability
+    );
     const streams = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < 50; page += 1) {
@@ -916,9 +992,13 @@ export class RegistryDO extends DurableObject<Env> {
       const results = await Promise.all(
         wave.map(async stream => {
           const verifier = getVerifierDOStub(this.env, stream);
+          const [countsCap, checkCap] = await Promise.all([
+            mintDoCapability(this.env, 'StreamDO', 'custodyCounts', stream),
+            mintDoCapability(this.env, 'VerifierDO', 'check', verifierName(stream)),
+          ]);
           const [counts, holes] = await Promise.all([
-            auditStreamNs(this.env).getByName(stream).custodyCounts(),
-            verifier.check(stream),
+            auditStreamNs(this.env).getByName(stream).custodyCounts(stream, countsCap),
+            verifier.check(stream, checkCap),
           ]);
           return { stream, counts, holes };
         })
@@ -984,7 +1064,14 @@ export class RegistryDO extends DurableObject<Env> {
    * bounded catch-up from the previous hour/day; it never restarts from zero,
    * so an object is written at most once per window.
    */
-  async readInfisicalAuditCursor(): Promise<InfisicalAuditCursor> {
+  async readInfisicalAuditCursor(capability?: string): Promise<InfisicalAuditCursor> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'readInfisicalAuditCursor',
+      REGISTRY_DO_NAME,
+      capability
+    );
     const stored = await this.ctx.storage.get<unknown>(INFISICAL_AUDIT_CURSOR);
     if (stored === null || typeof stored !== 'object') {
       return {
@@ -1171,7 +1258,17 @@ export class RegistryDO extends DurableObject<Env> {
     };
   }
 
-  async writeInfisicalAuditCursor(cursor: InfisicalAuditCursor): Promise<void> {
+  async writeInfisicalAuditCursor(
+    cursor: InfisicalAuditCursor,
+    capability?: string
+  ): Promise<void> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'writeInfisicalAuditCursor',
+      REGISTRY_DO_NAME,
+      capability
+    );
     await this.ctx.storage.put(INFISICAL_AUDIT_CURSOR, cursor);
   }
 }
@@ -1179,5 +1276,5 @@ export class RegistryDO extends DurableObject<Env> {
 export function getRegistryDOStub(
   env: Pick<Env, 'AUDIT_REGISTRY' | 'AUDIT_DO_JURISDICTION'>
 ): DurableObjectStub<RegistryDO> {
-  return auditRegistryNs(env).getByName('registry');
+  return auditRegistryNs(env).getByName(REGISTRY_DO_NAME);
 }

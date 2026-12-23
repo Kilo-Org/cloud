@@ -11,6 +11,7 @@ import {
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 
 export async function POST(request: Request): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
@@ -39,6 +40,9 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (selected.kind !== 'unbound' && selected.kind !== 'stale')
       return browserSessionResponse({ status: 204, setCookies });
+    if (await isUtsBrowserStartRateLimited(request)) {
+      return browserSessionResponse({ status: 429, setCookies });
+    }
     return browserSessionResponse({
       status: 204,
       setCookies: [...setCookies, await createBrowserBinding(secure)],

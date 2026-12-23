@@ -39,6 +39,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
 import {
   getBrowserSessionState,
   getUserFromSessionForCredentialIssuance,
@@ -637,6 +638,9 @@ async function runLegacyBrowserAttempt(
           });
           return withCookies(response, [binding]);
         }
+      }
+      if (await isUtsBrowserStartRateLimited(request)) {
+        return Response.json({ error: 'Too many requests' }, { status: 429 });
       }
       return withCookies(response, [await createBrowserBinding(secure)]);
     }

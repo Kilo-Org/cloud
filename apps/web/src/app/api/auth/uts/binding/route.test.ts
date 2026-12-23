@@ -16,6 +16,7 @@ import {
   type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
 import { POST } from './route';
 import { GET as start } from '../start/route';
 
@@ -38,6 +39,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   createBrowserBinding: jest.fn(),
   readBrowserAuthority: jest.fn(),
   recoverBrowserAuthority: jest.fn(),
+}));
+jest.mock('@/lib/auth/firewall-rate-limit', () => ({
+  checkFirewallRateLimit: jest.fn(async () => 'allowed'),
 }));
 
 const origin = 'https://app.example.test';
@@ -76,6 +80,7 @@ function bind(headers: HeadersInit) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(checkFirewallRateLimit).mockResolvedValue('allowed');
   jest
     .mocked(getBrowserSessionState)
     .mockResolvedValue({ status: 'signed_out', retirement: 'none' });
@@ -284,3 +289,34 @@ test.each([true, false])(
     expect(recoverBrowserAuthority).not.toHaveBeenCalled();
   }
 );
+
+test('binding returns 429 before createBrowserBinding when uts-browser-start is limited', async () => {
+  jest.mocked(browserSessionSetup).mockReturnValue(serving);
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+  const response = await bind({ origin, 'x-vercel-forwarded-for': '203.0.113.10' });
+  expect(response.status).toBe(429);
+  expect(createBrowserBinding).not.toHaveBeenCalled();
+  expect(checkFirewallRateLimit).toHaveBeenCalledWith(
+    'uts-browser-start',
+    expect.objectContaining({
+      source: 'uts_browser_start',
+      rateLimitKey: 'uts-browser-start:203.0.113.10',
+    })
+  );
+});
+
+test('binding fails open when uts-browser-start returns unavailable', async () => {
+  jest.mocked(browserSessionSetup).mockReturnValue(serving);
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+  jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('unavailable');
+  jest
+    .mocked(createBrowserBinding)
+    .mockResolvedValueOnce(
+      '__Host-kilo-web-binding-new=val; Path=/; HttpOnly; SameSite=Lax; Secure'
+    );
+  const response = await bind({ origin });
+  expect(response.status).toBe(204);
+  expect(createBrowserBinding).toHaveBeenCalledTimes(1);
+  jest.mocked(createBrowserBinding).mockClear();
+});

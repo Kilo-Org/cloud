@@ -3014,6 +3014,7 @@ describe('the shipped KWF security workload policies', () => {
         repositoryOwnerId: '201822503',
         environment: 'production',
         refs: ['refs/heads/main'],
+        requireRefProtected: true,
         jobWorkflowRefs: [
           'Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main',
         ],

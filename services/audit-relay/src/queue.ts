@@ -9,6 +9,7 @@ import type { Env } from './env';
 import { sha256Hex as sha256BytesHex } from './relay/infisical-audit';
 import { AckConflictError, noteAxiomAckedBatch, type AxiomAckBatchResult } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
+import { mintDoCapability } from './dos/capability-auth';
 import {
   deadLetterKey,
   gzipText,
@@ -423,23 +424,32 @@ async function preserveFinalDeadLetter(
       detail = errorName(caught);
     }
     try {
-      const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup({
-        key,
-        owner: auditBatch.stream,
-        enqueuedAt: message.timestamp.getTime(),
-        messageId: message.id,
-        queue,
-        bytes,
-        disposition: {
-          fate: 'waiting',
-          reason: 'final_dlq_attempt',
-          attempts: message.attempts,
-          final: true,
-          stream: auditBatch.stream,
-          fromSeq: auditBatch.fromSeq,
-          toSeq: auditBatch.toSeq,
+      const capability = await mintDoCapability(
+        env,
+        'StreamDO',
+        'holdDeadLetterBackup',
+        auditBatch.stream
+      );
+      const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup(
+        {
+          key,
+          owner: auditBatch.stream,
+          enqueuedAt: message.timestamp.getTime(),
+          messageId: message.id,
+          queue,
+          bytes,
+          disposition: {
+            fate: 'waiting',
+            reason: 'final_dlq_attempt',
+            attempts: message.attempts,
+            final: true,
+            stream: auditBatch.stream,
+            fromSeq: auditBatch.fromSeq,
+            toSeq: auditBatch.toSeq,
+          },
         },
-      });
+        capability
+      );
       if (admission.kind === 'held') {
         message.ack();
         return;

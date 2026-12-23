@@ -2626,6 +2626,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main"
       ],

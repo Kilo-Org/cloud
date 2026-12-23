@@ -174,7 +174,8 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
       account: active,
     });
     expect(await floorOf(subject)).toBe(101);
-    expect(await relinkAudits(subject)).toEqual([
+    const audits = await relinkAudits(subject);
+    expect(audits).toEqual([
       {
         operationId: body.operation_id,
         requestedBy: actor,
@@ -184,11 +185,12 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
         deletePasskeys: true,
         workosKept: true,
         workosAdded: true,
-        workosEmail: email,
+        workosEmailSha256: createHash('sha256').update(email, 'utf8').digest('hex'),
         workosConnectionId: connection,
         recoveryRequired: false,
       },
     ]);
+    expect(audits[0]).not.toHaveProperty('workosEmail');
 
     const cutoff = await cutoffOf(subject);
     expect(await relink(body)).toMatchObject({ outcome: 'already_applied' });
@@ -1072,6 +1074,104 @@ describe('the credential delete guard under relink evidence', () => {
         code: '23514',
         constraint: 'sign_in_method_proof',
       });
+    }
+  );
+
+  it.each([
+    ['legacy plaintext workosEmail', (email: string) => ({ workosEmail: email })],
+    [
+      'hashed workosEmailSha256',
+      (email: string) => ({
+        workosEmailSha256: createHash('sha256').update(email, 'utf8').digest('hex'),
+      }),
+    ],
+  ])(
+    'accepts %s in both is_current_workos_relink and check_sign_in_method_proof',
+    async (_label, emailAttr) => {
+      const { connection, domain } = company();
+      const first = account(domain);
+      const { app_user_id: subject, primary_email: email } = first;
+      const providerSubject = `workos_${randomUUID()}`;
+      expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+      const attr = emailAttr(email);
+      const ref = createHash('sha256').update(`identity:workos:${providerSubject}`).digest();
+
+      const appClient = await forge(
+        subject,
+        {
+          workosAdded: true,
+          workosConnectionId: connection,
+          ...attr,
+        },
+        ref
+      );
+      const {
+        rows: [allowed],
+      } = await appClient.query<{ ok: boolean }>(
+        'SELECT uts.is_current_workos_relink($1, $2) AS ok',
+        [subject, connection]
+      );
+      expect(allowed).toEqual({ ok: true });
+      await appClient.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id, added_at)
+         VALUES ($1, 'workos', $2, $3, now())`,
+        [subject, providerSubject, connection]
+      );
+      await appClient.query('COMMIT');
+
+      // Also verify the deferred proof trigger directly as uts_import on a fresh account.
+      const second = account(domain);
+      const { app_user_id: importSubject, primary_email: importEmail } = second;
+      const importProviderSubject = `workos_${randomUUID()}`;
+      expect(await copy(second)).toMatchObject({ outcome: 'imported' });
+      const importClient = await db.connect('uts_import');
+      const opId = randomUUID();
+      const evId = randomUUID();
+      await importClient.query('BEGIN');
+      await importClient.query(
+        `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+         VALUES ($1, 'ai.kilo.uts.workos_relink.synced', $2, $3::jsonb || jsonb_build_object(
+           'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))`,
+        [
+          evId,
+          importSubject,
+          JSON.stringify({
+            specversion: '1.0',
+            id: evId,
+            source: 'kilo:uts:development',
+            type: 'ai.kilo.uts.workos_relink.synced',
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 3001,
+              activityId: 99,
+              outcome: 'success',
+              actor: { kind: 'workload', id: 'web' },
+              attributes: {
+                operationId: opId,
+                workosAdded: true,
+                workosConnectionId: connection,
+                ...emailAttr(importEmail),
+              },
+            },
+          }),
+        ]
+      );
+      await importClient.query(
+        `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+           feed_entries, expires_at, credential_target_ref, credential_recovery_required)
+         VALUES ($1, 'workos_relink_sync', $2, 101, '[]'::jsonb, now() + interval '7 days', $3, false)`,
+        [
+          opId,
+          importSubject,
+          createHash('sha256').update(`identity:workos:${importProviderSubject}`).digest(),
+        ]
+      );
+      await importClient.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id, added_at)
+         VALUES ($1, 'workos', $2, $3, now())`,
+        [importSubject, importProviderSubject, connection]
+      );
+      await importClient.query('COMMIT');
     }
   );
 });

@@ -170,7 +170,10 @@ describe('managed read-only GitHub capability at the broker RPC boundary', () =>
     vi.stubGlobal('fetch', upstream);
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it('discovers support without organization lookup, provider I/O, or minting', () => {
     expect(createBroker().supportsReadOnlyGitHubSessionCapability()).toBe(true);
@@ -311,7 +314,9 @@ describe('managed read-only GitHub capability at the broker RPC boundary', () =>
   );
 
   it('isolates the read-only cache and renews with the same narrow scope when stale', async () => {
-    const cachedToken = { token: TOKEN, expiresAt: Date.now() + 60 * 60 * 1000 };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const initialNow = Date.now();
+    const cachedToken = { token: TOKEN, expiresAt: initialNow + 60 * 60 * 1000 };
     const cache = {
       get: vi.fn((key: string) =>
         key.endsWith(':read-only:v1')
@@ -331,18 +336,32 @@ describe('managed read-only GitHub capability at the broker RPC boundary', () =>
       expect.any(String),
       expect.any(Object)
     );
-    await expect(redeem(broker, capability, 'GET', discoveryUrl)).resolves.toMatchObject({
+    // A fresh isolate (new cache binding object) reads the shared KV entry.
+    const otherCache = {
+      get: vi.fn((key: string) =>
+        key.endsWith(':read-only:v1')
+          ? cachedToken
+          : {
+              token: 'synthetic-write-token',
+              expiresAt: cachedToken.expiresAt,
+            }
+      ),
+      put: vi.fn(),
+    };
+    const otherBroker = createBroker(otherCache as unknown as Pick<KVNamespace, 'get' | 'put'>);
+    await expect(redeem(otherBroker, capability, 'GET', discoveryUrl)).resolves.toMatchObject({
       success: true,
       readOnly: true,
     });
-    expect(cache.get).toHaveBeenCalledExactlyOnceWith(
+    expect(otherCache.get).toHaveBeenCalledExactlyOnceWith(
       'gh-token:123:standard:repository-id:42:read-only:v1',
       'json'
     );
     expect(mint).toHaveBeenCalledOnce();
 
+    vi.setSystemTime(initialNow + 61_000);
     cachedToken.expiresAt = Date.now();
-    await expect(redeem(broker, capability, 'POST', uploadUrl)).resolves.toMatchObject({
+    await expect(redeem(otherBroker, capability, 'POST', uploadUrl)).resolves.toMatchObject({
       success: true,
       readOnly: true,
     });

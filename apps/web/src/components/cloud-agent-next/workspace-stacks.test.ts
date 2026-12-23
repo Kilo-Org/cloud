@@ -178,6 +178,66 @@ describe('selectWorkspaceStack', () => {
   });
 });
 
+function trackedNode(
+  worktreeId: string,
+  counts: { worktreeIdReads: number; branchReads: number },
+  overrides: Partial<WorkspaceStackNode> = {}
+): WorkspaceStackNode {
+  const base = node(worktreeId, overrides);
+  return {
+    ...base,
+    get worktreeId() {
+      counts.worktreeIdReads += 1;
+      return base.worktreeId;
+    },
+    get branch() {
+      counts.branchReads += 1;
+      return base.branch;
+    },
+  };
+}
+
+describe('workspace stack structural work counts', () => {
+  it('builds many stacks with linear node reads', () => {
+    const count = 200;
+    const ids = Array.from({ length: count }, (_, index) => `wt-${index}`);
+    const counts = { worktreeIdReads: 0, branchReads: 0 };
+    const nodes = ids.map(id => trackedNode(id, counts));
+
+    const stacks = buildWorkspaceStacks(nodes);
+
+    expect(counts.worktreeIdReads).toBeLessThan(count * 12);
+    expect(stacks.map(stack => stack.rootWorktreeId)).toEqual(ids);
+  });
+
+  it('traverses and sorts only the selected component', () => {
+    const counts = { worktreeIdReads: 0, branchReads: 0 };
+    const selectedRoot = trackedNode('selected-root', counts, { branch: 'feat/selected' });
+    const selectedChild = trackedNode('selected-child', counts, {
+      parentWorktreeId: 'selected-root',
+      branch: 'feat/selected-child',
+    });
+    const unrelatedRoot = trackedNode('other-root', counts, { branch: 'feat/other-root' });
+    const unrelatedCount = 60;
+    const unrelatedChildren = Array.from({ length: unrelatedCount }, (_, index) =>
+      trackedNode(`other-${index}`, counts, {
+        parentWorktreeId: 'other-root',
+        branch: `feat/${String((index * 37) % unrelatedCount).padStart(3, '0')}`,
+      })
+    );
+    const allNodes = [selectedRoot, selectedChild, unrelatedRoot, ...unrelatedChildren];
+
+    const selection = selectWorkspaceStack(allNodes, 'selected-child');
+
+    expect(counts.branchReads).toBeLessThan(unrelatedCount * 2);
+    expect(selection.stack?.entries.map(entry => entry.node.worktreeId)).toEqual([
+      'selected-root',
+      'selected-child',
+    ]);
+    expect(selection.ancestorIds).toEqual(['selected-root', 'selected-child']);
+  });
+});
+
 describe('resolveStackedWorkspaceAvailability', () => {
   it('keeps the root action available from the fallback before preflight loads', () => {
     expect(

@@ -504,10 +504,10 @@ function ModelComboboxContent({
       {favorites && favoritesError && (
         <FavoritesReadError message={favoritesError} onRetry={onRetryFavorites} />
       )}
-      {models.length === 0 && !pinnedModel ? (
-        <div className="text-muted-foreground py-6 text-center text-sm">
-          {isLoading ? loadingText : emptyStateText}
-        </div>
+      {models.length === 0 && isLoading ? (
+        <div className="text-muted-foreground py-6 text-center text-sm">{loadingText}</div>
+      ) : models.length === 0 && !pinnedModel ? (
+        <div className="text-muted-foreground py-6 text-center text-sm">{emptyStateText}</div>
       ) : (
         !showPinned &&
         modelLayout.entries.length === 0 && (

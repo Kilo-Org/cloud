@@ -162,6 +162,7 @@ describe('ModelCombobox deferred loading', () => {
       window,
       document,
       HTMLElement: window.HTMLElement,
+      HTMLInputElement: window.HTMLInputElement,
       Event: window.Event,
       IS_REACT_ACT_ENVIRONMENT: true,
     };
@@ -229,6 +230,45 @@ describe('ModelCombobox deferred loading', () => {
     expect(container.querySelector('[data-testid="popover-content"]')?.textContent).toContain(
       'Example model'
     );
+  });
+
+  it('shows loading text for a deferred picker with a pinned model', () => {
+    const pinnedModel: ModelOption = { id: 'example/pinned', name: 'Pinned model' };
+    const onLoadModels = jest.fn();
+    render(
+      React.createElement(ModelCombobox, {
+        models: [],
+        pinnedModel,
+        value: undefined,
+        onValueChange: jest.fn(),
+        isLoading: true,
+        onLoadModels,
+        variant: 'compact',
+        triggerAriaLabel: 'Deferred pinned model',
+      })
+    );
+
+    const trigger = container.querySelector('button[role="combobox"]');
+    if (!(trigger instanceof HTMLElement)) throw new Error('Missing deferred trigger');
+
+    React.act(() => {
+      trigger.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    const content = container.querySelector('[data-testid="popover-content"]');
+    expect(content?.textContent).toContain('Loading models...');
+    expect(content?.textContent).not.toContain('No models match your search');
+
+    const input = content?.querySelector('input');
+    if (!input) throw new Error('Missing search input');
+    const valueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+    React.act(() => {
+      valueSetter?.call(input, 'zzzz');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(content?.textContent).toContain('Loading models...');
+    expect(content?.textContent).not.toContain('No models match your search');
   });
 
   it('preserves the loading skeleton for eager callers without onLoadModels', () => {

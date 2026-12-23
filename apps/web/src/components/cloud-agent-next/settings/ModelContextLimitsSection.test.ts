@@ -174,9 +174,10 @@ describe('ModelContextLimitsSection', () => {
     'adds %s at the smaller of its context window and the global maximum',
     async (model, limit) => {
       await render();
-      const picker = container.querySelector('[aria-label="Add a model context limit"]');
-      expect(picker?.textContent).not.toContain(SMALL_MODEL);
       click('[aria-label="Load models for Add a model context limit"]');
+      const picker = container.querySelector('[aria-label="Add a model context limit"]');
+      expect(picker?.textContent).toContain(model);
+      expect(picker?.textContent).not.toContain(SMALL_MODEL);
       click(`[aria-label="Add ${model}"]`);
       expect(mockMutate).toHaveBeenCalledWith({ limits: { [model]: limit } }, expect.anything());
     }

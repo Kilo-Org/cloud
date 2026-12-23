@@ -1389,6 +1389,85 @@ describe('streamExportSources', () => {
     expect(onSourceFailed).not.toHaveBeenCalled();
   });
 
+  it('consumes a streaming source page lazily and counts its records', async () => {
+    const records = [
+      { source: 'widgets', field: 'id', value: '1' },
+      { source: 'widgets', field: 'id', value: '2' },
+    ];
+    const adapter: SourceAdapter = {
+      name: 'widgets',
+      warehouseTable: 'widgets',
+      streamPage: async () => ({
+        records: (async function* () {
+          for (const record of records) yield record;
+        })(),
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [adapter],
+      initialAdapter: adapter,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    expect(result).toMatchObject({ failedSources: [], pageCount: 1, recordCount: 2 });
+    expect(writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('')).toBe(
+      records.map(record => `${JSON.stringify(record)}\n`).join('')
+    );
+  });
+
+  it('isolates a streaming source failure and does not continue its prefetched page', async () => {
+    const failed = vi.fn();
+    let streamCalls = 0;
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      streamPage: async () => {
+        streamCalls += 1;
+        const call = streamCalls;
+        return {
+          records: (async function* () {
+            yield { source: 'a', field: 'id', value: call === 1 ? 'a1' : 'a2' };
+            if (call === 1) throw new Error('payload read failed');
+          })(),
+          nextCursor: { key: ['1'] },
+        };
+      },
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => ({
+        records: [{ source: 'b', field: 'id', value: 'b1' }],
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [a, b],
+      initialAdapter: a,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: failed,
+    });
+
+    const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(result.failedSources).toEqual(['a']);
+    expect(failed).toHaveBeenCalledWith('a', expect.any(Error));
+    expect(output).not.toContain('"a2"');
+    expect(output).toContain('"b1"');
+  });
+
   it('does not launch a lookahead read once the source processing deadline has passed', async () => {
     const readPage = vi.fn(async () => ({
       records: [{ source: 'widgets', field: 'id', value: '1' }],

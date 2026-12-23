@@ -2827,10 +2827,43 @@ describe('api_request_log_2 source', () => {
     ]);
   });
 
-  it('reads one row per page to bound worst-case retained R2 bodies', () => {
+  it('coalesces metadata rows instead of issuing one warehouse query per row', () => {
     const { adapters } = harness();
 
-    expect(requireAdapter(adapters, 'api_request_log_2').pageSize).toBe(1);
+    expect(requireAdapter(adapters, 'api_request_log_2').pageSize).toBeGreaterThan(1);
+  });
+
+  it('streams one row body at a time without reading payloads before iteration', async () => {
+    const rows = [row, { ...row, id: 'log-2', created_at: '2026-08-02T12:00:00.000Z' }];
+    const requestedKeys: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { adapters, warehouseCalls } = harness(rows, undefined, async key => {
+      requestedKeys.push(key);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      return JSON.stringify(blob);
+    });
+    const adapter = requireAdapter(adapters, 'api_request_log_2');
+
+    const page = await adapter.streamPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toHaveLength(1);
+    expect(requestedKeys).toEqual([]);
+    expect(page?.nextCursor).toBeNull();
+    const records = [];
+    for await (const record of page?.records ?? []) records.push(record);
+
+    expect(warehouseCalls).toHaveLength(1);
+    expect(maxInFlight).toBe(1);
+    expect(requestedKeys).toEqual(['2026/08/01/log-1.json', '2026/08/02/log-2.json']);
+    expect(records).toHaveLength(16);
+    expect(records.filter(record => record.field === 'response')).toEqual([
+      { source: 'api_request_log_2', id: 'log-1', field: 'response', value: blob.response },
+      { source: 'api_request_log_2', id: 'log-2', field: 'response', value: blob.response },
+    ]);
   });
 
   it('surfaces R2 and envelope failures as static body-free errors', async () => {

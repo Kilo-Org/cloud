@@ -31,6 +31,7 @@ import {
   type ExportRecord,
   type ExportSubject,
   type SourcePage,
+  type StreamingSourcePage,
 } from './source-adapters';
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
@@ -250,6 +251,10 @@ export function isAllowedWebCallbackUrl(value: string): boolean {
   }
 }
 
+function hasSourceReader(adapter: SourceAdapter): boolean {
+  return Boolean(adapter.streamPage ?? adapter.readPage);
+}
+
 /**
  * The source after this one, or null at the end. One rule, because the failure path and
  * the completion path both advance and must agree on what comes next; when they were
@@ -259,7 +264,7 @@ export function nextReadableAdapter(
   adapters: SourceAdapter[],
   from: SourceAdapter
 ): SourceAdapter | null {
-  return adapters.slice(adapters.indexOf(from) + 1).find(item => item.readPage) ?? null;
+  return adapters.slice(adapters.indexOf(from) + 1).find(hasSourceReader) ?? null;
 }
 
 export function resolveSourceAdapter(
@@ -267,7 +272,7 @@ export function resolveSourceAdapter(
   persistedSource: string | null
 ): SourceAdapter | undefined {
   return persistedSource === null
-    ? adapters.find(adapter => adapter.readPage)
+    ? adapters.find(hasSourceReader)
     : adapters.find(adapter => adapter.name === persistedSource);
 }
 export async function attachNewMultipartUpload(input: {
@@ -345,6 +350,10 @@ export const EXPORT_CHUNK_CHARS = 65_536;
 
 export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
 
+function isAsyncIterable<T>(value: Iterable<T> | AsyncIterable<T>): value is AsyncIterable<T> {
+  return typeof (value as AsyncIterable<T>)[Symbol.asyncIterator] === 'function';
+}
+
 /**
  * Serialize records as JSONL and write them to `writer` in bounded chunks, returning
  * the exact number of UTF-8 bytes written.
@@ -355,7 +364,7 @@ export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
  * rather than splitting a line. Writer rejections propagate unchanged.
  */
 export async function writeExportRecords(
-  records: Iterable<ExportRecord>,
+  records: Iterable<ExportRecord> | AsyncIterable<ExportRecord>,
   writer: ExportChunkWriter,
   options: { encoder?: TextEncoder; maxChunkChars?: number } = {}
 ): Promise<number> {
@@ -372,15 +381,29 @@ export async function writeExportRecords(
     buffered = '';
     bufferedChars = 0;
   };
-  for (const record of records) {
-    const line = jsonLine(record);
-    if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
-      await flush();
+  if (isAsyncIterable(records)) {
+    for await (const record of records) {
+      const line = jsonLine(record);
+      if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
+        await flush();
+      }
+      buffered += line;
+      bufferedChars += line.length;
+      if (bufferedChars >= maxChunkChars) {
+        await flush();
+      }
     }
-    buffered += line;
-    bufferedChars += line.length;
-    if (bufferedChars >= maxChunkChars) {
-      await flush();
+  } else {
+    for (const record of records) {
+      const line = jsonLine(record);
+      if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
+        await flush();
+      }
+      buffered += line;
+      bufferedChars += line.length;
+      if (bufferedChars >= maxChunkChars) {
+        await flush();
+      }
     }
   }
   await flush();
@@ -523,9 +546,15 @@ type SourceReadTarget = {
   cursor: ExportCursor | null;
 };
 
-type PageReadOutcome = { ok: true; page: SourcePage } | { ok: false; error: unknown };
+type ReadableSourcePage = SourcePage | StreamingSourcePage;
 
-type StartedPageResult = { page: SourcePage; pageBytes: number };
+function isArrayRecordsPage(page: ReadableSourcePage): page is SourcePage {
+  return Array.isArray(page.records);
+}
+
+type PageReadOutcome = { ok: true; page: ReadableSourcePage } | { ok: false; error: unknown };
+
+type StartedPageResult = { page: ReadableSourcePage; pageBytes: number; recordCount: number };
 
 type StartedPageRead = {
   adapter: SourceAdapter;
@@ -559,7 +588,7 @@ export async function streamExportSources(
     cursor: ExportCursor | null,
     pageNumber: number
   ): StartedPageRead => {
-    const readPage = adapter.readPage;
+    const readPage = adapter.streamPage ?? adapter.readPage;
     if (!readPage) throw new Error('Export job has an invalid current source');
     const sourceName = adapter.name;
     const pageLimit = adapter.pageSize ?? PAGE_SIZE;
@@ -609,14 +638,39 @@ export async function streamExportSources(
             // stream that cannot be written to is the export's problem, so those throw
             // bare and stay fatal. See `SourceReadError`.
             const result = read.page;
-            const pageBytes = await writeExportRecords(result.records, writer, { encoder });
+            let recordCount = 0;
+            let pageBytes: number;
+            if (isArrayRecordsPage(result)) {
+              recordCount = result.records.length;
+              pageBytes = await writeExportRecords(result.records, writer, { encoder });
+            } else {
+              // A streaming adapter pulls its records lazily as they are written. Its
+              // own failures are still the source's problem, so wrap them the same way
+              // as a failed page read; writer failures stay fatal outside the wrapper.
+              const records = (async function* () {
+                try {
+                  for await (const record of result.records) {
+                    if (sourceDeadlineExceeded()) {
+                      throw deadlineTriggered() ?? exportDeadlineError();
+                    }
+                    recordCount += 1;
+                    yield record;
+                  }
+                } catch (error) {
+                  if (deadlineTriggered()) throw deadlineTriggered();
+                  if (error instanceof TerminalExportError) throw error;
+                  throw new SourceReadError(sourceName, error);
+                }
+              })();
+              pageBytes = await writeExportRecords(records, writer, { encoder });
+            }
             // Records, not database rows: an adapter can fan one row out to several
             // records, so this deliberately differs from db.response.returned_rows on the
             // nested read span.
-            span.setAttribute('export.page.records', result.records.length);
+            span.setAttribute('export.page.records', recordCount);
             span.setAttribute('export.page.uncompressed_bytes', pageBytes);
             span.setAttribute('export.page.has_more', result.nextCursor !== null);
-            return { page: result, pageBytes };
+            return { page: result, pageBytes, recordCount };
           }
         ),
     };
@@ -646,8 +700,7 @@ export async function streamExportSources(
         continuation = { adapter: current.adapter, cursor: outcome.page.nextCursor };
       } else {
         const nextAdapter = nextReadableAdapter(adapters, current.adapter);
-        continuation =
-          nextAdapter && nextAdapter.readPage ? { adapter: nextAdapter, cursor: null } : null;
+        continuation = nextAdapter ? { adapter: nextAdapter, cursor: null } : null;
       }
       if (continuation) {
         if (!deadlineTriggered() && !sourceDeadlineExceeded()) {
@@ -677,15 +730,17 @@ export async function streamExportSources(
       failedSources.push(current.sourceName);
       // The error itself never reaches the file; it is recorded here instead.
       input.onSourceFailed?.(current.sourceName, error.cause);
+      // A streaming page can fail while being written, after its next page or source
+      // was prefetched. Discard that lookahead so a failed source cannot continue.
+      pending = undefined;
       const afterFailed = nextReadableAdapter(adapters, current.adapter);
-      nextTarget =
-        afterFailed && afterFailed.readPage ? { adapter: afterFailed, cursor: null } : null;
+      nextTarget = afterFailed ? { adapter: afterFailed, cursor: null } : null;
       return null;
     });
     if (!processed) continue;
 
     pageCount += 1;
-    recordCount += processed.page.records.length;
+    recordCount += processed.recordCount;
     uncompressedBytes += processed.pageBytes;
   }
 
@@ -807,7 +862,7 @@ export async function processGenerateMessage(
     }
 
     const adapter = resolveSourceAdapter(adapters, job.current_source);
-    if (!adapter || !adapter.readPage) {
+    if (!adapter || !hasSourceReader(adapter)) {
       throw new Error('Export job has an invalid current source');
     }
     activeSource = adapter.name;
@@ -869,7 +924,7 @@ export async function processGenerateMessage(
     uncompressedSize += header.byteLength;
     // What could be read at all, which is what "everything failed" has to be measured
     // against. See the guard after the loop.
-    const readableAdapters = adapters.filter(item => item.readPage);
+    const readableAdapters = adapters.filter(hasSourceReader);
     phase = 'source_read';
     const streamed = await streamExportSources({
       adapters,

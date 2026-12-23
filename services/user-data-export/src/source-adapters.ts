@@ -70,6 +70,23 @@ export function subjectScopeValue(subject: ExportSubject): string {
   return subject.type === 'user' ? subject.kiloUserId : subject.organizationId;
 }
 
+/**
+ * A page whose records are produced lazily. Used for a source whose rows carry
+ * externally stored payloads that can be far larger than the metadata row itself, so a
+ * whole page of payloads is never materialized at once.
+ */
+export type StreamingSourcePage = {
+  records: AsyncIterable<ExportRecord>;
+  nextCursor: ExportCursor | null;
+};
+
+export type SourcePageInput = {
+  subject: ExportSubject;
+  snapshotAt: string;
+  cursor: ExportCursor | null;
+  limit: number;
+};
+
 export type SourceAdapter = {
   name: string;
   disabledReason?: string;
@@ -84,12 +101,13 @@ export type SourceAdapter = {
   warehouseTable?: string;
   /** Overrides the caller's default page size. Set where rows are large. */
   pageSize?: number;
-  readPage?: (input: {
-    subject: ExportSubject;
-    snapshotAt: string;
-    cursor: ExportCursor | null;
-    limit: number;
-  }) => Promise<SourcePage>;
+  readPage?: (input: SourcePageInput) => Promise<SourcePage>;
+  /**
+   * Streaming counterpart to `readPage`, preferred by the exporter when present.
+   * Returned records are pulled one at a time, so per-record payload reads never
+   * accumulate across a page and a prefetched page does not read payloads early.
+   */
+  streamPage?: (input: SourcePageInput) => Promise<StreamingSourcePage>;
 };
 
 /**
@@ -1352,13 +1370,12 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const USER_FEEDBACK_PAGE_SIZE = 250;
 
 /**
- * One row per page. Each row can carry a response up to the 32 MiB capture limit from
- * R2 plus an unbounded request body, and `readPage` must hold the raw object, its parsed
- * envelope, the emitted records and one prefetched page at once. Even a page of two
- * worst-case rows exceeds the Worker's memory budget before serialization copies, so the
- * page size is sized to the worst single row rather than to a typical row width.
+ * The metadata rows are narrow, so one page coalesces thousands of them into a single
+ * warehouse round trip. Their R2 payloads are not fetched by the page read: each row's
+ * body is loaded, parsed and emitted one at a time while the page is written, so peak
+ * memory is bounded by the single largest row rather than by page size times body size.
  */
-const API_REQUEST_LOG_PAGE_SIZE = 1;
+const API_REQUEST_LOG_PAGE_SIZE = 4_000;
 
 /**
  * The one source that overrides the default UPWARD rather than down, because it is the
@@ -1663,6 +1680,84 @@ export type SourceAdapterQueries = {
 
 export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapter[] {
   const { warehouseQuery, readApiRequestLogBlob } = queries;
+
+  const loadApiRequestLogBlob = async (key: string) => {
+    let body: string | null;
+    try {
+      body = await readApiRequestLogBlob(key);
+    } catch {
+      // Keep the failure static and body-free: request and response content must
+      // never reach a log, span, or error payload.
+      throw new Error('Failed reading API request log object');
+    }
+    return body === null ? null : parseApiRequestLogBlob(body);
+  };
+
+  const readApiRequestLogRows = async (input: SourcePageInput): Promise<ApiRequestLogRow[]> => {
+    const [after] = keyCursorValues(input.cursor, 1);
+    return warehouseQuery(apiRequestLogQueries[input.subject.type].query, [
+      subjectScopeValue(input.subject),
+      after,
+      input.limit,
+    ]).then(result =>
+      result.map(row => ({
+        id: requiredString(row.id, 'id'),
+        created_at: row.created_at,
+        generation_id: warehouseText(row.generation_id),
+        session_id: warehouseText(row.session_id),
+        requested_model: warehouseText(row.requested_model),
+      }))
+    );
+  };
+
+  async function* apiRequestLogRecords(
+    rows: ApiRequestLogRow[]
+  ): AsyncGenerator<ExportRecord, void, undefined> {
+    for (const row of rows) {
+      // Read and validate a row's stored body before emitting any of its records, so a
+      // failure cannot leave a half-written row behind.
+      const blob = await loadApiRequestLogBlob(apiRequestLogObjectKey(row.id, row.created_at));
+      for (const field of API_REQUEST_LOG_FIELDS) {
+        yield {
+          source: 'api_request_log_2',
+          id: row.id,
+          field,
+          value: row[field],
+        };
+      }
+      if (blob === null) continue;
+      yield {
+        source: 'api_request_log_2',
+        id: row.id,
+        field: 'request',
+        value: jsonValue(blob.request),
+      };
+      yield {
+        source: 'api_request_log_2',
+        id: row.id,
+        field: 'response',
+        value: blob.response,
+      };
+      yield {
+        source: 'api_request_log_2',
+        id: row.id,
+        field: 'response_truncated',
+        value: blob.response_truncated ?? false,
+      };
+      yield {
+        source: 'api_request_log_2',
+        id: row.id,
+        field: 'error',
+        value: jsonValue(blob.error),
+      };
+      yield {
+        source: 'api_request_log_2',
+        id: row.id,
+        field: 'enkrypt',
+        value: jsonValue(blob.enkrypt),
+      };
+    }
+  }
 
   return [
     {
@@ -2639,75 +2734,18 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       warehouseTable: 'api_request_log_2',
       pageSize: API_REQUEST_LOG_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
-        const [after] = keyCursorValues(input.cursor, 1);
-        const rows: ApiRequestLogRow[] = await warehouseQuery(
-          apiRequestLogQueries[input.subject.type].query,
-          [subjectScopeValue(input.subject), after, input.limit]
-        ).then(result =>
-          result.map(row => ({
-            id: requiredString(row.id, 'id'),
-            created_at: row.created_at,
-            generation_id: warehouseText(row.generation_id),
-            session_id: warehouseText(row.session_id),
-            requested_model: warehouseText(row.requested_model),
-          }))
-        );
+        const rows = await readApiRequestLogRows(input);
         const records: ExportRecord[] = [];
-        for (const row of rows) {
-          for (const field of API_REQUEST_LOG_FIELDS) {
-            records.push({
-              source: 'api_request_log_2',
-              id: row.id,
-              field,
-              value: row[field],
-            });
-          }
-          const key = apiRequestLogObjectKey(row.id, row.created_at);
-          let body: string | null;
-          try {
-            body = await readApiRequestLogBlob(key);
-          } catch {
-            // Keep the failure static and body-free: request and response content must
-            // never reach a log, span, or error payload.
-            throw new Error('Failed reading API request log object');
-          }
-          if (body === null) continue;
-          const blob = parseApiRequestLogBlob(body);
-          records.push(
-            {
-              source: 'api_request_log_2',
-              id: row.id,
-              field: 'request',
-              value: jsonValue(blob.request),
-            },
-            {
-              source: 'api_request_log_2',
-              id: row.id,
-              field: 'response',
-              value: blob.response,
-            },
-            {
-              source: 'api_request_log_2',
-              id: row.id,
-              field: 'response_truncated',
-              value: blob.response_truncated ?? false,
-            },
-            {
-              source: 'api_request_log_2',
-              id: row.id,
-              field: 'error',
-              value: jsonValue(blob.error),
-            },
-            {
-              source: 'api_request_log_2',
-              id: row.id,
-              field: 'enkrypt',
-              value: jsonValue(blob.enkrypt),
-            }
-          );
-        }
+        for await (const record of apiRequestLogRecords(rows)) records.push(record);
         return {
           records,
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+      async streamPage(input): Promise<StreamingSourcePage> {
+        const rows = await readApiRequestLogRows(input);
+        return {
+          records: apiRequestLogRecords(rows),
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
         };
       },

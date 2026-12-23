@@ -5,6 +5,7 @@ import {
   verifyFeedRpcProof,
   type FeedRpcTarget,
 } from './feed-rpc-auth';
+import { UTS_RPC_AUTH_BUCKET_MS, utsRpcAuthBucket, utsRpcAuthBucketEndMs } from './rpc-auth-bucket';
 
 const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
@@ -17,6 +18,18 @@ const SIGNER_KEYS: FeedRpcTarget = {
 };
 const HEAD: FeedRpcTarget = { ...SIGNER_KEYS, entrypoint: 'FeedReads', method: 'head' };
 const VECTOR = 'FIfiovfjNWM94GyHU6jHFOMZn3LXCGOSavg6sPHAC80';
+
+describe('RPC auth acceptance bucket', () => {
+  it('defines one 30-second acceptance bucket and its exclusive end', () => {
+    expect(UTS_RPC_AUTH_BUCKET_MS).toBe(30_000);
+    expect(utsRpcAuthBucket(0)).toBe(0);
+    expect(utsRpcAuthBucket(UTS_RPC_AUTH_BUCKET_MS - 1)).toBe(0);
+    expect(utsRpcAuthBucket(UTS_RPC_AUTH_BUCKET_MS)).toBe(1);
+    expect(utsRpcAuthBucketEndMs(0)).toBe(UTS_RPC_AUTH_BUCKET_MS);
+    expect(utsRpcAuthBucketEndMs(UTS_RPC_AUTH_BUCKET_MS - 1)).toBe(UTS_RPC_AUTH_BUCKET_MS);
+    expect(utsRpcAuthBucketEndMs(UTS_RPC_AUTH_BUCKET_MS)).toBe(2 * UTS_RPC_AUTH_BUCKET_MS);
+  });
+});
 
 describe('feed RPC proofs', () => {
   it('verifies v2 HMAC-SHA-384 proofs and refuses legacy v1 proofs', async () => {

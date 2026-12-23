@@ -1,13 +1,17 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import {
+  FEED_DEPLOYMENTS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  UTS_RPC_AUTH_BUCKET_MS,
   mintFeedRpcProof,
   type FeedRpcOperation,
 } from '@kilocode/uts-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
+import { doRpcSecretSource, invalidateDoRpcAuthCache } from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
+import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FeedReads,
@@ -62,7 +66,7 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
 const CURRENT = '0123456789abcdef0123456789abcdef';
 const PREVIOUS = 'fedcba9876543210fedcba9876543210';
 const CALLER = 'uts-feed-local';
-const BUCKET_MS = 30_000;
+const BUCKET_MS = UTS_RPC_AUTH_BUCKET_MS;
 // Freeze near real time so the Durable Object keys and alarms stay near wall time.
 const NOW = Date.now();
 const signerKeys = { entrypoint: 'SignerKeys', method: 'jwks' } as const;
@@ -181,6 +185,167 @@ describe('UTS feed RPC caller admission', () => {
     expect(await listCall(ctx, { feedAuth: firstProof })).toEqual({ status: 'not_found' });
     expect(authCalls).toEqual({ admit: 2, mint: 2 });
     await waitOnExecutionContext(ctx);
+  });
+
+  it('keys cached admissions by proof and key set, and DO tokens by secret source', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    const ctx = createExecutionContext();
+    const rotating = { ...configuredEnv, UTS_FEED_RPC_HMAC_KEY_PREVIOUS: PREVIOUS };
+    const currentProof = await proof(list, CURRENT, NOW);
+    expect(await listCall(ctx, { bindings: rotating, feedAuth: currentProof })).toEqual({
+      status: 'not_found',
+    });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+
+    // A different proof is a new admission, while the DO token is still keyed by target and
+    // secret source, so it is reused.
+    const previousProof = await proof(list, PREVIOUS, NOW);
+    expect(await listCall(ctx, { bindings: rotating, feedAuth: previousProof })).toEqual({
+      status: 'not_found',
+    });
+    expect(authCalls).toEqual({ admit: 2, mint: 1 });
+
+    // Changing the DO RPC secret source (local bundle to direct Worker secret) re-mints.
+    const direct = { ...rotating, UTS_DO_RPC_HMAC_KEY: CURRENT };
+    expect(await listCall(ctx, { bindings: direct, feedAuth: previousProof })).toEqual({
+      status: 'not_found',
+    });
+    expect(authCalls).toEqual({ admit: 2, mint: 2 });
+
+    // Rotating the active feed key set invalidates the cached admission, not the DO token.
+    const rotated = { ...configuredEnv, UTS_FEED_RPC_HMAC_KEY: PREVIOUS };
+    expect(await listCall(ctx, { bindings: rotated, feedAuth: previousProof })).toEqual({
+      status: 'not_found',
+    });
+    expect(authCalls).toEqual({ admit: 3, mint: 2 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('never serves a cached admission once configured keys become malformed', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ctx = createExecutionContext();
+    const presented = await proof(list, CURRENT, NOW);
+    expect(await listCall(ctx, { feedAuth: presented })).toEqual({ status: 'not_found' });
+    expect(authCalls).toEqual({ admit: 1, mint: 1 });
+
+    const malformed = { ...configuredEnv, UTS_FEED_RPC_HMAC_KEY_PREVIOUS: 'short' };
+    expect(await listCall(ctx, { bindings: malformed, feedAuth: presented })).toEqual({
+      status: 'unavailable',
+    });
+    expect(authCalls).toEqual({ admit: 2, mint: 1 });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('shares one admission plan for cache inputs, speculative minting and fail-closed keys', () => {
+    const operation: FeedRpcOperation = { entrypoint: 'FeedReads', method: 'list' };
+    const planned = planFeedRpcAdmission(
+      configuredEnv,
+      config,
+      { caller: CALLER },
+      operation,
+      'presented-proof'
+    );
+    expect(planned).toMatchObject({
+      status: 'verify_proof',
+      outcome: null,
+      speculativeMint: true,
+    });
+    if (planned.status !== 'verify_proof') throw new Error('expected a proof verification plan');
+    expect(planned.cacheKeyParts).toEqual([
+      config.environment,
+      CALLER,
+      'FeedReads',
+      'list',
+      FEED_RPC_ADMISSION_POLICY_REVISION,
+      CURRENT,
+      'presented-proof',
+    ]);
+
+    expect(
+      planFeedRpcAdmission(configuredEnv, config, { caller: 'other' }, operation, 'proof')
+    ).toMatchObject({
+      status: 'caller_refused',
+      caller: 'other',
+      outcome: 'refused',
+      cacheKeyParts: null,
+      speculativeMint: false,
+    });
+    expect(
+      planFeedRpcAdmission(configuredEnv, config, { caller: CALLER }, operation, undefined)
+    ).toMatchObject({
+      status: 'proof_missing',
+      outcome: 'refused',
+      cacheKeyParts: null,
+      speculativeMint: false,
+    });
+    expect(
+      planFeedRpcAdmission(
+        { ...configuredEnv, UTS_FEED_RPC_HMAC_KEY_PREVIOUS: 'short' },
+        config,
+        { caller: CALLER },
+        operation,
+        'proof'
+      )
+    ).toMatchObject({
+      status: 'misconfigured',
+      outcome: 'unavailable',
+      cacheKeyParts: null,
+      speculativeMint: false,
+    });
+    expect(
+      planFeedRpcAdmission(
+        { ...env, UTS_FEED_RPC_HMAC_KEY: undefined },
+        config,
+        { caller: CALLER },
+        operation,
+        undefined
+      )
+    ).toMatchObject({
+      status: 'absent_admitted',
+      outcome: 'admitted',
+      cacheKeyParts: null,
+      speculativeMint: true,
+    });
+    expect(
+      planFeedRpcAdmission(
+        { ...env, UTS_FEED_RPC_HMAC_KEY: undefined },
+        { environment: 'production' },
+        { caller: FEED_DEPLOYMENTS.production },
+        operation,
+        'proof'
+      )
+    ).toMatchObject({
+      status: 'absent_unavailable',
+      outcome: 'unavailable',
+      cacheKeyParts: null,
+      speculativeMint: false,
+    });
+  });
+
+  it('derives the DO token cache identity from the verifier secret-source resolver', () => {
+    const stsA = {} as BundleBinding;
+    const stsB = {} as BundleBinding;
+    const direct = doRpcSecretSource({ UTS_DO_RPC_HMAC_KEY: CURRENT, STS: stsA });
+    expect(direct).toBe(doRpcSecretSource({ UTS_DO_RPC_HMAC_KEY: CURRENT, STS: stsA }));
+    expect(direct).not.toBe(
+      doRpcSecretSource({
+        UTS_DO_RPC_HMAC_KEY: CURRENT,
+        UTS_DO_RPC_HMAC_KEY_PREVIOUS: PREVIOUS,
+        STS: stsA,
+      })
+    );
+    expect(direct).not.toBe(doRpcSecretSource({ UTS_DO_RPC_HMAC_KEY: PREVIOUS, STS: stsA }));
+    const stsIdentity = doRpcSecretSource({ STS: stsA });
+    expect(stsIdentity).toBe(doRpcSecretSource({ STS: stsA }));
+    expect(stsIdentity).not.toBe(doRpcSecretSource({ STS: stsB }));
+    expect(stsIdentity).not.toBe(direct);
+    // Blank direct secrets fall through to the same STS source on every path.
+    expect(doRpcSecretSource({ UTS_DO_RPC_HMAC_KEY: '   ', STS: stsA })).toBe(stsIdentity);
+    const local = doRpcSecretSource({ UTS_LOCAL_SECRETS: '{"key":"a"}' });
+    expect(local).toBe(doRpcSecretSource({ UTS_LOCAL_SECRETS: '{"key":"a"}' }));
+    expect(local).not.toBe(doRpcSecretSource({ UTS_LOCAL_SECRETS: '{"key":"b"}' }));
+    expect(local).not.toBe(stsIdentity);
   });
 
   it('does not repopulate auth caches from work in flight across invalidation', async () => {

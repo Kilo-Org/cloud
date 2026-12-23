@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { utsRpcAuthBucket } from '@kilocode/uts-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -68,7 +69,6 @@ export function doRpcAuthParam(mint: DoRpcMintResult): string {
   return mint.status === 'token' ? mint.token : 'unavailable';
 }
 
-const BUCKET_MS = 30_000;
 const BUCKET_OFFSETS = [0, -1, 1] as const;
 
 type HmacHash = 'SHA-256' | 'SHA-384';
@@ -100,6 +100,58 @@ type RpcKeys =
  * authenticates.
  */
 const KEYS_READ_TIMEOUT_MS = 500;
+
+const stsBindingIds = new WeakMap<object, number>();
+let nextStsBindingId = 1;
+
+type DoRpcSecretSourceEnv = Pick<
+  SecretsEnv,
+  'UTS_DO_RPC_HMAC_KEY' | 'UTS_DO_RPC_HMAC_KEY_PREVIOUS' | 'STS' | 'UTS_LOCAL_SECRETS'
+>;
+
+type ResolvedDoRpcSecretSource =
+  | {
+      kind: 'direct';
+      source: string;
+      primary: string | undefined;
+      previous: string | undefined;
+    }
+  | { kind: 'bundle'; source: string };
+
+/**
+ * The single secret-source decision shared by `readRpcKeys` and `doRpcSecretSource`: direct
+ * Worker secrets win when either is non-blank, else the STS bundle binding, else the local
+ * development bundle. Key presence, rotation and precedence changes all produce a different
+ * identity, so both mint/verify and the DO token cache follow the same resolution.
+ */
+function resolveDoRpcSecretSource(env: DoRpcSecretSourceEnv): ResolvedDoRpcSecretSource {
+  const primary = env.UTS_DO_RPC_HMAC_KEY;
+  const previous = env.UTS_DO_RPC_HMAC_KEY_PREVIOUS;
+  if ((primary?.trim() ?? '') !== '' || (previous?.trim() ?? '') !== '') {
+    return {
+      kind: 'direct',
+      source: JSON.stringify(['direct', primary ?? '', previous ?? '']),
+      primary,
+      previous,
+    };
+  }
+  if (env.STS !== undefined) {
+    let id = stsBindingIds.get(env.STS);
+    if (id === undefined) {
+      id = nextStsBindingId++;
+      stsBindingIds.set(env.STS, id);
+    }
+    return { kind: 'bundle', source: JSON.stringify(['sts', String(id)]) };
+  }
+  return { kind: 'bundle', source: JSON.stringify(['local', env.UTS_LOCAL_SECRETS ?? '']) };
+}
+
+/**
+ * The identity of the source `readRpcKeys` consults, derived from the same resolver.
+ */
+export function doRpcSecretSource(env: DoRpcSecretSourceEnv): string {
+  return resolveDoRpcSecretSource(env).source;
+}
 
 /** One mint's options: the clock, and the shorter bundle wait a bounded caller needs. */
 export type DoRpcMintOptions = {
@@ -136,12 +188,13 @@ async function readRpcKeys(
   // Direct Worker secrets first, synchronously: a valid direct key answers with zero STS hops,
   // and a malformed direct key fails closed instead of falling back to the bundle. Only a fully
   // absent direct pair falls through to the bundle read below.
-  const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
-  const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', env.UTS_DO_RPC_HMAC_KEY_PREVIOUS);
-  if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
-    return { status: 'misconfigured' };
-  }
-  if (directPrimary.state === 'valid' || directPrevious.state === 'valid') {
+  const source = resolveDoRpcSecretSource(env);
+  if (source.kind === 'direct') {
+    const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', source.primary);
+    const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', source.previous);
+    if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
+      return { status: 'misconfigured' };
+    }
     return {
       status: 'read',
       primary: directPrimary.state === 'valid' ? directPrimary.value : undefined,
@@ -344,7 +397,7 @@ export async function mintDoRpcAuth(
   }
   if (keys.primary === undefined) return { status: 'unavailable' };
   const nowMs = options.nowMs ?? Date.now();
-  const tag = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
+  const tag = base64UrlEncode(await sign(keys.primary, target, utsRpcAuthBucket(nowMs)));
   return { status: 'token', token: `v2.${tag}` };
 }
 
@@ -407,7 +460,7 @@ export async function verifyDoRpcAuth(
   const presented = AuthTokenSchema.safeParse(auth);
   const presentedBytes = presented.success ? base64UrlDecode(presented.data.slice(3)) : null;
   if (presentedBytes !== null && presentedBytes.length === 48) {
-    const bucket = Math.floor(nowMs / BUCKET_MS);
+    const bucket = utsRpcAuthBucket(nowMs);
     if (await matchesAny(candidates, target, presentedBytes, bucket)) {
       return { mode: 'verified' };
     }

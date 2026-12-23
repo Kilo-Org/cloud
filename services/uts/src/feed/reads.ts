@@ -1,10 +1,9 @@
 import {
-  FEED_DEPLOYMENTS,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   FeedReadsListsSchema,
   UtsFeedIndexSchema,
-  readFeedRpcSecretKeys,
+  utsRpcAuthBucketEndMs,
   withRpcResult,
   type FeedHeadOptions,
   type FeedReadsBinding,
@@ -16,11 +15,16 @@ import {
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
-import { callerOf } from '../callers';
-import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
+import {
+  UTS_FEED_DO_CLASS,
+  doRpcAuthParam,
+  doRpcSecretSource,
+  feedRpcIdentity,
+  mintDoRpcAuth,
+} from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
-import { admitFeedRpcCaller } from '../feed-rpc-auth';
+import { admitFeedRpcCaller, planFeedRpcAdmission } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
 /** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
@@ -44,11 +48,7 @@ type Prepared =
       answer: Refused | { status: 'misconfigured' } | { status: 'unavailable' };
     };
 
-const BUCKET_MS = 30_000;
 const AUTH_CACHE_MAX_ENTRIES = 64;
-
-/** The end of the current 30-second acceptance bucket; cached auth never outlives it. */
-const bucketEndMs = (nowMs: number): number => (Math.floor(nowMs / BUCKET_MS) + 1) * BUCKET_MS;
 
 /** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
 class BucketCache<T> {
@@ -119,27 +119,6 @@ export function invalidateFeedReadsAuthCaches(): void {
   doRpcTokens.invalidate();
 }
 
-const stsBindingIds = new WeakMap<object, number>();
-let nextStsBindingId = 1;
-
-/** Active DO RPC secret source: direct Worker secrets win, else the STS/local bundle identity. */
-function doRpcSecretSource(env: Env): string {
-  const primary = env.UTS_DO_RPC_HMAC_KEY;
-  const previous = env.UTS_DO_RPC_HMAC_KEY_PREVIOUS;
-  if ((primary?.trim() ?? '') !== '' || (previous?.trim() ?? '') !== '') {
-    return JSON.stringify(['direct', primary ?? '', previous ?? '']);
-  }
-  if (env.STS !== undefined) {
-    let id = stsBindingIds.get(env.STS);
-    if (id === undefined) {
-      id = nextStsBindingId++;
-      stsBindingIds.set(env.STS, id);
-    }
-    return JSON.stringify(['sts', String(id)]);
-  }
-  return JSON.stringify(['local', env.UTS_LOCAL_SECRETS ?? '']);
-}
-
 /** Mints one DO RPC token per target, secret source and bucket, caching only successes. */
 async function mintDoRpcToken(
   env: Env,
@@ -159,7 +138,9 @@ async function mintDoRpcToken(
   if (cached !== undefined) return cached;
   const minted = await mintDoRpcAuth(env, config, ctx, target, { nowMs: startedAt });
   const auth = doRpcAuthParam(minted);
-  if (auth !== 'unavailable') doRpcTokens.set(key, auth, bucketEndMs(startedAt), generation);
+  if (auth !== 'unavailable') {
+    doRpcTokens.set(key, auth, utsRpcAuthBucketEndMs(startedAt), generation);
+  }
   return auth;
 }
 
@@ -187,24 +168,11 @@ export async function feedCall<
   const admissionGeneration = feedProofAdmissions.generation;
   const tokenGeneration = doRpcTokens.generation;
   const operation: FeedRpcOperation = { entrypoint: 'FeedReads', method };
-  const caller = callerOf(props);
-  const feedSecrets = readFeedRpcSecretKeys(env);
-  const eligibleCaller = caller !== null && caller === FEED_DEPLOYMENTS[config.environment];
-  const hasPresentedProof = typeof feedAuth === 'string' && feedAuth.length > 0;
+  const admissionPlan = planFeedRpcAdmission(env, config, props, operation, feedAuth);
   const admissionKey =
-    eligibleCaller &&
-    feedSecrets.status === 'configured' &&
-    typeof feedAuth === 'string' &&
-    feedAuth.length > 0
-      ? await cacheFingerprint([
-          config.environment,
-          caller,
-          operation.entrypoint,
-          operation.method,
-          ...feedSecrets.keys,
-          feedAuth,
-        ])
-      : null;
+    admissionPlan.cacheKeyParts === null
+      ? null
+      : await cacheFingerprint(admissionPlan.cacheKeyParts);
   const cachedAdmission =
     admissionKey === null ? undefined : feedProofAdmissions.get(admissionKey, startedAt);
   const admissionPromise =
@@ -215,13 +183,8 @@ export async function feedCall<
   // Only a caller that can be admitted by configuration and a valid feed index may start
   // minting: a wrong caller, malformed/missing production feed key, or bad feed index does no
   // speculative DO RPC work. For an eligible request, the proof check and token mint overlap.
-  const admissionCanSucceed =
-    eligibleCaller &&
-    (feedSecrets.status === 'configured'
-      ? hasPresentedProof
-      : feedSecrets.status === 'absent' && config.environment !== 'production');
   const mintPromise =
-    index.success && admissionCanSucceed
+    index.success && admissionPlan.speculativeMint
       ? mintDoRpcToken(
           env,
           config,
@@ -244,7 +207,12 @@ export async function feedCall<
     if (admission.status !== 'admitted') return { kind: 'answer', answer: admission };
     if (!index.success) return { kind: 'answer', answer: { status: 'misconfigured' } };
     if (admissionKey !== null && cachedAdmission !== true) {
-      feedProofAdmissions.set(admissionKey, true, bucketEndMs(startedAt), admissionGeneration);
+      feedProofAdmissions.set(
+        admissionKey,
+        true,
+        utsRpcAuthBucketEndMs(startedAt),
+        admissionGeneration
+      );
     }
     if (signal?.aborted) return { kind: 'answer', answer: { status: 'unavailable' } };
     const tokenPromise =

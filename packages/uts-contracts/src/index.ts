@@ -31,6 +31,7 @@ export * from './passkey-aaguid';
 export * from './play-integrity';
 export * from './preview-session';
 export * from './read-capped';
+export * from './rpc-auth-bucket';
 export * from './revocation';
 export * from './runtime-handle';
 export * from './sandbox';

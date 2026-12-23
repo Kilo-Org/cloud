@@ -66,6 +66,7 @@ async function fixture() {
       throw error;
     },
   });
+  onTestFinished(() => partText.clear());
   return {
     queries,
     sqlite,

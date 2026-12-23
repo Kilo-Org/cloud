@@ -719,7 +719,7 @@ async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenan
 
 type RuntimeSessionState = z.infer<typeof baseGetSessionNextOutputSchema> | null;
 
-async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
+export async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
   const [row] = await db
     .select({
       session: cli_sessions_v2,
@@ -737,6 +737,19 @@ export type AuthorizedCliSessionRow = NonNullable<
   Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
 >;
 
+function isReusablePreloadedSession(
+  preloadedRow: AuthorizedCliSessionRow | null | undefined,
+  sessionId: string,
+  userId: string
+): preloadedRow is AuthorizedCliSessionRow {
+  return (
+    preloadedRow !== undefined &&
+    preloadedRow !== null &&
+    preloadedRow.session.session_id === sessionId &&
+    preloadedRow.session.kilo_user_id === userId
+  );
+}
+
 /**
  * Loads a user's session row and verifies access to its tenant once. Returns
  * null when the row belongs to another account scope, before any tenant or
@@ -745,9 +758,13 @@ export type AuthorizedCliSessionRow = NonNullable<
 export async function loadAuthorizedCliSession(
   ctx: TRPCContext,
   sessionId: string,
-  organizationId: string | null
+  organizationId: string | null,
+  preloadedRow?: AuthorizedCliSessionRow | null
 ): Promise<AuthorizedCliSessionRow | null> {
-  const row = await loadCliSessionWithMetadata(sessionId, ctx.user.id);
+  if (preloadedRow === null) throw sessionNotFound();
+  const row = isReusablePreloadedSession(preloadedRow, sessionId, ctx.user.id)
+    ? preloadedRow
+    : await loadCliSessionWithMetadata(sessionId, ctx.user.id);
   if (!row) throw sessionNotFound();
   if ((row.session.organization_id ?? null) !== organizationId) return null;
   await assertCliSessionTenant(ctx, row.session.organization_id);

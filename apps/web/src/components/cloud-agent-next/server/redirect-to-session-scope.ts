@@ -1,8 +1,9 @@
 import 'server-only';
 import { redirect } from 'next/navigation';
-import { and, eq } from 'drizzle-orm';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  loadCliSessionWithMetadata,
+  type AuthorizedCliSessionRow,
+} from '@/routers/cli-sessions-v2-router';
 import { sessionScopeHref } from '@/lib/cloud-agent/session-resume-target';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
@@ -22,22 +23,17 @@ export async function redirectToSessionScope({
   userId: string;
   organizationId: string | null;
   anchorMessageId: string | null;
-}): Promise<void> {
-  const [session] = await db
-    .select({
-      session_id: cli_sessions_v2.session_id,
-      organization_id: cli_sessions_v2.organization_id,
-    })
-    .from(cli_sessions_v2)
-    .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
-    .limit(1);
-  const href = session ? sessionScopeHref(session, organizationId, anchorMessageId) : null;
-  if (!href) return;
-  if (session?.organization_id) {
+}): Promise<AuthorizedCliSessionRow | null> {
+  const loaded = await loadCliSessionWithMetadata(sessionId, userId);
+  if (!loaded) return null;
+  const session = loaded.session;
+  const href = sessionScopeHref(session, organizationId, anchorMessageId);
+  if (!href) return loaded;
+  if (session.organization_id) {
     const target = await getAuthorizedOrgContext(session.organization_id, undefined, {
       surface: 'server-component',
     });
-    if (!target.success) return;
+    if (!target.success) return null;
   }
   redirect(href);
 }

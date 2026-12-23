@@ -44,8 +44,9 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
   const { sessionId, at } = await searchParams;
 
   if (!sessionId || isNewSession(sessionId)) {
+    let prefetchedSession: Awaited<ReturnType<typeof redirectToSessionScope>> | undefined;
     if (sessionId) {
-      await redirectToSessionScope({
+      prefetchedSession = await redirectToSessionScope({
         sessionId,
         userId: result.data.user.id,
         organizationId,
@@ -63,7 +64,11 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
       />
     );
     return sessionId ? (
-      <PrefetchedCloudChat sessionId={sessionId} organizationId={organizationId}>
+      <PrefetchedCloudChat
+        sessionId={sessionId}
+        organizationId={organizationId}
+        prefetchedSession={prefetchedSession}
+      >
         {page}
       </PrefetchedCloudChat>
     ) : (

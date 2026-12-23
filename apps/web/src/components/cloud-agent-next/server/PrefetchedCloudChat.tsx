@@ -50,10 +50,13 @@ const CHAT_PREFETCH_TIMEOUT_MS = 1500;
 export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
+  prefetchedSession,
   children,
 }: {
   sessionId: string;
   organizationId: string | null;
+  /** Undefined when not prefetched by the page; null when the page knows the session is missing. */
+  prefetchedSession?: AuthorizedCliSessionRow | null;
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
@@ -62,7 +65,8 @@ export async function PrefetchedCloudChat({
     queryClient,
     sessionId as KiloSessionId,
     organizationId,
-    controller.signal
+    controller.signal,
+    prefetchedSession
   ).catch((error: unknown) => {
     if (controller.signal.aborted || isAbortError(error)) return;
     if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
@@ -181,12 +185,18 @@ async function seedCachedTranscript(
   queryClient: QueryClient,
   sessionId: KiloSessionId,
   organizationId: string | null,
-  signal: AbortSignal
+  signal: AbortSignal,
+  prefetchedSession?: AuthorizedCliSessionRow | null
 ): Promise<void> {
-  if (signal.aborted) return;
+  if (signal.aborted || prefetchedSession === null) return;
   const context = await createTRPCContext();
   if (signal.aborted) return;
-  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId);
+  const loaded = await loadAuthorizedCliSession(
+    context,
+    sessionId,
+    organizationId,
+    prefetchedSession
+  );
   if (signal.aborted || !loaded) return;
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;

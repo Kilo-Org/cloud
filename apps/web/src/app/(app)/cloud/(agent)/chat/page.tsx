@@ -15,8 +15,9 @@ export default async function PersonalCloudChatPage({ searchParams }: PageProps)
   const { sessionId, at } = await searchParams;
 
   if (sessionId && !isNewSession(sessionId)) return <LegacySessionViewer sessionId={sessionId} />;
+  let prefetchedSession: Awaited<ReturnType<typeof redirectToSessionScope>> | undefined;
   if (sessionId) {
-    await redirectToSessionScope({
+    prefetchedSession = await redirectToSessionScope({
       sessionId,
       userId: user.id,
       organizationId: null,
@@ -27,7 +28,11 @@ export default async function PersonalCloudChatPage({ searchParams }: PageProps)
   const knownModels = await readKnownModels(user.id);
   const page = <CloudChatPageWrapperNext currentUserId={user.id} knownModels={knownModels} />;
   return sessionId ? (
-    <PrefetchedCloudChat sessionId={sessionId} organizationId={null}>
+    <PrefetchedCloudChat
+      sessionId={sessionId}
+      organizationId={null}
+      prefetchedSession={prefetchedSession}
+    >
       {page}
     </PrefetchedCloudChat>
   ) : (

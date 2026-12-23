@@ -17,6 +17,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { projectSentrySpans } from '../../src/perf-profile/traces';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -860,5 +861,148 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     });
     expect(siblingAborted).toBe(true);
     expect(started).toBe(4);
+  });
+});
+
+describe('projectSentrySpans redaction memoization', () => {
+  const allowed = new Set(['kilo']);
+
+  function row(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      trace: 'trace-1',
+      span_id: 'span-1',
+      duration: 10,
+      project: 'kilo',
+      description: 'operation',
+      ...overrides,
+    };
+  }
+
+  function trackedRedactor(replace: (value: string) => string = value => value) {
+    const counts = new Map<string, number>();
+    const redact = (value: string): string => {
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+      return replace(value);
+    };
+    return { redact, counts };
+  }
+
+  it('redacts repeated span fields and path segments once per unique short string', () => {
+    const { redact, counts } = trackedRedactor(value => value.replaceAll('secret', '[x]'));
+    const payload = {
+      data: [0, 1, 2].map(index =>
+        row({
+          trace: 'trace-secret',
+          span_id: `span-secret-${index}`,
+          duration: 3 - index,
+          description: 'operation-secret',
+          project: 'secret',
+          parent_span: 'parent-secret',
+          'code.filepath': 'apps/web/src/secret-file.ts',
+        })
+      ),
+    };
+    const result = projectSentrySpans([payload], new Set(['kilo', 'secret']), redact);
+    expect(result).toEqual({
+      traces: [
+        {
+          traceId: 'trace-[x]',
+          spans: [
+            {
+              count: 1,
+              name: 'operation-[x]',
+              p95Ms: 3,
+              service: '[x]',
+              spanId: 'span-[x]-0',
+              file: 'apps/web/src/[x]-file.ts',
+              parentSpanId: 'parent-[x]',
+            },
+            {
+              count: 1,
+              name: 'operation-[x]',
+              p95Ms: 2,
+              service: '[x]',
+              spanId: 'span-[x]-1',
+              file: 'apps/web/src/[x]-file.ts',
+              parentSpanId: 'parent-[x]',
+            },
+            {
+              count: 1,
+              name: 'operation-[x]',
+              p95Ms: 1,
+              service: '[x]',
+              spanId: 'span-[x]-2',
+              file: 'apps/web/src/[x]-file.ts',
+              parentSpanId: 'parent-[x]',
+            },
+          ],
+        },
+      ],
+    });
+    for (const value of [
+      'trace-secret',
+      'operation-secret',
+      'secret',
+      'parent-secret',
+      'apps',
+      'web',
+      'src',
+      'secret-file.ts',
+    ]) {
+      expect(counts.get(value), value).toBe(1);
+    }
+  });
+
+  it('bounds memo entries and isolates span ids from low-cardinality field memoization', () => {
+    const { redact, counts } = trackedRedactor();
+    const payloads = Array.from({ length: 5 }, (_unused, payloadIndex) => ({
+      data: Array.from({ length: 500 }, (_row, rowIndex) =>
+        row({
+          trace: `trace-${payloadIndex}`,
+          span_id: `span-${payloadIndex}-${rowIndex}`,
+          description: 'operation',
+        })
+      ),
+    }));
+    payloads.push({
+      data: [
+        row({ trace: 'trace-late', span_id: 'span-0-0' }),
+        row({ trace: 'trace-late', span_id: 'span-4-499' }),
+      ],
+    });
+    payloads.push({
+      data: [0, 1, 2].map(index => row({ trace: 'trace-after', span_id: `span-after-${index}` })),
+    });
+    const result = projectSentrySpans(payloads, allowed, redact);
+    expect(result).not.toBeNull();
+    expect(counts.get('span-0-0')).toBe(1);
+    expect(counts.get('span-4-499')).toBe(2);
+    expect(counts.get('trace-after')).toBe(1);
+    expect(counts.get('operation')).toBe(1);
+  });
+
+  it('falls back to direct redaction for keys longer than the memo cap', () => {
+    const { redact, counts } = trackedRedactor();
+    const longName = `op-${'x'.repeat(300)}`;
+    const payload = {
+      data: [0, 1, 2].map(index =>
+        row({ trace: 'trace-1', span_id: `span-${index}`, description: longName })
+      ),
+    };
+    const result = projectSentrySpans([payload], allowed, redact);
+    expect(result).not.toBeNull();
+    expect(counts.get(longName)).toBe(3);
+  });
+
+  it('does not retain memoized redactions across calls', () => {
+    const first = trackedRedactor(() => 'first');
+    const second = trackedRedactor(() => 'second');
+    const payload = { data: [row({ trace: 'abc', span_id: 'abc', description: 'abc' })] };
+    const firstResult = projectSentrySpans([payload], allowed, first.redact);
+    const secondResult = projectSentrySpans([payload], allowed, second.redact);
+    expect(firstResult?.traces[0]?.traceId).toBe('first');
+    expect(secondResult?.traces[0]?.traceId).toBe('second');
+    expect(first.counts.get('abc')).toBeGreaterThan(0);
+    expect(second.counts.get('abc')).toBeGreaterThan(0);
   });
 });

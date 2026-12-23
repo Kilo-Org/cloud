@@ -393,17 +393,15 @@ function advanceQuoteParity(text: string, tracker: QuoteParityTracker, target: n
         (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122);
       const nextAlpha = (next >= 65 && next <= 90) || (next >= 97 && next <= 122);
       const prevPrev = i > 1 ? text.charCodeAt(i - 2) : 0;
-      const prevPrevAlpha = (prevPrev >= 65 && prevPrev <= 90) || (prevPrev >= 97 && prevPrev <= 122);
+      const prevPrevAlpha =
+        (prevPrev >= 65 && prevPrev <= 90) || (prevPrev >= 97 && prevPrev <= 122);
       const nextWordChar =
         (next >= 48 && next <= 57) ||
         (next >= 65 && next <= 90) ||
         (next >= 97 && next <= 122) ||
         next === 95;
       const isPluralPossessive =
-        !tracker.singleQuoteOdd &&
-        (prev === 115 || prev === 83) &&
-        prevPrevAlpha &&
-        !nextWordChar;
+        !tracker.singleQuoteOdd && (prev === 115 || prev === 83) && prevPrevAlpha && !nextWordChar;
       if (!(prevAlnum && nextAlpha) && !isPluralPossessive) {
         tracker.singleQuoteOdd = !tracker.singleQuoteOdd;
       }

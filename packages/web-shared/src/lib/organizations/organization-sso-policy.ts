@@ -368,8 +368,11 @@ export async function resolveEffectiveOrganizationSsoPolicy(
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<EffectiveOrganizationSsoPolicy> {
-  const input = await loadOrganizationSsoInput([organizationId], fromDb);
-  return decideOrganizationSsoPolicy(input, organizationId);
+  // Kilo organization ids are case-insensitive UUIDs; the loaded rows and lookup use the
+  // canonical lowercase spelling.
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  const input = await loadOrganizationSsoInput([canonicalOrganizationId], fromDb);
+  return decideOrganizationSsoPolicy(input, canonicalOrganizationId);
 }
 
 export async function resolveEffectiveOrganizationSsoPolicies(
@@ -381,13 +384,22 @@ export async function resolveEffectiveOrganizationSsoPolicies(
     return new Map();
   }
 
-  const input = await loadOrganizationSsoInput(uniqueOrganizationIds, fromDb);
-  return new Map(
-    uniqueOrganizationIds.map(organizationId => [
-      organizationId,
-      decideOrganizationSsoPolicy(input, organizationId),
-    ])
-  );
+  const requestedByCanonicalId = new Map<string, string[]>();
+  for (const organizationId of uniqueOrganizationIds) {
+    const canonicalId = organizationId.toLowerCase();
+    const requestedIds = requestedByCanonicalId.get(canonicalId) ?? [];
+    requestedIds.push(organizationId);
+    requestedByCanonicalId.set(canonicalId, requestedIds);
+  }
+  const input = await loadOrganizationSsoInput([...requestedByCanonicalId.keys()], fromDb);
+  const policies = new Map<string, EffectiveOrganizationSsoPolicy>();
+  for (const [canonicalId, requestedIds] of requestedByCanonicalId) {
+    const policy = decideOrganizationSsoPolicy(input, canonicalId);
+    for (const organizationId of requestedIds) {
+      policies.set(organizationId, policy);
+    }
+  }
+  return policies;
 }
 
 export type InteractiveOrganizationSsoContext = {

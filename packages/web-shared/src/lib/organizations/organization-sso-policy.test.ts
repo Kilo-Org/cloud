@@ -794,6 +794,39 @@ describe('organization SSO policy', () => {
       await expect(assertOrganizationSso(ctx, ssoOrganization.id)).resolves.toBeUndefined();
     }
   });
+
+  test('resolves the live policy for an organization id in either case', async () => {
+    const ssoOrganization = await createOrganization({ name: 'Canonical Id SSO Organization' }, [
+      'canonical-id.example',
+    ]);
+    const plainOrganization = await createOrganization({
+      name: 'Canonical Id Plain Organization',
+    });
+    const upperSsoId = ssoOrganization.id.toUpperCase();
+    const upperPlainId = plainOrganization.id.toUpperCase();
+
+    await expect(resolveEffectiveOrganizationSsoPolicy(upperSsoId)).resolves.toEqual({
+      status: 'required',
+      organizationId: ssoOrganization.id,
+      source: 'self',
+      sourceOrganizationId: ssoOrganization.id,
+      domains: ['canonical-id.example'],
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(upperPlainId)).resolves.toEqual({
+      status: 'not_required',
+      organizationId: plainOrganization.id,
+    });
+
+    const policies = await resolveEffectiveOrganizationSsoPolicies([upperSsoId, upperPlainId]);
+    expect(policies.get(upperSsoId)?.status).toBe('required');
+    expect(policies.get(upperPlainId)?.status).toBe('not_required');
+
+    await expect(assertOrganizationSso({}, upperSsoId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    await expect(assertOrganizationSso({}, upperPlainId)).resolves.toBeUndefined();
+  });
 });
 
 type EffectivePolicyExpectation = {

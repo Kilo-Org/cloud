@@ -33,6 +33,16 @@ export const UTS_NOTICE_KINDS = [
 export const UtsNoticeKindSchema = z.enum(UTS_NOTICE_KINDS);
 export type UtsNoticeKind = z.infer<typeof UtsNoticeKindSchema>;
 
+/** The out-of-band channels a notice may use, in the order they are tried. */
+export const UTS_NOTICE_OUT_OF_BAND_CHANNELS = ['push', 'email'] as const;
+export const UtsNoticeOutOfBandChannelSchema = z.enum(UTS_NOTICE_OUT_OF_BAND_CHANNELS);
+export type UtsNoticeOutOfBandChannel = z.infer<typeof UtsNoticeOutOfBandChannelSchema>;
+
+/** Every notice channel, in the persisted enum order: out-of-band channels then in-app. */
+export const UTS_NOTICE_CHANNELS = [...UTS_NOTICE_OUT_OF_BAND_CHANNELS, 'in_app'] as const;
+export const UtsNoticeChannelSchema = z.enum(UTS_NOTICE_CHANNELS);
+export type UtsNoticeChannel = z.infer<typeof UtsNoticeChannelSchema>;
+
 const Timestamp = z.iso.datetime();
 
 /** Approximate place of a sign-in or session, derived from its network; never the address. */
@@ -123,23 +133,44 @@ export const SecurityCredentialsSchema = z.strictObject({
 /** Delivery rounds a notice gets at most (design 5.13). */
 export const UTS_NOTICE_DELIVERY_MAX_ROUNDS = 3;
 
+/** The only attempt outcome that lets a later delivery round retry a channel. */
+export const UTS_NOTICE_RETRYABLE_ATTEMPT_OUTCOME = 'retryable_failure' as const;
+
+/** The only attempt outcome that marks a finished notice delivered. */
+export const UTS_NOTICE_SENT_ATTEMPT_OUTCOME = 'sent' as const;
+
 /** How one channel attempt of a notice can end. */
 export const UTS_NOTICE_ATTEMPT_OUTCOMES = [
-  'sent',
+  UTS_NOTICE_SENT_ATTEMPT_OUTCOME,
   'no_target',
   'not_configured',
-  'retryable_failure',
+  UTS_NOTICE_RETRYABLE_ATTEMPT_OUTCOME,
   'permanent_failure',
 ] as const;
+export const UtsNoticeAttemptOutcomeSchema = z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES);
+export type UtsNoticeAttemptOutcome = z.infer<typeof UtsNoticeAttemptOutcomeSchema>;
+export type UtsNoticeTerminalAttemptOutcome = Exclude<
+  UtsNoticeAttemptOutcome,
+  typeof UTS_NOTICE_RETRYABLE_ATTEMPT_OUTCOME
+>;
+
+/** Outcomes that settle a channel for the rest of the notice's delivery. */
+export const UTS_NOTICE_TERMINAL_ATTEMPT_OUTCOMES: readonly UtsNoticeTerminalAttemptOutcome[] =
+  UTS_NOTICE_ATTEMPT_OUTCOMES.filter(
+    (outcome): outcome is UtsNoticeTerminalAttemptOutcome =>
+      outcome !== UTS_NOTICE_RETRYABLE_ATTEMPT_OUTCOME
+  );
 
 /** How a notice's delivery stands. */
 export const UTS_NOTICE_DELIVERY_STATES = ['pending', 'sending', 'delivered', 'failed'] as const;
+export const UtsNoticeDeliveryStateSchema = z.enum(UTS_NOTICE_DELIVERY_STATES);
+export type UtsNoticeDeliveryState = z.infer<typeof UtsNoticeDeliveryStateSchema>;
 
 /** One channel tried for a notice: push, then email, in each delivery round. */
 export const SecurityNoticeAttemptSchema = z.strictObject({
   round: z.number().int().min(1).max(UTS_NOTICE_DELIVERY_MAX_ROUNDS),
-  channel: z.enum(['push', 'email']),
-  outcome: z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES),
+  channel: UtsNoticeOutOfBandChannelSchema,
+  outcome: UtsNoticeAttemptOutcomeSchema,
   attempted_at: Timestamp,
 });
 
@@ -150,7 +181,7 @@ export const SecurityNoticeSchema = z.strictObject({
   /** The same words the push and email carry; plain text without links. */
   title: z.string(),
   text: z.string(),
-  delivery: z.enum(UTS_NOTICE_DELIVERY_STATES),
+  delivery: UtsNoticeDeliveryStateSchema,
   attempts: z.array(SecurityNoticeAttemptSchema),
 });
 

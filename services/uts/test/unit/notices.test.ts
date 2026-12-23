@@ -2,6 +2,7 @@ import {
   SecurityNoticeAttemptSchema,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
+  UTS_NOTICE_TERMINAL_ATTEMPT_OUTCOMES,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_OAUTH_PROVIDERS,
 } from '@kilocode/uts-contracts';
@@ -13,7 +14,6 @@ import {
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
 } from '../../src/db/client';
-import { noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -73,6 +73,47 @@ const HOSTILE_DETAILS = {
 };
 /** Words and digits of the hostile values that no message may carry. */
 const HOSTILE_WORDS = /Call|888|0100|Reply|4242|evil|0800|Visit|claim|function/;
+
+const TERMINAL_OUTCOME_SQL = UTS_NOTICE_TERMINAL_ATTEMPT_OUTCOMES.map(
+  outcome => `'${outcome}'`
+).join(', ');
+
+function claimStore(settledChannels: string) {
+  const queries: { text: string; values: unknown[] }[] = [];
+  const row = {
+    notice_id: FINISH_NOTICE_ID,
+    claim_id: FINISH_CLAIM_ID,
+    account_id: 'oauth/user-1',
+    kind: 'sessions_revoked',
+    details: {},
+    created_at: CREATED_AT.toISOString(),
+    round: 1,
+    recipient_email: 'user@example.com',
+    primary_email: 'user@example.com',
+    old_email: null,
+    settled_channels: settledChannels,
+  };
+  const client = {
+    query: async (
+      config: string | { text: string; values?: unknown[] },
+      maybeValues?: unknown[]
+    ) => {
+      const text = typeof config === 'string' ? config : config.text;
+      const values = maybeValues ?? (typeof config === 'string' ? [] : (config.values ?? []));
+      queries.push({ text, values });
+      if (text.startsWith('BEGIN')) {
+        return { rows: [], fields: [], rowCount: 0, command: 'BEGIN' };
+      }
+      if (text === 'COMMIT') return { rows: [], fields: [], rowCount: 0, command: 'COMMIT' };
+      if (text === 'ROLLBACK') return { rows: [], fields: [], rowCount: 0, command: 'ROLLBACK' };
+      return { rows: [row], fields: [], rowCount: 1, command: 'SELECT' };
+    },
+  };
+  return {
+    queries,
+    store: identityStoreNotices(new IdentityStore(client as unknown as pg.Client)),
+  };
+}
 
 function claimed(kind: NoticeKind, overrides: Partial<ClaimedNotice> = {}): ClaimedNotice {
   return {
@@ -140,14 +181,14 @@ describe('notice kinds', () => {
   });
 
   it('send every design 5.13 event by push and then email, and the code stop by push only', () => {
-    for (const kind of noticeKind.enumValues) {
+    for (const kind of UTS_NOTICE_KINDS) {
       expect(NOTICE_CHANNEL_PLAN[kind]).toEqual(
         kind === 'sign_in_code_stopped' ? ['push'] : ['push', 'email']
       );
     }
   });
 
-  it.each(noticeKind.enumValues)(
+  it.each(UTS_NOTICE_KINDS)(
     'render %s without a link or a producer word, even from hostile details',
     kind => {
       for (const details of [{}, HOSTILE_DETAILS, { deviceLabel: 42, country: 'not a code' }]) {
@@ -1028,6 +1069,48 @@ function finishStore(
 const FINISH_NOTICE_ID = '00000000-0000-4000-8000-000000000001';
 const FINISH_CLAIM_ID = '00000000-0000-4000-8000-0000000000c1';
 const ATTEMPTED_AT = new Date('2026-11-26T14:06:00Z');
+
+describe('notice attempt storage', () => {
+  it('parses settled channels from exactly the canonical out-of-band channel list', async () => {
+    for (const literal of ['{}', '{push}', '{email}', '{push,email}', '{email,push}']) {
+      const { store } = claimStore(literal);
+      const parsed = await store.claimNotice(FINISH_NOTICE_ID);
+      expect(parsed?.settledChannels).toEqual(
+        literal === '{}' ? [] : literal.slice(1, -1).split(',')
+      );
+    }
+    for (const literal of ['{in_app}', '{push,in_app}', '{sms}', '{push,}']) {
+      const { store } = claimStore(literal);
+      await expect(store.claimNotice(FINISH_NOTICE_ID)).rejects.toThrow();
+    }
+  });
+
+  it('uses one terminal outcome set in claim and finish, and sent only for delivery', async () => {
+    const claim = claimStore('{}');
+    await claim.store.claimNotice(FINISH_NOTICE_ID);
+    const settled = claim.queries.find(query => query.text.includes('settled_channels'));
+    expect(settled?.text).toContain(`attempt.outcome IN (${TERMINAL_OUTCOME_SQL})`);
+
+    const due = claimStore('{}');
+    await due.store.claimDueNotices(1);
+    const givenUp = due.queries.find(query => query.text.includes('WITH stale_ids'));
+    expect(givenUp?.text).toContain(`attempt.outcome = 'sent'`);
+
+    const finish = finishStore();
+    await identityStoreNotices(finish.store).finishNotice({
+      noticeId: FINISH_NOTICE_ID,
+      claimId: FINISH_CLAIM_ID,
+      planned: ['push', 'email'],
+      attempts: [],
+    });
+    const finished = finish.queries.find(query =>
+      query.text.trimStart().startsWith('WITH claimed AS')
+    );
+    expect(finished?.text).toContain(`h.outcome IN (${TERMINAL_OUTCOME_SQL})`);
+    expect(finished?.text).toContain(`h.outcome = 'sent'`);
+    expect(finished?.text).not.toContain(`h.outcome <> 'retryable_failure'`);
+  });
+});
 
 describe('notice finish', () => {
   it('finishes a claim in one fenced CTE statement inside the bounded transaction', async () => {

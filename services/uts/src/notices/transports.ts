@@ -1,6 +1,5 @@
-import type { UtsNoticeKind } from '@kilocode/uts-contracts';
+import type { UtsNoticeAttemptOutcome, UtsNoticeKind } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
-import type { noticeAttemptOutcome } from '../db/tables';
 import { isMailAddress } from '../signin/email/address';
 
 /**
@@ -17,7 +16,7 @@ import { isMailAddress } from '../signin/email/address';
  * | `permanent_failure` | The provider refused the message; a retry would fail the same way |
  */
 
-export type ChannelOutcome = (typeof noticeAttemptOutcome.enumValues)[number];
+export type ChannelOutcome = UtsNoticeAttemptOutcome;
 
 export type PushMessage = {
   accountId: string;

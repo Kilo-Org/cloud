@@ -1,4 +1,12 @@
-import { UTS_NOTICE_DELIVERY_MAX_ROUNDS } from '@kilocode/uts-contracts';
+import {
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+  UTS_NOTICE_DELIVERY_STATES,
+  UTS_NOTICE_KINDS,
+  UTS_NOTICE_OUT_OF_BAND_CHANNELS,
+  UTS_NOTICE_SENT_ATTEMPT_OUTCOME,
+  UTS_NOTICE_TERMINAL_ATTEMPT_OUTCOMES,
+} from '@kilocode/uts-contracts';
 import { sql, type SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -9,7 +17,6 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { noticeAttemptOutcome, noticeChannel, noticeDelivery, noticeKind } from '../db/tables';
 import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
@@ -156,16 +163,18 @@ export type NoticesAccess = <Result>(
   options?: NoticesAccessOptions
 ) => Promise<Result>;
 
-const OUT_OF_BAND = noticeChannel.enumValues.filter(
-  (channel): channel is OutOfBandChannel => channel !== 'in_app'
-);
+const OUT_OF_BAND_CHANNEL_PATTERN = UTS_NOTICE_OUT_OF_BAND_CHANNELS.join('|');
 
 /** `pg` returns an enum array as an array literal such as `{email,push}`. */
 const ChannelListSchema = z
   .string()
-  .regex(/^\{((push|email)(,(push|email))*)?\}$/)
+  .regex(
+    new RegExp(
+      `^\\{((?:${OUT_OF_BAND_CHANNEL_PATTERN})(?:,(?:${OUT_OF_BAND_CHANNEL_PATTERN}))*)?\\}$`
+    )
+  )
   .transform(literal => (literal === '{}' ? [] : literal.slice(1, -1).split(',')))
-  .pipe(z.array(z.enum(OUT_OF_BAND)));
+  .pipe(z.array(z.enum(UTS_NOTICE_OUT_OF_BAND_CHANNELS)));
 
 type RetentionRow = {
   known_devices?: unknown;
@@ -193,7 +202,7 @@ const ClaimedRowSchema = z
     notice_id: z.uuid(),
     claim_id: z.uuid(),
     account_id: z.string(),
-    kind: z.enum(noticeKind.enumValues),
+    kind: z.enum(UTS_NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
     created_at: z
       .string()
@@ -222,7 +231,7 @@ const ClaimedRowSchema = z
 const FinishRowSchema = z
   .object({
     outcome: z.enum(['finished', 'stale_claim']),
-    delivery: z.enum(noticeDelivery.enumValues).nullable(),
+    delivery: z.enum(UTS_NOTICE_DELIVERY_STATES).nullable(),
   })
   .transform((row): FinishResult => {
     if (row.outcome === 'stale_claim') return { outcome: 'stale_claim' };
@@ -237,6 +246,11 @@ const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
 const retry = sql`${expiredClaim} AND rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}
   AND created_at >= now() - interval '24 hours'`;
+const terminalOutcomes = sql.join(
+  UTS_NOTICE_TERMINAL_ATTEMPT_OUTCOMES.map(outcome => sql.raw(`'${outcome}'`)),
+  sql`, `
+);
+const sentOutcome = sql.raw(`'${UTS_NOTICE_SENT_ATTEMPT_OUTCOME}'`);
 
 function requireBatchSize(size: number, maximum: number) {
   if (!Number.isInteger(size) || size < 1 || size > maximum) {
@@ -272,7 +286,7 @@ async function claim(tx: UtsDb, ids: SQL) {
       ARRAY(
         SELECT DISTINCT attempt.channel FROM ${noticeAttempts} AS attempt
         WHERE attempt.notice_id = claimed.id
-          AND attempt.outcome IN ('sent', 'no_target', 'not_configured', 'permanent_failure')
+          AND attempt.outcome IN (${terminalOutcomes})
         ORDER BY attempt.channel
       ) AS settled_channels
     FROM claimed
@@ -323,7 +337,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
           ), given_up AS (
             SELECT stale.id, EXISTS (
               SELECT 1 FROM ${noticeAttempts} AS attempt
-              WHERE attempt.notice_id = stale.id AND attempt.outcome = 'sent'
+              WHERE attempt.notice_id = stale.id AND attempt.outcome = ${sentOutcome}
             ) AS sent
             FROM ${notices} AS stale
             JOIN stale_ids ON stale_ids.id = stale.id
@@ -360,7 +374,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     async finishNotice({ noticeId, claimId, planned, attempts }) {
       const channels = attempts.map(attempt => attempt.channel);
       const outcomes = attempts.map(attempt =>
-        z.enum(noticeAttemptOutcome.enumValues).parse(attempt.outcome)
+        z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome)
       );
       const attemptedAts = attempts.map(attempt => attempt.attemptedAt.toISOString());
       return store.transaction<FinishResult>(async tx => {
@@ -397,12 +411,12 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
                   FROM unnest(${sql.param(planned)}::uts.notice_channel[]) AS p(channel)
                   WHERE NOT EXISTS (
                     SELECT 1 FROM history AS h
-                    WHERE h.channel = p.channel AND h.outcome <> 'retryable_failure'
+                    WHERE h.channel = p.channel AND h.outcome IN (${terminalOutcomes})
                   )
                 )
                 AND claimed.rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}
               ) AS unsettled,
-              EXISTS (SELECT 1 FROM history AS h WHERE h.outcome = 'sent') AS sent
+              EXISTS (SELECT 1 FROM history AS h WHERE h.outcome = ${sentOutcome}) AS sent
             FROM claimed
           ), resolution AS (
             SELECT id, rounds,

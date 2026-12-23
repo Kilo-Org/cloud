@@ -1,7 +1,10 @@
-import { UTS_SECURITY_PATH } from '@kilocode/uts-contracts';
+import {
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_OUT_OF_BAND_CHANNELS,
+  UTS_SECURITY_PATH,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from './env';
-import { noticeAttemptOutcome } from './db/tables';
 import { credentialNotices } from './notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from './notices/dispatch';
 import { type FakeAnswers, type RecordedMessage, fakeTransports } from './notices/fake-transports';
@@ -29,10 +32,11 @@ export const DEV_NOTICES_PATH = '/__dev/notices';
 
 const outbox: RecordedMessage[] = [];
 
-const Outcome = z.enum(noticeAttemptOutcome.enumValues);
+const Outcome = z.enum(UTS_NOTICE_ATTEMPT_OUTCOMES);
+const Channel = UTS_NOTICE_OUT_OF_BAND_CHANNELS.join('|');
 const AnswersSchema = z
   .string()
-  .regex(/^(push|email)=[a-z_]+(,(push|email)=[a-z_]+)?$/)
+  .regex(new RegExp(`^(?:${Channel})=[a-z_]+(?:,(?:${Channel})=[a-z_]+)?$`))
   .transform(header =>
     Object.fromEntries(
       header.split(',').map((pair): [string, string] => {

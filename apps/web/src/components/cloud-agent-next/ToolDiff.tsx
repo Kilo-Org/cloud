@@ -46,6 +46,7 @@ function MountedDiffEditor(props: DiffEditorProps) {
 
 type ToolDiffProps = {
   patch?: string;
+  patchValidated?: boolean;
   original?: string;
   modified?: string;
   filePath?: string;
@@ -63,8 +64,11 @@ type UnifiedPatchView =
   | { status: 'too-large' }
   | { status: 'ready'; lines: ReactNode[] };
 
-function parseUnifiedPatchView(patch: string | undefined): UnifiedPatchView {
-  const unifiedPatch = getUnifiedPatch(patch);
+function parseUnifiedPatchView(
+  patch: string | undefined,
+  patchValidated: boolean
+): UnifiedPatchView {
+  const unifiedPatch = patchValidated ? patch : getUnifiedPatch(patch);
   if (unifiedPatch === undefined) return { status: 'none' };
   if (unifiedPatch.length > MAX_TOOL_DIFF_CHARACTERS) return { status: 'too-large' };
   const lines = unifiedPatch.split(/\r?\n/, MAX_TOOL_DIFF_LINES + 1);
@@ -100,12 +104,16 @@ function parseUnifiedPatchView(patch: string | undefined): UnifiedPatchView {
 
 export const ToolDiff = memo(function ToolDiff({
   patch,
+  patchValidated = false,
   original,
   modified,
   filePath,
   textLabel,
 }: ToolDiffProps) {
-  const unifiedPatchView = useMemo(() => parseUnifiedPatchView(patch), [patch]);
+  const unifiedPatchView = useMemo(
+    () => parseUnifiedPatchView(patch, patchValidated),
+    [patch, patchValidated]
+  );
   const tooLargeMessage = 'Diff preview unavailable: this change is too large to display inline.';
 
   if (unifiedPatchView.status === 'too-large') {

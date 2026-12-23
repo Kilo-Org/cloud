@@ -3,6 +3,7 @@ import {
   CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
   CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
 } from '@kilocode/session-ingest-contracts';
+import { memo, useMemo } from 'react';
 import { Terminal } from 'lucide-react';
 import type { ToolPart } from './types';
 import { ToolCardShell } from './ToolCardShell';
@@ -34,7 +35,7 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-export function BashToolCard({ toolPart }: BashToolCardProps) {
+export const BashToolCard = memo(function BashToolCard({ toolPart }: BashToolCardProps) {
   const state = toolPart.state;
   const input = state.input;
   const metadata = state.status === 'pending' ? undefined : state.metadata;
@@ -47,15 +48,22 @@ export function BashToolCard({ toolPart }: BashToolCardProps) {
       : state.status === 'running' && typeof metadata?.output === 'string'
         ? metadata.output
         : '';
-  const output = normalizeTerminalOutput(rawOutput);
+  const output = useMemo(() => normalizeTerminalOutput(rawOutput), [rawOutput]);
   const outputScroll = useStickToBottom<HTMLPreElement>(output);
-  const hasOutputStreaming = state.status === 'running' && Boolean(output.trim());
+  const hasOutput = useMemo(() => Boolean(output.trim()), [output]);
+  const commandPreview = useMemo(() => getCommandPreview(command), [command]);
+  const error = state.status === 'error' ? state.error : undefined;
+  const normalizedError = useMemo(
+    () => (error === undefined ? undefined : normalizeTerminalOutput(error)),
+    [error]
+  );
+  const hasOutputStreaming = state.status === 'running' && hasOutput;
 
   return (
     <ToolCardShell
       icon={Terminal}
       title="Shell"
-      subtitle={description ?? getCommandPreview(command)}
+      subtitle={description ?? commandPreview}
       status={state.status}
     >
       {command && (
@@ -71,7 +79,7 @@ export function BashToolCard({ toolPart }: BashToolCardProps) {
           cwd: {cloudAgentFileLabel(cwd)}
         </div>
       )}
-      {output.trim() ? (
+      {hasOutput ? (
         <ToolCodeBlock
           content={output}
           label="Output"
@@ -82,17 +90,17 @@ export function BashToolCard({ toolPart }: BashToolCardProps) {
           onScroll={hasOutputStreaming ? outputScroll.onScroll : undefined}
         />
       ) : null}
-      {state.status === 'completed' && !output.trim() && (
+      {state.status === 'completed' && !hasOutput && (
         <div className="text-muted-foreground text-xs">Command completed with no output.</div>
       )}
-      {state.status === 'error' && (
+      {state.status === 'error' && normalizedError !== undefined && (
         <ToolCodeBlock
-          content={normalizeTerminalOutput(state.error)}
+          content={normalizedError}
           label="Error"
           className="[&_pre]:text-destructive"
         />
       )}
-      {state.status === 'running' && !output.trim() && (
+      {state.status === 'running' && !hasOutput && (
         <div className="text-muted-foreground text-xs">Waiting for output...</div>
       )}
       {state.status === 'pending' && (
@@ -100,4 +108,4 @@ export function BashToolCard({ toolPart }: BashToolCardProps) {
       )}
     </ToolCardShell>
   );
-}
+});

@@ -1054,6 +1054,18 @@ ${permissions}
       )
     ).toEqual([]);
     expect(
+      problems(
+        envSyncPolicy('production-env-sync', '[Kilo-Org/bouncer]', '      actions_variables: write')
+          .replace('workload: ci-env-sync-github', 'workload: ci-bouncer-env-sync-github')
+          .replace('repository: Kilo-Org/cloud', 'repository: Kilo-Org/bouncer')
+          .replace("repositoryId: '1145038391'", "repositoryId: '1395255492'")
+          .replace(
+            'callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main]',
+            'callerWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/sync-env-vars.yml@refs/heads/main]'
+          )
+      )
+    ).toEqual([]);
+    expect(
       problems(envSyncPolicy('production', '[Kilo-Org/cloud]', '      actions_variables: write'))
     ).toContain(
       `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main in production-env-sync with callerWorkflowRefs`

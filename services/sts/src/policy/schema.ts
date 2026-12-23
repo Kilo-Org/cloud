@@ -2105,8 +2105,13 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
       problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
     }
   }
+  const isCrossRepoEnvSyncWorkflow = (entry: string): boolean =>
+    entry === KILO_ENV_SYNC_WORKFLOW_REF &&
+    identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
+    identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
+    (identity.callerWorkflowRefs?.length ?? 0) >= 1;
   for (const entry of identity.jobWorkflowRefs) {
-    if (!entry.startsWith(workflowPrefix)) {
+    if (!entry.startsWith(workflowPrefix) && !isCrossRepoEnvSyncWorkflow(entry)) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
     }
     const ref = entry.slice(entry.indexOf('@') + 1);

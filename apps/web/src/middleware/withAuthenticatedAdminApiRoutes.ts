@@ -23,6 +23,7 @@ export const ADMIN_API_ROUTES_WITH_OWN_ADMIN_CHECK = [
   '/admin/api/users/heuristic-analysis/grouped',
   '/admin/api/users/heuristic-analysis/raw',
   '/admin/api/users/payment-methods',
+  '/admin/api/users/search',
   '/admin/api/users/[id]/dev/insert-usage-record',
   '/admin/api/users/[id]/kill-balance-cache',
   '/admin/api/users/[id]/referrals',

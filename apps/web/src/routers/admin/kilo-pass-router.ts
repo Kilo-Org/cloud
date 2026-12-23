@@ -1,7 +1,8 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
@@ -20,6 +21,8 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
+
+const BULK_CANCEL_CONCURRENCY = 8;
 
 const BulkCancelSchema = z.object({
   emails: z.array(z.string().email()).min(1).max(500),
@@ -90,24 +93,39 @@ export async function runBulkCancelAndRefundKiloPass({
   const uniqueEmails = dedupeEmails(emails);
   const results: BulkResultRow[] = [];
 
-  async function record(row: BulkResultRow): Promise<void> {
-    results.push(row);
+  async function record(index: number, row: BulkResultRow): Promise<void> {
+    results[index] = row;
     await onResult?.(row);
   }
 
-  for (const email of uniqueEmails) {
-    // `google_user_email` stores the provider email as-is (no case normalization)
-    // and is case-sensitively unique. Look up case-insensitively so pasted
-    // `user@example.com` matches a stored `User@example.com`. If two rows
-    // differ only in case, bail out for that email rather than picking one.
+  // `google_user_email` stores the provider email as-is (no case normalization)
+  // and is case-sensitively unique. Look up case-insensitively in one batch so
+  // a pasted address matches a stored address with different casing. If two
+  // rows differ only in case, bail out for that email rather than picking one.
+  const usersByEmail = new Map<string, { id: string }[]>();
+  if (uniqueEmails.length > 0) {
     const matchingUsers = await db
-      .select({ id: kilocode_users.id })
+      .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
       .from(kilocode_users)
-      .where(sql`lower(${kilocode_users.google_user_email}) = ${email}`)
-      .limit(2);
+      .where(inArray(sql`lower(${kilocode_users.google_user_email})`, uniqueEmails));
+    for (const user of matchingUsers) {
+      const key = user.email.trim().toLowerCase();
+      const bucket = usersByEmail.get(key);
+      if (bucket) {
+        bucket.push({ id: user.id });
+      } else {
+        usersByEmail.set(key, [{ id: user.id }]);
+      }
+    }
+  }
+
+  const limit = pLimit(BULK_CANCEL_CONCURRENCY);
+
+  async function processEmail(email: string, index: number): Promise<void> {
+    const matchingUsers = usersByEmail.get(email) ?? [];
 
     if (matchingUsers.length === 0) {
-      await record({
+      await record(index, {
         email,
         userId: null,
         status: 'skipped_no_user',
@@ -117,11 +135,11 @@ export async function runBulkCancelAndRefundKiloPass({
         blockOutcome: null,
         error: null,
       });
-      continue;
+      return;
     }
 
     if (matchingUsers.length > 1) {
-      await record({
+      await record(index, {
         email,
         userId: null,
         status: 'error',
@@ -131,7 +149,7 @@ export async function runBulkCancelAndRefundKiloPass({
         blockOutcome: null,
         error: 'Multiple accounts match this email (case-insensitive); resolve manually',
       });
-      continue;
+      return;
     }
 
     const user = matchingUsers[0];
@@ -155,7 +173,7 @@ export async function runBulkCancelAndRefundKiloPass({
             : reasonKind === 'already_canceled'
               ? 'skipped_already_canceled'
               : 'skipped_store_managed';
-        await record({
+        await record(index, {
           email,
           userId: user.id,
           status,
@@ -165,10 +183,10 @@ export async function runBulkCancelAndRefundKiloPass({
           blockOutcome: null,
           error: null,
         });
-        continue;
+        return;
       }
 
-      await record({
+      await record(index, {
         email,
         userId: user.id,
         status: result.status,
@@ -183,7 +201,7 @@ export async function runBulkCancelAndRefundKiloPass({
         tags: { source: 'admin.kiloPass.cancelAndRefundKiloPassBulk' },
         extra: { email, userId: user.id },
       });
-      await record({
+      await record(index, {
         email,
         userId: user.id,
         status: 'error',
@@ -196,6 +214,8 @@ export async function runBulkCancelAndRefundKiloPass({
       });
     }
   }
+
+  await Promise.all(uniqueEmails.map((email, index) => limit(() => processEmail(email, index))));
 
   const summary = results.reduce(
     (acc, row) => {

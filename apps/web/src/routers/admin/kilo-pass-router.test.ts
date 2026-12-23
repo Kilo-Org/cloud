@@ -14,6 +14,8 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { eq } from 'drizzle-orm';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { CancelAndRefundKiloPassStripeClient } from '@/lib/kilo-pass/cancel-and-refund';
+import type { runBulkCancelAndRefundKiloPass as RunBulkCancelAndRefundKiloPass } from '@/routers/admin/kilo-pass-router';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -62,9 +64,11 @@ function getStripeMock(): StripeMock {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let createSessionCallerForUser: (userId: string) => Promise<any>;
+let runBulkCancelAndRefundKiloPass: typeof RunBulkCancelAndRefundKiloPass;
 
 beforeAll(async () => {
   ({ createSessionCallerForUser } = await import('@/routers/test-utils'));
+  ({ runBulkCancelAndRefundKiloPass } = await import('@/routers/admin/kilo-pass-router'));
 });
 
 async function insertActiveKiloPass(kiloUserId: string, stripeSubscriptionId: string) {
@@ -566,11 +570,10 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
 
   it('continues the batch when one user throws; committed users stay committed', async () => {
     const stripeMock = getStripeMock();
-    // First user: succeeds. Second user: throws on stripe cancel. Third user: succeeds.
-    stripeMock.subscriptions.cancel
-      .mockResolvedValueOnce({})
-      .mockRejectedValueOnce(new Error('Stripe boom'))
-      .mockResolvedValueOnce({});
+    stripeMock.subscriptions.cancel.mockImplementation(async (subscriptionId: string) => {
+      if (subscriptionId === 'sub_seq_2') throw new Error('Stripe boom');
+      return {};
+    });
     stripeMock.invoices.list.mockResolvedValue({ data: [{ id: 'in_x' }] });
     stripeMock.invoicePayments.list.mockResolvedValue({
       data: [{ payment: { payment_intent: 'pi_x' } }],
@@ -800,6 +803,148 @@ describe('admin.kiloPass.cancelAndRefundKiloPassBulk', () => {
     expect(stripeMock.invoices.list).not.toHaveBeenCalled();
     expect(stripeMock.refunds.create).not.toHaveBeenCalled();
     expect(await refundAuditRows()).toEqual([]);
+  });
+
+  it('looks up every submitted email in a single batched query', async () => {
+    const emails = [
+      'bulk-missing-1@example.com',
+      'bulk-missing-2@example.com',
+      'bulk-missing-3@example.com',
+      'bulk-missing-4@example.com',
+      'bulk-missing-5@example.com',
+    ];
+    const selectSpy = jest.spyOn(db, 'select');
+
+    try {
+      const result = await runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'batch-lookup',
+        adminKiloUserId: adminUser.id,
+        stripe: getStripeMock() as unknown as CancelAndRefundKiloPassStripeClient,
+        refundLatestPayment: true,
+      });
+
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(result.results.map(row => row.email)).toEqual(emails);
+      expect(result.results.every(row => row.status === 'skipped_no_user')).toBe(true);
+      expect(result.summary).toEqual({
+        total: emails.length,
+        cancelled: 0,
+        skipped: emails.length,
+        errored: 0,
+        totalRefundedCents: 0,
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('processes accounts with bounded concurrency', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails = await Promise.all(
+      Array.from({ length: 9 }, async (_, index) => {
+        const email = `bulk-parallel-${index + 1}@example.com`;
+        const user = await insertTestUser({ google_user_email: email });
+        await insertActiveKiloPass(user.id, `sub_parallel_${index + 1}`);
+        return email;
+      })
+    );
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let gateTimer: ReturnType<typeof setTimeout> | undefined;
+
+    stripeMock.subscriptions.cancel.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (inFlight >= 8) {
+        releaseGate();
+      } else if (gateTimer === undefined) {
+        gateTimer = setTimeout(releaseGate, 1000);
+      }
+      await gate;
+      inFlight -= 1;
+      return {};
+    });
+
+    try {
+      const result = await runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'parallel-batch',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
+        refundLatestPayment: true,
+      });
+
+      expect(result.summary).toEqual({
+        total: 9,
+        cancelled: 9,
+        skipped: 0,
+        errored: 0,
+        totalRefundedCents: 9 * 1900,
+      });
+      expect(maxInFlight).toBe(8);
+    } finally {
+      if (gateTimer !== undefined) clearTimeout(gateTimer);
+    }
+  });
+
+  it('preserves input order when accounts finish out of order', async () => {
+    const stripeMock = getStripeMock();
+    setupHappyPathStripe(stripeMock);
+
+    const emails = [
+      'bulk-order-1@example.com',
+      'bulk-order-2@example.com',
+      'bulk-order-3@example.com',
+    ];
+    for (const [index, email] of emails.entries()) {
+      const user = await insertTestUser({ google_user_email: email });
+      await insertActiveKiloPass(user.id, `sub_order_${index + 1}`);
+    }
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let othersCompleted = 0;
+    const firstEmail = emails[0];
+    stripeMock.subscriptions.cancel.mockImplementation(async (subscriptionId: string) => {
+      if (subscriptionId === 'sub_order_1') await firstGate;
+      return {};
+    });
+    const fallback = setTimeout(releaseFirst, 1000);
+
+    try {
+      const result = await runBulkCancelAndRefundKiloPass({
+        emails,
+        reason: 'ordering',
+        adminKiloUserId: adminUser.id,
+        stripe: stripeMock as unknown as CancelAndRefundKiloPassStripeClient,
+        refundLatestPayment: true,
+        onResult: async row => {
+          if (row.email !== firstEmail) {
+            othersCompleted += 1;
+            if (othersCompleted === 2) releaseFirst();
+          }
+        },
+      });
+
+      expect(result.results.map(row => row.email)).toEqual(emails);
+      expect(result.results.map(row => row.status)).toEqual([
+        'cancelled_and_refunded',
+        'cancelled_and_refunded',
+        'cancelled_and_refunded',
+      ]);
+    } finally {
+      clearTimeout(fallback);
+    }
   });
 
   it('rejects a reserved account-deletion reason before calling Stripe', async () => {

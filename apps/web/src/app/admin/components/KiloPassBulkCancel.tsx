@@ -263,7 +263,7 @@ export function KiloPassBulkCancel() {
             </Button>
             {mutation.isPending && (
               <span className="text-muted-foreground text-sm">
-                Running sequentially, please wait…
+                Processing accounts concurrently, please wait…
               </span>
             )}
           </div>

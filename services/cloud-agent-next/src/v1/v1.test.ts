@@ -167,6 +167,21 @@ describe('the /v1 error envelope', () => {
     expect(v1Error(403, 'forbidden', 'Forbidden').headers.get('www-authenticate')).toBeNull();
   });
 
+  it('challenges non-unauthorized 401 codes with the default Bearer challenge', () => {
+    const response = v1Error(401, 'invalid_token', 'The access token is invalid');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('preserves an explicit challenge on a non-unauthorized 401', () => {
+    const challenge = 'Bearer error="invalid_token", error_description="The token expired"';
+    const response = v1Error(401, 'invalid_token', 'The access token is invalid', {
+      wwwAuthenticate: challenge,
+    });
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+  });
+
   it('preserves the auth gate challenge verbatim when supplied', () => {
     const challenge =
       'Bearer error="insufficient_scope", scope="cloud-agent-next:sandboxes.v1.use", resource_metadata="https://example.test/.well-known/oauth-protected-resource"';

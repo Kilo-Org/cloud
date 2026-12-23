@@ -108,6 +108,22 @@ export const AdminCreditTransactionSchema = z.object({
 
 export type AdminCreditTransaction = z.infer<typeof AdminCreditTransactionSchema>;
 
+export const AdminCreditTransactionsSummarySchema = z.object({
+  total_count: z.number(),
+  total_microdollars: z.number(),
+});
+
+export type AdminCreditTransactionsSummary = z.infer<typeof AdminCreditTransactionsSummarySchema>;
+
+export const AdminCreditTransactionsPageSchema = z.object({
+  credit_transactions: z.array(AdminCreditTransactionSchema),
+  next_cursor: z.string().nullable(),
+  has_more: z.boolean(),
+  summary: AdminCreditTransactionsSummarySchema,
+});
+
+export type AdminCreditTransactionsPage = z.infer<typeof AdminCreditTransactionsPageSchema>;
+
 export type AddCreditRequest = {
   email: string;
   // Conventional names (preferred)

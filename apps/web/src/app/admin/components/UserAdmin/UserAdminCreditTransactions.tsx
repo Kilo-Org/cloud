@@ -2,30 +2,68 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { BooleanBadge } from '@/components/ui/boolean-badge';
 import { useQuery } from '@tanstack/react-query';
-import type { AdminCreditTransaction, UserDetailProps } from '@/types/admin';
+import type {
+  AdminCreditTransactionsPage,
+  AdminCreditTransaction,
+  UserDetailProps,
+} from '@/types/admin';
 import { ExternalLinkIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
+
+type CursorState = { userId: string; stack: (string | null)[] };
 
 export function UserAdminCreditTransactions({ id }: UserDetailProps) {
+  const [pageState, setPageState] = useState<CursorState>({ userId: id, stack: [null] });
+  const cursorStack = pageState.userId === id ? pageState.stack : [null];
+
+  useEffect(() => {
+    if (pageState.userId !== id) {
+      setPageState({ userId: id, stack: [null] });
+    }
+  }, [id, pageState.userId]);
+
+  const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
+
   const { data, isLoading, error } = useQuery({
-    queryKey: ['admin-user-credit-transactions', id],
-    queryFn: async (): Promise<{ credit_transactions: AdminCreditTransaction[] }> => {
+    queryKey: ['admin-user-credit-transactions', id, currentCursor],
+    queryFn: async (): Promise<AdminCreditTransactionsPage> => {
+      const params = new URLSearchParams({ kilo_user_id: id });
+      if (currentCursor) params.set('cursor', currentCursor);
       const response = await adminFetch(
-        `/admin/api/users/credit-transactions?kilo_user_id=${encodeURIComponent(id)}`
+        `/admin/api/users/credit-transactions?${params.toString()}`
       );
       if (!response.ok) {
         throw new Error('Failed to fetch credit transactions');
       }
-      return response.json() as Promise<{ credit_transactions: AdminCreditTransaction[] }>;
+      return response.json() as Promise<AdminCreditTransactionsPage>;
     },
   });
 
-  const creditTransactions = data?.credit_transactions || [];
+  const creditTransactions: AdminCreditTransaction[] = data?.credit_transactions || [];
+  const summary = data?.summary;
+  const hasMore = data?.has_more ?? false;
+  const nextCursor = data?.next_cursor ?? null;
 
-  const totalMicrodollars = creditTransactions.reduce((sum, tx) => sum + tx.amount_microdollars, 0);
+  const goToNextPage = () => {
+    if (!nextCursor) return;
+    setPageState(current => {
+      const stack = current.userId === id ? current.stack : [null];
+      return { userId: id, stack: [...stack, nextCursor] };
+    });
+  };
+
+  const goToPreviousPage = () => {
+    setPageState(current => {
+      const stack = current.userId === id ? current.stack : [null];
+      if (stack.length <= 1) return { userId: id, stack };
+      return { userId: id, stack: stack.slice(0, -1) };
+    });
+  };
 
   const formatAmount = (amountMicrodollars: number) => {
     return `$${(amountMicrodollars / 1_000_000).toFixed(2)}`;
@@ -59,7 +97,8 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
         ) : creditTransactions.length > 0 ? (
           <div className="space-y-2">
             <p className="text-muted-foreground text-sm">
-              Total transactions: {creditTransactions.length} ({formatAmount(totalMicrodollars)})
+              Total transactions: {summary?.total_count ?? 0} (
+              {formatAmount(summary?.total_microdollars ?? 0)})
             </p>
             <div className="bg-muted/50 rounded-md border">
               <div className="space-y-0">
@@ -146,6 +185,26 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
                 ))}
               </div>
             </div>
+            {(cursorStack.length > 1 || (hasMore && nextCursor)) && (
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={goToPreviousPage}
+                  disabled={cursorStack.length <= 1}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={goToNextPage}
+                  disabled={!hasMore || !nextCursor}
+                >
+                  Next
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <p className="text-muted-foreground text-sm">

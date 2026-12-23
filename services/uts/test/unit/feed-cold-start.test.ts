@@ -1,0 +1,542 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as dbClient from '../../src/db/client';
+import type * as rpcAuth from '../../src/dos/rpc-auth';
+import type { Env } from '../../src/env';
+import { generateFeedKey } from '../../src/keys/ed25519';
+import {
+  bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  publishedKeys,
+  SignerStateSchema,
+  storedSignerState,
+  type SignerState,
+} from '../../src/keys/lifecycle';
+import type * as revocationStore from '../../src/revocation/store';
+
+const feedBackfill = vi.hoisted(() => ({
+  entered: 0,
+  gate: null as Promise<void> | null,
+}));
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    ctx: unknown;
+    env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: () => undefined,
+}));
+
+vi.mock('../../src/dos/rpc-auth', async importOriginal => {
+  const actual = await importOriginal<typeof rpcAuth>();
+  return {
+    ...actual,
+    verifyDoRpcAuth: (async () => ({ mode: 'verified' as const })) as typeof actual.verifyDoRpcAuth,
+  };
+});
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof dbClient>();
+  return {
+    ...actual,
+    withIdentityStore: (async (...args: Parameters<typeof actual.withIdentityStore>) =>
+      await args[2]({} as never)) as typeof actual.withIdentityStore,
+  };
+});
+
+vi.mock('../../src/revocation/store', async importOriginal => {
+  const actual = await importOriginal<typeof revocationStore>();
+  return {
+    ...actual,
+    readFeedEntries: (async () => {
+      feedBackfill.entered += 1;
+      if (feedBackfill.gate !== null) await feedBackfill.gate;
+      return { status: 'read' as const, entries: [], rev: 0 };
+    }) as typeof actual.readFeedEntries,
+  };
+});
+
+const { UtsFeedDO, FEED_ALARM_INTERVAL_MS } = await import('../../src/feed/UtsFeedDO');
+
+const KEY_STATE = 'feed-key-state';
+const FEED_ID = 'production:feed:0';
+
+type CorruptSetup = { state?: unknown; forgotten?: unknown; badKey?: boolean };
+
+function objectId(name: string, jurisdiction: 'eu' | 'none' = 'eu') {
+  return {
+    name,
+    jurisdiction,
+    equals: (other: unknown) => {
+      const candidate = other as { name?: string; jurisdiction?: string } | undefined;
+      return (
+        candidate?.name === name && (candidate.jurisdiction ?? 'none') === (jurisdiction ?? 'none')
+      );
+    },
+    toString: () => name,
+  };
+}
+
+class FakeStorage {
+  readonly data = new Map<string, unknown>();
+  alarm: number | null = null;
+  readonly getCalls: string[] = [];
+  transactionCalls = 0;
+  getAlarmCalls = 0;
+  readonly setAlarms: number[] = [];
+  beforeTransaction: (() => Promise<void>) | null = null;
+  readonly #getFaults = new Map<string, Error[]>();
+  readonly #transactionFaults: Error[] = [];
+  readonly #getAlarmFaults: Error[] = [];
+  readonly #setAlarmFaults: Error[] = [];
+
+  failNextGet(key: string, times = 1, message = `storage.get(${key}) failed`): void {
+    const queue = this.#getFaults.get(key) ?? [];
+    for (let index = 0; index < times; index += 1) queue.push(new Error(message));
+    this.#getFaults.set(key, queue);
+  }
+
+  failNextTransaction(times = 1, message = 'storage.transaction failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#transactionFaults.push(new Error(message));
+    }
+  }
+
+  failNextGetAlarm(times = 1, message = 'storage.getAlarm failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#getAlarmFaults.push(new Error(message));
+    }
+  }
+
+  failNextSetAlarm(times = 1, message = 'storage.setAlarm failed'): void {
+    for (let index = 0; index < times; index += 1) {
+      this.#setAlarmFaults.push(new Error(message));
+    }
+  }
+
+  async get(keys: string | string[]): Promise<unknown> {
+    const list = Array.isArray(keys) ? keys : [keys];
+    this.getCalls.push(...list);
+    await Promise.resolve();
+    for (const key of list) {
+      const fault = this.#getFaults.get(key)?.shift();
+      if (fault !== undefined) throw fault;
+    }
+    if (Array.isArray(keys)) {
+      const found = new Map<string, unknown>();
+      for (const key of list) {
+        if (this.data.has(key)) found.set(key, this.data.get(key));
+      }
+      return found;
+    }
+    return this.data.get(keys);
+  }
+
+  async transaction<T>(
+    fn: (txn: {
+      put: (key: string, value: unknown) => Promise<void>;
+      delete: (key: string) => Promise<void>;
+    }) => Promise<T>
+  ): Promise<T> {
+    this.transactionCalls += 1;
+    if (this.beforeTransaction !== null) await this.beforeTransaction();
+    await Promise.resolve();
+    const fault = this.#transactionFaults.shift();
+    if (fault !== undefined) throw fault;
+    return await fn({
+      put: async (key, value) => {
+        this.data.set(key, value);
+      },
+      delete: async key => {
+        this.data.delete(key);
+      },
+    });
+  }
+
+  async getAlarm(): Promise<number | null> {
+    this.getAlarmCalls += 1;
+    await Promise.resolve();
+    const fault = this.#getAlarmFaults.shift();
+    if (fault !== undefined) throw fault;
+    return this.alarm;
+  }
+
+  async setAlarm(at: number): Promise<void> {
+    await Promise.resolve();
+    const fault = this.#setAlarmFaults.shift();
+    if (fault !== undefined) throw fault;
+    this.setAlarms.push(at);
+    this.alarm = at;
+  }
+}
+
+function makeEnv(): Env {
+  return {
+    UTS_ENVIRONMENT: 'production',
+    DO_JURISDICTION: 'eu',
+    PAT_LOOKUP_CONNECTIONS: '10',
+    WEBAUTHN_RP_ID: 'example.com',
+    WEBAUTHN_ORIGINS: 'https://example.com',
+    IDENTITY_STORE: { connectionString: 'postgres://unused' },
+    UTS_FEED_DO: {
+      idFromName: (name: string) => objectId(name),
+      jurisdiction: (_jurisdiction: string) => ({
+        idFromName: (name: string) => objectId(name),
+      }),
+    },
+  } as unknown as Env;
+}
+
+async function start(
+  storage: FakeStorage,
+  id = objectId(FEED_ID)
+): Promise<InstanceType<typeof UtsFeedDO>> {
+  let loaded: Promise<void> = Promise.resolve();
+  const background: Promise<unknown>[] = [];
+  const ctx = {
+    id,
+    storage,
+    blockConcurrencyWhile: (fn: () => Promise<void>) => {
+      loaded = fn();
+      return loaded;
+    },
+    waitUntil: (promise: Promise<unknown>) => {
+      background.push(promise);
+    },
+  };
+  const instance = new UtsFeedDO(ctx as unknown as DurableObjectState, makeEnv());
+  await loaded;
+  await Promise.all(background);
+  return instance;
+}
+
+function stateAt(feed: number, now: number): Promise<SignerState> {
+  return bootstrapState(feed, now, () => generateFeedKey(feed));
+}
+
+beforeEach(() => {
+  feedBackfill.entered = 0;
+  feedBackfill.gate = null;
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+    status: 200,
+    text: async () => 'colo=FRA\n',
+  } as unknown as Response);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('UtsFeedDO cold start resilience', () => {
+  it('keeps the object unloaded after a transient state read error and loads on retry', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 2);
+    const instance = await start(storage);
+
+    expect(storage.transactionCalls).toBe(0);
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(0);
+
+    const keys = await instance.publicKeys();
+    expect(keys).toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.transactionCalls).toBe(1);
+    expect(feedBackfill.entered).toBe(1);
+  });
+
+  it('keeps the object unloaded after a transient forgotten-kids read error without re-keying', async () => {
+    const now = Date.now();
+    const state = await stateAt(0, now);
+    const storage = new FakeStorage();
+    storage.data.set(KEY_STATE, storedSignerState(state));
+    storage.data.set(FORGOTTEN_KIDS_KEY, [{ kid: 'retired-kid', until: now + 60_000 }]);
+    storage.failNextGet(FORGOTTEN_KIDS_KEY, 2);
+    const instance = await start(storage);
+
+    await expect(instance.head()).resolves.toEqual({ status: 'unavailable' });
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    expect(keys.keys).toEqual(publishedKeys(state));
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.alarm).not.toBeNull();
+  });
+
+  it('keeps the object unloaded after a transient bootstrap transaction error and recovers', async () => {
+    const storage = new FakeStorage();
+    storage.failNextTransaction(2);
+    const instance = await start(storage);
+
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(KEY_STATE)).toBe(false);
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(2);
+
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.transactionCalls).toBe(3);
+    expect(storage.data.has(KEY_STATE)).toBe(true);
+    expect(feedBackfill.entered).toBe(1);
+  });
+
+  it('keeps the object unloaded after a transient getAlarm error and loads the stored keys', async () => {
+    const state = await stateAt(0, Date.now());
+    const storage = new FakeStorage();
+    storage.data.set(KEY_STATE, storedSignerState(state));
+    storage.failNextGetAlarm(2);
+    const instance = await start(storage);
+
+    await expect(instance.list('A'.repeat(43))).resolves.toEqual({ status: 'unavailable' });
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    expect(keys.keys).toEqual(publishedKeys(state));
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.alarm).not.toBeNull();
+  });
+
+  it('recovers a persisted bootstrap after a setAlarm error without regenerating its keys', async () => {
+    const storage = new FakeStorage();
+    storage.failNextSetAlarm(2);
+    const instance = await start(storage);
+
+    const persisted = SignerStateSchema.parse(storage.data.get(KEY_STATE));
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.alarm).toBeNull();
+    await expect(instance.publicKeys()).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.transactionCalls).toBe(1);
+
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    expect(keys.keys).toEqual(publishedKeys({ ...persisted, forgotten: [] }));
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.alarm).not.toBeNull();
+    await expect(instance.head()).resolves.toMatchObject({ status: 'ok' });
+    await expect(instance.publish([])).resolves.toEqual({ status: 'stored', vouching: true });
+  });
+
+  it('answers unavailable from every RPC while load fails and keeps the alarm loop running', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 100);
+    const instance = await start(storage);
+    const unavailable = { status: 'unavailable' };
+
+    await expect(instance.publicKeys()).resolves.toEqual(unavailable);
+    await expect(instance.head()).resolves.toEqual(unavailable);
+    await expect(instance.list('A'.repeat(43))).resolves.toEqual(unavailable);
+    await expect(instance.lists(['A'.repeat(43)])).resolves.toEqual(unavailable);
+    await expect(instance.publish([])).resolves.toEqual(unavailable);
+    expect(feedBackfill.entered).toBe(0);
+
+    const before = Date.now();
+    await instance.alarm();
+    const after = Date.now();
+    expect(storage.setAlarms).toHaveLength(1);
+    expect(storage.setAlarms[0]).toBeGreaterThanOrEqual(before + FEED_ALARM_INTERVAL_MS);
+    expect(storage.setAlarms[0]).toBeLessThanOrEqual(after + FEED_ALARM_INTERVAL_MS);
+    expect(feedBackfill.entered).toBe(0);
+  });
+
+  it('rejects alarm when scheduling its next run fails so the runtime retries it', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 10);
+    const instance = await start(storage);
+
+    storage.failNextSetAlarm(1, 'alarm storage failed');
+    await expect(instance.alarm()).rejects.toThrow('alarm storage failed');
+    expect(storage.alarm).toBeNull();
+  });
+
+  it('coalesces a concurrent wave during a transient outage into one retry attempt', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 2);
+    const instance = await start(storage);
+    const getsBefore = storage.getCalls.filter(key => key === KEY_STATE).length;
+
+    const results = await Promise.all([
+      instance.publicKeys(),
+      instance.head(),
+      instance.list('A'.repeat(43)),
+      instance.lists(['A'.repeat(43)]),
+      instance.publish([]),
+    ]);
+    for (const result of results) {
+      expect(result).toEqual({ status: 'unavailable' });
+    }
+    expect(storage.getCalls.filter(key => key === KEY_STATE)).toHaveLength(getsBefore + 1);
+    expect(storage.transactionCalls).toBe(0);
+
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.transactionCalls).toBe(1);
+  });
+
+  it('coalesces concurrent cold-start RPCs into one load attempt and one backfill', async () => {
+    const storage = new FakeStorage();
+    storage.failNextTransaction(1);
+    const instance = await start(storage);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(KEY_STATE)).toBe(false);
+    const getsBefore = storage.getCalls.filter(key => key === KEY_STATE).length;
+
+    const gate = Promise.withResolvers<void>();
+    storage.beforeTransaction = async () => await gate.promise;
+    const calls = Promise.all([
+      instance.publicKeys(),
+      instance.head(),
+      instance.list('A'.repeat(43)),
+      instance.lists(['A'.repeat(43)]),
+      instance.publish([]),
+    ]);
+    await vi.waitFor(() => expect(storage.transactionCalls).toBe(2));
+    await Promise.resolve();
+
+    expect(storage.getCalls.filter(key => key === KEY_STATE)).toHaveLength(getsBefore + 1);
+    expect(feedBackfill.entered).toBe(0);
+
+    gate.resolve();
+    const [keys, head, list, lists, publish] = await calls;
+    expect(keys.status).toBe('ok');
+    expect(head.status).toBe('ok');
+    expect(list).toEqual({ status: 'not_found' });
+    expect(lists).toEqual({ status: 'ok', lists: [{ status: 'not_found' }] });
+    expect(publish).toEqual({ status: 'stored', vouching: true });
+    expect(storage.transactionCalls).toBe(2);
+    expect(feedBackfill.entered).toBe(1);
+  });
+
+  it('recovers through alarm and awaits the startup backfill without a duplicate query', async () => {
+    const storage = new FakeStorage();
+    storage.failNextSetAlarm(1);
+    const instance = await start(storage);
+    expect(storage.data.has(KEY_STATE)).toBe(true);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.alarm).toBeNull();
+
+    const gate = Promise.withResolvers<void>();
+    feedBackfill.gate = gate.promise;
+    const before = Date.now();
+    const alarm = instance.alarm();
+    await vi.waitFor(() => expect(feedBackfill.entered).toBe(1));
+    const outcome = await Promise.race([
+      alarm.then(() => 'alarm' as const),
+      new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 0)),
+    ]);
+    expect(outcome).toBe('pending');
+
+    gate.resolve();
+    await alarm;
+    const after = Date.now();
+    expect(feedBackfill.entered).toBe(1);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.setAlarms.length).toBeGreaterThanOrEqual(2);
+    const nextAlarm = storage.setAlarms.at(-1) ?? 0;
+    expect(nextAlarm).toBeGreaterThanOrEqual(before + FEED_ALARM_INTERVAL_MS);
+    expect(nextAlarm).toBeLessThanOrEqual(after + FEED_ALARM_INTERVAL_MS);
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok' });
+    await expect(instance.head()).resolves.toMatchObject({ status: 'ok' });
+    await expect(instance.publish([])).resolves.toEqual({ status: 'stored', vouching: true });
+  });
+
+  it('latches misconfigured for stored state owned by another feed object and stops alarms', async () => {
+    const now = Date.now();
+    const state = await stateAt(0, now);
+    const storage = new FakeStorage();
+    storage.data.set(KEY_STATE, storedSignerState(state));
+    storage.alarm = now + 60_000;
+    const instance = await start(storage, objectId('production:feed:1'));
+    const refused = {
+      status: 'misconfigured',
+      reason: "stored state names feed 0, but this is not that feed's production object",
+    } as const;
+
+    await expect(instance.publicKeys()).resolves.toEqual(refused);
+    await expect(instance.head()).resolves.toEqual({ status: 'misconfigured' });
+    await expect(instance.list('A'.repeat(43))).resolves.toEqual({ status: 'misconfigured' });
+    await expect(instance.lists(['A'.repeat(43)])).resolves.toEqual({
+      status: 'misconfigured',
+    });
+    await expect(instance.publish([])).resolves.toEqual(refused);
+    const setAlarms = storage.setAlarms.length;
+    const alarmBefore = storage.alarm;
+    await instance.alarm();
+    expect(storage.setAlarms).toHaveLength(setAlarms);
+    expect(storage.alarm).toBe(alarmBefore);
+
+    const getsBefore = storage.getCalls.length;
+    await expect(instance.publicKeys()).resolves.toEqual(refused);
+    expect(storage.getCalls).toHaveLength(getsBefore);
+  });
+
+  const wrongObjectCases: Array<[string, ReturnType<typeof objectId>, string]> = [
+    ['name', objectId('production:feed:7'), 'feed object was not created by its feed name'],
+    ['jurisdiction', objectId(FEED_ID, 'none'), 'feed object is in jurisdiction none, not eu'],
+  ];
+  it.each(wrongObjectCases)(
+    'latches misconfigured for a feed object with the wrong %s and stops alarms',
+    async (_label: string, id: ReturnType<typeof objectId>, reason: string) => {
+      const storage = new FakeStorage();
+      const instance = await start(storage, id);
+      const refused = { status: 'misconfigured', reason } as const;
+
+      await expect(instance.publicKeys()).resolves.toEqual(refused);
+      await expect(instance.head()).resolves.toEqual({ status: 'misconfigured' });
+      await expect(instance.publish([])).resolves.toEqual(refused);
+      await instance.alarm();
+      expect(storage.setAlarms).toEqual([]);
+      expect(storage.transactionCalls).toBe(0);
+    }
+  );
+
+  const corruptCases: Array<[string, CorruptSetup]> = [
+    ['an unparseable feed state', { state: { not: 'a feed state' } }],
+    ['unparseable forgotten kids', { forgotten: [{ kid: 'missing-until' }] }],
+    ['an unimportable signing key', { badKey: true }],
+  ];
+  it.each(corruptCases)(
+    'permanently refuses %s with load failed and stops rescheduling alarms',
+    async (_label: string, setup: CorruptSetup) => {
+      const now = Date.now();
+      const storage = new FakeStorage();
+      if (setup.state !== undefined) {
+        storage.data.set(KEY_STATE, setup.state);
+      } else {
+        const persisted = storedSignerState(await stateAt(0, now));
+        storage.data.set(
+          KEY_STATE,
+          setup.badKey === true
+            ? {
+                ...persisted,
+                current: {
+                  ...persisted.current,
+                  privateJwk: { kty: 'OKP', crv: 'Ed25519', x: 'AA', d: 'AA' },
+                },
+              }
+            : persisted
+        );
+      }
+      if (setup.forgotten !== undefined) storage.data.set(FORGOTTEN_KIDS_KEY, setup.forgotten);
+      storage.alarm = now + 60_000;
+      const instance = await start(storage);
+      const refused = { status: 'misconfigured', reason: 'load failed' } as const;
+
+      await expect(instance.publicKeys()).resolves.toEqual(refused);
+      await expect(instance.head()).resolves.toEqual({ status: 'misconfigured' });
+      await expect(instance.list('A'.repeat(43))).resolves.toEqual({ status: 'misconfigured' });
+      await expect(instance.lists(['A'.repeat(43)])).resolves.toEqual({
+        status: 'misconfigured',
+      });
+      await expect(instance.publish([])).resolves.toEqual(refused);
+
+      const getsBefore = storage.getCalls.length;
+      await instance.alarm();
+      expect(storage.setAlarms).toEqual([]);
+      expect(storage.alarm).toBe(now + 60_000);
+      await expect(instance.publicKeys()).resolves.toEqual(refused);
+      expect(storage.getCalls).toHaveLength(getsBefore);
+    }
+  );
+});

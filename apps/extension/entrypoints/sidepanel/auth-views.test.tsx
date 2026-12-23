@@ -8,6 +8,7 @@ import type { AccountCredential } from '@/src/shared/account-credential';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
 import {
+  clearPerConversationAtoms,
   conversationHistoryActionsAtom,
   conversationStoreAtom,
   streamingAssistantTextAtomFamily,
@@ -264,9 +265,7 @@ beforeEach(() => {
   state.savedModes = [];
   state.storageRead = () => Promise.resolve(undefined);
   state.storageWritten = [];
-  const store = getDefaultStore();
-  store.set(conversationHistoryActionsAtom, undefined);
-  store.set(conversationStoreAtom, undefined);
+  clearPerConversationAtoms();
 });
 
 describe('SignedInView Agents panel mounting', () => {

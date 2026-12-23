@@ -449,6 +449,65 @@ describe('kilo gateway chat stream client', () => {
     ).rejects.toThrow('Gateway tool call arguments were not an object.');
   });
 
+  it('ignores streamed chunks that fail payload validation', () => {
+    const contentDeltas: string[] = [];
+    const reasoningDeltas: string[] = [];
+    const malformedPayloads = [
+      '{"choices":{"delta":{"content":"bad"}}}',
+      '{"choices":["bad"]}',
+      '{"choices":[{"delta":"bad"}]}',
+      '{"choices":[{"delta":{"content":42}}]}',
+      '{"choices":[{"delta":{"reasoning":42}}]}',
+      '{"choices":[{"delta":{"reasoning_details":"bad"}}]}',
+      '{"choices":[{"delta":{"tool_calls":"bad"}}]}',
+      '{"choices":[{"finish_reason":1,"delta":{"content":"bad"}}]}',
+      '{"usage":"bad","choices":[{"delta":{"content":"bad"}}]}',
+      '{"usage":{"prompt_tokens":"10"},"choices":[{"delta":{"content":"bad"}}]}',
+      '{"usage":{"cost":"free","prompt_tokens":10},"choices":[{"delta":{"content":"bad"}}]}',
+    ];
+    const sse = [
+      ...malformedPayloads.map(payload => `data: ${payload}\n\n`),
+      'data: {"choices":[{"delta":{"content":"ok","reasoning_details":null}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const completion = parseKiloGatewayChatCompletionStream(
+      sse,
+      new Set<KiloGatewayToolName>(),
+      delta => {
+        contentDeltas.push(delta);
+      },
+      delta => {
+        reasoningDeltas.push(delta);
+      }
+    );
+
+    expect(completion).toStrictEqual({ content: 'ok', toolCalls: [] });
+    expect(contentDeltas).toStrictEqual(['ok']);
+    expect(reasoningDeltas).toStrictEqual([]);
+  });
+
+  it.each([
+    [
+      'a missing index',
+      '{"id":"call_1","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}',
+    ],
+    [
+      'a non-numeric index',
+      '{"index":"0","id":"call_1","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}',
+    ],
+    ['a non-string id', '{"index":0,"id":7,"function":{"name":"kilo_browser_snapshot"}}'],
+    ['a non-object function', '{"index":0,"function":"bad"}'],
+    ['a non-string function name', '{"index":0,"function":{"name":7}}'],
+    ['non-string function arguments', '{"index":0,"function":{"arguments":7}}'],
+  ])('rejects a tool call delta with %s', (_label, toolCall) => {
+    const sse = `data: {"choices":[{"delta":{"tool_calls":[${toolCall}]}}]}\n\ndata: [DONE]\n\n`;
+
+    expect(() =>
+      parseKiloGatewayChatCompletionStream(sse, new Set<KiloGatewayToolName>(), () => {})
+    ).toThrow(TypeError);
+  });
+
   it('ignores empty content deltas before visible content', async () => {
     const contentDeltas: string[] = [];
     const fetch: FetchLike = () =>

@@ -256,12 +256,10 @@ import { LIST_INSPECTABLE_TABS_MESSAGE } from '@/src/shared/tab-debugger';
 // eslint-disable-next-line import/first
 import {
   clearPerConversationAtoms,
-  compactingConversationIdsAtom,
   conversationHistoryActionsAtom,
   conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
-  runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -732,10 +730,7 @@ describe('streamed conversation updates', () => {
     panelFixture.listRenders = 0;
     panelFixture.runAgentHandler = undefined;
     panelFixture.runAgentOptions = undefined;
-    store.set(conversationHistoryActionsAtom, undefined);
-    store.set(runningConversationIdsAtom, []);
-    store.set(compactingConversationIdsAtom, []);
-    evictConversationAtoms('conversation-1');
+    clearPerConversationAtoms();
   });
 
   afterEach(() => {
@@ -988,6 +983,135 @@ describe('streamed conversation updates', () => {
     }).toStrictEqual({ assistantParams: false, thinkingParams: false });
   });
 
+  it('keeps the message wrapper mounted across streaming to finalized transitions', () => {
+    const message: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'final answer',
+      type: 'message',
+    };
+
+    store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+      eventId: message.id,
+      text: 'partial answer',
+    });
+    const view = render(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: message, type: 'event' as const },
+        streamingMessageId: message.id,
+      })
+    );
+    const frame = view.container.firstElementChild;
+    const markdown = view.container.querySelector('.agent-message-markdown');
+    const paragraph = markdown?.querySelector('p');
+    expect(frame?.textContent).toContain('partial answer');
+    expect(paragraph?.textContent).toBe('partial answer');
+
+    view.rerender(
+      createElement(AgentConversationItemView, {
+        conversationId: 'conversation-1',
+        item: { event: message, type: 'event' as const },
+        streamingMessageId: undefined,
+      })
+    );
+
+    expect(view.container.firstElementChild).toBe(frame);
+    expect(view.container.querySelector('.agent-message-markdown')).toBe(markdown);
+    expect(view.container.querySelector('.agent-message-markdown p')).toBe(paragraph);
+    expect(paragraph?.textContent).toBe('final answer');
+  });
+
+  it('commits pending streamed text on unmount without republishing the cleared store atom', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'old',
+      type: 'message',
+    };
+    panelFixture.conversationStore = createPanelConversationStore([assistant]);
+    panelFixture.composer = undefined;
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    act(() => {
+      store.set(conversationStoreAtom, undefined);
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: assistant.id,
+        text: 'saved on unmount',
+      });
+    });
+
+    view.unmount();
+
+    expect({
+      atom: store.get(conversationStoreAtom),
+      stored: getAssistantText(panelFixture.conversationStore, assistant.id),
+      streaming: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atom: undefined,
+      stored: 'saved on unmount',
+      streaming: undefined,
+    });
+  });
+
+  it('invalidates aborted runs on unmount so late callbacks cannot touch state', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const late: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-late',
+      role: 'assistant',
+      text: 'late',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      options.updateAssistantMessage(assistant.id, 'Partial');
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+
+    view.unmount();
+    evictConversationAtoms('conversation-1');
+
+    const options = panelFixture.runAgentOptions;
+    expect(options).toBeDefined();
+    options?.updateAssistantMessage(assistant.id, 'stale');
+    options?.appendEvents([late]);
+    finishRun.resolve();
+    await Promise.resolve();
+
+    expect({
+      atomParams: [...streamingAssistantTextAtomFamily.getParams()].includes('conversation-1'),
+      lateStored: getAssistantText(panelFixture.conversationStore, late.id) !== undefined,
+      streaming: store.get(streamingAssistantTextAtomFamily('conversation-1')),
+    }).toStrictEqual({
+      atomParams: false,
+      lateStored: false,
+      streaming: undefined,
+    });
+  });
+
   it('keeps the thinking details element mounted across streaming to finalized transitions', () => {
     const thinking: Extract<AgentConversationEvent, { readonly type: 'thinking' }> = {
       id: 'thinking-1',
@@ -1007,8 +1131,9 @@ describe('streamed conversation updates', () => {
       })
     );
     const details = view.container.querySelector('details');
+    const paragraph = details?.querySelector('.agent-message-markdown p');
     expect(details).not.toBeNull();
-    expect(view.container.textContent).toContain('partial thought');
+    expect(paragraph?.textContent).toBe('partial thought');
     details!.open = true;
 
     act(() => {
@@ -1030,7 +1155,8 @@ describe('streamed conversation updates', () => {
 
     const finalizedDetails = view.container.querySelector('details');
     expect(finalizedDetails).toBe(details);
+    expect(finalizedDetails?.querySelector('.agent-message-markdown p')).toBe(paragraph);
     expect(finalizedDetails?.open).toBe(true);
-    expect(view.container.textContent).toContain('final thought');
+    expect(paragraph?.textContent).toBe('final thought');
   });
 });

@@ -8,6 +8,7 @@ import {
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
   conversationHistoryActionsAtom,
+  conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
@@ -343,6 +344,18 @@ const createWorkflowToolContext = ({
   storage,
 });
 
+const hasAtomFamilyParam = (
+  family: { readonly getParams: () => Iterable<string> },
+  conversationId: string
+): boolean => {
+  for (const param of family.getParams()) {
+    if (param === conversationId) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const getSendBlockedReason = ({
   isCompacting,
   isModelSelected,
@@ -585,23 +598,50 @@ export const AgentChatPanel = ({
 
   useEffect(() => {
     const runStates = runStatesRef.current;
-    const persistPendingStreamingText = (): void => {
-      for (const conversationId of new Set([
+    const commitStreamingFor = (conversationIds: Iterable<string>): boolean => {
+      let committed = false;
+      for (const conversationId of conversationIds) {
+        committed = commitStreamingText(conversationId) || committed;
+      }
+      return committed;
+    };
+    const pendingConversationIds = (): Set<string> =>
+      new Set([
         ...streamingAssistantTextAtomFamily.getParams(),
         ...streamingThinkingTextAtomFamily.getParams(),
         ...runStates.keys(),
-      ])) {
-        commitStreamingText(conversationId);
-      }
+      ]);
+    const persistPendingStreamingText = (): void => {
+      commitStreamingFor(pendingConversationIds());
       flushConversationStore();
     };
     globalThis.addEventListener('pagehide', persistPendingStreamingText);
     return () => {
       globalThis.removeEventListener('pagehide', persistPendingStreamingText);
+      const runConversationIds = new Set(runStates.keys());
       for (const runState of runStates.values()) {
         runState.abort.abort();
       }
-      persistPendingStreamingText();
+      // Drop run state before committing so aborted runners see isCurrentRun() === false.
+      runStates.clear();
+      for (const conversationId of runConversationIds) {
+        if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
+          store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+        }
+      }
+      const committed = commitStreamingFor(
+        new Set([...pendingConversationIds(), ...runConversationIds])
+      );
+      if (committed) {
+        // The storage hook's cleanup clears the shared atom before this cleanup runs.
+        store.set(conversationStoreAtom, undefined);
+      }
+      if (runConversationIds.size > 0) {
+        setRunningConversationIds(currentIds =>
+          currentIds.filter(currentId => !runConversationIds.has(currentId))
+        );
+      }
+      flushConversationStore();
     };
     // CommitStreamingText reads the stable store and conversation setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -754,12 +794,23 @@ export const AgentChatPanel = ({
     }
   }, [activeConversationId, isRunning, setConversationStore, thinkingEffort, thinkingOptions]);
 
-  const commitStreamingText = (conversationId: string): void => {
-    const assistant = store.get(streamingAssistantTextAtomFamily(conversationId));
-    const thinking = store.get(streamingThinkingTextAtomFamily(conversationId));
+  const commitStreamingText = (conversationId: string): boolean => {
+    const hasAssistant = hasAtomFamilyParam(streamingAssistantTextAtomFamily, conversationId);
+    const hasThinking = hasAtomFamilyParam(streamingThinkingTextAtomFamily, conversationId);
+
+    if (!hasAssistant && !hasThinking) {
+      return false;
+    }
+
+    const assistant = hasAssistant
+      ? store.get(streamingAssistantTextAtomFamily(conversationId))
+      : undefined;
+    const thinking = hasThinking
+      ? store.get(streamingThinkingTextAtomFamily(conversationId))
+      : undefined;
 
     if (assistant === undefined && thinking === undefined) {
-      return;
+      return false;
     }
 
     if (assistant !== undefined) {
@@ -770,6 +821,7 @@ export const AgentChatPanel = ({
       store.set(streamingThinkingMessageIdAtomFamily(conversationId), undefined);
     }
 
+    let storeChanged = false;
     setConversationStore(currentStore => {
       let changed = false;
       const nextStore = updateStoredConversationEvents(
@@ -799,12 +851,14 @@ export const AgentChatPanel = ({
           return changed ? nextEvents : currentEvents;
         }
       );
+      storeChanged = changed;
       if (changed) {
         conversationStoreRef.current = nextStore;
         return nextStore;
       }
       return currentStore;
     });
+    return storeChanged;
   };
 
   const appendEvents = (conversationId: string, nextEvents: AgentConversationEvent[]): void => {
@@ -915,7 +969,9 @@ export const AgentChatPanel = ({
 
   const clearRunState = (conversationId: string): void => {
     commitStreamingText(conversationId);
-    store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+    if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
+      store.set(streamingMessageIdAtomFamily(conversationId), undefined);
+    }
     runStatesRef.current.delete(conversationId);
     setRunningConversationIds(currentIds =>
       currentIds.filter(currentId => currentId !== conversationId)

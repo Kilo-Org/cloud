@@ -766,8 +766,8 @@ export function loadPolicyDocuments(
     const view = viewOf(environment);
     if (view.entries === undefined) {
       // Sorted by workload so the environment policy hash never depends on source file order.
-      view.entries = ensureAll()
-        .map(policy => snapshotEntry(effectivePolicy(policy, environment)))
+      view.entries = servedOf(environment)
+        .map(snapshotEntry)
         .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
     }
     return view.entries;

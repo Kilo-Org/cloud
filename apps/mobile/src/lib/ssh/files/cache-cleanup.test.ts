@@ -22,7 +22,8 @@ vi.mock('expo-file-system', async () => {
       readonly delete: () => void;
     };
     constructor(base: string | { uri: string }, ...names: string[]) {
-      this.inner = fake.Directory(base, ...names);
+      const createDirectory = fake.Directory;
+      this.inner = createDirectory(base, ...names);
       this.uri = this.inner.uri;
     }
     get exists(): boolean {

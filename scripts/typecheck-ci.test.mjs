@@ -1354,7 +1354,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,

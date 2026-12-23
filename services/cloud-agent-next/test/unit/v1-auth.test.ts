@@ -665,6 +665,34 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight %s account lookup repopulate a cleared cache',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const inFlight = auth.revalidate();
+    await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+
+    clearAccountRevalidationCache();
+    release();
+    expect(await inFlight).toBe(true);
+
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth.revalidate()).toBe(false);
+    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'does not coalesce an expired in-flight %s account lookup',
   async kind => {
     const input = await credentialFor(kind);

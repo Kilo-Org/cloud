@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   PendingLinkForm as PendingLinkFormComponent,
+  PendingLinkInitialView,
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
 } from './PendingLinkForm';
 
@@ -150,7 +151,12 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   };
 }
 
-type Mounted = { container: HTMLElement; root?: Root; cleanup: () => void };
+type Mounted = {
+  container: HTMLElement;
+  root?: Root;
+  fetchMock: jest.Mock;
+  cleanup: () => void;
+};
 
 let mounted: Mounted | undefined;
 
@@ -164,7 +170,11 @@ async function flush() {
 
 async function mountForm(
   summary: Record<string, unknown>,
-  props: { initialError?: string; confirm?: boolean } = {}
+  props: {
+    initialError?: string;
+    confirm?: boolean;
+    initialView?: PendingLinkInitialView;
+  } = {}
 ) {
   const fetchMock = jest.fn(async () => ({
     ok: true,
@@ -176,6 +186,7 @@ async function mountForm(
   const dom = installDom();
   const entry: Mounted = {
     container: dom.container,
+    fetchMock,
     cleanup: () => {
       if (entry.root) act(() => entry.root?.unmount());
       dom.cleanup();
@@ -299,5 +310,90 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).toContain('Add GitHub (Claimed Name) to owner@example.com?');
     expect(text).toContain('Add GitHub');
     expect(text).not.toContain('We will email a code to');
+  });
+});
+
+describe('PendingLinkForm server-prefetched initialView', () => {
+  test('renders a proven initialView immediately without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: { kind: 'ready', summary: provenSummary as never },
+    });
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('owner@example.com');
+    expect(text).toContain('Continue with Google');
+    expect(text).not.toContain('Loading...');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('renders an expired initialView immediately without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: { kind: 'expired' },
+    });
+
+    expect(container.textContent ?? '').toContain('This request has expired');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('treats an expired ready initialView as expired without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: {
+        kind: 'ready',
+        summary: {
+          ...stagedSummary,
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        } as never,
+      },
+    });
+
+    expect(container.textContent ?? '').toContain('This request has expired');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('load-error initialView retries through the client fetch', async () => {
+    const { container, fetchMock } = await mountForm(provenSummary, {
+      initialView: { kind: 'load-error' },
+    });
+    expect(container.textContent ?? '').toContain('Something went wrong');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const retry = Array.from(container.querySelectorAll('button')).find(button =>
+      (button.textContent ?? '').includes('Try again')
+    );
+    if (!retry) throw new Error('missing Try again button');
+    await act(async () => {
+      retry.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(container.textContent ?? '').toContain('owner@example.com');
+  });
+
+  test('syncs to a new initialView on soft navigation without fetching', async () => {
+    const entry = await mountForm(stagedSummary, {
+      initialView: { kind: 'ready', summary: stagedSummary as never },
+    });
+    expect(entry.container.textContent ?? '').not.toContain('owner@example.com');
+
+    act(() => {
+      entry.root?.render(
+        createElement(PendingLinkForm, {
+          initialView: { kind: 'ready', summary: provenSummary as never },
+        })
+      );
+    });
+    await flush();
+
+    expect(entry.container.textContent ?? '').toContain('owner@example.com');
+    expect(entry.fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('without initialView still fetches on mount for compatibility', async () => {
+    const { container, fetchMock } = await mountForm(provenSummary);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/pending-link');
+    expect(container.textContent ?? '').toContain('owner@example.com');
   });
 });

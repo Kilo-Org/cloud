@@ -116,21 +116,33 @@ const errorResponseSchema = z.object({
 });
 
 type Summary = z.infer<typeof summarySchema>;
-type ViewState =
-  | { kind: 'loading' }
+export type PendingLinkInitialView =
   | { kind: 'expired' }
   | { kind: 'ready'; summary: Summary }
   | { kind: 'load-error' };
+type ViewState = { kind: 'loading' } | PendingLinkInitialView;
+
+function resolveInitialView(initialView: PendingLinkInitialView): PendingLinkInitialView {
+  if (initialView.kind !== 'ready') return initialView;
+  if (new Date(initialView.summary.expiresAt).getTime() <= Date.now()) {
+    return { kind: 'expired' };
+  }
+  return initialView;
+}
 
 export function PendingLinkForm({
   initialError,
   confirm = false,
+  initialView,
 }: {
   initialError?: string;
   confirm?: boolean;
+  initialView?: PendingLinkInitialView;
 }) {
   const signOutBrowser = useBrowserSignOut();
-  const [view, setView] = useState<ViewState>({ kind: 'loading' });
+  const [view, setView] = useState<ViewState>(() =>
+    initialView ? resolveInitialView(initialView) : { kind: 'loading' }
+  );
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [codeCapReached, setCodeCapReached] = useState(false);
@@ -174,8 +186,12 @@ export function PendingLinkForm({
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (initialView === undefined) {
+      void load();
+      return;
+    }
+    setView(resolveInitialView(initialView));
+  }, [initialView, load]);
 
   useEffect(() => {
     return () => {

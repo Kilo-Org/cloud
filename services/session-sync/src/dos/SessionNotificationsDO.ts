@@ -169,20 +169,30 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       return;
     }
     const expected = state.ticket;
-    const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
+    const renewed = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
     const current = this.attachment(ws);
     if (!current || current.closed || current.ticket.exp > expected.exp) return;
-    if (
-      !ticket ||
-      !sameTicket(current.ticket, ticket) ||
-      current.ticket.exp * 1000 <= Date.now() ||
-      ticket.exp * 1000 <= Date.now()
-    ) {
-      this.close(ws, current, 1008, 'Invalid reauthorization');
+    if (current.ticket.exp * 1000 <= Date.now()) {
+      this.close(ws, current, 4001, 'Ticket expired');
+    } else if (!renewed.ok) {
+      if (renewed.retryable) {
+        this.control(ws, 'error', {
+          code: 'auth_unavailable',
+          retryable: true,
+          message: 'Authentication is temporarily unavailable',
+        });
+      } else {
+        this.close(ws, current, 1008, 'Invalid reauthorization');
+      }
     } else {
-      const renewed = attachmentSchema.parse({ ...current, ticket });
-      this.saveAttachment(ws, renewed);
-      this.control(ws, 'reauthorized', this.lifetime(ticket));
+      const ticket = renewed.ticket;
+      if (!sameTicket(current.ticket, ticket) || ticket.exp * 1000 <= Date.now()) {
+        this.close(ws, current, 1008, 'Invalid reauthorization');
+      } else {
+        const updated = attachmentSchema.parse({ ...current, ticket });
+        this.saveAttachment(ws, updated);
+        this.control(ws, 'reauthorized', this.lifetime(ticket));
+      }
     }
     await this.schedule();
   }

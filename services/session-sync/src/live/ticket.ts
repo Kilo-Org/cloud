@@ -465,18 +465,30 @@ export async function authorizeSocketTicket(
   return { ticket, request };
 }
 
+export type VerifiedLiveTicket =
+  | { ok: true; ticket: LiveTicket }
+  | { ok: false; retryable: boolean };
+
 /** A socket renews only in its original credential family, for the same identity and role. */
 export async function verifyLiveTicket(
   token: string,
   env: Env,
   expected: LiveTicket,
   ctx?: SecretsExecutionContext
-): Promise<LiveTicket | undefined> {
+): Promise<VerifiedLiveTicket> {
   if (expected.sid === undefined) {
-    return verifyTicket(token, env, expected.aud, ctx);
+    if (isUtsTicket(token)) return { ok: false, retryable: false };
+    let ticket: LiveTicket | undefined;
+    try {
+      ticket = await verifyTicket(token, env, expected.aud, ctx);
+    } catch {
+      return { ok: false, retryable: true };
+    }
+    if (!ticket || !sameTicket(expected, ticket)) return { ok: false, retryable: false };
+    return { ok: true, ticket };
   }
   if (!env.ENVIRONMENT || !isUtsTicket(token) || env.UTS_TICKETS === undefined) {
-    return undefined;
+    return { ok: false, retryable: false };
   }
   const redeemed = await redeemLiveTicket(
     env,
@@ -486,11 +498,13 @@ export async function verifyLiveTicket(
     expected.sessionID,
     ctx
   );
-  if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
+  if (!redeemed.ok) return { ok: false, retryable: redeemed.retryable };
+  if (!sameTicket(expected, redeemed.ticket)) return { ok: false, retryable: false };
   // The account check runs only for a ticket that redeemed and kept expected's Principal, so an
   // invalid, replayed, or wrong-device ticket never opens an account database connection.
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
-  return denied ? undefined : redeemed.ticket;
+  if (denied) return { ok: false, retryable: denied.status === 429 || denied.status >= 500 };
+  return { ok: true, ticket: redeemed.ticket };
 }
 
 /** Public signed tickets are legacy only; handoff types are confined to their internal entrypoints. */

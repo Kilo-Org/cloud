@@ -314,24 +314,37 @@ export class SessionRelayDO extends DurableObject<Env> {
         const renewed = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
         const current = this.attachment(ws);
         if (this.purged || !current || current.closed || current.ticket !== expected) return;
-        const fresh = attachmentSchema.shape.ticket.safeParse(renewed);
-        if (
-          !fresh.success ||
-          current.ticket.exp * 1000 <= Date.now() ||
-          fresh.data.exp * 1000 <= Date.now() ||
-          !sameTicket(current.ticket, fresh.data)
-        ) {
-          this.close(ws, current, 1008, 'Invalid reauthorization');
+        if (current.ticket.exp * 1000 <= Date.now()) {
+          this.close(ws, current, 1008, 'Relay ticket expired');
+        } else if (!renewed.ok) {
+          if (renewed.retryable) {
+            this.control(ws, 'error', {
+              code: 'auth_unavailable',
+              retryable: true,
+              message: 'Authentication is temporarily unavailable',
+            });
+          } else {
+            this.close(ws, current, 1008, 'Invalid reauthorization');
+          }
         } else {
-          const ticket = fresh.data;
-          current.ticket = ticket;
-          current.reauthNotified = false;
-          this.saveAttachment(ws, current);
-          this.control(ws, 'reauthorized', {
-            expiresAt: new Date(ticket.exp * 1000).toISOString(),
-            reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
-          });
-          if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+          const fresh = attachmentSchema.shape.ticket.safeParse(renewed.ticket);
+          if (
+            !fresh.success ||
+            fresh.data.exp * 1000 <= Date.now() ||
+            !sameTicket(current.ticket, fresh.data)
+          ) {
+            this.close(ws, current, 1008, 'Invalid reauthorization');
+          } else {
+            const ticket = fresh.data;
+            current.ticket = ticket;
+            current.reauthNotified = false;
+            this.saveAttachment(ws, current);
+            this.control(ws, 'reauthorized', {
+              expiresAt: new Date(ticket.exp * 1000).toISOString(),
+              reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
+            });
+            if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+          }
         }
       } else if (frame.data.type === 'ack' && state.ticket.role === 'runner') {
         this.ack(frame.data.commandID);

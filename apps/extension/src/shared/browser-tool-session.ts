@@ -932,16 +932,15 @@ const toHeaderRecord = (headers: Record<string, unknown>): Record<string, string
     })
   );
 
-// Firefox scripting backend
-//
-// Firefox exposes no `chrome.debugger`, so the debugger-backed session cannot exist there.
-// The scripting session keeps the same tool surface and drives the page with
-// ISOLATED-world scripting calls through `evalInTabWithScripting` (so page script cannot
-// tamper with DOM prototypes or swap targets between gate classification and execution);
-// only `browser_evaluate` runs in MAIN world so model-authored code never enters an
-// extension-privileged world.
-// It reuses the page-helper layer in `agent-workflow-runner.ts` for text-based targeting.
-// This is the same hard platform split the eval path in `tab-debugger.ts` already makes.
+/*
+ * Firefox scripting backend: Firefox exposes no `chrome.debugger`, so the debugger-backed
+ * session cannot exist there. The scripting session keeps the same tool surface and drives
+ * the page with ISOLATED-world scripting calls through `evalInTabWithScripting` so page
+ * script cannot tamper with DOM prototypes or swap targets between gate classification and
+ * execution. Only `browser_evaluate` runs in MAIN world so model-authored code never enters
+ * an extension-privileged world. It reuses the page-helper layer in `agent-workflow-runner.ts`
+ * for text-based targeting, matching the platform split in `tab-debugger.ts`.
+ */
 
 const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
 

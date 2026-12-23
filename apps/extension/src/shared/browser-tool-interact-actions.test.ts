@@ -1747,7 +1747,6 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     const session: BrowserToolInteractSession = {
       resolveTarget: async () => {
         onResolveTarget?.();
-        return undefined;
       },
       send: async (method, params) => {
         commands.push({ method, params });
@@ -1880,9 +1879,6 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
       }
     );
 
-    expect(typed.ok).toBe(false);
-    expect(commands.some(command => command.method === 'Input.insertText')).toBe(false);
-
     const clicked = await runInteractBrowserTool('browser_click', { target: 'e20' }, session, {
       agentInteractGuard: {
         mainFrameId: 'main',
@@ -1890,16 +1886,19 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
       },
     });
 
-    expect(clicked.ok).toBe(false);
-    expect(commands.some(command => command.method === 'Input.dispatchMouseEvent')).toBe(false);
-
     field.focus();
     const pressed = await runInteractBrowserTool('browser_press_key', { key: 'Enter' }, session, {
       agentInteractGuard: { mainFrameId: 'main' },
     });
 
-    expect(pressed.ok).toBe(false);
-    expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+    expect([typed.ok, clicked.ok, pressed.ok]).toEqual([false, false, false]);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent'].includes(
+          command.method
+        )
+      )
+    ).toBe(false);
   });
 
   it('allows an explicitly approved sensitive target to proceed on its bound node', async () => {

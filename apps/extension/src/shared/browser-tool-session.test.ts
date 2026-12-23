@@ -18,7 +18,6 @@ import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
@@ -574,7 +573,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
   const updatedListeners: TabUpdatedListener[] = [];
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
-      if (Object.is(details.func, runIsolatedAgentProbe)) {
+      if (details.func.name === 'runIsolatedAgentProbe') {
         isolatedKinds.push(details.args[0] ?? '');
 
         return details.args[0] === 'frame'
@@ -670,7 +669,7 @@ const createRedactingScriptingSession = (
   const isolatedRequests: { readonly kind: string; readonly selector: string }[] = [];
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
-      if (Object.is(details.func, runIsolatedAgentProbe)) {
+      if (details.func.name === 'runIsolatedAgentProbe') {
         const kind = details.args[0] ?? '';
         const selector = details.args[1] ?? '';
 
@@ -4561,47 +4560,67 @@ describe('background tab viewport capture', () => {
       'Page.startScreencast'
     );
   });
+});
 
-  it('runs scripting DOM actions and selector resolution in ISOLATED world while keeping browser_evaluate in MAIN', async () => {
-    const dom = new JSDOM(
-      '<body><input id="note" type="text"><button id="go">Go</button><select id="pick"><option value="a">A</option></select></body>',
-      { url: `${SHOP_ORIGIN}/` }
-    );
-    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
-      configurable: true,
-      value: vi.fn(),
-    });
-    const recordedWorlds: ('ISOLATED' | 'MAIN')[] = [];
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: async details => {
-        recordedWorlds.push(details.world);
-        let result: unknown = null;
+const createDomScriptingSession = (html: string) => {
+  const dom = new JSDOM(html, { url: `${SHOP_ORIGIN}/` });
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn(),
+  });
+  const recordedWorlds: ('ISOLATED' | 'MAIN')[] = [];
+  const scriptingApi: BrowserScriptingApi = {
+    executeScript: async details => {
+      recordedWorlds.push(details.world);
+      let result: unknown = null;
 
-        await withPageGlobals(
-          {
-            Event: dom.window.Event,
-            HTMLInputElement: dom.window.HTMLInputElement,
-            HTMLSelectElement: dom.window.HTMLSelectElement,
-            HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-            KeyboardEvent: dom.window.KeyboardEvent,
-            MouseEvent: dom.window.MouseEvent,
-            document: dom.window.document,
-            location: dom.window.location,
-            window: dom.window,
-          },
-          async () => {
-            result = await executeWrappedPageCode(details.args[0] ?? '');
-          }
-        );
+      await withPageGlobals(
+        {
+          Event: dom.window.Event,
+          HTMLInputElement: dom.window.HTMLInputElement,
+          HTMLSelectElement: dom.window.HTMLSelectElement,
+          HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+          KeyboardEvent: dom.window.KeyboardEvent,
+          MouseEvent: dom.window.MouseEvent,
+          document: dom.window.document,
+          location: dom.window.location,
+          window: dom.window,
+        },
+        async () => {
+          result = await executeWrappedPageCode(details.args[0] ?? '');
+        }
+      );
 
-        return [{ documentId: 'doc-0', result }];
-      },
-    };
-    const session = createBrowserToolSession({
+      return [{ documentId: 'doc-0', result }];
+    },
+  };
+  const inputElement = (selectorText: string): HTMLInputElement => {
+    const candidate = dom.window.document.querySelector(selectorText);
+
+    if (!(candidate instanceof dom.window.HTMLInputElement)) {
+      throw new Error(`expected input for ${selectorText}`);
+    }
+
+    return candidate;
+  };
+
+  return {
+    dom,
+    inputElement,
+    recordedWorlds,
+    session: createBrowserToolSession({
       scriptingApi,
       tabId: 7,
       tabsApi: createTabsApi().api,
-    });
+    }),
+  };
+};
+
+describe('isolated-world scripting actions', () => {
+  it('runs scripting DOM actions and selector resolution in ISOLATED world while keeping browser_evaluate in MAIN', async () => {
+    const { recordedWorlds, session } = createDomScriptingSession(
+      '<body><input id="note" type="text"><button id="go">Go</button><select id="pick"><option value="a">A</option></select></body>'
+    );
     const scope = { readableOrigins: [SHOP_ORIGIN] };
 
     await session.resolveTarget('#note');
@@ -4625,54 +4644,15 @@ describe('background tab viewport capture', () => {
   });
 
   it('blocks scripting agent actions atomically in ISOLATED world when a target swaps into a sensitive field before execution', async () => {
-    const dom = new JSDOM(
-      '<body><form><input id="field" type="password" value=""><input autocomplete="cc-number"><button id="pay" type="submit">Pay</button></form></body>',
-      { url: `${SHOP_ORIGIN}/` }
+    const { dom, inputElement, recordedWorlds, session } = createDomScriptingSession(
+      '<body><form><input id="field" type="password" value=""><input autocomplete="cc-number"><button id="pay" type="submit">Pay</button></form></body>'
     );
-    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
-      configurable: true,
-      value: vi.fn(),
-    });
     let clicked = false;
-    dom.window.document.querySelector('#pay')?.addEventListener('click', () => {
+    dom.window.document.addEventListener('click', () => {
       clicked = true;
     });
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: async details => {
-        expect(details.world).toBe('ISOLATED');
-        let result: unknown = null;
-
-        await withPageGlobals(
-          {
-            Event: dom.window.Event,
-            HTMLInputElement: dom.window.HTMLInputElement,
-            HTMLSelectElement: dom.window.HTMLSelectElement,
-            HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-            KeyboardEvent: dom.window.KeyboardEvent,
-            MouseEvent: dom.window.MouseEvent,
-            document: dom.window.document,
-            location: dom.window.location,
-            window: dom.window,
-          },
-          async () => {
-            result = await executeWrappedPageCode(details.args[0] ?? '');
-          }
-        );
-
-        return [{ documentId: 'doc-0', result }];
-      },
-    };
-    const session = createBrowserToolSession({
-      scriptingApi,
-      tabId: 7,
-      tabsApi: createTabsApi().api,
-    });
     const scope = { readableOrigins: [SHOP_ORIGIN] };
-    const input = dom.window.document.querySelector('#field');
-
-    if (!(input instanceof dom.window.HTMLInputElement)) {
-      throw new Error('expected #field input');
-    }
+    const input = inputElement('#field');
 
     const typed = await session.callTool(
       'browser_type',
@@ -4706,5 +4686,6 @@ describe('background tab viewport capture', () => {
     );
     expect(approved.ok).toBe(true);
     expect(input.value).toBe('secret');
+    expect(recordedWorlds.every(world => world === 'ISOLATED')).toBe(true);
   });
 });

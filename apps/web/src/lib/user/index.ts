@@ -222,7 +222,10 @@ import {
   web_session_revoked_sessions,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
-import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  lockAccountErasure,
+  lockCodingPlanSubscriptionsForErasure,
+} from '@/lib/user/account-erasure-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -2327,6 +2330,8 @@ export async function anonymizeCloudUserData(
   await lockAccountErasure(tx);
   // GitHub identity writers take this lock before the user row. Keep the same order.
   await lockGitHubIdentityWrites(tx, userId);
+  // The renewal sweep locks subscriptions before users; keep the same order.
+  await lockCodingPlanSubscriptionsForErasure(tx, userId);
   const [user] = await tx
     .select()
     .from(kilocode_users)
@@ -2334,6 +2339,10 @@ export async function anonymizeCloudUserData(
     .for('update')
     .limit(1);
   if (!user) return { deletedDeviceSessionIds };
+  // A purchase that held the user row while erasure started can have inserted a new
+  // subscription before releasing it. Re-read the account's rows under the user lock
+  // so the inventory ids below include that subscription's credential.
+  const lockedSubscriptions = await lockCodingPlanSubscriptionsForErasure(tx, userId);
   const [pendingSessionErase] = await tx
     .select({ sessionId: cli_session_retirements.session_id })
     .from(cli_session_retirements)
@@ -2837,22 +2846,12 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  // Lock this account's subscription rows before reading their inventory ids,
-  // matching reassignSubscriptionCredential, terminateCodingPlanImmediately, and
-  // the billing cron (subscription row first, then inventory row). A concurrent
-  // reassignment locks the subscription row and can move it onto another inventory
-  // row while erasure waits for the old row; taking the subscription locks first
-  // makes the reassignment wait instead, so the inventory ids derived from the
-  // locked rows include the newly assigned credential.
-  const lockedSubscriptions = await tx
-    .select({
-      id: coding_plan_subscriptions.id,
-      keyInventoryId: coding_plan_subscriptions.key_inventory_id,
-    })
-    .from(coding_plan_subscriptions)
-    .where(eq(coding_plan_subscriptions.user_id, userId))
-    .orderBy(coding_plan_subscriptions.id)
-    .for('update');
+  // The subscription rows were locked before the user row and refreshed under that
+  // lock; derive their inventory ids from those locked rows (also matching
+  // reassignSubscriptionCredential, terminateCodingPlanImmediately, and the billing
+  // cron, which lock subscription rows before inventory rows). A concurrent
+  // reassignment waits on the subscription lock, so the derived ids include any
+  // newly assigned credential.
   const lockedInventoryIds = [
     ...new Set(
       lockedSubscriptions.flatMap(subscription =>
@@ -3599,6 +3598,8 @@ export async function softDeleteUser(userId: string) {
       async plan(tx) {
         await lockAccountErasure(tx);
         await lockGitHubIdentityWrites(tx, userId);
+        // The renewal sweep locks subscriptions before users; keep the same order.
+        await lockCodingPlanSubscriptionsForErasure(tx, userId);
         const [current] = await tx
           .select({
             id: kilocode_users.id,

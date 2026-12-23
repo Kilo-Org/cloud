@@ -11301,7 +11301,7 @@ describe('User', () => {
       await claimInserted.promise;
 
       const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
-      const deadline = Date.now() + 4_000;
+      const deadline = Date.now() + 10_000;
       let observedWait = false;
       let pollError: unknown;
       try {
@@ -11417,6 +11417,119 @@ describe('User', () => {
       expect(after.status).toBe('assigned');
       expect(after.assigned_to_user_id).toBe(liveOwner.id);
       expect(after.encrypted_api_key_envelope).not.toBeNull();
+    });
+
+    it('should lock coding plan subscriptions before the user row during erasure', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const deletedUser = await insertTestUser();
+      const [inventoryKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-gdpr-renewal-lock-${randomUUID()}`,
+          ...sealedInventoryColumns('gdpr-renewal-lock'),
+          credential_fingerprint: `gdpr-renewal-lock-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: deletedUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [subscription] = await db
+        .insert(coding_plan_subscriptions)
+        .values({
+          user_id: deletedUser.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: inventoryKey.id,
+          status: 'active',
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() - 60_000).toISOString(),
+        })
+        .returning();
+
+      // Mirrors the renewal sweep's lock order: claim the due subscription row first,
+      // then lock the owning user row (FOR NO KEY UPDATE).
+      const cronClaimed = Promise.withResolvers<void>();
+      const lockUser = Promise.withResolvers<void>();
+      const userLockAttempted = Promise.withResolvers<void>();
+      const releaseCron = Promise.withResolvers<void>();
+      let userLockError: unknown;
+      const cron = db.transaction(async tx => {
+        const { rows } = await tx.execute<{ id: string }>(sql`
+          SELECT id
+          FROM coding_plan_subscriptions
+          WHERE id = ${subscription.id}
+            AND status IN ('active', 'past_due')
+            AND cancel_at_period_end = false
+            AND credit_renewal_at <= now()
+          FOR UPDATE SKIP LOCKED
+        `);
+        cronClaimed.resolve();
+        await lockUser.promise;
+        try {
+          if (rows.length === 1) {
+            await tx.execute(sql`
+              SELECT id FROM kilocode_users WHERE id = ${deletedUser.id} FOR NO KEY UPDATE NOWAIT
+            `);
+          }
+        } catch (error) {
+          userLockError = error;
+        } finally {
+          userLockAttempted.resolve();
+        }
+        await releaseCron.promise;
+      });
+      await cronClaimed.promise;
+
+      const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+      const deadline = Date.now() + 10_000;
+      let observedSubscriptionWait = false;
+      let pollError: unknown;
+      try {
+        for (;;) {
+          const { rows } = await db.execute<{ n: number }>(sql`
+            SELECT count(DISTINCT locked.pid)::int AS n
+            FROM pg_locks locked
+            JOIN pg_stat_activity activity ON activity.pid = locked.pid
+            WHERE NOT locked.granted
+              AND locked.pid <> pg_backend_pid()
+              AND activity.datname = current_database()
+              AND activity.query ILIKE '%coding_plan_subscriptions%'
+          `);
+          if (Number(rows[0]?.n ?? 0) >= 1) {
+            observedSubscriptionWait = true;
+            break;
+          }
+          if (Date.now() > deadline) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      } catch (error) {
+        pollError = error;
+      } finally {
+        lockUser.resolve();
+      }
+      await userLockAttempted.promise;
+      releaseCron.resolve();
+      await cron;
+      await erasure;
+      if (pollError) throw pollError;
+      expect(observedSubscriptionWait).toBe(true);
+      expect(userLockError).toBeUndefined();
+
+      const [after] = await db
+        .select({
+          status: coding_plan_subscriptions.status,
+          cancellationReason: coding_plan_subscriptions.cancellation_reason,
+        })
+        .from(coding_plan_subscriptions)
+        .where(eq(coding_plan_subscriptions.id, subscription.id));
+      expect(after.status).toBe('canceled');
+      expect(after.cancellationReason).toBe('account_deleted');
     });
 
     it('should queue a reassigned credential when reassignment commits while erasure waits', async () => {

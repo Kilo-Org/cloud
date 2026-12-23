@@ -21,7 +21,10 @@ import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
-import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
+import {
+  lockAccountErasure,
+  lockCodingPlanSubscriptionsForErasure,
+} from '@/lib/user/account-erasure-lock';
 import {
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
@@ -177,6 +180,8 @@ async function persistAnonymizeSuccessTx(params: {
     await lockAccountErasure(tx);
     // GitHub identity writers take this lock before the user row. Keep the same order.
     await lockGitHubIdentityWrites(tx, userId);
+    // The renewal sweep locks subscriptions before users; keep the same order.
+    await lockCodingPlanSubscriptionsForErasure(tx, userId);
     const [user] = await tx
       .select({ id: kilocode_users.id })
       .from(kilocode_users)

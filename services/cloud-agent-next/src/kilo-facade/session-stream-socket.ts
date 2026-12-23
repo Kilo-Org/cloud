@@ -25,25 +25,51 @@ export type OpenSessionStreamSocketParams = {
 
 const OPEN_DEADLINE_MS = 5_000;
 
+/**
+ * workerd throws when a WebSocket is closed before it is accepted. The server
+ * side would then keep a hibernatable socket open with nobody attending it.
+ */
+function closeSocketAfterAccept(socket: WebSocket, reason: string): void {
+  try {
+    socket.accept();
+  } catch {
+    // Already accepted or closed by the peer.
+  }
+  try {
+    socket.close(1000, reason);
+  } catch {
+    // Already closed by the peer.
+  }
+}
+
 export async function openSessionStreamSocket(
   params: OpenSessionStreamSocketParams
 ): Promise<SessionStreamOpenResult> {
+  const controller = new AbortController();
   const connect = params.stub.fetch(
     new Request(`https://session.internal/stream${params.search}`, {
       headers: { Upgrade: 'websocket' },
+      signal: controller.signal,
     })
   );
   let response: Response;
   try {
     response = await withTimeout(connect, OPEN_DEADLINE_MS, 'Session stream open timed out');
   } catch {
+    controller.abort();
     logger.withFields({ operation: params.operationName }).warn('Session stream open failed');
-    // Close a socket that arrives after the deadline so it does not leak.
-    void connect.then(late => late.webSocket?.close()).catch(() => undefined);
+    // A timed-out upgrade can still resolve later. Accept and close its socket
+    // so the server-side stream socket does not leak.
+    void connect
+      .then(late => {
+        const socket = late.webSocket;
+        if (socket) closeSocketAfterAccept(socket, 'Session stream open timed out');
+      })
+      .catch(() => undefined);
     return { kind: 'unavailable' };
   }
   if (response.status === 404) {
-    response.webSocket?.close();
+    if (response.webSocket) closeSocketAfterAccept(response.webSocket, 'Session stream stopped');
     return { kind: 'stopped' };
   }
   const socket = response.webSocket;

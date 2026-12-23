@@ -63,11 +63,71 @@ it.each([
   expect(getReasoningPresentation(text)).toEqual(expected);
 });
 
-it('presents reasoning with repeated unclosed HTML comment openers in linear time', () => {
+function measureJoinedCharacters<T>(run: () => T): { result: T; joinedChars: number } {
+  const join = jest.spyOn(Array.prototype, 'join');
+  try {
+    const result = run();
+    const joinedChars = join.mock.contexts.reduce<number>(
+      (total, context) => total + (Array.isArray(context) ? context.length : 0),
+      0
+    );
+    return { result, joinedChars };
+  } finally {
+    join.mockRestore();
+  }
+}
+
+it('presents reasoning with repeated unclosed HTML comment openers without rescanning', () => {
   const text = '<!--'.repeat(50_000) + ' visible';
-  const startedAt = performance.now();
-  expect(getReasoningPresentation(text).body).toContain('visible');
-  expect(performance.now() - startedAt).toBeLessThan(250);
+  const replace = jest.spyOn(String.prototype, 'replace');
+  let presentation;
+  let fullTextReplaces = 0;
+  try {
+    presentation = getReasoningPresentation(text);
+    fullTextReplaces = replace.mock.contexts.filter(
+      context => typeof context === 'string' && context.length === text.length
+    ).length;
+  } finally {
+    replace.mockRestore();
+  }
+  expect(presentation.body).toContain('visible');
+  expect(fullTextReplaces).toBe(0);
+});
+
+it('summarizes unclosed HTML headings without rescanning for every angle bracket', () => {
+  const text = `<h1>${'>'.repeat(50_000)}`;
+  const { result, joinedChars } = measureJoinedCharacters(() => getReasoningSummary(text));
+  expect(result.title).toBeUndefined();
+  expect(joinedChars).toBeLessThanOrEqual(text.length * 2);
+});
+
+it('summarizes closed HTML headings containing many angle brackets', () => {
+  const text = `<h1>Status ${'>'.repeat(50_000)}</h1>\n\nBody.`;
+  const { result, joinedChars } = measureJoinedCharacters(() => getReasoningSummary(text));
+  expect(result).toEqual({
+    title: `Status ${'>'.repeat(50_000)}`,
+    hasBody: true,
+  });
+  expect(joinedChars).toBeLessThanOrEqual(text.length * 2);
+});
+
+it('ignores HTML headings with invalid opening tags or mismatched closing tags', () => {
+  const mismatched = `<h1>Title ${'</h2>'.repeat(50_000)}\nBody.`;
+  const invalidOpening = `<h1x>${'</h1>'.repeat(50_000)}`;
+  const { result: mismatchedSummary, joinedChars: mismatchedJoins } = measureJoinedCharacters(() =>
+    getReasoningSummary(mismatched)
+  );
+  const { result: invalidSummary, joinedChars: invalidJoins } = measureJoinedCharacters(() =>
+    getReasoningSummary(invalidOpening)
+  );
+  expect(mismatchedSummary.title).toBeUndefined();
+  expect(mismatchedSummary.hasBody).toBe(true);
+  expect(mismatchedJoins).toBeLessThanOrEqual(mismatched.length * 2);
+  expect(invalidSummary.title).toBeUndefined();
+  expect(invalidSummary.hasBody).toBe(true);
+  expect(invalidJoins).toBeLessThanOrEqual(invalidOpening.length * 2);
+  expect(getReasoningSummary('<h1>Title</h2>').title).toBeUndefined();
+  expect(getReasoningSummary('<h1x>Title</h1>').title).toBeUndefined();
 });
 
 it.each([

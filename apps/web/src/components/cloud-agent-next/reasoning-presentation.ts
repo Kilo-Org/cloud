@@ -153,7 +153,6 @@ function leadingHeading(
   return { title, body: visibleBody(text.slice(match[0].length).trimStart()) };
 }
 
-const HTML_HEADING = /^<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>[ \t]*(?:\n|$)?/i;
 const ATX_HEADING = /^#{1,6}[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?(?:\n|$)/;
 const SETEXT_HEADING = /^([^\n]+)\n(?:=+|-+)[ \t]*(?:\n|$)/;
 const BOLD_HEADING = /^(\*\*|__)([^\n]+?)\1[ \t]*(?:\n|$)/;
@@ -171,7 +170,13 @@ export function getReasoningPresentation(text: string): ReasoningPresentation {
   if (cached?.presentation) return cached.presentation;
 
   const normalized = normalizeReasoningText(text);
-  const presentation = leadingHeading(normalized, HTML_HEADING) ??
+  const htmlHeading = readHtmlHeading(normalized, 0);
+  const presentation = (htmlHeading
+    ? {
+        title: htmlHeading.title,
+        body: visibleBody(normalized.slice(htmlHeading.length).trimStart()),
+      }
+    : undefined) ??
     leadingHeading(normalized, ATX_HEADING) ??
     leadingHeading(normalized, SETEXT_HEADING) ??
     leadingHeading(normalized, BOLD_HEADING, 2) ?? {
@@ -348,6 +353,67 @@ function hasVisibleBody(cursor: NormalizedCursor): boolean {
   }
 }
 
+function readHtmlHeading(
+  text: string,
+  startPosition: number
+): { title: string; length: number } | undefined {
+  const cursor = new NormalizedCursor(text, startPosition);
+  if (cursor.peek() !== '<') return undefined;
+  const tag = cursor.peekAt(1);
+  if (tag !== 'h' && tag !== 'H') return undefined;
+  const level = cursor.peekAt(2);
+  if (!level || level < '1' || level > '6') return undefined;
+  const afterLevel = cursor.peekAt(3);
+  if (afterLevel !== '>' && !isWhitespace(afterLevel)) return undefined;
+
+  cursor.advance();
+  cursor.advance();
+  cursor.advance();
+  let length = 3;
+  let ch = cursor.peek();
+  while (ch !== undefined && ch !== '>') {
+    cursor.advance();
+    length++;
+    ch = cursor.peek();
+  }
+  if (ch !== '>') return undefined;
+  cursor.advance();
+  length++;
+
+  const content: string[] = [];
+  for (;;) {
+    const next = cursor.peek();
+    if (next === undefined) return undefined;
+    cursor.advance();
+    length++;
+    content.push(next);
+    const end = content.length;
+    if (
+      end >= 5 &&
+      content[end - 5] === '<' &&
+      content[end - 4] === '/' &&
+      (content[end - 3] === 'h' || content[end - 3] === 'H') &&
+      content[end - 2] === level &&
+      content[end - 1] === '>'
+    ) {
+      const value = content.slice(0, end - 5).join('');
+      let nextChar = cursor.peek();
+      while (nextChar === ' ' || nextChar === '\t') {
+        cursor.advance();
+        length++;
+        nextChar = cursor.peek();
+      }
+      if (nextChar === '\n') {
+        cursor.advance();
+        length++;
+      }
+      const title = value ? plainTitle(value) : '';
+      if (!title) return undefined;
+      return { title, length };
+    }
+  }
+}
+
 function setextUnderlineMatches(cursor: NormalizedCursor): boolean {
   const marker = cursor.peek();
   if (marker !== '=' && marker !== '-') return false;
@@ -363,29 +429,9 @@ function readLeadingHeading(
 ): { title: string; length: number } | undefined {
   const start = new NormalizedCursor(text, startPosition);
 
-  // HTML heading: may span multiple lines, so collect only when the prefix matches.
-  if (
-    start.peek() === '<' &&
-    start.peekAt(1)?.toLowerCase() === 'h' &&
-    /^[1-6]$/.test(start.peekAt(2) ?? '')
-  ) {
-    const cursor = new NormalizedCursor(text, startPosition);
-    let buffer = '';
-    let ch = cursor.peek();
-    while (ch !== undefined) {
-      buffer += cursor.advance() ?? '';
-      if (ch === '>') {
-        const match = HTML_HEADING.exec(buffer);
-        if (match) {
-          const value = match[1];
-          const title = value ? plainTitle(value) : '';
-          if (title) return { title, length: match[0].length };
-          break;
-        }
-      }
-      ch = cursor.peek();
-    }
-  }
+  // HTML heading: may span multiple lines, so scan incrementally once.
+  const htmlHeading = readHtmlHeading(text, startPosition);
+  if (htmlHeading) return htmlHeading;
 
   const first = start.peek();
   const isAtxPrefix = first === '#';

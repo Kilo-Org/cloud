@@ -128,9 +128,109 @@ describe('resolveAutoModel Auto Small', () => {
 
     expect(result).toEqual({ kind: 'ok', resolved: { model: target } });
   });
+
+  it('skips the paid target when policy denies it and uses the first allowed fallback', async () => {
+    resolveOpenRouterModelAlias.mockImplementation(async id => {
+      if (id === '~openai/gpt-luna-latest') return 'openai/gpt-6-luna';
+      if (id === '~anthropic/claude-haiku-latest') return 'anthropic/claude-haiku-5.5';
+      return id;
+    });
+    const isSmallCandidateAllowed = jest.fn(
+      async (modelId: string) => modelId === 'openai/gpt-6-luna'
+    );
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_SMALL_MODEL.id,
+        apiKind: 'chat_completions',
+        isSmallCandidateAllowed,
+      },
+      nullUserPromise,
+      Promise.resolve(1)
+    );
+
+    expect(result).toEqual({ kind: 'ok', resolved: { model: 'openai/gpt-6-luna' } });
+    expect(isSmallCandidateAllowed).toHaveBeenCalledWith(AUTO_SMALL_TARGET_MODELS.paid);
+  });
+
+  it('keeps the paid target when no small candidate is allowed', async () => {
+    resolveOpenRouterModelAlias.mockImplementation(async id => {
+      if (id === '~openai/gpt-luna-latest') return 'openai/gpt-6-luna';
+      if (id === '~anthropic/claude-haiku-latest') return 'anthropic/claude-haiku-5.5';
+      return id;
+    });
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_SMALL_MODEL.id,
+        apiKind: 'chat_completions',
+        isSmallCandidateAllowed: async () => false,
+      },
+      nullUserPromise,
+      Promise.resolve(1)
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: AUTO_SMALL_TARGET_MODELS.paid },
+    });
+  });
+
+  it('keeps the paid target when unrestricted', async () => {
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_SMALL_MODEL.id,
+        apiKind: 'chat_completions',
+      },
+      nullUserPromise,
+      Promise.resolve(1)
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: AUTO_SMALL_TARGET_MODELS.paid },
+    });
+  });
 });
 
 describe('resolveAutoModel — kilo-auto/efficient branch', () => {
+  it('uses the caller’s fallback resolver when /decide times out', async () => {
+    const resolveFallback = jest.fn(async (_tier: string) => 'openai/gpt-6-luna');
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => null,
+        resolveFallback,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'openai/gpt-6-luna' },
+      routingOutcome: 'fallback',
+    });
+    expect(resolveFallback).toHaveBeenCalledWith('efficient');
+  });
+
+  it('returns auto_routing_unavailable when every fallback candidate is denied', async () => {
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => null,
+        resolveFallback: async () => null,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+  });
+
   it('resolves kilo-auto/balanced as an alias of kilo-auto/efficient', async () => {
     const result = await resolveAutoModel(
       {

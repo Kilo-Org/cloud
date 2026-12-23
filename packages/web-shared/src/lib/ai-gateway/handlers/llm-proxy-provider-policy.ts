@@ -22,7 +22,11 @@ import {
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import {
+  remainingOnlyProviders,
+  withIgnoredProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { canRouteToVercelInRegionForAdmission } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
@@ -47,6 +51,7 @@ import {
   apiKindNotSupportedResponse,
   efficientPoolBlockedResponse,
   inferenceProvidersNotAllowedResponse,
+  inferenceRegionRefusedResponse,
   unknownModelResponse,
   modelNotAllowedResponse,
   organizationAutoConfigurationResponse,
@@ -381,6 +386,24 @@ export async function resolveProviderAndPolicy(
       userByok: route.userByok,
     });
     if (gatewayRejection) return gatewayRejection;
+    const dataRegion = organizationGatewaySettings.dataRegion;
+    if (dataRegion !== null && route.provider.type === 'vercel' && route.userByok === null) {
+      const routingProvider =
+        isAnonymous || route.bypassAccessCheck
+          ? request.body.provider
+          : ((await getAccessCheck()).effectiveProviderConfig ?? request.body.provider);
+      const admitted = await canRouteToVercelInRegionForAdmission(
+        model,
+        withIgnoredProviders(routingProvider, kiloIgnoredProviders),
+        dataRegion,
+        'language'
+      );
+      if (!admitted) {
+        return poolRouted
+          ? efficientPoolBlockedResponse()
+          : inferenceRegionRefusedResponse(dataRegion);
+      }
+    }
     if (orgAutoRouteTarget) {
       try {
         const directByokTarget = await getDirectByokModel(orgAutoRouteTarget);

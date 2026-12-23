@@ -30,6 +30,7 @@ import {
   extractVercelInferenceProviderIdsFromModel,
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelLanguageModelEndpointsForModel,
+  getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterChatModelIds,
   getOpenRouterModelsMetadataFromDatabase,
   getSystemOneModelIds,
@@ -809,6 +810,49 @@ describe('isValidOpenRouterModelId', () => {
     await expect(
       getCachedVercelLanguageModelEndpointsForModel('vendor/unlisted')
     ).resolves.toBeNull();
+    await expect(
+      getCachedVercelModelEndpointsForModelWithSource('vendor/embedding', 'embedding')
+    ).resolves.toEqual({
+      endpoints: [
+        { providerId: 'test', hasNoTraining: false, hasZdr: false, regions: new Set(['us']) },
+      ],
+      coldDefault: false,
+    });
+    await expect(
+      getCachedVercelModelEndpointsForModelWithSource('vendor/embedding', 'language')
+    ).resolves.toEqual({ endpoints: null, coldDefault: false });
+  });
+
+  it('reports a cold metadata read with the Vercel endpoint lookup', async () => {
+    const coldCache = await loadColdGatewayModelsCache();
+    await expect(
+      coldCache.getCachedVercelModelEndpointsForModelWithSource('vendor/regional', 'evaluation')
+    ).resolves.toEqual({ endpoints: null, coldDefault: true });
+
+    await storeVercelModels([
+      gatewayModel({
+        id: 'vendor/regional',
+        type: 'evaluation',
+        endpoints: [
+          {
+            provider_name: 'openai',
+            has_no_training: true,
+            has_zdr: true,
+            inference_regions: [{ geo_region: 'eu' }],
+          },
+        ],
+      }),
+    ]);
+    startNextCacheWindow();
+
+    await expect(
+      coldCache.getCachedVercelModelEndpointsForModelWithSource('vendor/regional', 'evaluation')
+    ).resolves.toEqual({
+      endpoints: [
+        { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu']) },
+      ],
+      coldDefault: false,
+    });
   });
 
   describe('Vercel language model endpoints follow the metadata snapshot', () => {

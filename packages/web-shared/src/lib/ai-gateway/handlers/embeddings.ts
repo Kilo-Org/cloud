@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   inferenceProvidersNotAllowedResponse,
+  inferenceRegionRefusedResponse,
   modelDoesNotExistResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
@@ -140,7 +141,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
         ...effectivePrivacy,
       },
       dataRegion,
+      modelType: 'embedding',
     });
+    if (gatewayOptions.kind === 'inference-region-refused') {
+      return { rejection: inferenceRegionRefusedResponse(gatewayOptions.region) };
+    }
     if (gatewayOptions.kind === 'no-eligible-provider') {
       return { rejection: inferenceProvidersNotAllowedResponse(gatewayOptions.providers) };
     }

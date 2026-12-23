@@ -1,5 +1,6 @@
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
+  AUTO_SMALL_PAID_FALLBACK_ALIASES,
   AUTO_SMALL_TARGET_MODELS,
   customRouterAutoModel,
   KILO_AUTO_BALANCED_MODEL,
@@ -15,6 +16,8 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { buildAutoModelCatalogEntry } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 function visibleConcreteModelIds(models: Iterable<string>, availableModelIds: ReadonlySet<string>) {
   return [
@@ -37,10 +40,16 @@ export async function addAutoRoutingModels(
     return models;
   }
 
-  const [table, frontierTable, autoFreeCandidates] = await Promise.all([
+  const smallFallbackTargetsPromise = availableModelIds.has(KILO_AUTO_SMALL_MODEL.id)
+    ? Promise.all(
+        AUTO_SMALL_PAID_FALLBACK_ALIASES.map(alias => resolveOpenRouterModelAlias(alias))
+      ).then(ids => ids.filter(id => !isLatestAliasId(id)))
+    : Promise.resolve([]);
+  const [table, frontierTable, autoFreeCandidates, smallFallbackTargets] = await Promise.all([
     getCachedRoutingTable(),
     getCachedRoutingTable('frontier'),
     getAutoFreeCandidates(null).catch(() => null),
+    smallFallbackTargetsPromise,
   ]);
   if (revisionParts !== undefined) {
     revisionParts.push(
@@ -51,6 +60,7 @@ export async function addAutoRoutingModels(
     if (autoFreeCandidates !== null) {
       for (const modelId of autoFreeCandidates) revisionParts.push(modelId);
     }
+    for (const modelId of smallFallbackTargets) revisionParts.push(modelId);
   }
 
   const efficientModelIds = visibleConcreteModelIds(
@@ -67,7 +77,7 @@ export async function addAutoRoutingModels(
   );
   const freeModelIds = visibleConcreteModelIds(autoFreeCandidates ?? [], availableModelIds);
   const smallModelIds = visibleConcreteModelIds(
-    Object.values(AUTO_SMALL_TARGET_MODELS),
+    [...Object.values(AUTO_SMALL_TARGET_MODELS), ...smallFallbackTargets],
     availableModelIds
   );
   const hideAutoFreeModel = autoFreeCandidates !== null && freeModelIds.length === 0;

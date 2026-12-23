@@ -90,6 +90,8 @@ export default defineConfig({
                 'wrapper/**',
                 'wrangler.jsonc',
               ],
+              'src/shared/environment-build-status.test.ts': ['../../apps/web/src/**'],
+              'src/uts-local-credentials.test.ts': ['src/**'],
             },
           }),
         ]

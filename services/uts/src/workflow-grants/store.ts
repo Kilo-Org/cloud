@@ -17,7 +17,7 @@ import {
   UTS_SERVICE_NAME_PATTERN,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql, type Column, type SQL } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { lockWebSessionForWriteWithAssertion } from '../bff/session-queries';
@@ -52,6 +52,7 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   assertAuthorityFence,
   browserSessionSatisfiesOrgSso,
@@ -232,19 +233,6 @@ function audiences(scopes: readonly string[]) {
   return scopes.map(scope => scope.slice(0, scope.indexOf(':')));
 }
 
-/**
- * The subject's own revocation cutoff and its subject-wide revocation row, against `issuedAt`.
- * The accounts columns are fully qualified: Drizzle drops the table qualifier in a single-table
- * select, and a bare `"id"` inside the subquery would resolve to `uts.revocations.id`.
- */
-function subjectNotRevoked(issuedAt: Column | SQL) {
-  return sql<boolean>`(("uts"."accounts"."revoked_before" >= ${issuedAt}) is not true
-    and not exists (select 1 from ${revocations}
-      where ${revocations.kind} = 'subject'
-        and ${revocations.subjectId} = "uts"."accounts"."id"
-        and ${revocations.revokedBefore} >= ${issuedAt}))`;
-}
-
 export async function admitWorkflowAuthorizer(
   tx: UtsDb,
   input: WorkflowGrantInput,
@@ -385,15 +373,16 @@ export async function migrateGitForgeGrant(
   // One statement after the subject lock reads the account standing, its revocation cutoff and
   // any prepared authority hold together: the anchor keeps the row when the account is absent, so
   // a prepared hold still answers the retryable refusal below instead of `subject_not_found`.
-  // `accounts` carries no alias here, so `subjectNotRevoked`'s qualified `"uts"."accounts"`
-  // references stay valid; only the holds subquery takes an alias.
   const { rows } = await tx.execute<{
     account_status: string | null;
     not_revoked: boolean | null;
     held: boolean;
   }>(sql`
     SELECT ${accounts.status} AS account_status,
-      (${subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`)}) AS not_revoked,
+      (${subjectRevocationFenceSql(
+        sql`${input.accountId}`,
+        sql`${input.authorizedAt}::timestamptz`
+      )}) AS not_revoked,
       ${preparedHoldSql(input.accountId)} AS held
     FROM (SELECT 1) AS anchor
     LEFT JOIN ${accounts} ON ${accounts.id} = ${input.accountId}`);
@@ -572,7 +561,7 @@ async function factoryConsentRow(tx: UtsDb, grantId: string) {
       status: g.status,
       bound: sql<boolean>`${g.sourceBound} or ${workSources.grantId} is not null`,
       serverMigration: g.serverMigration,
-      notRevoked: subjectNotRevoked(g.createdAt),
+      notRevoked: subjectRevocationFenceSql(g.accountId, g.createdAt),
       ssoConnectionId: g.ssoConnectionId,
       ssoOrganizationId: g.ssoOrganizationId,
     })
@@ -1030,7 +1019,10 @@ export function identityStoreWorkflowGrants(
                 ssoOrganizationId: workflowGrants.ssoOrganizationId,
                 grantStatus: workflowGrants.status,
                 accountStatus: accounts.status,
-                notRevoked: subjectNotRevoked(workflowGrants.createdAt),
+                notRevoked: subjectRevocationFenceSql(
+                  workflowGrants.accountId,
+                  workflowGrants.createdAt
+                ),
                 bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
               })
               .from(workflowGrants)

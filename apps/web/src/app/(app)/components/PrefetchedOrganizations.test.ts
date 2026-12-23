@@ -1,6 +1,11 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  hydrate,
+} from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import * as Sentry from '@sentry/nextjs';
@@ -24,6 +29,24 @@ jest.mock('@trpc/tanstack-react-query', () => ({
     },
   })),
 }));
+
+type TestElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
+type TestElement = React.ReactElement<TestElementProps>;
+
+function collectElements(node: React.ReactNode): TestElement[] {
+  if (!React.isValidElement<TestElementProps>(node)) return [];
+  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+}
+
+function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
+  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const client = new QueryClient();
+  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  const data = client.getQueryData(key);
+  client.clear();
+  return data;
+}
 
 describe('PrefetchedOrganizations user seed', () => {
   it.each(['signed-in', 'signed-out', 'context-failed', 'org-prefetch-failed'] as const)(
@@ -95,7 +118,7 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
 
     expect(html).toContain('app shell');
     expect(createTRPCOptionsProxy).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData(['organizations'])).toBeUndefined();
+    expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
 
     // A rejection arriving after the deadline must be handled by the component.
     rejectContext(new Error('Late context failure'));

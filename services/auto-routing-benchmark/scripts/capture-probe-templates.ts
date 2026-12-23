@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
 import { startCaptureContainers } from '../src/probe/capture-containers';
@@ -41,7 +42,12 @@ const CAPTURE_TASK = 'Run one command that prints two lines, then report what it
 const CAPTURE_SYSTEM_PROMPT =
   'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified.';
 
-const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
+const EFFORT_ORDER = [
+  'high',
+  'medium',
+  'low',
+  ...REASONING_EFFORTS.filter(effort => !['high', 'medium', 'low'].includes(effort)).reverse(),
+] as const;
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),

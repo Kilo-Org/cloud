@@ -239,17 +239,22 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     const options = mockUseQuery.mock.lastCall?.[0];
     expect(options.enabled).toBe(true);
     expect(options.retry).toBe(false);
-    expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id]);
+    expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id, user.google_user_email]);
+    expect(options.staleTime).toBe(30_000);
+    expect(options.gcTime).toBe(60_000);
+    expect(options.refetchOnMount).toBe(true);
     const signal = new AbortController().signal;
     await options.queryFn({ signal });
-    expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, {
-      signal,
-      context: { skipBatch: true },
-    });
+    expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, { signal });
 
     const otherUser = { ...user, id: 'other-user', google_user_email: 'other@example.com' };
     expect(await renderFooter(false, otherUser)).not.toContain('>Factory</button>');
-    expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual(['factory', 'uiAccess', otherUser.id]);
+    expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual([
+      'factory',
+      'uiAccess',
+      otherUser.id,
+      otherUser.google_user_email,
+    ]);
 
     expect(await renderFooter(true)).not.toContain('>Factory</button>');
     expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
@@ -629,7 +634,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     const client = new QueryClient();
     const root = createRoot(container);
-    const render = async (currentUser = user) => {
+    const render = async (currentUser: typeof user | null = user, factoryAvailable = false) => {
       await act(async () => {
         root.render(
           React.createElement(
@@ -638,7 +643,7 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
             React.createElement(SidebarUserFooter, {
               user: currentUser,
               isLoading: false,
-              factoryAvailable: false,
+              factoryAvailable,
             })
           )
         );
@@ -759,6 +764,86 @@ describe('SidebarUserFooter userExports.uiAccess cache', () => {
       expect(mockUiAccessQuery).toHaveBeenCalledTimes(2);
       expect(harness.container.textContent).not.toContain('Request data export');
       expect(harness.container.textContent).toContain('Request data deletion');
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('batches and reuses factory.uiAccess across unmount/remount within staleTime', async () => {
+    mockUiAccessQuery.mockResolvedValue({ enabled: false, email: user.google_user_email });
+    mockFactoryQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render(user, true);
+      await settle();
+      expect(
+        [...harness.container.querySelectorAll('button')].some(
+          button => button.textContent?.trim() === 'Factory'
+        )
+      ).toBe(true);
+      expect(mockFactoryQuery).toHaveBeenCalledTimes(1);
+      expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, {
+        signal: expect.any(AbortSignal),
+      });
+
+      await harness.unmount();
+      await harness.render(user, true);
+      await settle();
+
+      expect(mockFactoryQuery).toHaveBeenCalledTimes(1);
+      expect(
+        [...harness.container.querySelectorAll('button')].some(
+          button => button.textContent?.trim() === 'Factory'
+        )
+      ).toBe(true);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('bounds cached entries per check prefix to four, evicting the oldest inactive entry', async () => {
+    mockUiAccessQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      const users = Array.from({ length: 5 }, (_, index) => ({
+        ...user,
+        id: `oauth/user-${index}`,
+        google_user_email: `user-${index}@example.com`,
+        google_user_name: `User ${index}`,
+      }));
+      for (const currentUser of users) {
+        await harness.render(currentUser);
+        await settle();
+      }
+
+      const cached = harness.client
+        .getQueryCache()
+        .findAll({ queryKey: ['userExports', 'uiAccess'] });
+      expect(cached).toHaveLength(4);
+      expect(
+        harness.client.getQueryCache().find({
+          queryKey: ['userExports', 'uiAccess', users[0].id, users[0].google_user_email],
+        })
+      ).toBeUndefined();
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('invalidates cached access queries when the user becomes null', async () => {
+    mockUiAccessQuery.mockResolvedValue({ enabled: true, email: user.google_user_email });
+    const harness = await mountHarness();
+    try {
+      await harness.render();
+      await settle();
+      await harness.render(null);
+      await settle();
+
+      expect(
+        harness.client.getQueryCache().find({
+          queryKey: ['userExports', 'uiAccess', user.id, user.google_user_email],
+        })?.state.isInvalidated
+      ).toBe(true);
     } finally {
       await harness.cleanup();
     }

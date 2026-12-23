@@ -41,14 +41,25 @@ const mockRoster = {
   error: null,
 };
 const mockMutate = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn();
+const mockMutationOptions: Array<{
+  onSuccess?: (result: unknown, variables: unknown) => void;
+}> = [];
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { kind?: string }) =>
     options.kind === 'roster'
       ? mockRoster
       : { data: [], isFetching: false, isError: false, error: null },
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({ isPending: false, mutate: mockMutate }),
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    cancelQueries: mockCancelQueries,
+  }),
+  useMutation: (options: { onSuccess?: (result: unknown, variables: unknown) => void }) => {
+    mockMutationOptions.push(options);
+    return { isPending: false, mutate: mockMutate };
+  },
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -63,8 +74,8 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryOptions: () => ({ kind: 'candidates' }),
           queryKey: () => ['candidates'],
         },
-        setPlatformAdminAccess: { mutationOptions: () => ({}) },
-        setAdminPermissions: { mutationOptions: () => ({}) },
+        setPlatformAdminAccess: { mutationOptions: (options: unknown) => options },
+        setAdminPermissions: { mutationOptions: (options: unknown) => options },
       },
       getPermissions: { queryKey: () => ['permissions'] },
     },
@@ -122,6 +133,7 @@ describe('PlatformAdminsContent permission dialog', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockMutationOptions.length = 0;
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
     };
@@ -293,6 +305,30 @@ describe('PlatformAdminsContent permission dialog', () => {
     expect(mockMutate).toHaveBeenCalledWith({
       userId: 'admin-plain',
       permissions: { canViewSessions: true },
+    });
+  });
+
+  it('invalidates cached Factory access after a permission mutation succeeds', () => {
+    openPermissions('plain@example.com');
+    act(() => switchFor('permission-factory-access').click());
+    act(() => saveButton().click());
+    mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
+
+    act(() => {
+      mockMutationOptions
+        .at(-1)
+        ?.onSuccess?.(
+          { changed: true, user: mockAdmins[1] },
+          { userId: 'admin-plain', permissions: { canAccessFactory: true } }
+        );
+    });
+
+    expect(mockCancelQueries).toHaveBeenCalledWith({
+      queryKey: ['factory', 'uiAccess'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['factory', 'uiAccess'],
     });
   });
 });

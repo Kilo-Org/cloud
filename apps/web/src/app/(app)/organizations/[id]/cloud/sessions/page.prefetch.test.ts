@@ -1,0 +1,208 @@
+import React, { Suspense } from 'react';
+import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { TRPCError } from '@trpc/server';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+
+const ORG_ID = 'test-organization-id';
+const LIST_DATA = { items: [{ sessionId: 'session-1' }] };
+
+const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCaptureException = jest.fn();
+const mockSessionsPageContent = jest.fn((_props: { organizationId?: string }) => null);
+const mockListQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['cliSessionsV2', 'list', input],
+  queryFn: () => Promise.resolve(LIST_DATA),
+}));
+const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
+  cliSessionsV2: {
+    list: { queryOptions: mockListQueryOptions },
+  },
+}));
+
+type LayoutRenderArgs = {
+  organization: Record<string, unknown>;
+  role: string;
+  isGlobalAdmin: boolean;
+  isSupport: boolean;
+};
+type LayoutProps = {
+  render: (args: LayoutRenderArgs) => React.ReactNode;
+};
+let mockLayoutAuth: { organization: Record<string, unknown>; role: string };
+const mockOrganizationByPageLayout = jest.fn((props: LayoutProps) =>
+  props.render({
+    organization: mockLayoutAuth.organization,
+    role: mockLayoutAuth.role,
+    isGlobalAdmin: false,
+    isSupport: false,
+  })
+);
+
+jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
+jest.mock('@trpc/tanstack-react-query', () => ({
+  createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
+}));
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
+  createTRPCContext: mockCreateTRPCContext,
+}));
+jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
+  OrganizationByPageLayout: mockOrganizationByPageLayout,
+}));
+jest.mock('@/app/(app)/cloud/sessions/SessionsPageContent', () => ({
+  SessionsPageContent: mockSessionsPageContent,
+}));
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+type PageElementProps = {
+  children?: React.ReactNode;
+  state?: unknown;
+} & Record<string, unknown>;
+type PageElement = React.ReactElement<PageElementProps>;
+type AsyncContent = (props: Record<string, unknown>) => Promise<React.ReactNode>;
+
+function collectElements(node: React.ReactNode): PageElement[] {
+  if (!React.isValidElement<PageElementProps>(node)) return [];
+  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+}
+
+function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
+  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
+  if (!boundary) throw new Error('missing HydrationBoundary');
+  const client = new QueryClient();
+  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
+  const data = client.getQueryData(key);
+  client.clear();
+  return data;
+}
+
+async function resolveContent(pageElement: React.ReactNode): Promise<React.ReactNode> {
+  const layout = collectElements(pageElement).find(
+    element => element.type === mockOrganizationByPageLayout
+  );
+  if (!layout) throw new Error('missing OrganizationByPageLayout');
+  const rendered = mockOrganizationByPageLayout(layout.props as unknown as LayoutProps);
+  const suspense = collectElements(rendered).find(element => element.type === Suspense);
+  if (!suspense) throw new Error('missing Suspense');
+  const child = React.Children.toArray(suspense.props.children)[0];
+  if (!React.isValidElement<Record<string, unknown>>(child)) {
+    throw new Error('missing sessions content');
+  }
+  return await (child.type as unknown as AsyncContent)(child.props);
+}
+
+async function loadPageElement() {
+  const Page = (await import('./page')).default;
+  return await Page({ params: Promise.resolve({ id: ORG_ID }) });
+}
+
+async function resolvePage() {
+  return await resolveContent(await loadPageElement());
+}
+
+const expectedInput = {
+  limit: 50,
+  orderBy: 'updated_at',
+  organizationId: ORG_ID,
+  createdOnPlatform: undefined,
+  includeChildren: false,
+  sharedOnly: false,
+};
+
+describe('OrganizationSessionsPage prefetch', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
+    mockListQueryOptions.mockImplementation((input: unknown) => ({
+      queryKey: ['cliSessionsV2', 'list', input],
+      queryFn: () => Promise.resolve(LIST_DATA),
+    }));
+    mockLayoutAuth = { organization: { id: ORG_ID }, role: 'owner' };
+  });
+
+  it('seeds the organization sessions list on first render', async () => {
+    const content = await resolvePage();
+
+    expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockListQueryOptions).toHaveBeenCalledWith(expectedInput);
+    expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toEqual(LIST_DATA);
+    const rendered = collectElements(content).find(
+      element => element.type === mockSessionsPageContent
+    );
+    expect(rendered?.props).toMatchObject({ organizationId: ORG_ID });
+  });
+
+  it('renders the client content without hydration when the prefetch query fails', async () => {
+    const queryError = new Error('Failed to fetch');
+    mockListQueryOptions.mockReturnValueOnce({
+      queryKey: ['cliSessionsV2', 'list', expectedInput],
+      queryFn: () => Promise.reject(queryError),
+    });
+
+    const content = await resolvePage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+    expect(collectElements(content).some(element => element.type === mockSessionsPageContent)).toBe(
+      true
+    );
+    expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+  });
+
+  it('renders the client content without hydration when prefetch context fails', async () => {
+    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
+    const content = await resolvePage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
+    expect(collectElements(content).some(element => element.type === mockSessionsPageContent)).toBe(
+      true
+    );
+    expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+  });
+
+  it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
+    'does not report expected %s refusals from the prefetch context to Sentry',
+    async code => {
+      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
+      const content = await resolvePage();
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        collectElements(content).some(element => element.type === mockSessionsPageContent)
+      ).toBe(true);
+      expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+    }
+  );
+
+  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveContext = resolve;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      resolveContext({ user: { id: 'user-1' } });
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        collectElements(content).some(element => element.type === mockSessionsPageContent)
+      ).toBe(true);
+      expect(hydratedQueryData(content, ['cliSessionsV2', 'list', expectedInput])).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

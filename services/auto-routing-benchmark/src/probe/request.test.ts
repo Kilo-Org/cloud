@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { readProbeCliVersion } from '../../scripts/probe-cli-version';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
@@ -83,6 +84,14 @@ function transcriptOf(capture: z.infer<typeof CaptureSchema>): ProbeTranscript {
 }
 
 describe('probe request builder', () => {
+  it('derives the effort validator from the shared reasoning-effort vocabulary', () => {
+    expect(ProbeEffortSchema.options).toEqual(REASONING_EFFORTS);
+    for (const effort of REASONING_EFFORTS) {
+      expect(ProbeEffortSchema.safeParse(effort).success).toBe(true);
+    }
+    expect(ProbeEffortSchema.safeParse('extreme').success).toBe(false);
+  });
+
   it('derives the template endpoint validator from the canonical descriptor table', () => {
     expect(ProbeEndpointSchema.options).toEqual(Object.keys(PROBE_ENDPOINTS));
     expect(ProbeEndpointSchema.options).toEqual(['chat', 'responses', 'anthropic']);

@@ -3,6 +3,7 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 
 const mockEmptyFilters = {
@@ -20,6 +21,8 @@ const mockEmptyFilters = {
   excludedProjects: [],
 };
 
+type MockFilters = { [K in keyof typeof mockEmptyFilters]: string[] };
+
 const mockRefetchSummary = jest.fn();
 const mockRefetchTimeseries = jest.fn();
 const mockRefetchFeature = jest.fn();
@@ -29,8 +32,54 @@ const mockRefetchUser = jest.fn();
 const mockRefetchBenchmark = jest.fn();
 const mockRefetchTable = jest.fn();
 const mockScopeQueryOptions = jest.fn();
+const mockResolveOrgUsers = jest.fn();
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
+let mockDashboardFilters: MockFilters = mockEmptyFilters;
+let mockDashboardGroupBy: 'none' | 'user' = 'none';
+let mockDashboardUsageView:
+  | 'ai-usage'
+  | 'overview'
+  | 'feature-adoption'
+  | 'compute'
+  | 'spend-alerts' = 'ai-usage';
+let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
+let mockTableData:
+  | {
+      rows: {
+        datetime: string;
+        dimensions: Record<string, string>;
+        costMicrodollars: number;
+        requestCount: number;
+        inputTokens: number;
+        outputTokens: number;
+        cacheWriteTokens: number;
+        cacheHitTokens: number;
+        errorCount: number;
+      }[];
+    }
+  | undefined;
+let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
+
+const mockPanelRenders = {
+  summary: 0,
+  features: 0,
+  models: 0,
+  projects: 0,
+  users: 0,
+  benchmark: 0,
+  timeseries: 0,
+  table: 0,
+  toolbar: 0,
+};
+
+let mockSummaryState: { data?: unknown; isLoading?: boolean; isError?: boolean } = {};
+const mockSummaryListeners = new Set<() => void>();
+
+function mockSetSummaryState(next: typeof mockSummaryState) {
+  mockSummaryState = { ...mockSummaryState, ...next };
+  for (const listener of mockSummaryListeners) listener();
+}
 
 const mockErrors = {
   summary: false,
@@ -96,16 +145,36 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('./hooks', () => {
   const actual = jest.requireActual('./hooks');
   const query = () => ({ data: undefined, isLoading: false, isError: false });
+  const react = jest.requireActual('react');
   return {
     ...actual,
     useUsageCoverage: () => ({ data: undefined }),
-    useResolveOrgUsers: () => ({ data: undefined }),
-    useUsageSummary: () => ({
-      ...query(),
-      isError: mockErrors.summary,
-      error: mockQueryErrors.summary,
-      refetch: mockRefetchSummary,
-    }),
+    useResolveOrgUsers: (
+      organizationIds: string[],
+      userIds: string[] | undefined,
+      options?: { enabled?: boolean }
+    ) => {
+      const result = mockResolveOrgUsers(organizationIds, userIds, options);
+      return result ?? { data: undefined };
+    },
+    useUsageSummary: () => {
+      const state = react.useSyncExternalStore(
+        (listener: () => void) => {
+          mockSummaryListeners.add(listener);
+          return () => mockSummaryListeners.delete(listener);
+        },
+        () => mockSummaryState,
+        () => mockSummaryState
+      );
+      return {
+        ...query(),
+        data: state.data,
+        isLoading: state.isLoading ?? false,
+        isError: mockErrors.summary || state.isError === true,
+        error: mockQueryErrors.summary,
+        refetch: mockRefetchSummary,
+      };
+    },
     useUsageTimeseries: () => ({
       ...query(),
       isError: mockErrors.timeseries,
@@ -139,6 +208,7 @@ jest.mock('./hooks', () => {
       }
       return {
         ...query(),
+        data: mockUserBreakdown,
         isError: mockErrors.user,
         error: mockQueryErrors.user,
         refetch: mockRefetchUser,
@@ -152,6 +222,7 @@ jest.mock('./hooks', () => {
     }),
     useUsageTable: () => ({
       ...query(),
+      data: mockTableData,
       isError: mockErrors.table,
       error: mockQueryErrors.table,
       refetch: mockRefetchTable,
@@ -169,11 +240,11 @@ jest.mock('./useUsageDashboardState', () => {
         granularity: 'day',
         costSource: 'market',
         chartMetric: 'cost',
-        filters: mockEmptyFilters,
-        groupBy: 'none',
+        filters: mockDashboardFilters,
+        groupBy: mockDashboardGroupBy,
         personalView: 'personal-only',
         orgScope: 'org-1',
-        usageView: 'ai-usage',
+        usageView: mockDashboardUsageView,
       },
       setState: jest.fn(),
     }),
@@ -203,14 +274,41 @@ jest.mock('./ActiveKiloclawsTable', () => {
   };
 });
 jest.mock('./AIAdoptionSummaryCard', () => ({ AIAdoptionSummaryCard: () => null }));
-jest.mock('./BenchmarkChargesCard', () => ({ BenchmarkChargesCard: () => null }));
-jest.mock('./BreakdownBarChart', () => ({ BreakdownBarChart: () => null }));
-jest.mock('./BreakdownPieChart', () => ({ BreakdownPieChart: () => null }));
+jest.mock('./BenchmarkChargesCard', () => ({
+  BenchmarkChargesCard: () => {
+    mockPanelRenders.benchmark += 1;
+    return null;
+  },
+}));
+jest.mock('./BreakdownBarChart', () => ({
+  BreakdownBarChart: ({ title }: { title: string }) => {
+    if (title === 'Models') mockPanelRenders.models += 1;
+    else if (title === 'Top Projects') mockPanelRenders.projects += 1;
+    else if (title === 'Users') mockPanelRenders.users += 1;
+    return null;
+  },
+}));
+jest.mock('./BreakdownPieChart', () => ({
+  BreakdownPieChart: () => {
+    mockPanelRenders.features += 1;
+    return null;
+  },
+}));
 jest.mock('./ComputeUsageSection', () => ({ ComputeUsageSection: () => null }));
 jest.mock('./FeatureAdoptionView', () => ({ FeatureAdoptionView: () => null }));
-jest.mock('./PrimaryChart', () => ({ PrimaryChart: () => null }));
+jest.mock('./PrimaryChart', () => ({
+  PrimaryChart: () => {
+    mockPanelRenders.timeseries += 1;
+    return null;
+  },
+}));
 jest.mock('./RecommendationsView', () => ({ RecommendationsView: () => null }));
-jest.mock('./SummarySection', () => ({ SummarySection: () => null }));
+jest.mock('./SummarySection', () => ({
+  SummarySection: () => {
+    mockPanelRenders.summary += 1;
+    return null;
+  },
+}));
 jest.mock('./UsageAnalyticsSidebar', () => ({
   UsageAnalyticsSidebar: () => null,
   PERSONAL_VIEW_ALL_USAGE: 'all',
@@ -220,7 +318,10 @@ jest.mock('./UsageAnalyticsSidebar', () => ({
 jest.mock('./UsageAnalyticsToolbar', () => {
   const react = jest.requireActual('react');
   return {
-    UsageAnalyticsToolbar: () => react.createElement('div', { 'data-usage-toolbar': 'true' }),
+    UsageAnalyticsToolbar: () => {
+      mockPanelRenders.toolbar += 1;
+      return react.createElement('div', { 'data-usage-toolbar': 'true' });
+    },
     UsageAnalyticsMobileFilterBar: ({ activeFilters }: { activeFilters?: unknown[] }) =>
       react.createElement('div', {
         'data-usage-mobile-filters': 'true',
@@ -245,7 +346,11 @@ jest.mock('@/components/ui/sheet', () => {
 });
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('@/components/usage/UsageTableBase', () => ({
-  UsageTableBase: () => null,
+  UsageTableBase: (props: { columns: UsageTableColumn[]; data: UsageTableRow[] }) => {
+    mockLastTableProps = props;
+    mockPanelRenders.table += 1;
+    return null;
+  },
 }));
 jest.mock('@/components/usage/UsageWarning', () => ({ UsageWarning: () => null }));
 jest.mock('@/components/spend-alerts/SpendAlertsPanel', () => ({
@@ -293,8 +398,20 @@ beforeEach(() => {
     mockRefetchBenchmark,
     mockRefetchTable,
     mockScopeQueryOptions,
+    mockResolveOrgUsers,
   ]) {
     fn.mockReset();
+  }
+  mockResolveOrgUsers.mockReturnValue({ data: undefined, isPending: true });
+  mockDashboardFilters = { ...mockEmptyFilters };
+  mockDashboardGroupBy = 'none';
+  mockDashboardUsageView = 'ai-usage';
+  mockUserBreakdown = undefined;
+  mockTableData = undefined;
+  mockLastTableProps = undefined;
+  mockSummaryState = {};
+  for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
+    mockPanelRenders[key] = 0;
   }
 });
 
@@ -363,6 +480,193 @@ describe('UsageAnalyticsDashboard error state', () => {
       { organizationId: 'org-1' },
       { trpc: { context: { skipBatch: true } } }
     );
+  });
+
+  it('preloads org user labels in parallel without waiting for breakdown or table data', () => {
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
+    expect(preloadCall).toBeDefined();
+    expect(preloadCall?.[0]).toEqual(['org-1']);
+    expect(preloadCall?.[2]).toEqual({ enabled: true });
+    // While the preload is in flight no targeted fallback lookup is enabled.
+    expect(
+      mockResolveOrgUsers.mock.calls.every(
+        ([, userIds, options]) => userIds === undefined || options?.enabled === false
+      )
+    ).toBe(true);
+  });
+
+  it.each([
+    { usageView: 'compute', organizationPlan: 'teams' },
+    { usageView: 'spend-alerts', organizationPlan: 'teams' },
+    { usageView: 'overview', organizationPlan: 'enterprise' },
+    { usageView: 'feature-adoption', organizationPlan: 'enterprise' },
+  ] as const)(
+    'does not preload user labels on the $usageView view',
+    ({ usageView, organizationPlan }) => {
+      mockDashboardUsageView = usageView;
+      mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+      mockTableData = {
+        rows: [
+          {
+            datetime: '2026-12-01T00:00:00.000Z',
+            dimensions: { user: 'user-2' },
+            costMicrodollars: 1,
+            requestCount: 1,
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheWriteTokens: 0,
+            cacheHitTokens: 0,
+            errorCount: 0,
+          },
+        ],
+      };
+
+      renderToStaticMarkup(renderDashboard({ ...ORG_PROPS, organizationPlan }));
+
+      expect(
+        mockResolveOrgUsers.mock.calls.some(
+          ([, userIds, options]) => userIds === undefined && options?.enabled !== false
+        )
+      ).toBe(false);
+      expect(
+        mockResolveOrgUsers.mock.calls.every(([, , options]) => options?.enabled === false)
+      ).toBe(true);
+    }
+  );
+
+  it('waits for a pending preload before requesting user labels', () => {
+    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-2' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: undefined, isPending: true, isLoading: false }
+          : { data: undefined, isPending: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
+    expect(preloadCall?.[2]).toEqual({ enabled: true });
+    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined
+    );
+    expect(targetedCalls.length).toBeGreaterThan(0);
+    for (const [, userIds, options] of targetedCalls) {
+      expect(options?.enabled).toBe(false);
+      expect(userIds).toEqual([]);
+    }
+  });
+
+  it('renders preloaded user labels without enabling a fallback lookup', () => {
+    mockDashboardGroupBy = 'user';
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-1' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockUserBreakdown = { breakdown: [{ key: 'user-1', value: 1 }] };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? {
+              data: { users: [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }] },
+              isPending: false,
+              isSuccess: true,
+            }
+          : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined
+    );
+    expect(targetedCalls.length).toBeGreaterThan(0);
+    for (const [, userIds, options] of targetedCalls) {
+      expect(userIds).toEqual([]);
+      expect(options?.enabled).toBe(false);
+    }
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
+  });
+
+  it('does not re-render unaffected panels when one usage query settles', async () => {
+    const { parseHTML } = createRequire(__filename)('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const globals = {
+      React,
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map(
+      Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+    );
+    Object.assign(globalThis, globals);
+    const element = document.getElementById('root');
+    if (!element) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root: Root = createRoot(element);
+    try {
+      act(() => {
+        root.render(renderDashboard(ORG_PROPS));
+      });
+      const before = { ...mockPanelRenders };
+      expect(before.summary).toBeGreaterThan(0);
+
+      act(() => {
+        mockSetSummaryState({ data: { requestCount: 1, costMicrodollars: 0 } });
+      });
+
+      expect(mockPanelRenders.summary).toBe(before.summary + 1);
+      expect(mockPanelRenders.features).toBe(before.features);
+      expect(mockPanelRenders.models).toBe(before.models);
+      expect(mockPanelRenders.projects).toBe(before.projects);
+      expect(mockPanelRenders.users).toBe(before.users);
+      expect(mockPanelRenders.timeseries).toBe(before.timeseries);
+      expect(mockPanelRenders.table).toBe(before.table);
+      expect(mockPanelRenders.toolbar).toBe(before.toolbar);
+    } finally {
+      act(() => root.unmount());
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
   });
 
   it('refetches only the errored usage queries when Try again is clicked', async () => {

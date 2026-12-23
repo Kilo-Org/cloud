@@ -149,6 +149,7 @@ it('marks single and batched requests with getDailySavings private, no-store; ot
     })
   ).toBe('private, no-store');
   expect(await cacheControl('factory.uiAccess')).toBe('private, no-store');
+  expect(await cacheControl('ok,factory.uiAccess?batch=1')).toBe('private, no-store');
 
   expect(await cacheControl('ok')).toBeNull();
   expect(await cacheControl('autoRoutingAnalytics.getSummary')).toBeNull();

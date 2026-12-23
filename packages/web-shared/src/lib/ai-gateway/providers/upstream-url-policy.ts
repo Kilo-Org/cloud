@@ -12,6 +12,12 @@ import { captureMessage } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { isIpAddress, isPublicIp } from './ip-address';
 import { normalizeUpstreamHostname } from './upstream-hostname';
+import {
+  clearUpstreamHostAddresses,
+  getUpstreamHostAddresses,
+  storeUpstreamHostAddresses,
+  UPSTREAM_HOST_ADDRESS_TTL_MS,
+} from './upstream-host-addresses';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -42,8 +48,6 @@ export type UpstreamUrlDecision =
   | { allowed: true; hostname: string; addresses: string[]; expiresAt: number }
   | { allowed: false; violation: UpstreamUrlViolation };
 
-const UPSTREAM_ADDRESS_CACHE_TTL_MS = 60 * 1000;
-const UPSTREAM_ADDRESS_CACHE_MAX_ENTRIES = 1000;
 /** c-ares waits this long for the first answer and doubles it for each retry. */
 const DNS_QUERY_TIMEOUT_MS = 1_000;
 const DNS_QUERY_TRIES = 2;
@@ -53,13 +57,6 @@ const DNS_LOOKUP_ATTEMPTS = 2;
 const DNS_RETRY_DELAY_MS = 100;
 /** Definitive answers that a retry would only repeat. */
 const DNS_NO_RECORDS_CODES = new Set(['ENOTFOUND', 'ENODATA']);
-
-/**
- * The checked address list per normalized hostname. It is the list an allowed
- * decision carries, so a cache hit returns the addresses the first check
- * approved instead of asking the resolver again.
- */
-const checkedUpstreamAddresses = new Map<string, { addresses: string[]; expiresAt: number }>();
 
 const REJECTION_MESSAGES = {
   invalid_url: 'The upstream provider URL is not a valid URL.',
@@ -137,30 +134,6 @@ function hostOf(url: string): string {
 }
 
 /**
- * The checked entry for `hostname`, or null when the entry is missing or
- * expired. The address list is a copy, so a caller that stores or edits the
- * list it receives cannot change what later checks return. An expired entry is
- * dropped here.
- */
-function cachedUpstreamAddresses(
-  hostname: string,
-  now: number
-): { addresses: string[]; expiresAt: number } | null {
-  const entry = checkedUpstreamAddresses.get(hostname);
-  if (entry === undefined) return null;
-  if (entry.expiresAt > now) return { addresses: [...entry.addresses], expiresAt: entry.expiresAt };
-  checkedUpstreamAddresses.delete(hostname);
-  return null;
-}
-
-function cacheUpstreamAddresses(hostname: string, addresses: string[], expiresAt: number): void {
-  if (checkedUpstreamAddresses.size >= UPSTREAM_ADDRESS_CACHE_MAX_ENTRIES) {
-    checkedUpstreamAddresses.clear();
-  }
-  checkedUpstreamAddresses.set(hostname, { addresses: [...addresses], expiresAt });
-}
-
-/**
  * Resolves `hostname` within `DNS_LOOKUP_DEADLINE_MS`. One retry absorbs a
  * transient failure such as SERVFAIL; a definitive "no records" answer is not
  * retried. Resolves null when no address was found in time. An abort of
@@ -223,14 +196,17 @@ async function resolveAndCheckUpstreamHost(
   if (addresses.some(address => !isPublicIp(address))) {
     return { violation: 'non_public_address' };
   }
-  const expiresAt = Date.now() + UPSTREAM_ADDRESS_CACHE_TTL_MS;
-  cacheUpstreamAddresses(hostname, addresses, expiresAt);
+  const expiresAt = storeUpstreamHostAddresses(
+    hostname,
+    addresses,
+    Date.now() + UPSTREAM_HOST_ADDRESS_TTL_MS
+  );
   return { checked: addresses, expiresAt };
 }
 
 /** Test hook. */
 export function clearUpstreamUrlPolicyCache(): void {
-  checkedUpstreamAddresses.clear();
+  clearUpstreamHostAddresses();
 }
 
 /**
@@ -277,11 +253,11 @@ export async function findUpstreamUrlViolation(
       allowed: true,
       hostname: literal,
       addresses: [literal],
-      expiresAt: Date.now() + UPSTREAM_ADDRESS_CACHE_TTL_MS,
+      expiresAt: Date.now() + UPSTREAM_HOST_ADDRESS_TTL_MS,
     };
   }
 
-  const cached = cachedUpstreamAddresses(hostname, Date.now());
+  const cached = getUpstreamHostAddresses(hostname, Date.now());
   if (cached) return { allowed: true, hostname, ...cached };
 
   // A public-looking name can still point at a private address, for example

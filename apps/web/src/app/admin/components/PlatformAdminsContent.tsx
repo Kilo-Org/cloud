@@ -32,6 +32,7 @@ import {
 import { UserAvatarLink } from './UserAvatarLink';
 import { UserSearchInput } from './UserSearchInput';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
+import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 // Both procedures share the same server-side column projection
@@ -110,6 +111,7 @@ export function PlatformAdminsContent() {
     void queryClient.invalidateQueries({
       queryKey: trpc.admin.getPermissions.queryKey(),
     });
+    invalidateSidebarAccessQueries(queryClient);
   }
 
   const setAccessMutation = useMutation(

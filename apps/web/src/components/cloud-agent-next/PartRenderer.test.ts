@@ -1,9 +1,22 @@
 import React from 'react';
+import type { ComponentProps } from 'react';
+import type Markdown from 'react-markdown';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-jest.mock('react-markdown', () =>
-  process.getBuiltinModule('module').createRequire(__filename)('react-markdown')
-);
+const mockMarkdownRenders = jest.fn();
+
+jest.mock('react-markdown', () => {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const ReactModule = requireFromHere('react') as typeof React;
+  const actualModule = requireFromHere('react-markdown') as { default?: typeof Markdown };
+  const ActualMarkdown = (actualModule.default ?? actualModule) as typeof Markdown;
+  const MockMarkdown = (props: ComponentProps<typeof Markdown>) => {
+    mockMarkdownRenders(props.children);
+    return ReactModule.createElement(ActualMarkdown, props);
+  };
+  MockMarkdown.displayName = 'MockReactMarkdown';
+  return { __esModule: true, default: MockMarkdown };
+});
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
@@ -400,6 +413,13 @@ function reasoningPart(overrides: Partial<ReasoningPart> = {}): ReasoningPart {
   } as ReasoningPart;
 }
 
+async function advanceTimers(ms: number) {
+  const { act } = await import('react');
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
 async function withMountedRoot(
   render: (rerender: (element: React.ReactElement) => Promise<void>) => Promise<void>
 ) {
@@ -488,5 +508,124 @@ describe('ReasoningPartRenderer memoization', () => {
       await rerender(render(false));
       expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('TextPartRenderer streaming coalescing', () => {
+  beforeEach(() => {
+    mockMarkdownRenders.mockClear();
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds markdown parses across rapid streaming chunks', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      let text = 'initial';
+      await renderStreaming(text);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < 50; index++) {
+        text += `\nchunk ${index}`;
+        await renderStreaming(text);
+      }
+
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+      await advanceTimers(500);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith(text);
+    });
+  });
+
+  it('flushes on a bounded cadence during continuous streaming', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      let text = 'line 0';
+      await renderStreaming(text);
+
+      for (let index = 1; index <= 40; index++) {
+        text += `\nline ${index}`;
+        await renderStreaming(text);
+        await advanceTimers(10);
+      }
+      await advanceTimers(100);
+
+      const parseCount = mockMarkdownRenders.mock.calls.length;
+      expect(parseCount).toBeGreaterThan(1);
+      expect(parseCount).toBeLessThanOrEqual(12);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith(text);
+    });
+  });
+
+  it('flushes final text synchronously when streaming completes', async () => {
+    await withMountedRoot(async rerender => {
+      await rerender(React.createElement(TextPartRenderer, { text: 'start', isStreaming: true }));
+      await rerender(React.createElement(TextPartRenderer, { text: 'partial', isStreaming: true }));
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(
+        React.createElement(TextPartRenderer, { text: 'final complete', isStreaming: false })
+      );
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith('final complete');
+
+      await advanceTimers(500);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('cancels a pending timer when text matches the rendered snapshot', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      await renderStreaming('rendered');
+      await renderStreaming('pending');
+      await renderStreaming('rendered');
+      await advanceTimers(500);
+
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith('rendered');
+    });
+  });
+
+  it('cancels a pending timer on unmount', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const scheduledTimers: ReturnType<typeof setTimeout>[] = [];
+    const setTimeoutSpy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) => {
+        const timer = originalSetTimeout(callback, delay, ...args);
+        if (delay === 64) scheduledTimers.push(timer);
+        return timer;
+      });
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    try {
+      await withMountedRoot(async rerender => {
+        await rerender(React.createElement(TextPartRenderer, { text: 'first', isStreaming: true }));
+        await rerender(
+          React.createElement(TextPartRenderer, { text: 'second', isStreaming: true })
+        );
+      });
+
+      expect(scheduledTimers).toHaveLength(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(scheduledTimers[0]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+
+    await advanceTimers(500);
+    expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+    expect(mockMarkdownRenders).toHaveBeenLastCalledWith('first');
   });
 });

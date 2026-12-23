@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   AutoRouterSchema,
   BenchmarkCatalogVariantsSchema,
@@ -263,15 +264,9 @@ export function selectScreenCandidates(
 
 export function screenVariants(model: ScreeningModel): (string | null)[] {
   const variants = model.opencode?.variants;
-  const effortOrder: Record<string, number> = {
-    none: 0,
-    minimal: 1,
-    low: 2,
-    medium: 3,
-    high: 4,
-    xhigh: 5,
-    max: 6,
-  };
+  const effortOrder = Object.fromEntries(
+    REASONING_EFFORTS.map((effort, rank) => [effort, rank])
+  ) as Record<string, number>;
   const highest = getReasoningVariantKeys(variants)
     .map(key => {
       const reasoning = variants?.[key]?.reasoning;

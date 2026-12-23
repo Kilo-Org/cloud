@@ -287,24 +287,36 @@ export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
   });
 }
 
-export function useResolveOrgUsers(organizationIds: string[], userIds: string[]) {
+export function useResolveOrgUsers(
+  organizationIds: string[],
+  userIds?: string[],
+  options?: { enabled?: boolean }
+) {
   const trpc = useTRPC();
-  const dedupedIds = useMemo(() => Array.from(new Set(userIds)).sort(), [userIds]);
+  const dedupedIds = useMemo(
+    () => (userIds === undefined ? undefined : Array.from(new Set(userIds)).sort()),
+    [userIds]
+  );
   const dedupedOrgIds = useMemo(
     () => Array.from(new Set(organizationIds)).sort(),
     [organizationIds]
   );
+  const enabled = options?.enabled ?? true;
   // Pass the real input only when we have a legitimate org scope and a
-  // non-empty id list. Using `skipToken` (instead of a placeholder UUID +
-  // `enabled: false`) guarantees the server never receives a sentinel id
-  // even if future call sites drop the `enabled` gate.
+  // non-empty id list (or an explicit request to preload all visible members).
+  // Using `skipToken` (instead of a placeholder UUID + `enabled: false`)
+  // guarantees the server never receives a sentinel id even if future call
+  // sites drop the `enabled` gate.
+  const input =
+    enabled && dedupedOrgIds.length > 0 && (dedupedIds === undefined || dedupedIds.length > 0)
+      ? dedupedIds === undefined
+        ? { organizationIds: dedupedOrgIds }
+        : { organizationIds: dedupedOrgIds, userIds: dedupedIds }
+      : skipToken;
   return useQuery({
-    ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
-      dedupedOrgIds.length > 0 && dedupedIds.length > 0
-        ? { organizationIds: dedupedOrgIds, userIds: dedupedIds }
-        : skipToken,
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
+    ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(input, USAGE_QUERY_TRPC_OPTIONS),
+    enabled,
     retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
   });
 }

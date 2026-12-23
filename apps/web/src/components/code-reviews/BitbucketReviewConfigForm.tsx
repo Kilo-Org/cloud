@@ -89,6 +89,8 @@ const DEFAULT_CONFIG: BitbucketReviewConfig = {
   sandboxAllocation: null,
 };
 
+const noopCouncilChange = () => undefined;
+
 function configFingerprint(config: BitbucketReviewConfig): string {
   return JSON.stringify({
     ...config,
@@ -299,18 +301,21 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     [draft.repositoryExcludedBaseBranches]
   );
 
-  const handleAddOverrideRepository = (repository: { id: RepositoryId; full_name: string }) => {
-    const repositoryId = repository.id;
-    if (typeof repositoryId !== 'string') return;
-    setDraftRepositories(prev =>
-      new Map(prev).set(repositoryIdKey(repositoryId), {
-        id: repositoryId,
-        full_name: repository.full_name,
-      })
-    );
-  };
+  const handleAddOverrideRepository = useCallback(
+    (repository: { id: RepositoryId; full_name: string }) => {
+      const repositoryId = repository.id;
+      if (typeof repositoryId !== 'string') return;
+      setDraftRepositories(prev =>
+        new Map(prev).set(repositoryIdKey(repositoryId), {
+          id: repositoryId,
+          full_name: repository.full_name,
+        })
+      );
+    },
+    []
+  );
 
-  const handleRemoveOverrideRepository = (repositoryId: RepositoryId) => {
+  const handleRemoveOverrideRepository = useCallback((repositoryId: RepositoryId) => {
     if (typeof repositoryId !== 'string') return;
     setDraft(current => ({
       ...current,
@@ -326,40 +331,39 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       next.delete(repositoryIdKey(repositoryId));
       return next;
     });
-  };
+  }, []);
 
-  const handleOverrideChange = (
-    repositoryId: RepositoryId,
-    value: RepositoryModelOverrideValue | null
-  ) => {
-    if (typeof repositoryId !== 'string') return;
-    setDraft(current => {
-      const rest = current.repositoryModelOverrides.filter(
-        override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
-      );
-      return {
-        ...current,
-        repositoryModelOverrides: value ? [...rest, { repositoryId, ...value }] : rest,
-      };
-    });
-  };
+  const handleOverrideChange = useCallback(
+    (repositoryId: RepositoryId, value: RepositoryModelOverrideValue | null) => {
+      if (typeof repositoryId !== 'string') return;
+      setDraft(current => {
+        const rest = current.repositoryModelOverrides.filter(
+          override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
+        );
+        return {
+          ...current,
+          repositoryModelOverrides: value ? [...rest, { repositoryId, ...value }] : rest,
+        };
+      });
+    },
+    []
+  );
 
-  const handleRepositoryBranchesChange = (
-    repositoryId: RepositoryId,
-    repoFullName: string,
-    branches: string[]
-  ) => {
-    setDraft(current => {
-      const rest = current.repositoryExcludedBaseBranches.filter(
-        entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
-      );
-      return {
-        ...current,
-        repositoryExcludedBaseBranches:
-          branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }],
-      };
-    });
-  };
+  const handleRepositoryBranchesChange = useCallback(
+    (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => {
+      setDraft(current => {
+        const rest = current.repositoryExcludedBaseBranches.filter(
+          entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
+        );
+        return {
+          ...current,
+          repositoryExcludedBaseBranches:
+            branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }],
+        };
+      });
+    },
+    []
+  );
 
   const invalidateBitbucketQueries = async () => {
     await Promise.all([
@@ -965,7 +969,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             onRemoveRepository={handleRemoveOverrideRepository}
             onOverrideChange={handleOverrideChange}
             onBranchesChange={handleRepositoryBranchesChange}
-            onCouncilChange={() => undefined}
+            onCouncilChange={noopCouncilChange}
           />
 
           <div className="flex flex-col gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">

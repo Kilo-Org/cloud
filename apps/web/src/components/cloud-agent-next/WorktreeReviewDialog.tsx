@@ -1,6 +1,6 @@
 'use client';
 
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { MessageSquareText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -22,7 +22,100 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { MAX_WORKTREE_REVIEW_COMMENT_LENGTH, type WorktreeReviewComment } from './worktree-review';
 import type { useWorktreeReview } from './useWorktreeReview';
+import { worktreeReviewScopeKey } from './worktree-review-state';
 import { WorktreeReviewList } from './WorktreeReviewList';
+
+const OVERALL_SUMMARY_COMMIT_DEBOUNCE_MS = 250;
+
+type OverallSummaryControls = {
+  flush: () => void;
+  cancel: () => void;
+};
+
+function clearPendingTimer(timer: { current: ReturnType<typeof setTimeout> | null }) {
+  if (timer.current !== null) {
+    clearTimeout(timer.current);
+    timer.current = null;
+  }
+}
+
+function OverallSummaryField({
+  id,
+  value,
+  disabled,
+  onCommit,
+  controls,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onCommit: (value: string) => void;
+  controls: { current: OverallSummaryControls | null };
+}) {
+  const [localValue, setLocalValue] = useState(value);
+  const syncedValue = useRef(value);
+  const committedValue = useRef(value);
+  const latestValue = useRef(value);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+  const commitRef = useRef<() => void>(() => {});
+  const cancelRef = useRef<() => void>(() => {});
+
+  commitRef.current = () => {
+    clearPendingTimer(timer);
+    const next = latestValue.current;
+    if (disabledRef.current || next === committedValue.current) return;
+    committedValue.current = next;
+    onCommitRef.current(next);
+  };
+
+  cancelRef.current = () => {
+    clearPendingTimer(timer);
+    latestValue.current = committedValue.current;
+  };
+
+  useEffect(() => {
+    if (value === syncedValue.current) return;
+    syncedValue.current = value;
+    if (value === committedValue.current) return;
+    clearPendingTimer(timer);
+    committedValue.current = value;
+    latestValue.current = value;
+    setLocalValue(value);
+  }, [value]);
+
+  useEffect(() => {
+    controls.current = {
+      flush: () => commitRef.current(),
+      cancel: () => cancelRef.current(),
+    };
+    return () => {
+      controls.current = null;
+      clearPendingTimer(timer);
+    };
+  }, [controls]);
+
+  return (
+    <Textarea
+      id={id}
+      value={localValue}
+      rows={3}
+      maxLength={MAX_WORKTREE_REVIEW_COMMENT_LENGTH}
+      disabled={disabled}
+      onChange={event => {
+        const next = event.target.value;
+        setLocalValue(next);
+        latestValue.current = next;
+        clearPendingTimer(timer);
+        timer.current = setTimeout(() => commitRef.current(), OVERALL_SUMMARY_COMMIT_DEBOUNCE_MS);
+      }}
+      onBlur={() => commitRef.current()}
+    />
+  );
+}
 
 export function WorktreeReviewDialog({
   review,
@@ -32,8 +125,22 @@ export function WorktreeReviewDialog({
   onOpenComment: (comment: WorktreeReviewComment) => void;
 }) {
   const overallId = useId();
+  const summaryControls = useRef<OverallSummaryControls | null>(null);
   const draft = review.draft;
   if (!review.visible || !draft) return null;
+  const summaryKey = review.scope ? worktreeReviewScopeKey(review.scope) : 'no-scope';
+  const closeDialog = (open: boolean) => {
+    if (!open) summaryControls.current?.flush();
+    review.setOpen(open);
+  };
+  const sendReview = () => {
+    summaryControls.current?.flush();
+    void review.send();
+  };
+  const discardReview = () => {
+    summaryControls.current?.cancel();
+    review.discardDraft();
+  };
   const busy = draft.delivery.phase === 'preparing' || draft.delivery.phase === 'sending';
   const unresolved = draft.delivery.phase === 'unknown';
   const destinationExists = review.destinations.some(
@@ -49,7 +156,7 @@ export function WorktreeReviewDialog({
         draft.editor !== null));
 
   return (
-    <Dialog open={review.open} onOpenChange={review.setOpen}>
+    <Dialog open={review.open} onOpenChange={closeDialog}>
       <DialogTrigger asChild>
         <Button
           type="button"
@@ -73,13 +180,13 @@ export function WorktreeReviewDialog({
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
           <div className="space-y-2">
             <Label htmlFor={overallId}>Summary</Label>
-            <Textarea
+            <OverallSummaryField
+              key={summaryKey}
               id={overallId}
               value={draft.overall}
-              rows={3}
-              maxLength={MAX_WORKTREE_REVIEW_COMMENT_LENGTH}
               disabled={review.locked}
-              onChange={event => review.setOverall(event.target.value)}
+              onCommit={review.setOverall}
+              controls={summaryControls}
             />
           </div>
           <WorktreeReviewList
@@ -131,7 +238,7 @@ export function WorktreeReviewDialog({
             variant="ghost"
             className="min-h-11 sm:min-h-8"
             disabled={review.locked || unresolved}
-            onClick={review.discardDraft}
+            onClick={discardReview}
           >
             Discard review
           </Button>
@@ -170,7 +277,7 @@ export function WorktreeReviewDialog({
               type="button"
               className="min-h-11 sm:min-h-8"
               disabled={sendDisabled}
-              onClick={() => void review.send()}
+              onClick={sendReview}
             >
               {busy ? 'Sending review…' : unresolved ? 'Retry same review' : 'Send review'}
             </Button>

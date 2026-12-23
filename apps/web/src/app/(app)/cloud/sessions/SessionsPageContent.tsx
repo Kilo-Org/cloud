@@ -73,7 +73,9 @@ type PlatformFilterValue =
   | 'other';
 type SessionFilterValue = 'all' | 'shared';
 
-export function SessionsPageContent() {
+export function SessionsPageContent({
+  organizationId: organizationIdProp,
+}: { organizationId?: string } = {}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -100,8 +102,9 @@ export function SessionsPageContent() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Determine if we're in an organization context
-  const organizationId = pathname.match(/^\/organizations\/([^/]+)/)?.[1];
+  // Determine if we're in an organization context; the server-passed prop wins so
+  // the client query key matches the prefetched `organization.id`.
+  const organizationId = organizationIdProp ?? pathname.match(/^\/organizations\/([^/]+)/)?.[1];
 
   const handleSessionsDeleted = useCallback(
     (event: SessionDeletionEvent) => {

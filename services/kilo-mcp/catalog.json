@@ -50191,8 +50191,7 @@
         }
       },
       "required": [
-        "organizationIds",
-        "userIds"
+        "organizationIds"
       ]
     },
     "tags": [

@@ -735,9 +735,7 @@ async function handleOtherOAuthRequest(
   }
   const backchannel: BackchannelLogoutKickDeps = {
     ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
-    ...(deps.backchannelOutbox !== undefined
-      ? { backchannelOutbox: deps.backchannelOutbox }
-      : {}),
+    ...(deps.backchannelOutbox !== undefined ? { backchannelOutbox: deps.backchannelOutbox } : {}),
     ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
   };
   if (pathname === UTS_END_SESSION_PATH) {

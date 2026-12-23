@@ -437,9 +437,10 @@ describe('session-end OIDC grant revocation decoupled from backchannel_logout_ur
 describe('device sign-out and switch-account feed publication and backchannel kick', () => {
   const origin = new URL(UTS_ENDPOINTS.development.issuer).origin;
 
-  function makeSignInDeps(
-    endSession: SignInStore['endSession']
-  ): { deps: SignInDeps; hashes: Uint8Array[] } {
+  function makeSignInDeps(endSession: SignInStore['endSession']): {
+    deps: SignInDeps;
+    hashes: Uint8Array[];
+  } {
     const hashes: Uint8Array[] = [];
     const store = {
       endSession: async (environment, hash) => {

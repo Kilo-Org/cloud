@@ -1,6 +1,210 @@
-import { describe, expect, it } from '@jest/globals';
-import { describeRouteStep, failsAtStep, isRoutingPreviewModelId } from './BYOKRoutingPreview';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type * as BYOKRoutingPreviewModule from './BYOKRoutingPreview';
 import type { ByokRoutePreviewStep } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+
+let BYOKRoutingPreview: typeof BYOKRoutingPreviewModule.BYOKRoutingPreview;
+let describeRouteStep: typeof BYOKRoutingPreviewModule.describeRouteStep;
+let failsAtStep: typeof BYOKRoutingPreviewModule.failsAtStep;
+let isRoutingPreviewModelId: typeof BYOKRoutingPreviewModule.isRoutingPreviewModelId;
+
+type SelectorListResult = {
+  data?: { data: Array<Record<string, unknown>> };
+  isLoading: boolean;
+  error: Error | null;
+};
+
+const mockSelectorCalls: Array<{
+  organizationId: string | undefined;
+  enabled: unknown;
+  audience: unknown;
+  cacheOptions: unknown;
+}> = [];
+let mockSelectorResult: SelectorListResult = { isLoading: false, error: null };
+let mockPreviewError: Error | null = null;
+
+const mockTrpc = {
+  byok: {
+    previewRouting: {
+      queryOptions: (input: unknown) => ({ kind: 'preview', input }),
+    },
+  },
+  models: {
+    preferred: {
+      queryOptions: () => ({ kind: 'preferred' }),
+    },
+  },
+};
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { kind?: string }) => {
+    if (options?.kind === 'preview') {
+      return { data: undefined, isFetching: false, error: mockPreviewError };
+    }
+    return { data: undefined, isLoading: false, error: null };
+  },
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: (
+    organizationId: string | undefined,
+    enabled?: boolean,
+    audience?: unknown,
+    cacheOptions?: unknown
+  ) => {
+    mockSelectorCalls.push({ organizationId, enabled, audience, cacheOptions });
+    return mockSelectorResult;
+  },
+}));
+
+jest.mock('@/components/shared/usePreferredModels', () => ({
+  usePreferredModels: () => [],
+}));
+
+jest.mock('@/lib/hooks/use-model-preferences', () => ({
+  useModelFavorites: () => ({
+    favorites: [],
+    favoritesError: null,
+    refetchFavorites: jest.fn(),
+    addFavorite: jest.fn(),
+    removeFavorite: jest.fn(),
+  }),
+}));
+
+jest.mock('./ByokConnections', () => ({
+  byokCardContentClass: '',
+}));
+
+jest.mock('@/components/ui/popover', () => {
+  const R = jest.requireActual<typeof React>('react');
+  const OpenContext = R.createContext<{ open: boolean; onOpenChange?: (value: boolean) => void }>({
+    open: false,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (value: boolean) => void;
+      children?: React.ReactNode;
+    }) =>
+      R.createElement(
+        OpenContext.Provider,
+        { value: { open: open === true, onOpenChange } },
+        children
+      ),
+    PopoverTrigger: ({ asChild, children }: { asChild?: boolean; children?: React.ReactNode }) => {
+      const context = R.useContext(OpenContext);
+      if (!asChild) return children;
+      const child = R.Children.only(children) as React.ReactElement<{
+        onClick?: (event: unknown) => void;
+      }>;
+      return R.cloneElement(child, {
+        onClick: (event: unknown) => {
+          child.props.onClick?.(event);
+          context.onOpenChange?.(!context.open);
+        },
+      });
+    },
+    PopoverContent: ({ children }: { children?: React.ReactNode }) => {
+      const context = R.useContext(OpenContext);
+      return context.open ? R.createElement('div', { 'data-popover-content': '' }, children) : null;
+    },
+  };
+});
+
+jest.mock('@/components/ui/button', () => {
+  const R = jest.requireActual<typeof React>('react');
+  const Button = R.forwardRef<
+    HTMLButtonElement,
+    React.ButtonHTMLAttributes<HTMLButtonElement> & {
+      variant?: string;
+      size?: string;
+      asChild?: boolean;
+    }
+  >(({ variant: _variant, size: _size, asChild: _asChild, ...props }, ref) =>
+    R.createElement('button', { ...props, ref })
+  );
+  Button.displayName = 'Button';
+  return { Button };
+});
+
+jest.mock('@/components/ui/command', () => {
+  const R = jest.requireActual<typeof React>('react');
+  return {
+    Command: ({ children }: { children?: React.ReactNode }) =>
+      R.createElement('div', null, children),
+    CommandInput: ({
+      onValueChange: _onValueChange,
+      placeholder,
+    }: {
+      onValueChange?: (value: string) => void;
+      placeholder?: string;
+    }) => R.createElement('input', { placeholder }),
+    CommandList: R.forwardRef<HTMLDivElement, { children?: React.ReactNode }>(({ children }, ref) =>
+      R.createElement('div', { ref }, children)
+    ),
+    CommandGroup: ({ children }: { children?: React.ReactNode }) =>
+      R.createElement('div', null, children),
+    CommandItem: ({
+      onSelect: _onSelect,
+      children,
+    }: {
+      onSelect?: () => void;
+      children?: React.ReactNode;
+    }) => R.createElement('div', null, children),
+  };
+});
+
+jest.mock('@/components/ui/tooltip', () => ({
+  Tooltip: ({ children }: { children?: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children?: React.ReactNode }) => children,
+  TooltipContent: ({ children }: { children?: React.ReactNode }) => children,
+}));
+
+jest.mock('@/components/ui/label', () => ({
+  Label: ({ children, ...props }: React.ComponentProps<'label'>) =>
+    createElement('label', props, children),
+}));
+
+jest.mock('@/components/ui/skeleton', () => ({
+  Skeleton: (props: React.ComponentProps<'div'>) => createElement('div', props),
+}));
+
+jest.mock('@/components/ui/card', () => ({
+  Card: ({ children }: { children?: React.ReactNode }) => children,
+  CardContent: ({ children }: { children?: React.ReactNode }) => children,
+  CardDescription: ({ children }: { children?: React.ReactNode }) => children,
+  CardHeader: ({ children }: { children?: React.ReactNode }) => children,
+  CardTitle: ({ children }: { children?: React.ReactNode }) => children,
+}));
+
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children }: { children?: React.ReactNode }) => children,
+}));
+
+jest.mock('@/components/ui/select', () => ({
+  Select: ({ children }: { children?: React.ReactNode }) => children,
+  SelectTrigger: ({ children }: { children?: React.ReactNode }) => children,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children?: React.ReactNode }) => children,
+  SelectItem: ({ children }: { children?: React.ReactNode }) => children,
+}));
+
+jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+
+beforeAll(async () => {
+  ({ BYOKRoutingPreview, describeRouteStep, failsAtStep, isRoutingPreviewModelId } =
+    await import('./BYOKRoutingPreview'));
+});
 
 const NAMES: Record<string, string> = {
   'zai-coding': 'Z.ai Coding Plan',
@@ -328,5 +532,150 @@ describe('isRoutingPreviewModelId', () => {
   it('offers an id that only resembles a private provider id', () => {
     expect(isRoutingPreviewModelId('private-short/model')).toBe(true);
     expect(isRoutingPreviewModelId('private-a1b2c3d4e5')).toBe(true);
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'React',
+    'window',
+    'document',
+    'HTMLElement',
+    'Element',
+    'Node',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    previous.set(name, globals[name]);
+  }
+  Object.assign(globals, {
+    React,
+    window: parsed.window,
+    document: parsed.document,
+    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
+    Element: (parsed.window as { Element: typeof Element }).Element,
+    Node: (parsed.window as { Node: typeof Node }).Node,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = parsed.document.getElementById('root');
+  if (!container) throw new Error('root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+describe('BYOKRoutingPreview deferred model catalog', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    mockSelectorCalls.length = 0;
+    mockSelectorResult = { isLoading: false, error: null };
+    mockPreviewError = null;
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  async function renderPreview() {
+    const dom = installDom();
+    container = dom.container;
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    await act(async () => {
+      root?.render(
+        createElement(BYOKRoutingPreview, {
+          organizationId: 'org-1',
+          getProviderName,
+        })
+      );
+      await Promise.resolve();
+    });
+    return container;
+  }
+
+  function modelTrigger() {
+    const trigger = container.querySelector<HTMLButtonElement>('button[role="combobox"]');
+    if (!trigger) throw new Error('model combobox trigger missing');
+    return trigger;
+  }
+
+  it('defers the catalog fetch until picker intent and reuses bounded metadata cache', async () => {
+    await renderPreview();
+
+    expect(mockSelectorCalls.at(-1)).toEqual({
+      organizationId: 'org-1',
+      enabled: false,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: 15 * 60 * 1000,
+        gcTime: 15 * 60 * 1000,
+      },
+    });
+    const trigger = modelTrigger();
+    expect(trigger.disabled).toBe(false);
+
+    mockSelectorResult = { isLoading: true, error: null };
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+
+    expect(mockSelectorCalls.at(-1)?.enabled).toBe(true);
+    expect(mockSelectorCalls.at(-1)?.cacheOptions).toEqual({
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+    expect(container.querySelector('[data-popover-content]')?.textContent).toContain(
+      'Loading models...'
+    );
+  });
+
+  it('shows the empty catalog state in the open picker after the fetch completes', async () => {
+    await renderPreview();
+    const trigger = modelTrigger();
+
+    mockSelectorResult = { data: { data: [] }, isLoading: false, error: null };
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+
+    expect(mockSelectorCalls.at(-1)?.enabled).toBe(true);
+    expect(container.querySelector('[data-popover-content]')?.textContent).toContain(
+      'No models available'
+    );
+    expect(modelTrigger()).toBe(trigger);
+  });
+
+  it('shows the model catalog error after picker intent', async () => {
+    await renderPreview();
+    const trigger = modelTrigger();
+
+    mockSelectorResult = { isLoading: false, error: new Error('catalog failed') };
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(
+      'Models could not be loaded. Reload the page to try again.'
+    );
   });
 });

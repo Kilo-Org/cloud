@@ -179,8 +179,8 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
             }
           };
           Alert.alert(
-            t('modelChat.markdownLink.hostConfirmTitle'),
-            t('modelChat.markdownLink.hostConfirmMessage', { host: destination.host }),
+            t('agentChat.markdownLink.hostConfirmTitle'),
+            t('agentChat.markdownLink.hostConfirmMessage', { host: destination.host }),
             [
               {
                 text: t('common.cancel'),
@@ -190,7 +190,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
                 },
               },
               {
-                text: t('modelChat.markdownLink.open'),
+                text: t('agentChat.markdownLink.open'),
                 onPress: () => {
                   release(true);
                 },

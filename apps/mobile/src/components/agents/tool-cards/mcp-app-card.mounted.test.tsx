@@ -150,10 +150,10 @@ describe('McpAppToolCard external links', () => {
     expect(mocks.openExternalUrl).not.toHaveBeenCalled();
     expect(mocks.alert).toHaveBeenCalledTimes(1);
     const [title, message, buttons] = lastAlert();
-    expect(title).toBe('modelChat.markdownLink.hostConfirmTitle');
-    expect(message).toBe('modelChat.markdownLink.hostConfirmMessage:example.com');
+    expect(title).toBe('agentChat.markdownLink.hostConfirmTitle');
+    expect(message).toBe('agentChat.markdownLink.hostConfirmMessage:example.com');
     expect(buttons[0]).toMatchObject({ text: 'common.cancel', style: 'cancel' });
-    expect(buttons[1]?.text).toBe('modelChat.markdownLink.open');
+    expect(buttons[1]?.text).toBe('agentChat.markdownLink.open');
 
     buttons[1]?.onPress?.();
 

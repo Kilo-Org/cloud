@@ -430,7 +430,11 @@ export function integrityFindings({
         (record.type === 'NS' ||
           record.type === 'SOA' ||
           (record.type === 'CAA' &&
-            ALLOWED_APEX_CAA_CONTENTS.has(String(record.content ?? '').trim().toLowerCase())))
+            ALLOWED_APEX_CAA_CONTENTS.has(
+              String(record.content ?? '')
+                .trim()
+                .toLowerCase()
+            )))
       )
         continue;
       if (

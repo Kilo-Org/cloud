@@ -2114,7 +2114,10 @@ test('integrity finding messages over 120 chars are not truncated mid-sentence a
   const sectionBlocks = payload.blocks.filter(b => b.type === 'section');
   assert.ok(sectionBlocks.length >= 4, 'expected findings to split across multiple section blocks');
   for (const block of sectionBlocks) {
-    assert.ok(block.text.text.length <= 3000, `section block exceeded 3000 chars: ${block.text.text.length}`);
+    assert.ok(
+      block.text.text.length <= 3000,
+      `section block exceeded 3000 chars: ${block.text.text.length}`
+    );
   }
   assert.match(
     outputs.payload,

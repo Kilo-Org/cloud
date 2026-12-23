@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   kilocode_users,
   organization_memberships,
@@ -78,6 +78,30 @@ export class ServiceAccountNotFoundError extends Error {
 
 const monthlyLimits = alias(organization_user_limits, 'sa_monthly_limits');
 const monthlyUsage = alias(organization_user_usage, 'sa_monthly_usage');
+
+const SERVICE_ACCOUNT_ID_DOMAIN = 'kilocode:service-account:v1';
+
+/** Deterministic RFC 9562 version-8 UUID for (canonicalOrgId, idempotencyKey). */
+function serviceAccountIdFor(organizationId: string, idempotencyKey: string): string {
+  const digest = createHash('sha256')
+    .update(SERVICE_ACCOUNT_ID_DOMAIN, 'utf8')
+    .update('\0', 'utf8')
+    .update(organizationId, 'utf8')
+    .update('\0', 'utf8')
+    .update(idempotencyKey, 'utf8')
+    .digest()
+    .subarray(0, 16);
+  digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x80;
+  digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
+  const hex = digest.toString('hex');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
+}
 
 export async function listOrganizationServiceAccounts(
   organizationId: string
@@ -168,6 +192,7 @@ export async function createOrganizationServiceAccount(input: {
   dailyLimitUsd?: number | null;
   monthlyLimitUsd?: number | null;
   maxAccountsPerOrg?: number;
+  idempotencyKey?: string;
 }): Promise<OrganizationServiceAccount> {
   const maxAccounts = input.maxAccountsPerOrg ?? DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG;
   const trimmedName = input.name.trim();
@@ -190,6 +215,27 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountNotFoundError();
     }
 
+    const deterministicId =
+      input.idempotencyKey === undefined
+        ? null
+        : serviceAccountIdFor(canonicalOrgId, input.idempotencyKey);
+    if (deterministicId !== null) {
+      const [existing] = await tx
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, deterministicId))
+        .limit(1);
+      if (existing) {
+        if (
+          existing.deleted_at !== null ||
+          existing.organization_id.toLowerCase() !== canonicalOrgId
+        ) {
+          throw new ServiceAccountNotFoundError();
+        }
+        return existing;
+      }
+    }
+
     const [active] = await tx
       .select({ total: count() })
       .from(organization_service_accounts)
@@ -203,7 +249,7 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountLimitReachedError(maxAccounts);
     }
 
-    const id = randomUUID();
+    const id = deterministicId ?? randomUUID();
     const kiloUserId = serviceAccountUserId(id);
     const email = serviceAccountEmail(id);
 

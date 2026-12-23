@@ -2,7 +2,9 @@ import { eq } from 'drizzle-orm';
 import { kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
+  UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_ORGS_LIST_SCOPE,
+  UtsIdempotencyKeySchema,
   UtsOrgServiceAccountCreateRequestSchema,
   type UtsOrgServiceAccountCreateResponse,
 } from '@kilocode/uts-contracts';
@@ -49,6 +51,10 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { appUserId, organizationId, name } = parsed.data;
+  const rawIdempotencyKey = request.headers.get(UTS_IDEMPOTENCY_KEY_HEADER);
+  const parsedIdempotencyKey =
+    rawIdempotencyKey === null ? null : UtsIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+  const idempotencyKey = parsedIdempotencyKey?.success ? parsedIdempotencyKey.data : undefined;
   if (
     name.length === 0 ||
     hasControlChar(name) ||
@@ -96,6 +102,7 @@ export async function POST(request: Request): Promise<Response> {
       organizationId,
       name,
       createdByUserId: appUserId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
     return reply(
       {

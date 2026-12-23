@@ -1,7 +1,9 @@
 import {
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
   UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+  UtsIdempotencyKeySchema,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UtsOrgServiceAccountCreateResponseSchema,
@@ -214,6 +216,10 @@ export function stsServiceAccountCreator(
   brokerProof: WebBrokerProof
 ): ServiceAccountCreator {
   return async input => {
+    const { idempotencyKey, ...body } = input;
+    if (!UtsIdempotencyKeySchema.safeParse(idempotencyKey).success) {
+      return { outcome: 'retry' };
+    }
     const answer = await readWebAnswer(
       binding,
       config,
@@ -221,7 +227,8 @@ export function stsServiceAccountCreator(
       {
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
-        body: input,
+        body,
+        headers: { [UTS_IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
       },
       'uts.orgs_directory.failed',
       brokerProof

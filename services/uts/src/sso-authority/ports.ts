@@ -28,9 +28,13 @@ export const AUTHORITY_CALL_DEADLINE_MS = 18_000;
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
 
-/** Creates an organization Service Account inline during OAuth 2.1 consent approval. */
+/**
+ * Creates an organization Service Account inline during OAuth 2.1 consent approval. The
+ * `idempotencyKey` is retry-invariant and travels in the `Idempotency-Key` header, never in the
+ * strict JSON request body.
+ */
 export type ServiceAccountCreator = (
-  input: UtsOrgServiceAccountCreateRequest
+  input: UtsOrgServiceAccountCreateRequest & { idempotencyKey: string }
 ) => Promise<UtsOrgServiceAccountCreateResponse>;
 
 /**

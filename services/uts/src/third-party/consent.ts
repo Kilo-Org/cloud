@@ -45,7 +45,7 @@ import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { switchAccountFor } from '../signin/switch-account';
-import { sha256 } from '../token/credentials';
+import { base64url, sha256 } from '../token/credentials';
 import type {
   AccountConsents,
   ConsentCursor,
@@ -84,6 +84,20 @@ const TIER_B_RECENT_SIGN_IN_MS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
 
 /** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
 const RETRY_ORG_PARAM = 'retry_org';
+
+/**
+ * The authorization URL a Service Account creation belongs to, without the parameters a failed
+ * POST retry adds (`prompt=consent`, `retry_org`). Query parameters are sorted so a retry reaches
+ * the same canonical URL and therefore the same idempotency key.
+ */
+function canonicalServiceAccountRequestUrl(url: URL): string {
+  const canonical = new URL(url.href);
+  canonical.hash = '';
+  canonical.searchParams.delete('prompt');
+  canonical.searchParams.delete(RETRY_ORG_PARAM);
+  canonical.searchParams.sort();
+  return canonical.href;
+}
 
 /**
  * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
@@ -622,10 +636,25 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               );
             }
           }
+          // Stable across POST retries, including after a post-commit timeout or gateway error:
+          // the retry URL adds `prompt` and `retry_org`, which the canonical URL excludes.
+          const idempotencyKey = `sa-create.v1.${base64url(
+            await sha256(
+              JSON.stringify([
+                'service-account-create',
+                session.sessionId,
+                session.accountId,
+                orgId.toLowerCase(),
+                rawNewSaName,
+                canonicalServiceAccountRequestUrl(requestUrl),
+              ])
+            )
+          )}`;
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
             name: rawNewSaName,
+            idempotencyKey,
           });
           if (created.outcome === 'retry') {
             return failed(

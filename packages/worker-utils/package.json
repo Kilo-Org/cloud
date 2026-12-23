@@ -104,7 +104,6 @@
     "./aws-stack-proxy": "./src/aws-stack-proxy.ts",
     "./aws-stack-proxy-proof": "./src/aws-stack-proxy-proof.ts",
     "./direct-byok-model": "./src/direct-byok-model.ts",
-    "./unavailable-model-id": "./src/unavailable-model-id.ts",
     "./user-id-encoding": "./src/user-id-encoding.ts",
     "./github-task-grant": "./src/github-task-grant.ts",
     "./github-task-archive": "./src/github-task-archive.ts",

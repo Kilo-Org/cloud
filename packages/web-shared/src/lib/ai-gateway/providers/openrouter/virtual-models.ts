@@ -8,7 +8,6 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 
 /**
  * Snapshot home for gateway models that no inference provider lists, such as
@@ -94,7 +93,7 @@ export function injectVirtualModels(params: {
     if (
       snapshotModelIds.has(snapshotId) ||
       catalogModel.id.endsWith(':batch') ||
-      isModelInUnavailableSet(unavailableModelIds, catalogModel.id)
+      unavailableModelIds.has(catalogModel.id)
     ) {
       continue;
     }

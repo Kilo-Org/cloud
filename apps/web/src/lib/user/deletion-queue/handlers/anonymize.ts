@@ -24,7 +24,6 @@ import {
   type OwnedByUserDeleteTable,
 } from '@/lib/user/owned-by-user-batch-delete';
 import { ClaudeProfileDeletionError, deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
-import { prepareWebhookTriggersForErasure } from '@/lib/user/webhook-trigger-erasure';
 
 type DrainResult =
   | { kind: 'drained'; progress: UserDeletionTaskProgress | undefined }
@@ -113,20 +112,6 @@ export const handleAnonymize: DeletionHandler = async ({ request, step, context 
     USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS
   ) {
     return { kind: 'continue', progress };
-  }
-
-  try {
-    await prepareWebhookTriggersForErasure(userId, {
-      deadlineMs: context.deadlineAt - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
-      signal: context.signal,
-    });
-  } catch {
-    return {
-      kind: 'retry',
-      errorCode: 'webhook_trigger_cleanup_failed',
-      httpStatusClass: 'error',
-      progress,
-    };
   }
 
   try {

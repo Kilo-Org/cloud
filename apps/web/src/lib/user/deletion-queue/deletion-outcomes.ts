@@ -23,6 +23,10 @@ import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-re
 import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
+import {
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
 } from '../blocked-openai-identities';
@@ -224,18 +228,31 @@ async function persistAnonymizeSuccessTx(params: {
       deletedDeviceSessionIds,
     };
   };
-  const closeAfterCommit = (
+  const closeAfterCommit = async (
     result: PersistTaskOutcomeResult & { deletedDeviceSessionIds?: readonly string[] }
-  ): PersistTaskOutcomeResult => {
+  ): Promise<PersistTaskOutcomeResult> => {
     const { deletedDeviceSessionIds, ...rest } = result;
     if (rest.kind === 'applied' && rest.anonymizedUserId) {
+      const anonymizedUserId = rest.anonymizedUserId;
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }
-      void scheduleDeviceSessionRealtimeClose(
-        { kiloUserId: rest.anonymizedUserId },
-        { persist: false }
+      void scheduleDeviceSessionRealtimeClose({ kiloUserId: anonymizedUserId }, { persist: false });
+      const baseDeadline =
+        params.handlerDeadlineAt ?? Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS;
+      const deadlineMs = Math.min(
+        Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+        baseDeadline - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS
       );
+      if (deadlineMs > Date.now()) {
+        try {
+          await flushWebhookTriggerErasureForUser(anonymizedUserId, { deadlineMs });
+        } catch (error) {
+          console.warn('Webhook trigger erasure deferred', {
+            errorName: error instanceof Error ? error.name : 'Unknown',
+          });
+        }
+      }
     }
     return rest;
   };
@@ -245,12 +262,12 @@ async function persistAnonymizeSuccessTx(params: {
     USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
     USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
   if (abortWaitAfterMs <= 0) {
-    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
+    return await closeAfterCommit(await db.transaction(tx => persist(tx, true)));
   }
 
   const signal = AbortSignal.timeout(abortWaitAfterMs);
   try {
-    return closeAfterCommit(await withWebAuthorityWriter(persist, { signal }));
+    return await closeAfterCommit(await withWebAuthorityWriter(persist, { signal }));
   } catch (error) {
     if (
       !signal.aborted ||
@@ -258,7 +275,7 @@ async function persistAnonymizeSuccessTx(params: {
     ) {
       throw error;
     }
-    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
+    return await closeAfterCommit(await db.transaction(tx => persist(tx, true)));
   }
 }
 

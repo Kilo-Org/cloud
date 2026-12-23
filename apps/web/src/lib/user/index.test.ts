@@ -259,6 +259,7 @@ import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/
 import { randomBytes, randomUUID } from 'crypto';
 import { v7 } from 'uuid';
 import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
+import { webhookTriggerErasureOutboxId } from '@kilocode/db/external-side-effect-outbox';
 import {
   KiloPassCadence,
   KiloPassIssuanceItemKind,
@@ -518,6 +519,7 @@ describe('User', () => {
     await db.delete(user_deletion_requests);
     await db.delete(operation_ledgers);
     await db.delete(analytics_event_outbox);
+    await db.delete(external_side_effect_outbox);
     await db.delete(device_session_realtime_closes);
     await db.delete(user_data_export_parts);
     await db.delete(user_data_export_outbox);
@@ -5347,7 +5349,7 @@ describe('User', () => {
       ).toEqual([]);
     });
 
-    it('keeps the registry row and aborts erasure when the worker purge fails', async () => {
+    it('keeps a durable cleanup marker when the worker purge fails after erasure commits', async () => {
       const user = await insertTestUser();
       await db.insert(cloud_agent_webhook_triggers).values({
         trigger_id: 'failed-purge-trigger',
@@ -5357,16 +5359,61 @@ describe('User', () => {
       mockDeleteWorkerTrigger
         .mockClear()
         .mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-      await expect(softDeleteUser(user.id)).rejects.toThrow(
-        'Failed to purge webhook trigger failed-purge-trigger before account deletion: worker unavailable'
-      );
+      try {
+        await expect(softDeleteUser(user.id)).resolves.toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
       expect(
         await db
           .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
           .from(cloud_agent_webhook_triggers)
           .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
-      ).toEqual([{ triggerId: 'failed-purge-trigger' }]);
+      ).toEqual([]);
+      const markers = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(
+          and(
+            eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+            eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(user.id))
+          )
+        );
+      expect(markers).toHaveLength(1);
+      expect(markers[0]?.payload).toEqual({
+        userId: user.id,
+        personalTriggerIds: ['failed-purge-trigger'],
+        organizationTriggers: [],
+      });
+      await db
+        .delete(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.id, markers[0]!.id));
+    });
+
+    it('does not touch worker trigger state when an erasure precondition rejects deletion', async () => {
+      const user = await insertTestUser();
+      await db.insert(kiloclaw_instances).values({
+        user_id: user.id,
+        sandbox_id: `active-instance-trigger-block-${randomUUID()}`,
+      });
+      await db.insert(cloud_agent_webhook_triggers).values({
+        trigger_id: 'precondition-blocked-trigger',
+        user_id: user.id,
+        github_repo: 'owner/repo',
+      });
+      mockDeleteWorkerTrigger.mockClear();
+
+      await expect(softDeleteUser(user.id)).rejects.toThrow(SoftDeletePreconditionError);
+
+      expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+          .from(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
+      ).toEqual([{ triggerId: 'precondition-blocked-trigger' }]);
     });
 
     it('clears deleted creator profiles from organization trigger worker configs', async () => {
@@ -5435,7 +5482,7 @@ describe('User', () => {
       ).toEqual([]);
     });
 
-    it('aborts erasure and keeps the profile when clearing a deleted profile fails in the worker', async () => {
+    it('queues worker profile clearing when the organization trigger detach fails after erasure', async () => {
       const user = await insertTestUser();
       const owner = await insertTestUser();
       const organization = await createTestOrganization(
@@ -5456,21 +5503,44 @@ describe('User', () => {
       mockUpdateWorkerTrigger
         .mockClear()
         .mockResolvedValueOnce({ success: false, error: 'worker unavailable', isNotFound: false });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-      await expect(softDeleteUser(user.id)).rejects.toThrow(
-        'Failed to clear deleted profile from webhook trigger profile-clear-failure-trigger before account deletion: worker unavailable'
-      );
+      try {
+        await expect(softDeleteUser(user.id)).resolves.toBeUndefined();
+      } finally {
+        warn.mockRestore();
+      }
       expect(
         await db
           .select()
           .from(agent_environment_profiles)
           .where(eq(agent_environment_profiles.id, deletedProfile.id))
-      ).toHaveLength(1);
+      ).toHaveLength(0);
       const [trigger] = await db
         .select({ profileId: cloud_agent_webhook_triggers.profile_id })
         .from(cloud_agent_webhook_triggers)
         .where(eq(cloud_agent_webhook_triggers.trigger_id, 'profile-clear-failure-trigger'));
-      expect(trigger?.profileId).toBe(deletedProfile.id);
+      expect(trigger?.profileId).toBeNull();
+      const markers = await db
+        .select()
+        .from(external_side_effect_outbox)
+        .where(
+          and(
+            eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+            eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(user.id))
+          )
+        );
+      expect(markers).toHaveLength(1);
+      expect(markers[0]?.payload).toEqual({
+        userId: user.id,
+        personalTriggerIds: [],
+        organizationTriggers: [
+          { triggerId: 'profile-clear-failure-trigger', organizationId: organization.id },
+        ],
+      });
+      await db
+        .delete(external_side_effect_outbox)
+        .where(eq(external_side_effect_outbox.id, markers[0]!.id));
     });
 
     it('purges bot-identity links during direct deletion', async () => {

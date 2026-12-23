@@ -1,5 +1,14 @@
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
-import { agent_environment_profiles, cloud_agent_webhook_triggers } from '@kilocode/db/schema';
+import {
+  claimDueWebhookTriggerErasures,
+  deleteWebhookTriggerErasure,
+  getWebhookTriggerErasure,
+  markInviteEmailFailed,
+  markInviteEmailRetry,
+  reclaimStaleWebhookTriggerErasures,
+  rearmFailedWebhookTriggerErasures,
+  releaseWebhookTriggerErasureClaim,
+} from '@kilocode/db/external-side-effect-outbox';
+import type { WebhookTriggerErasureOutboxPayload } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 
@@ -8,6 +17,17 @@ export type WebhookTriggerErasureOptions = {
   signal?: AbortSignal;
 };
 
+export type WebhookTriggerErasureSummary = {
+  reclaimed: number;
+  claimed: number;
+  delivered: number;
+  retried: number;
+  failed: number;
+};
+
+export const WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS = 30_000;
+
+const DEFAULT_CLAIM_LIMIT = 100;
 const DEADLINE_EXCEEDED_MESSAGE =
   'Account deletion deadline exceeded while cleaning up webhook triggers';
 
@@ -29,71 +49,58 @@ function workerCallOptions(
   };
 }
 
+function isWebhookTriggerErasurePayload(
+  value: unknown
+): value is WebhookTriggerErasureOutboxPayload {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.userId === 'string' &&
+    Array.isArray(candidate.personalTriggerIds) &&
+    candidate.personalTriggerIds.every(item => typeof item === 'string') &&
+    Array.isArray(candidate.organizationTriggers) &&
+    candidate.organizationTriggers.every(
+      item =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as Record<string, unknown>).triggerId === 'string' &&
+        typeof (item as Record<string, unknown>).organizationId === 'string'
+    )
+  );
+}
+
 /**
- * Removes the worker storage that account erasure is about to orphan before the
- * database transaction runs. External side effects stay outside the erasure
- * transaction so a slow worker never holds the account-erasure locks, and a
- * failure leaves the registry rows intact for a retry.
- *
- * Organization triggers survive erasure, so any creator-owned profile they
- * reference has to be cleared from the live worker config as well; otherwise
- * the next projection would copy the deleted profile id back into PostgreSQL
- * and fail its RESTRICT foreign key.
+ * Deletes the personal Trigger DOs captured for an erased account and clears
+ * the deleted creator's profile from organization triggers that outlive it.
+ * Calls are idempotent so both the post-commit attempt and cron retries can
+ * safely rerun after a partial failure.
  */
-export async function prepareWebhookTriggersForErasure(
-  userId: string,
+export async function purgeWebhookTriggersForErasure(
+  payload: WebhookTriggerErasureOutboxPayload,
   options: WebhookTriggerErasureOptions = {}
 ): Promise<void> {
-  const personalTriggers = await db
-    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
-    .from(cloud_agent_webhook_triggers)
-    .where(
-      and(
-        eq(cloud_agent_webhook_triggers.user_id, userId),
-        isNull(cloud_agent_webhook_triggers.organization_id)
-      )
-    );
-
-  const organizationTriggers = await db
-    .select({
-      triggerId: cloud_agent_webhook_triggers.trigger_id,
-      organizationId: cloud_agent_webhook_triggers.organization_id,
-    })
-    .from(cloud_agent_webhook_triggers)
-    .where(
-      and(
-        isNotNull(cloud_agent_webhook_triggers.organization_id),
-        inArray(
-          cloud_agent_webhook_triggers.profile_id,
-          db
-            .select({ id: agent_environment_profiles.id })
-            .from(agent_environment_profiles)
-            .where(eq(agent_environment_profiles.owned_by_user_id, userId))
-        )
-      )
-    );
-
-  if (personalTriggers.length === 0 && organizationTriggers.length === 0) return;
+  if (payload.personalTriggerIds.length === 0 && payload.organizationTriggers.length === 0) {
+    return;
+  }
 
   const { deleteWorkerTrigger, updateWorkerTrigger } =
     await import('@/lib/webhook-agent/webhook-agent-client');
 
-  for (const trigger of personalTriggers) {
+  for (const triggerId of payload.personalTriggerIds) {
     const purge = await deleteWorkerTrigger(
-      userId,
+      payload.userId,
       undefined,
-      trigger.triggerId,
+      triggerId,
       workerCallOptions(options.deadlineMs, options.signal)
     );
     if (!purge.success) {
       throw new Error(
-        `Failed to purge webhook trigger ${trigger.triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
+        `Failed to purge webhook trigger ${triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
       );
     }
   }
 
-  for (const trigger of organizationTriggers) {
-    if (trigger.organizationId === null) continue;
+  for (const trigger of payload.organizationTriggers) {
     const detached = await updateWorkerTrigger(
       undefined,
       trigger.organizationId,
@@ -107,4 +114,99 @@ export async function prepareWebhookTriggersForErasure(
       );
     }
   }
+}
+
+/**
+ * Attempts the queued cleanup immediately after the erasure transaction
+ * commits. Failures leave the durable marker in place for cron retry.
+ */
+export async function flushWebhookTriggerErasureForUser(
+  userId: string,
+  options: WebhookTriggerErasureOptions = {}
+): Promise<void> {
+  const marker = await getWebhookTriggerErasure(db, userId);
+  if (!marker) return;
+  if (!isWebhookTriggerErasurePayload(marker.payload)) return;
+
+  await purgeWebhookTriggersForErasure(marker.payload, options);
+  await deleteWebhookTriggerErasure(db, userId);
+}
+
+/**
+ * Cron drainer for durable webhook trigger erasure cleanups written atomically
+ * with account anonymization. Claims are fenced so concurrent drainers never
+ * process the same row, and a deadline stop releases the claim without
+ * consuming an attempt.
+ */
+export async function dispatchQueuedWebhookTriggerErasures(
+  params: { limit?: number; deadlineMs?: number } = {}
+): Promise<WebhookTriggerErasureSummary> {
+  const [reclaimedRows, rearmedRows] = await Promise.all([
+    reclaimStaleWebhookTriggerErasures(db),
+    rearmFailedWebhookTriggerErasures(db),
+  ]);
+  const requestedLimit = params.limit ?? DEFAULT_CLAIM_LIMIT;
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.floor(requestedLimit))
+    : DEFAULT_CLAIM_LIMIT;
+  const deadlineAt = params.deadlineMs ?? Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS;
+  const summary: WebhookTriggerErasureSummary = {
+    reclaimed: reclaimedRows.length + rearmedRows.length,
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  };
+
+  let remaining = limit;
+  while (remaining > 0 && Date.now() < deadlineAt) {
+    const rows = await claimDueWebhookTriggerErasures(db, remaining);
+    if (rows.length === 0) break;
+    summary.claimed += rows.length;
+    remaining -= rows.length;
+
+    for (const row of rows) {
+      const claimedAt = row.claimed_at;
+      if (!claimedAt || !isWebhookTriggerErasurePayload(row.payload)) {
+        if (claimedAt) {
+          const failed = await markInviteEmailFailed(db, {
+            id: row.id,
+            claimedAt,
+            error: 'webhook_trigger_erasure_malformed',
+          });
+          if (failed) summary.failed += 1;
+        } else {
+          summary.failed += 1;
+        }
+        continue;
+      }
+
+      try {
+        await purgeWebhookTriggersForErasure(row.payload, { deadlineMs: deadlineAt });
+        await deleteWebhookTriggerErasure(db, row.payload.userId);
+        summary.delivered += 1;
+      } catch (error) {
+        if (Date.now() >= deadlineAt) {
+          const released = await releaseWebhookTriggerErasureClaim(db, {
+            id: row.id,
+            claimedAt,
+          });
+          if (released) summary.retried += 1;
+        } else {
+          const retry = await markInviteEmailRetry(db, {
+            id: row.id,
+            claimedAt,
+            error: 'webhook_trigger_erasure_failed',
+          });
+          if (retry?.outcome === 'failed') summary.failed += 1;
+          else if (retry) summary.retried += 1;
+        }
+        console.warn('Webhook trigger erasure deferred', {
+          errorName: error instanceof Error ? error.name : 'Unknown',
+        });
+      }
+    }
+  }
+
+  return summary;
 }

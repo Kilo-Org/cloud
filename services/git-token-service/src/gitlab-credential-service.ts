@@ -159,10 +159,17 @@ export class GitLabCredentialService {
     if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
 
     try {
-      // A zero-row update after a passing fence check means another request refreshed the
-      // timestamp concurrently; the fence itself was already validated by verifyFence.
-      await this.store.markUsed(fence, new Date(now).toISOString(), lastUsedAtStaleBefore(now));
-      return 'ok';
+      const marked = await this.store.markUsed(
+        fence,
+        new Date(now).toISOString(),
+        lastUsedAtStaleBefore(now)
+      );
+      if (marked) return 'ok';
+      // A zero-row update can also mean a fence predicate changed after verifyFence, so
+      // re-check the fence before releasing the credential instead of assuming a concurrent
+      // timestamp refresh.
+      const stillVerified = await this.store.verifyFence(fence);
+      return stillVerified ? 'ok' : 'reconnect_required';
     } catch {
       return 'temporarily_unavailable';
     }

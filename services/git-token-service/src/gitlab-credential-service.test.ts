@@ -670,16 +670,42 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
-  it('treats a zero-row last-use update after a passing fence as a concurrent timestamp win', async () => {
+  it('refuses when the fence changes before the last-use update matches zero rows', async () => {
+    let verifies = 0;
     const service = serviceFor(
       { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
-      async () => false
+      async () => false,
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        return verifies === 1;
+      }
+    );
+    await expect(
+      service.getCredential({ userId: 'user-1' }, project, undefined, {
+        unenrolledFallback: true,
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(verifies).toBe(2);
+  });
+
+  it('treats a zero-row last-use update as a concurrent timestamp win when the fence still holds', async () => {
+    let verifies = 0;
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false, projectSelected: true },
+      async () => false,
+      '2027-07-13',
+      async () => {
+        verifies += 1;
+        return true;
+      }
     );
     await expect(
       service.getCredential({ userId: 'user-1' }, project, undefined, {
         unenrolledFallback: true,
       })
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+    expect(verifies).toBe(2);
   });
 
   it('skips markUsed and still validates the fence when last_used_at is fresh', async () => {

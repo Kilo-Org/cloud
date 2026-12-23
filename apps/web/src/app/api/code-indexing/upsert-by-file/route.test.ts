@@ -13,6 +13,11 @@ import { createFlexibleAIAttributionTracker } from '@/lib/ai-attribution-service
 import { MilvusIndexStorage } from '@/lib/code-indexing/milvus-storage';
 import { EmbeddingService } from '@/lib/embeddings/embedding-providers';
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  CODE_INDEXING_ENABLED_USER_IDS: 'allowlisted-user',
+}));
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server'),
   getUserFromAuth: jest.fn(),
@@ -52,7 +57,7 @@ const FIXED_FAILURE = 'An error occurred while processing the file';
 function upload(organizationId: string | null = ORGANIZATION_ID): NextRequest {
   const form = new FormData();
   form.set('file', new File(['export const a = 1;\n'], 'a.ts'));
-  if (organizationId) form.set('organizationId', organizationId);
+  if (organizationId !== null) form.set('organizationId', organizationId);
   form.set('projectId', 'acme/app');
   form.set('filePath', 'src/a.ts');
   form.set('fileHash', 'hash-1');
@@ -176,6 +181,56 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       message: 'Code indexing is not enabled for this organization',
     });
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { name: 'omitted', organizationId: null },
+    { name: 'empty', organizationId: '' },
+  ])(
+    'refuses a legacy organization-scoped upload with $name organizationId before touching the index',
+    async ({ organizationId }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        authFailedResponse: null,
+        user: { id: 'allowlisted-user', is_admin: false },
+        credential: 'human_bearer',
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const response = await PUT(upload(organizationId));
+
+        expect(response.status).toBe(403);
+        expect(consoleError).not.toHaveBeenCalled();
+        expect(captureException).not.toHaveBeenCalled();
+        expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+        expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+      } finally {
+        consoleError.mockRestore();
+      }
+    }
+  );
+
+  test('refuses a legacy organization-scoped upload naming another organization before membership lookup', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await PUT(upload('6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6c'));
+
+      expect(response.status).toBe(403);
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+      expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   test('keeps 500 for an unexpected failure', async () => {

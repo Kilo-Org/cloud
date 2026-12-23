@@ -747,6 +747,7 @@ function approved(
       accountId: session.accountId,
       browserSessionId: session.sessionId,
       authTime: session.authTime,
+      provenAuthTime: session.provenAuthTime,
       amr: session.amr,
       orgId: pending.orgHint,
       ...(serviceAccountId !== null ? { serviceAccountId } : {}),

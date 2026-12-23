@@ -305,11 +305,12 @@ export function healthyOpenAiChatGptConnection(
  */
 function connectionWriteColumns(
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  isEnabled: boolean = true
 ) {
   return {
     ...sealOpenAiChatGptConnection(healthyOpenAiChatGptConnection(connection), sealingKey),
-    is_enabled: true,
+    is_enabled: isEnabled,
   };
 }
 
@@ -474,17 +475,21 @@ function storedConnectionOf(
  * that already holds the `SELECT ... FOR UPDATE` row lock. The write touches
  * only the payload and `is_enabled`: the usage-limit columns and `created_by`
  * are left alone, so a reconnect's connector and recorded limit survive a token
- * rotation. `sealingKey` is created before the lock is taken.
+ * rotation. `sealingKey` is created before the lock is taken. `options.isEnabled`
+ * lets a refresh keep a row's current enabled flag, so a disable that landed
+ * while the request was in flight still stores the rotated credential without
+ * turning the row back on.
  */
 export async function writeOpenAiChatGptConnection(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  options: { isEnabled?: boolean } = {}
 ): Promise<void> {
   await fromDb
     .update(openai_chatgpt_connections)
-    .set(connectionWriteColumns(connection, sealingKey))
+    .set(connectionWriteColumns(connection, sealingKey, options.isEnabled))
     .where(openAiChatGptOwnerWhere(owner));
   invalidateOpenAiChatGptConnectionCaches(owner);
 }
@@ -812,14 +817,17 @@ export async function clearOpenAiChatGptUsageLimit(
  * through. The refresh path calls this inside the transaction that holds the
  * `SELECT ... FOR UPDATE` row lock, so a reconnect that lands between the
  * rejected token exchange and this write cannot be erased by a stale failure.
- * `sealingKey` is created before that lock is taken.
+ * `sealingKey` is created before that lock is taken. A refresh passes
+ * `terminalFailureForKeyId` so a concurrent successful rotation of that same
+ * credential can supersede this failure rather than being discarded.
  */
 export async function markOpenAiChatGptConnectionErrored(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
   message: string,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  options: { terminalFailureForKeyId?: string } = {}
 ): Promise<void> {
   const { refresh_token: _refreshToken, ...withoutTokens } = connection;
   const errored: OpenAiChatGptConnection = {
@@ -833,7 +841,7 @@ export async function markOpenAiChatGptConnectionErrored(
 
   await fromDb
     .update(openai_chatgpt_connections)
-    .set(sealOpenAiChatGptConnection(errored, sealingKey))
+    .set(sealOpenAiChatGptConnection(errored, sealingKey, options))
     .where(openAiChatGptOwnerWhere(owner));
   invalidateOpenAiChatGptConnectionCaches(owner);
 }

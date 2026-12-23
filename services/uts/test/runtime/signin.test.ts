@@ -380,7 +380,12 @@ describe('sign-in hand-off', () => {
       expect(html).toContain('Sign in with a passkey');
       expect(html).not.toContain(live.accountId);
 
-      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      // A newer session that proved no authentication still has to sign in.
+      const authTime = new Date(cutoff + 1);
+      live = { ...session(0), amr: [method], authTime, provenAuthTime: null };
+      expect((await handoff(withCookie(url), web)).status).toBe('interaction');
+
+      live = { ...live, provenAuthTime: authTime };
       expect(await handoff(withCookie(url), web)).toMatchObject({
         status: 'approved',
         approval: { accountId: live.accountId, amr: [method] },
@@ -550,6 +555,54 @@ describe('sign-in hand-off', () => {
     live = { ...session(0), authTime: new Date(freshAfterMs + 1) };
     expect(await handoff(withCookie(createUrl), oidcPending(true))).toEqual({ status: 'denied' });
     expect(consented).toEqual([live.sessionId]);
+  });
+
+  it("never lets another account's session answer for the user an id_token_hint names", async () => {
+    const receivedAtMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(5), accountId: 'oauth/other-user' };
+    const consented: string[] = [];
+    const consent: ConsentStep = async (_request, _next, signedIn) => {
+      consented.push(signedIn.accountId);
+      return { status: 'denied' };
+    };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, consent);
+    const hinted = (promptNone: boolean): PendingAuthorization => ({
+      ...pending(),
+      client: {
+        kind: 'third_party',
+        clientId: 'https://client.example.com/metadata',
+        name: 'Example',
+        redirectKind: 'https',
+      },
+      redirectUri: 'https://client.example.com/callback',
+      oidc: {
+        promptNone,
+        nonce: null,
+        hintedUser: { subject: 'oauth/runtime-user', receivedAtMs },
+      },
+    });
+    const request = () => withCookie(`${authorizeUrl}?scope=openid`);
+
+    expect(await handoff(request(), hinted(true))).toEqual({
+      status: 'refused',
+      error: 'login_required',
+    });
+    const shown = await handoff(request(), hinted(false));
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(await shown.response.text()).toContain('Sign in or create an account');
+    // Signing in on that page as yet another account ends the request instead of asking forever.
+    live = { ...live, authTime: new Date(receivedAtMs + 1) };
+    expect(await handoff(request(), hinted(false))).toEqual({
+      status: 'refused',
+      error: 'access_denied',
+    });
+    expect(consented).toEqual([]);
+
+    live = { ...live, accountId: 'oauth/runtime-user' };
+    expect(await handoff(request(), hinted(false))).toEqual({ status: 'denied' });
+    live = { ...live, authTime: new Date(receivedAtMs - 60_000) };
+    expect(await handoff(request(), hinted(true))).toEqual({ status: 'denied' });
+    expect(consented).toEqual(['oauth/runtime-user', 'oauth/runtime-user']);
   });
 
   it('answers 503 with Retry-After when the session read fails and a retry can succeed', async () => {
@@ -2203,7 +2256,9 @@ describe('device verification page', () => {
         expiresAt: now + 60_000,
       },
     ];
-    const store = fakeSignIn({ endSession: async () => entries });
+    const store = fakeSignIn({
+      endSession: async () => ({ feedEntries: entries, targets: [] }),
+    });
     const { publish, batches } = recordingPublisher();
     const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
     const response = await handleOAuthRequest(
@@ -2224,7 +2279,7 @@ describe('device verification page', () => {
   });
 
   it('does not sign out a different issuer session from a stale approval page', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
@@ -2264,7 +2319,7 @@ describe('device verification page', () => {
   });
 
   it('does not clear the cookie when sign-out publication fails, so the user can retry', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish } = recordingPublisher('unpublished');
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
@@ -3381,7 +3436,9 @@ describe('switch account', () => {
     fields: Record<string, string>,
     options: { cookie?: string; origin?: string } = { cookie: COOKIE }
   ) => {
-    const store = fakeSignIn({ endSession: async () => entries });
+    const store = fakeSignIn({
+      endSession: async () => ({ feedEntries: entries, targets: [] }),
+    });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_SWITCH_ACCOUNT_PATH, fields, options),
@@ -3467,7 +3524,7 @@ describe('switch account', () => {
   });
 
   it('keeps the session cookie for retry when its revocation cannot be published', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish } = recordingPublisher('unpublished');
     const binding = await approvalSession(COOKIE);
     const response = await handleOAuthRequest(

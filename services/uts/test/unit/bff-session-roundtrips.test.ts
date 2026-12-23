@@ -151,6 +151,7 @@ const selectedIssuerRow = {
   account_id: ACCOUNT,
   primary_email: 'user@example.test',
   auth_time: '2026-01-01T00:00:01.000Z',
+  proven_auth_time: null,
   amr: ['oauth'],
   sso_connection_id: null,
   sso_organization_id: null,

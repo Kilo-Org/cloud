@@ -29,38 +29,15 @@ export const USER_DATA_EXPORT_UTS_ROUTES = {
 
 export type UserDataExportUtsRouteName = keyof typeof USER_DATA_EXPORT_UTS_ROUTES;
 
-export const USER_DATA_EXPORT_STATUSES = [
-  'queued',
-  'processing',
-  'finalizing',
-  'ready',
-  'failed',
-  'expired',
-] as const;
-
-export type UserDataExportStatus = (typeof USER_DATA_EXPORT_STATUSES)[number];
-
-export const USER_DATA_EXPORT_ACTIVE_STATUSES = [
-  'queued',
-  'processing',
-  'finalizing',
-] as const satisfies readonly UserDataExportStatus[];
-
-export type UserDataExportActiveStatus = (typeof USER_DATA_EXPORT_ACTIVE_STATUSES)[number];
-
-export function isActiveUserDataExportStatus(
-  status: UserDataExportStatus
-): status is UserDataExportActiveStatus {
-  return USER_DATA_EXPORT_ACTIVE_STATUSES.some(active => active === status);
-}
-
-/**
- * SQL list literal derived from `USER_DATA_EXPORT_ACTIVE_STATUSES`, so Worker and web queries
- * cannot drift from the active-status predicate.
- */
-export const USER_DATA_EXPORT_ACTIVE_STATUS_SQL = USER_DATA_EXPORT_ACTIVE_STATUSES.map(
-  status => `'${status}'`
-).join(', ');
+export {
+  isActiveUserDataExportStatus,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_STATUS_SQL,
+  USER_DATA_EXPORT_STATUSES,
+  type UserDataExportActiveStatus,
+  type UserDataExportStatus,
+} from './user-data-export-status';
 
 /**
  * Digits in an emailed download code.

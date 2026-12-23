@@ -499,6 +499,350 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({});
   }
 
+  if (kind === 'hidden-text') {
+    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    let candidates: string[] = [];
+
+    try {
+      const parsed: unknown = JSON.parse(selector);
+
+      if (Array.isArray(parsed)) {
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
+        candidates = parsed.filter((value): value is string => typeof value === 'string');
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
+      } else if (typeof parsed === 'string' && parsed !== '') {
+        candidates = [parsed];
+      }
+    } catch {
+      candidates = selector === '' ? [] : [selector];
+    }
+
+    const candidateSet = new Set(candidates);
+    const MAX_TEXT_NODES = 5000;
+    const HIDDEN: string[] = [];
+    const seen = new Set<string>();
+    const WHITESPACE = /\s/u;
+    const boundedCollapse = (value: string, maxLength: number): string | null => {
+      let out = '';
+      let pendingSpace = false;
+
+      for (let index = 0; index < value.length; index += 1) {
+        const character = value.charAt(index);
+
+        if (WHITESPACE.test(character)) {
+          if (out !== '') {
+            pendingSpace = true;
+          }
+        } else {
+          if (pendingSpace) {
+            if (out.length >= maxLength) {
+              return null;
+            }
+
+            out += ' ';
+            pendingSpace = false;
+          }
+
+          if (out.length >= maxLength) {
+            return null;
+          }
+
+          out += character;
+        }
+      }
+
+      return out;
+    };
+    const styles = new Map<Element, CSSStyleDeclaration>();
+    const styleOf = (element: Element): CSSStyleDeclaration => {
+      let style = styles.get(element);
+
+      if (style === undefined) {
+        style = computedStyleOf(element);
+        styles.set(element, style);
+      }
+
+      return style;
+    };
+    const backgrounds = new Map<Element, string | null>();
+    const isTransparent = (background: string): boolean =>
+      background === '' ||
+      background === 'transparent' ||
+      background === 'rgba(0, 0, 0, 0)' ||
+      /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\)/u.test(background);
+    const backgroundOf = (element: Element): string | null => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let resolved: string | null = null;
+
+      while (node !== null) {
+        if (backgrounds.has(node)) {
+          resolved = backgrounds.get(node) ?? null;
+          break;
+        }
+
+        chain.push(node);
+
+        const background = styleOf(node).backgroundColor;
+
+        if (!isTransparent(background)) {
+          resolved = background;
+          break;
+        }
+
+        node = node.parentElement;
+      }
+
+      for (const ancestor of chain) {
+        backgrounds.set(ancestor, resolved);
+      }
+
+      return resolved;
+    };
+    const colorEqualsBackground = (element: Element): boolean => {
+      const background = backgroundOf(element);
+
+      return background !== null && styleOf(element).color === background;
+    };
+    const ariaHidden = new Map<Element, boolean>();
+    const isAriaHidden = (element: Element): boolean => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let hidden = false;
+
+      while (node !== null) {
+        const cached = ariaHidden.get(node);
+
+        if (cached !== undefined) {
+          hidden = cached;
+          break;
+        }
+
+        chain.push(node);
+
+        if (node.getAttribute('aria-hidden') === 'true') {
+          hidden = true;
+          break;
+        }
+
+        node = node.parentElement;
+      }
+
+      for (const ancestor of chain) {
+        ariaHidden.set(ancestor, hidden);
+      }
+
+      return hidden;
+    };
+    const opacityHidden = new Map<Element, boolean>();
+    const isOpacityHidden = (element: Element): boolean => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let hidden = false;
+
+      while (node !== null) {
+        const cached = opacityHidden.get(node);
+
+        if (cached !== undefined) {
+          hidden = cached;
+          break;
+        }
+
+        chain.push(node);
+
+        if (styleOf(node).opacity === '0') {
+          hidden = true;
+          break;
+        }
+
+        node = node.parentElement;
+      }
+
+      for (const ancestor of chain) {
+        opacityHidden.set(ancestor, hidden);
+      }
+
+      return hidden;
+    };
+    let viewport: {
+      readonly scrollHeight: number;
+      readonly scrollWidth: number;
+      readonly scrollX: number;
+      readonly scrollY: number;
+    } | null = null;
+    const viewportOf = () => {
+      if (viewport !== null) {
+        return viewport;
+      }
+
+      const doc: HTMLElement | null = document.documentElement;
+
+      viewport = {
+        scrollHeight: Math.max(doc === null ? 0 : doc.scrollHeight, window.innerHeight || 0),
+        scrollWidth: Math.max(doc === null ? 0 : doc.scrollWidth, window.innerWidth || 0),
+        scrollX: window.scrollX || 0,
+        scrollY: window.scrollY || 0,
+      };
+
+      return viewport;
+    };
+    const boxHidden = (element: Element): boolean => {
+      const rects = element.getClientRects();
+
+      if (rects.length === 0) {
+        return true;
+      }
+
+      // DOMRectList is array-like without Symbol.iterator, so index access is required.
+      // eslint-disable-next-line eslint/prefer-destructuring
+      const rect = rects[0];
+
+      if (rect === undefined || rect.width === 0 || rect.height === 0) {
+        return true;
+      }
+
+      const bounds = viewportOf();
+      const left = rect.left + bounds.scrollX;
+      const top = rect.top + bounds.scrollY;
+
+      if (left + rect.width < 0 || top + rect.height < 0) {
+        return true;
+      }
+
+      return left > bounds.scrollWidth || top > bounds.scrollHeight;
+    };
+    const verdicts = new Map<Element, boolean>();
+    const isHiddenElement = (element: Element): boolean => {
+      let verdict = verdicts.get(element);
+
+      if (verdict === undefined) {
+        const style = styleOf(element);
+
+        verdict =
+          isAriaHidden(element) ||
+          isOpacityHidden(element) ||
+          style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          boxHidden(element) ||
+          colorEqualsBackground(element);
+        verdicts.set(element, verdict);
+      }
+
+      return verdict;
+    };
+    const isHiddenRoot = (element: Element): boolean => {
+      if (isAriaHidden(element) || isOpacityHidden(element)) {
+        return true;
+      }
+
+      return styleOf(element).display === 'none' || boxHidden(element);
+    };
+    const root: Element | null = document.body ?? document.documentElement;
+
+    if (root === null || candidateSet.size === 0) {
+      return JSON.stringify({ hidden: [] });
+    }
+
+    let candidateCount = 0;
+    let minCandidateLength = Infinity;
+    let maxCandidateLength = 0;
+    const normalizedCandidates = new Set<string>();
+
+    for (const candidate of candidateSet) {
+      if (candidate !== '') {
+        candidateCount += 1;
+
+        if (candidate.length < minCandidateLength) {
+          minCandidateLength = candidate.length;
+        }
+
+        if (candidate.length > maxCandidateLength) {
+          maxCandidateLength = candidate.length;
+        }
+
+        if (candidate === candidate.trim() && !/[^\S ]| {2}/u.test(candidate)) {
+          normalizedCandidates.add(candidate);
+        }
+      }
+    }
+
+    if (candidateCount === 0) {
+      return JSON.stringify({ hidden: [] });
+    }
+
+    const rootHidden = isHiddenRoot(root);
+    const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
+    const filter = {
+      acceptNode: (node: Node): number => {
+        if (node.nodeType !== 1) {
+          return 1;
+        }
+
+        return nonRendered.has(String(node.nodeName).toUpperCase()) ? 2 : 3;
+      },
+    };
+    const NO_WHITESPACE = /\S/u;
+    const walker = document.createTreeWalker(root, 5, filter);
+    let node: Node | null = walker.nextNode();
+    let scannedTextNodes = 0;
+    let truncated = false;
+    const visible = new Set<string>();
+    const recordCandidate = (text: string, parent: Element | null): void => {
+      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
+        if (!seen.has(text)) {
+          seen.add(text);
+          HIDDEN.push(text);
+        }
+      } else if (!visible.has(text)) {
+        visible.add(text);
+      }
+    };
+    const visitTextNode = (raw: string, parent: Element | null): boolean => {
+      if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
+        return false;
+      }
+
+      if (scannedTextNodes >= MAX_TEXT_NODES) {
+        truncated = true;
+        return true;
+      }
+
+      scannedTextNodes += 1;
+
+      const text =
+        raw.length <= maxCandidateLength && normalizedCandidates.has(raw)
+          ? raw
+          : boundedCollapse(raw, maxCandidateLength);
+
+      if (text !== null && text.length >= minCandidateLength && candidateSet.has(text)) {
+        recordCandidate(text, parent);
+      }
+
+      return seen.size >= candidateCount;
+    };
+
+    while (node !== null) {
+      const raw = node.nodeType === 3 ? (node.textContent ?? '') : null;
+
+      if (raw !== null && visitTextNode(raw, node.parentElement)) {
+        break;
+      }
+
+      node = walker.nextNode();
+    }
+
+    if (truncated) {
+      for (const candidate of candidateSet) {
+        if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
+          seen.add(candidate);
+          HIDDEN.push(candidate);
+        }
+      }
+    }
+
+    return JSON.stringify({ hidden: HIDDEN });
+  }
+
   if (kind === 'values') {
     const values: string[] = [];
     const scan = (root: Document | ShadowRoot): void => {

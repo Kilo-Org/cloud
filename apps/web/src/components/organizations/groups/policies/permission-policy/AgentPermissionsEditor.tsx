@@ -17,6 +17,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { KiloPermissionsImport } from './KiloPermissionsImport';
 import { McpCustomToolsEditor } from './McpCustomToolsEditor';
+import { PermissionPolicyGuidance } from './PermissionPolicyGuidance';
 import { PermissionRulesEditor } from './PermissionRulesEditor';
 import {
   applyKiloPermissionsV2,
@@ -386,6 +387,7 @@ export function AgentPermissionsEditor({
           </TabsTrigger>
         </TabsList>
       </div>
+      {draft.view === 'rules' && <PermissionPolicyGuidance />}
       <TabsContent value="builtin" forceMount className="mt-4 data-[state=inactive]:hidden">
         <PermissionRulesEditor
           document={draft.document}

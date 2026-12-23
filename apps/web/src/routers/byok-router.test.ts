@@ -1858,6 +1858,42 @@ describe('BYOK Router', () => {
       ).rejects.toThrow('Provider openai does not support Kilo catalog model IDs.');
     });
 
+    test('creates a key in catalog mode only for providers with mapped models', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const zai = await caller.byok.create({
+        provider_id: 'zai-coding',
+        api_key: 'zai-key',
+        serve_catalog_models: true,
+      });
+      expect(zai.serve_catalog_models).toBe(true);
+      await expect(
+        caller.byok.create({
+          provider_id: 'morph-byok',
+          api_key: 'morph-key',
+          serve_catalog_models: true,
+        })
+      ).rejects.toThrow('Provider morph-byok does not support Kilo catalog model IDs.');
+      await expect(caller.byok.list({})).resolves.toEqual([
+        expect.objectContaining({ id: zai.id, serve_catalog_models: true }),
+      ]);
+    });
+
+    test('does not let organization billing managers create a key in catalog mode', async () => {
+      const caller = await createCallerForUser(billingManagerUser.id);
+      const scope = { organizationId: organizationA.id };
+
+      await expect(
+        caller.byok.create({
+          ...scope,
+          provider_id: 'zai-coding',
+          api_key: 'zai-key',
+          serve_catalog_models: true,
+        })
+      ).rejects.toThrow('Only organization owners and admins can change');
+      await expect(caller.byok.list(scope)).resolves.toEqual([]);
+    });
+
     test('lists the catalog ids each provider serves in catalog mode, sorted', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
@@ -2294,6 +2330,50 @@ describe('BYOK Router', () => {
         expect(String(url)).toBe('https://openrouter.ai/api/v1/chat/completions');
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer user-openrouter-key');
         expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'openai/gpt-5.4-nano' });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('tests an unsaved OpenRouter key without storing it', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => chatCompletionResponse());
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'unsaved-key' })
+        ).resolves.toMatchObject({ outcome: 'ok', provider: 'openrouter' });
+
+        const upstreamCalls = fetchSpy.mock.calls.filter(([input]) =>
+          String(input).startsWith('https://')
+        );
+        expect(upstreamCalls).toHaveLength(1);
+        expect(new Headers(upstreamCalls[0][1]?.headers).get('authorization')).toBe(
+          'Bearer unsaved-key'
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      await expect(caller.byok.list({})).resolves.toEqual([]);
+    });
+
+    test('tests an unsaved organization key only for roles that manage keys', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({
+            organizationId: organizationA.id,
+            provider_id: 'openrouter',
+            api_key: 'unsaved-key',
+          })
+        ).rejects.toThrow('You do not have the required organizational role');
+        expect(
+          fetchSpy.mock.calls.filter(([input]) => String(input).includes('openrouter.ai'))
+        ).toEqual([]);
       } finally {
         fetchSpy.mockRestore();
       }

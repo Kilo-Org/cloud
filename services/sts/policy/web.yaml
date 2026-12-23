@@ -151,6 +151,7 @@ environmentGrants:
       - cloud-agent-next:byoc.aws-setup
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
+      - cloud-agent-next:org-pending-interactions.forward
       - uts:accounts.import
       - uts:accounts.read
       - uts:ci-bot-account.provision
@@ -162,6 +163,7 @@ environmentGrants:
       - uts:token-exchange
       - uts:work-grant.revoke
       - uts:grants.live.read
+      - uts:selected-organization-grants.current
       - uts:workflow-token.mint
       # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in

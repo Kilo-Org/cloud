@@ -90,15 +90,26 @@ export function isReasoningPart(part: Part): part is ReasoningPart {
   return part.type === 'reasoning';
 }
 
+export function stripHtmlComments(value: string): string {
+  let opener = value.indexOf('<!--');
+  if (opener === -1) return value;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  while (opener !== -1) {
+    const closer = value.indexOf('-->', opener + 4);
+    if (closer === -1) break;
+    parts.push(value.slice(copiedUntil, opener));
+    copiedUntil = closer + 3;
+    opener = value.indexOf('<!--', copiedUntil);
+  }
+  if (parts.length === 0) return value;
+  parts.push(value.slice(copiedUntil));
+  return parts.join('');
+}
+
 function hasVisibleReasoningText(text: string | undefined): boolean {
   if (text == null) return false;
-  return (
-    text
-      .replaceAll('[REDACTED]', '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace('<!--', '')
-      .trim() !== ''
-  );
+  return stripHtmlComments(text.replaceAll('[REDACTED]', '')).replace('<!--', '').trim() !== '';
 }
 
 export function shouldRenderReasoningPart(part: Part): boolean {

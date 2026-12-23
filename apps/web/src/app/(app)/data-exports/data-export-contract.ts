@@ -108,7 +108,7 @@ export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
  * Statuses the UI renders. `finalizing` is an internal lifecycle step between
  * processing and ready; the UI presents it as "Processing".
  */
-export type UserExportDisplayStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'expired';
+export type UserExportDisplayStatus = Exclude<UserDataExportStatus, 'finalizing'>;
 
 export function isActiveUserExportStatus(status: UserExportStatus): boolean {
   return isActiveUserDataExportStatus(status);

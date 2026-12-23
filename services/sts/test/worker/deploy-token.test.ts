@@ -1443,26 +1443,25 @@ describe('mint', () => {
       ).toEqual({ status: 'refused', reason: 'script_not_allowed' });
       expect(cloudflare.calls).toEqual([]);
       expect(cloudflare.manager.reads).toEqual([]);
-      // The sole `allowsAccountWideScripts` exceptions keep minting account-wide: the same
-      // grant under an allowlisted workload name is not a reserved-tag violation.
+      // No workload is exempt: even formerly allowlisted workloads fail closed without scriptTags.
       const bouncer = authority.policies.get('development', 'ci-deploy-bouncer');
       if (bouncer === null) throw new Error('no bouncer policy');
       DeployTokenDO.policyIndexOverride = {
         ...authority.policies,
         get: (environment, workload) =>
-          workload === 'ci-deploy-o11y' && environment === 'development'
-            ? { ...bouncer, workload: 'ci-deploy-o11y', dynamic: [accountWide] }
+          workload === 'ci-deploy-kilo-bench' && environment === 'development'
+            ? { ...bouncer, workload: 'ci-deploy-kilo-bench', dynamic: [accountWide] }
             : authority.policies.get(environment, workload),
       };
       expect(
         await getDeployTokenStub(env, config).mint({
           environment: 'development',
-          caller: { ...CALLER, workload: 'ci-deploy-o11y' },
+          caller: { ...CALLER, workload: 'ci-deploy-kilo-bench' },
           grant: accountWide,
           requestedAt: Date.now(),
         })
-      ).toMatchObject({ status: 'minted' });
-      expect(cloudflare.creates()).toHaveLength(1);
+      ).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+      expect(cloudflare.creates()).toHaveLength(0);
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }

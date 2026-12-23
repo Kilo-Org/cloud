@@ -312,7 +312,9 @@ describe('withDisplayPricing', () => {
     expect(OpenRouterModel.parse(withDisplayPricing(model)).endpoint?.pricing).toEqual({
       prompt: '0.100000000000',
       completion: '0.000000000000',
-      display_pricing: [{ kind: 'unit', unitLabel: '/hour', displayMultiplier: 1 }],
+      display_pricing: [
+        { kind: 'unit', unitLabel: '/hour', displayMultiplier: 1, price: '0.100000000000' },
+      ],
     });
   });
 

@@ -22,7 +22,10 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationRole,
+  OrganizationPlan,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
@@ -63,6 +66,8 @@ type Props = {
   topupAmount: number;
   isGuardrailsEnabled: boolean;
   showLocalSessionSync: boolean;
+  plan?: OrganizationPlan;
+  parentOrganizationId?: string | null;
 };
 
 export function OrganizationDashboard({
@@ -71,12 +76,18 @@ export function OrganizationDashboard({
   topupAmount,
   isGuardrailsEnabled,
   showLocalSessionSync,
+  plan,
+  parentOrganizationId,
 }: Props) {
   const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
   const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+
+  const effectivePlan = organizationData?.plan ?? plan;
+  const effectiveParentOrganizationId =
+    organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
   const canBilling = canManageOrganizationBilling(currentRole);
@@ -161,12 +172,12 @@ export function OrganizationDashboard({
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
             {canManageOrganizationBilling(currentRole) &&
-              organizationData?.parent_organization_id === null && (
+              effectiveParentOrganizationId === null && (
                 <OrganizationChildOrganizationsCard organizationId={organizationId} />
               )}
-            {organizationData && (
+            {effectivePlan !== undefined && (
               <>
-                {organizationData.plan === 'teams' ? (
+                {effectivePlan === 'teams' ? (
                   <LockableContainer>
                     <OrganizationDataCollectionCard organizationId={organizationId} />
                   </LockableContainer>
@@ -203,7 +214,7 @@ export function OrganizationDashboard({
             </LockableContainer>
             <SeatUsageCard organizationId={organizationId} />
             {canManageOrganizationBilling(currentRole) &&
-              organizationData?.parent_organization_id === null && (
+              effectiveParentOrganizationId === null && (
                 <KiloPassUsageCard organizationId={organizationId} />
               )}
             {canBilling && (activeKiloclawsError || hasActiveKiloclaws) && (

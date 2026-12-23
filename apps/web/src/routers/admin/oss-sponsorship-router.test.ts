@@ -1,15 +1,42 @@
 import { randomUUID } from 'node:crypto';
 import { createSessionCallerForUser } from '@/routers/test-utils';
-import { credit_transactions, organization_invitations, organizations } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  cloud_agent_code_reviews,
+  credit_transactions,
+  kiloclaw_instances,
+  organization_invitations,
+  organization_memberships,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
+import type * as PromotionalCreditsModule from '@kilocode/web-shared/lib/promotionalCredits';
+import {
+  sendOssInviteExistingUserEmail,
+  sendOssInviteNewUserEmail,
+} from '@kilocode/web-shared/lib/email';
 import { eq, inArray } from 'drizzle-orm';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
   sendOssInviteNewUserEmail: jest.fn(),
+  sendOssInviteExistingUserEmail: jest.fn(),
 }));
+
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/promotionalCredits');
+  return {
+    ...actual,
+    grantEntityCreditForCategory: jest.fn(
+      (...args: Parameters<typeof actual.grantEntityCreditForCategory>) =>
+        actual.grantEntityCreditForCategory(...args)
+    ),
+  };
+});
 
 const repoName = `oss-${randomUUID()}`;
 const csvRow = {
@@ -26,6 +53,65 @@ async function createStaffCaller(canManageCredits: boolean) {
 
 function existingOrgInput(organizationId: string) {
   return { organizationId, tier: 2 as const, monthlyTopUpDollars: 100, addInitialGrant: true };
+}
+
+const actualGrantEntityCreditForCategory = jest.requireActual<typeof PromotionalCreditsModule>(
+  '@kilocode/web-shared/lib/promotionalCredits'
+).grantEntityCreditForCategory;
+
+const existingUserMock = jest.mocked(sendOssInviteExistingUserEmail);
+const newUserMock = jest.mocked(sendOssInviteNewUserEmail);
+const grantMock = jest.mocked(grantEntityCreditForCategory);
+
+beforeEach(() => {
+  existingUserMock.mockReset();
+  newUserMock.mockReset();
+  grantMock.mockReset();
+  grantMock.mockImplementation(actualGrantEntityCreditForCategory);
+});
+
+async function cleanupOrganizations(organizationIds: string[], kiloclawInstanceIds: string[] = []) {
+  if (kiloclawInstanceIds.length > 0) {
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.id, kiloclawInstanceIds));
+  }
+  if (organizationIds.length > 0) {
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.owned_by_organization_id, organizationIds));
+    await db
+      .delete(agent_configs)
+      .where(inArray(agent_configs.owned_by_organization_id, organizationIds));
+    await db
+      .delete(platform_integrations)
+      .where(inArray(platform_integrations.owned_by_organization_id, organizationIds));
+    await db
+      .delete(credit_transactions)
+      .where(inArray(credit_transactions.organization_id, organizationIds));
+    await db
+      .delete(organization_invitations)
+      .where(inArray(organization_invitations.organization_id, organizationIds));
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, organizationIds));
+    await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+  }
+}
+
+function uniq(prefix: string) {
+  return `${prefix}-${randomUUID()}`;
+}
+
+type OssOrgSettings = NonNullable<typeof organizations.$inferInsert.settings>;
+
+function ossOrgRow(overrides: Partial<typeof csvRow> = {}) {
+  const repo = uniq('oss-row');
+  return {
+    githubUrl: `https://github.com/example/${repo}`,
+    email: `${repo}@example.com`,
+    creditsDollars: 100,
+    tier: 2 as const,
+    ...overrides,
+  };
 }
 
 describe('OSS sponsorship router', () => {
@@ -92,6 +178,368 @@ describe('OSS sponsorship router', () => {
         .delete(organization_invitations)
         .where(inArray(organization_invitations.organization_id, organizationIds));
       await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
+  });
+
+  it('sends the new-user invite email only after the enrollment transaction commits', async () => {
+    const caller = await createStaffCaller(true);
+    const row = ossOrgRow();
+    let organizationCommittedDuringEmail: boolean | null = null;
+    newUserMock.mockImplementation(async args => {
+      const rows = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, args.organizationId));
+      organizationCommittedDuringEmail = rows.length === 1;
+      return { sent: true as const };
+    });
+
+    let orgId: string | null = null;
+    try {
+      const [result] = await caller.processOssCsv([row]);
+      expect(result).toMatchObject({ success: true, orgId: expect.any(String) });
+      orgId = result.orgId;
+      expect(organizationCommittedDuringEmail).toBe(true);
+      expect(newUserMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (orgId) await cleanupOrganizations([orgId]);
+    }
+  });
+
+  it('does not send an invite email when the enrollment transaction rolls back', async () => {
+    const caller = await createStaffCaller(true);
+    const row = ossOrgRow();
+    grantMock.mockResolvedValueOnce({ success: false, message: 'forced credit failure' });
+
+    const [result] = await caller.processOssCsv([row]);
+
+    expect(result).toMatchObject({
+      success: false,
+      orgId: null,
+      error: expect.stringContaining('forced credit failure'),
+    });
+    expect(newUserMock).not.toHaveBeenCalled();
+    const rows = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.name, row.githubUrl.split('/').pop()!));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('keeps the committed organization and returns success when post-commit email dispatch throws', async () => {
+    const caller = await createStaffCaller(true);
+    const row = ossOrgRow();
+    newUserMock.mockRejectedValueOnce(new Error('smtp unavailable'));
+
+    let orgId: string | null = null;
+    try {
+      const [result] = await caller.processOssCsv([row]);
+      expect(result).toMatchObject({ success: true, orgId: expect.any(String) });
+      orgId = result.orgId;
+      const rows = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, orgId!));
+      expect(rows).toHaveLength(1);
+    } finally {
+      if (orgId) await cleanupOrganizations([orgId]);
+    }
+  });
+
+  it('sends the existing-user invite email after the enrollment transaction commits', async () => {
+    const caller = await createStaffCaller(true);
+    const owner = await insertTestUser();
+    const row = ossOrgRow({ email: owner.google_user_email });
+    let organizationCommittedDuringEmail: boolean | null = null;
+    existingUserMock.mockImplementation(async args => {
+      const rows = await db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, args.organizationId));
+      organizationCommittedDuringEmail = rows.length === 1;
+      return { sent: true as const };
+    });
+
+    let orgId: string | null = null;
+    try {
+      const [result] = await caller.processOssCsv([row]);
+      expect(result).toMatchObject({ success: true, orgId: expect.any(String) });
+      orgId = result.orgId;
+      expect(organizationCommittedDuringEmail).toBe(true);
+      expect(existingUserMock).toHaveBeenCalledTimes(1);
+      expect(newUserMock).not.toHaveBeenCalled();
+    } finally {
+      if (orgId) await cleanupOrganizations([orgId]);
+    }
+  });
+
+  it('returns batched listOssSponsorships data with O(1) database queries', async () => {
+    const caller = await createStaffCaller(true);
+    const invitedUser = await insertTestUser();
+    const membershipOwner = await insertTestUser();
+    const otherMember = await insertTestUser();
+    const orgIds: string[] = [];
+    const kiloclawIds: string[] = [];
+
+    try {
+      const insertOrg = async (
+        name: string,
+        settings: OssOrgSettings,
+        balance: { acquired: number; used: number }
+      ) => {
+        const [org] = await db
+          .insert(organizations)
+          .values({
+            name,
+            plan: 'enterprise',
+            settings,
+            total_microdollars_acquired: balance.acquired,
+            microdollars_used: balance.used,
+          })
+          .returning({ id: organizations.id });
+        orgIds.push(org.id);
+        return org.id;
+      };
+
+      // Scenario A: invitation owner (precedence over membership), existing user,
+      // healthy workflow integration, enabled config, multiple completed reviews,
+      // and an active KiloClaw instance.
+      const orgA = await insertOrg(
+        uniq('oss-list-a'),
+        {
+          oss_sponsorship_tier: 2,
+          oss_monthly_credit_amount_microdollars: 5_000_000,
+          oss_credits_last_reset_at: '2026-01-01T00:00:00.000Z',
+          oss_github_url: 'https://github.com/example/a',
+        },
+        { acquired: 10_200_000, used: 2_200_000 }
+      );
+      await db
+        .insert(organization_memberships)
+        .values([{ organization_id: orgA, kilo_user_id: otherMember.id, role: 'owner' }]);
+      await db.insert(organization_invitations).values({
+        organization_id: orgA,
+        email: invitedUser.google_user_email,
+        role: 'owner',
+        invited_by: otherMember.id,
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: orgA,
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        platform_installation_id: uniq('install-a'),
+        github_app_type: 'standard',
+        github_connection_role: 'workflow',
+      });
+      await db.insert(agent_configs).values({
+        owned_by_organization_id: orgA,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: true,
+        created_by: otherMember.id,
+      });
+      await db.insert(cloud_agent_code_reviews).values([
+        {
+          owned_by_organization_id: orgA,
+          repo_full_name: 'example/a',
+          pr_number: 1,
+          pr_url: 'https://github.com/example/a/pull/1',
+          pr_title: 'First',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/1',
+          head_sha: 'sha-1',
+          status: 'completed',
+          completed_at: '2026-02-01T00:00:00.000Z',
+        },
+        {
+          owned_by_organization_id: orgA,
+          repo_full_name: 'example/a',
+          pr_number: 2,
+          pr_url: 'https://github.com/example/a/pull/2',
+          pr_title: 'Second',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/2',
+          head_sha: 'sha-2',
+          status: 'completed',
+          completed_at: '2026-03-01T00:00:00.000Z',
+        },
+        {
+          owned_by_organization_id: orgA,
+          repo_full_name: 'example/a',
+          pr_number: 3,
+          pr_url: 'https://github.com/example/a/pull/3',
+          pr_title: 'Pending',
+          pr_author: 'octocat',
+          base_ref: 'main',
+          head_ref: 'feature/3',
+          head_sha: 'sha-3',
+          status: 'running',
+          completed_at: '2026-04-01T00:00:00.000Z',
+        },
+      ]);
+      const [activeInstance] = await db
+        .insert(kiloclaw_instances)
+        .values({ user_id: invitedUser.id, sandbox_id: uniq('sandbox-a') })
+        .returning({ id: kiloclaw_instances.id });
+      kiloclawIds.push(activeInstance.id);
+
+      // Scenario B: membership owner, disabled config, only a completed review with
+      // null completed_at, and a destroyed KiloClaw instance.
+      const orgB = await insertOrg(
+        uniq('oss-list-b'),
+        { oss_sponsorship_tier: 1, oss_monthly_credit_amount_microdollars: null },
+        { acquired: 0, used: 0 }
+      );
+      await db.insert(organization_memberships).values({
+        organization_id: orgB,
+        kilo_user_id: membershipOwner.id,
+        role: 'owner',
+      });
+      await db.insert(agent_configs).values({
+        owned_by_organization_id: orgB,
+        agent_type: 'code_review',
+        platform: 'github',
+        config: {},
+        is_enabled: false,
+        created_by: membershipOwner.id,
+      });
+      await db.insert(cloud_agent_code_reviews).values({
+        owned_by_organization_id: orgB,
+        repo_full_name: 'example/b',
+        pr_number: 1,
+        pr_url: 'https://github.com/example/b/pull/1',
+        pr_title: 'Null completion',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/1',
+        head_sha: 'sha-b1',
+        status: 'completed',
+        completed_at: null,
+      });
+      const [destroyedInstance] = await db
+        .insert(kiloclaw_instances)
+        .values({
+          user_id: membershipOwner.id,
+          sandbox_id: uniq('sandbox-b'),
+          destroyed_at: new Date().toISOString(),
+        })
+        .returning({ id: kiloclaw_instances.id });
+      kiloclawIds.push(destroyedInstance.id);
+
+      // Scenario C: invitation for an email with no Kilo account, no other data.
+      const orgC = await insertOrg(
+        uniq('oss-list-c'),
+        { oss_sponsorship_tier: 3 },
+        {
+          acquired: 0,
+          used: 0,
+        }
+      );
+      await db.insert(organization_invitations).values({
+        organization_id: orgC,
+        email: uniq('ghost') + '@example.com',
+        role: 'owner',
+        invited_by: otherMember.id,
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+
+      // Scenario D: no invitation and no owner membership.
+      const orgD = await insertOrg(
+        uniq('oss-list-d'),
+        { oss_sponsorship_tier: 1 },
+        {
+          acquired: 0,
+          used: 0,
+        }
+      );
+
+      const selectSpy = jest.spyOn(db, 'select');
+      let results: Awaited<ReturnType<typeof caller.listOssSponsorships>>;
+      try {
+        results = await caller.listOssSponsorships();
+      } finally {
+        selectSpy.mockRestore();
+      }
+      expect(selectSpy.mock.calls.length).toBeLessThanOrEqual(9);
+
+      const byId = new Map(
+        results
+          .filter(result => orgIds.includes(result.organizationId))
+          .map(r => [r.organizationId, r])
+      );
+
+      expect(byId.get(orgA)).toMatchObject({
+        email: invitedUser.google_user_email,
+        hasKiloAccount: true,
+        kiloUserId: invitedUser.id,
+        organizationName: expect.any(String),
+        githubUrl: 'https://github.com/example/a',
+        tier: 2,
+        monthlyCreditsUsd: 5,
+        lastResetAt: '2026-01-01T00:00:00.000Z',
+        currentBalanceUsd: 8,
+        hasGitHubIntegration: true,
+        hasCodeReviewsEnabled: true,
+        isOnboardingComplete: true,
+        hasCompletedCodeReview: true,
+        hasKiloClawInstance: true,
+      });
+      expect(new Date(byId.get(orgA)!.lastCodeReviewDate!).toISOString()).toBe(
+        '2026-03-01T00:00:00.000Z'
+      );
+
+      expect(byId.get(orgB)).toMatchObject({
+        email: membershipOwner.google_user_email,
+        hasKiloAccount: true,
+        kiloUserId: membershipOwner.id,
+        tier: 1,
+        monthlyCreditsUsd: null,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: true,
+        lastCodeReviewDate: null,
+        hasKiloClawInstance: false,
+      });
+
+      const orgCInvitation = (
+        await db
+          .select({ email: organization_invitations.email })
+          .from(organization_invitations)
+          .where(eq(organization_invitations.organization_id, orgC))
+      )[0].email;
+      expect(byId.get(orgC)).toMatchObject({
+        email: orgCInvitation,
+        hasKiloAccount: false,
+        kiloUserId: null,
+        tier: 3,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        lastCodeReviewDate: null,
+        hasKiloClawInstance: false,
+      });
+
+      expect(byId.get(orgD)).toMatchObject({
+        email: null,
+        hasKiloAccount: false,
+        kiloUserId: null,
+        tier: 1,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        lastCodeReviewDate: null,
+        hasKiloClawInstance: false,
+      });
+    } finally {
+      await cleanupOrganizations(orgIds, kiloclawIds);
     }
   });
 });

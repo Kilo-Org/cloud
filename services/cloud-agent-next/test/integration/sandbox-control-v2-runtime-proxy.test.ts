@@ -2165,6 +2165,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
       const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      // The bound also covers the runtime-proxy mint RPC around the frame, so keep it far
+      // above scheduling jitter while it still sits well below the test budget.
+      const issuanceTimeoutMs = 2_000;
       await runInDurableObject(sandbox, instance => {
         const peerFor = instance.sessionPeerFor.bind(instance);
         instance.sessionPeerFor = (ownerId, id) => {
@@ -2178,7 +2181,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        setTimers(instance, { grantIssueMs: 100 });
+        setTimers(instance, { grantIssueMs: issuanceTimeoutMs });
       });
       const session = await createSession({
         sessionId,
@@ -2191,7 +2194,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const { credential, allocationId } = launchIdentity(provider);
       const wrapper = await FakeWrapper.connect({ sandboxId, credential });
       await wrapper.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const frame = await wrapper.next();
+      const frame = await wrapper.next(10_000);
       if (frame?.type !== 'session.prepare' || frame.credentials === undefined)
         throw new Error('expected session.prepare credentials');
       expect(frame.credentials.cloudAgentMcp).toBeUndefined();
@@ -2218,7 +2221,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       failIssuance = false;
       const reconnected = await FakeWrapper.connect({ sandboxId, credential });
       await reconnected.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const recovered = await reconnected.next();
+      const recovered = await reconnected.next(10_000);
       if (recovered?.type !== 'session.prepare' || recovered.credentials === undefined)
         throw new Error('expected recovered session.prepare credentials');
       expect(recovered.credentials.cloudAgentMcp).toEqual(mcpGrant);

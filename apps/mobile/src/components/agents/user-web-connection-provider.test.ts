@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
-import { setActiveToken } from '@/lib/auth/token-owner';
 import {
   beginAuthenticatedOwner,
   confirmAuthenticatedOwner,
@@ -72,7 +71,6 @@ describe('UserWebConnectionProvider ticket fencing', () => {
     setSignOutActive(false);
     bumpAuthEpoch();
     beginAuthenticatedOwner();
-    setActiveToken('account-a-token', null);
     mocks.capturedConfig = null;
     mocks.mutate.mockReset().mockResolvedValue({ token: 'ticket-1', expiresAt: 1_700_000_060 });
     mocks.query.mockClear();
@@ -100,7 +98,6 @@ describe('UserWebConnectionProvider ticket fencing', () => {
       setSignOutActive(true);
       bumpAuthEpoch();
       beginAuthenticatedOwner();
-      setActiveToken('account-b-token', null);
       setSignOutActive(false);
       confirmAuthenticatedOwner(getAuthenticatedOwner(), 'user-b');
     });

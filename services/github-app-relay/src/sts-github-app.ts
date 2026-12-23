@@ -710,6 +710,11 @@ export async function forwardStsGithubAppRequest(options: {
   }
 
   if (route.name === 'sts-revoke') {
+    // 403/429 revocations need GitHub's message and Retry-After to classify rate limits and
+    // choose backoff; keep the same bounded forward as lookup and mint errors.
+    if (upstream.status === 403 || upstream.status === 429) {
+      return await forwardGithubError(upstream, signal);
+    }
     await cancelUpstreamBody(upstream);
     if (upstream.status === 204 || REVOKE_PASSTHROUGH_STATUSES.has(upstream.status)) {
       return {

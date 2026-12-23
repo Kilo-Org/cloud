@@ -62,9 +62,12 @@ export async function touchLiveSession(
  * How a read treats the session beyond finding it. `renew: false` is for a passive read (a
  * cross-site top-level GET of a page): it never extends the idle deadline, which only an
  * origin-checked request may do. `sessionSso` is the live authority of the WorkOS connection the
- * session signed in through, resolved before the transaction; a
- * session whose stored proof no longer names it reads as ended, so a disabled or rotated
- * connection stops admitting its sessions. A caller that did not resolve it leaves it out.
+ * session signed in through, resolved before the transaction; a session whose stored proof no
+ * longer names it reads as ended, so a disabled or rotated connection stops admitting its
+ * sessions. A caller that did not resolve it leaves it out, which skips the stored-proof
+ * connection check. Passing `null` or an authority with `kind: 'unavailable'` instead means the
+ * connection's live authority was not proven: an SSO-backed browser session then rejects with a
+ * retryable `IdentityStoreError` rather than reading as absent or ended, so the caller retries.
  */
 export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
 

@@ -220,7 +220,7 @@ jobs:
             excludes+=(--exclude packages/harness-sdk)
           fi
           matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
-          matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg default "$RUNNER_DEFAULT" '
+          matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg default "$RUNNER_DEFAULT" --argjson affected "$AFFECTED" '
             [
               "cloudflare-usage-ingest",
               "cloudflare-session-sync",
@@ -262,7 +262,20 @@ jobs:
               else
                 (. + {runner:$default})
               end
-            ]' <<< "$matrix")
+            ] | map(select(
+              if .name == "cloudflare-sts"
+                and ((($affected.dirs // []) | index("services/sts")) == null)
+                and ((($affected.test_only_dirs // []) | index("services/sts")) != null)
+                and ((($affected.test_only_files // []) | map(select(startswith("services/sts/test/repo/"))) | length) > 0)
+              then .suite == "node"
+              elif .name == "cloudflare-uts"
+                and ((($affected.dirs // []) | index("services/uts")) == null)
+                and ((($affected.test_only_dirs // []) | index("services/uts")) != null)
+                and ((($affected.test_only_files // []) | map(select(startswith("services/uts/test/repo/"))) | length) > 0)
+              then .suite == "repo-script"
+              else true
+              end
+            ))' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -1801,11 +1814,15 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
-      # No --with-deps: the runner image already ships the Chromium system
-      # libraries, and the apt-get behind --with-deps can hang until the job
-      # timeout when the fleet's apt egress degrades.
+      # Skip apt-get when the runner image already ships Chromium system libs
+      # (x86 images); install bounded deps when missing (ARM64 images lack
+      # libatk-1.0.so.0).
       - name: Install Playwright Chromium
-        run: pnpm --filter web exec playwright install chromium
+        run: |
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | grep -F 'libatk-1.0.so.0' >/dev/null; then
+            timeout 180 pnpm --filter web exec playwright install-deps chromium
+          fi
+          pnpm --filter web exec playwright install chromium
 
       - name: Check the diagram host page in a browser
         run: pnpm --filter web run test:mobile-mermaid
@@ -2313,12 +2330,13 @@ jobs:
       # closures: auto-routing reads auto-routing-benchmark; the review,
       # git-token, github-app, scim and session-sync suites read the STS test
       # fixture; kiloclaw runs the controller workspace's Vitest files;
-      # kilo-mcp reads worker-utils; session-ingest reads the
-      # notifications and security-auto-analysis sources; uts-contracts and
-      # worker-uts-auth import app-shared/organizations; UTS reads the web
-      # and STS sources; uts-feed reads UTS; and STS's repo suites import the secrets
-      # modules of the other services. Widen a case when a suite starts
-      # reading a workspace outside its closure.
+      # kilo-mcp reads worker-utils; o11y reads internal-read-proxy;
+      # session-ingest reads the notifications and security-auto-analysis
+      # sources; uts-contracts and worker-uts-auth import
+      # app-shared/organizations; UTS reads the web and STS sources; uts-feed
+      # reads UTS; and STS's repo suites import the secrets modules of the
+      # other services. Widen a case when a suite starts reading a workspace
+      # outside its closure.
       #
       # The extension row installs and tests only in the merge queue, which
       # extension-ci.yml does not enter: on a pull request and a main push that

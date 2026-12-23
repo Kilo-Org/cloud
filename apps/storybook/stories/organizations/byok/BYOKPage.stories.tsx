@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { useQueryClient, type DataTag } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/nextjs';
-import { fn } from 'storybook/test';
+import { fn, userEvent, within } from 'storybook/test';
 import { useRouter, useSearchParams } from '@storybook/nextjs/navigation.mock';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ConfirmProvider } from '@/components/ui/confirm';
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider, usePageTitle } from '@/contexts/PageTitleContext';
 import { BYOKContent } from '@/components/organizations/BYOKContent';
-import PersonalBYOKPage from '@/app/(app)/byok/page';
+import { PersonalBYOKPageClient } from '@/app/(app)/byok/PersonalBYOKPageClient';
 import { mockOrganization } from '../../../src/mockData/organizations';
 
 type Trpc = ReturnType<typeof useTRPC>;
@@ -75,6 +75,23 @@ const supportedModels: Outputs['byok']['listModelDetails'] = {
   ],
 };
 
+const prefixedModels: Outputs['byok']['listModelDetails'] = {
+  ...supportedModels,
+  'opencode-go': [
+    { id: 'opencode-go/claude-haiku-5-5', name: 'Claude Haiku 5.5', costTracking: false },
+    { id: 'opencode-go/deepseek-v4-pro', name: 'DeepSeek V4 Pro', costTracking: false },
+    { id: 'opencode-go/glm-5.2', name: 'GLM-5.2', costTracking: false },
+  ],
+};
+
+const catalogModeModels: Outputs['byok']['listModelDetails'] = {
+  ...supportedModels,
+  'opencode-go': [
+    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: false },
+    { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false },
+  ],
+};
+
 function modelEntry(id: string, name: string): Outputs['models']['selectorList']['data'][number] {
   return {
     id,
@@ -134,11 +151,11 @@ function SeededQueries({
     queryClient.setQueryData(trpc.byok.list.queryKey(organizationId ? scope : {}), keys);
     queryClient.setQueryData(
       trpc.byok.listModelDetails.queryKey({ catalogMode: false }),
-      supportedModels
+      prefixedModels
     );
     queryClient.setQueryData(
       trpc.byok.listModelDetails.queryKey({ catalogMode: true }),
-      supportedModels
+      catalogModeModels
     );
     queryClient.setQueryData(
       trpc.byok.listConnectionModels.queryKey({ connection: 'claude' }),
@@ -238,8 +255,31 @@ export const Personal: Story = {
   render: () => (
     <PageShell>
       <SeededQueries fallbackEnabled>
-        <PersonalBYOKPage />
+        <PersonalBYOKPageClient />
       </SeededQueries>
     </PageShell>
   ),
+};
+
+async function openAddKeyDialog(canvasElement: HTMLElement) {
+  const page = within(canvasElement.ownerDocument.body);
+  await userEvent.click(await page.findByRole('button', { name: 'Add Key' }));
+  await userEvent.click(await page.findByRole('combobox', { name: 'Provider' }));
+  await userEvent.click(await page.findByRole('option', { name: 'OpenCode Go' }));
+  return page;
+}
+
+export const AddKeyCatalogModelIds: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    await openAddKeyDialog(canvasElement);
+  },
+};
+
+export const AddKeyProviderModelIds: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = await openAddKeyDialog(canvasElement);
+    await userEvent.click(await page.findByRole('switch', { name: 'Use Kilo catalog model IDs' }));
+  },
 };

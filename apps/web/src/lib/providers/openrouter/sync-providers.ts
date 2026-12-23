@@ -72,7 +72,10 @@ import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './en
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
-import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import {
+  getModelDisplayPricing,
+  getUndiscountedDisplayRates,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -163,7 +166,10 @@ export async function fetchGatewayModels(
 export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   if (!model.endpoint) return model;
   const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
-  const displayPricing = model.endpoint.pricing.display_pricing;
+  const displayRates = getUndiscountedDisplayRates(model.endpoint.pricing);
+  // Text models with an output price are fully described by their token prices.
+  const needsDisplayRates =
+    !model.output_modalities.includes('text') || Number(pricing.completion) === 0;
   return {
     ...model,
     endpoint: {
@@ -171,10 +177,7 @@ export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
       pricing: {
         prompt: pricing.prompt,
         completion: pricing.completion,
-        ...(model.output_modalities.includes('transcription') &&
-          displayPricing && {
-            display_pricing: displayPricing,
-          }),
+        ...(needsDisplayRates && displayRates && { display_pricing: displayRates }),
       },
     },
   };

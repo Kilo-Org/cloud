@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException, setTags } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -280,6 +281,14 @@ export async function PUT(
     // enabled for, also before any index write. It is not an internal error.
     if (isCodeIndexingEntitlementDenial(error)) {
       return NextResponse.json({ error: error.message, message: error.message }, { status: 403 });
+    }
+    // Other client refusals (such as a mismatched organization scope) keep their
+    // status and message instead of being reported as an internal error.
+    if (error instanceof TRPCError) {
+      const status = getHTTPStatusCodeFromError(error);
+      if (status < 500) {
+        return NextResponse.json({ error: error.message, message: error.message }, { status });
+      }
     }
     const message = 'An error occurred while processing the file';
     console.error('[code-indexing-upsert-by-file]', message);

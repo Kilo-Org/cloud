@@ -1,21 +1,49 @@
 'use client';
 
 import ReactMarkdown from 'react-markdown';
+import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { createContext, useContext } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { CheckCircle2, Wrench, XCircle } from 'lucide-react';
 import { TimeAgo } from '@/components/shared/TimeAgo';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import type { CloudMessage } from './legacy-session-types';
 
 type LegacyMessageBubbleProps = {
   message: CloudMessage;
 };
 
-const markdownLinkComponent = {
-  a: ({ href, children, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-    <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>
-      {children}
-    </a>
-  ),
+/** True inside a markdown link, so a nested image stays plain text. */
+const InsideLinkContext = createContext(false);
+
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const safeHref = toSafeHttpUrl(href);
+  if (!safeHref) {
+    return <>{children}</>;
+  }
+  return (
+    <InsideLinkContext value={true}>
+      <a href={safeHref} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    </InsideLinkContext>
+  );
+}
+
+/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
+function MarkdownImage({ src, alt }: ComponentProps<'img'>) {
+  const insideLink = useContext(InsideLinkContext);
+  const label = alt || 'Image';
+  if (insideLink) {
+    return <>{label}</>;
+  }
+  return <MarkdownLink href={typeof src === 'string' ? src : undefined}>{label}</MarkdownLink>;
+}
+
+const markdownComponents: Components = {
+  a: MarkdownLink,
+  img: MarkdownImage,
 };
 
 function ToolSummary({ message }: { message: CloudMessage }) {
@@ -63,7 +91,11 @@ function CommandOutput({ content }: { content: string }) {
 function MarkdownContent({ content }: { content: string }) {
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownLinkComponent}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={markdownComponents}
+        urlTransform={toSafeHttpUrl}
+      >
         {content}
       </ReactMarkdown>
     </div>

@@ -5,6 +5,7 @@ import {
   canStartDownload,
   canonicalizeBrowserToolArguments,
   classifyFormField,
+  createSensitiveValueMasker,
   createStepTokenStore,
   downloadTierOf,
   hashBrowserToolArguments,
@@ -564,6 +565,14 @@ describe('hidden text and value masking', () => {
     );
   });
 
+  it('reuses one compiled masker across text fields', () => {
+    const mask = createSensitiveValueMasker(['hunter2', '']);
+
+    expect(mask('value=hunter2')).toBe(`value=${MASKED_VALUE}`);
+    expect(mask('hunter2 again')).toBe(`${MASKED_VALUE} again`);
+    expect(mask('')).toBe('');
+  });
+
   it('masks longer values before shorter values that appear inside them', () => {
     expect(
       maskSensitiveValues('card 4111 1111 1111 1111 cvc 111 exp 12/25', [
@@ -589,5 +598,13 @@ describe('hidden text and value masking', () => {
     );
     expect(maskSensitiveValues('unchanged text', ['', ''])).toBe('unchanged text');
     expect(values).toStrictEqual(snapshot);
+  });
+
+  it('keeps existing masked placeholders intact when a value is a substring of them', () => {
+    expect(maskSensitiveValues(`${MASKED_VALUE} a`, ['a', 'masked'])).toBe(
+      `${MASKED_VALUE} ${MASKED_VALUE}`
+    );
+    expect(maskSensitiveValues(`keep ${MASKED_VALUE}`, ['s', 'ed'])).toBe(`keep ${MASKED_VALUE}`);
+    expect(maskSensitiveValues('aa a', ['aa', 'a'])).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
   });
 });

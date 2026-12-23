@@ -8,6 +8,7 @@ import {
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
 } from '@kilocode/sts-contracts';
 import {
+  AttributionEventResponse,
   AttributionTrackResponse,
   type AdminTrackAttributionRequest,
   type AttributionTrackResult,
@@ -140,14 +141,6 @@ const DeleteAttributionResponse = z.discriminatedUnion('success', [
 
 export type DeleteAttributionResult = z.infer<typeof DeleteAttributionResponse>;
 
-// Schema for attribution events (used by flexible retention)
-const AttributionEvent = z.object({
-  id: z.number(),
-  taskId: z.string().nullable(),
-  lineHashes: z.array(z.string()),
-});
-type AttributionEvent = z.infer<typeof AttributionEvent>;
-
 /**
  * Compute a SHA-1 hash of a line's content for AI attribution matching.
  * Normalizes the content by:
@@ -174,7 +167,7 @@ const GetAttributionEventsResponse = z.discriminatedUnion('success', [
   z.object({
     success: z.literal(true),
     data: z.object({
-      events: z.array(AttributionEvent),
+      events: z.array(AttributionEventResponse),
     }),
   }),
   z.object({
@@ -201,7 +194,7 @@ type AIAttributionTrackerParams = {
  */
 export async function getFileAttributionEvents(
   params: GetFileAIAttributionsParams
-): Promise<AttributionEvent[]> {
+): Promise<AttributionEventResponse[]> {
   const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);

@@ -52,9 +52,12 @@ const SHARED_ROOT_FILES = [
   'scripts/ttsc-plugin-key.mjs',
   'scripts/affected-workspaces.mjs',
   'scripts/ci/check-cache-key.mjs',
+  // The workflow defines every check's cache wiring and job inputs, so a
+  // workflow edit must invalidate every check kind, not only lint.
+  '.github/workflows/ci.yml',
 ];
 
-// Lint reads the oxlint config, its plugins, and the lint workflow; none of
+// Lint reads the oxlint config, its plugins, and the lint script; none of
 // those can change a type program, a test result, or a build artifact.
 const LINT_ROOT_FILES = [
   '.oxlintrc.json',
@@ -62,7 +65,6 @@ const LINT_ROOT_FILES = [
   'tools/oxlint',
   'apps/mobile/.oxlintrc.json',
   'scripts/lint-all.sh',
-  '.github/workflows/ci.yml',
 ];
 
 // Typecheck reads the orchestration script on top of the shared inputs.

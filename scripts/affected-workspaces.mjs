@@ -286,12 +286,16 @@ export function workspaceDirs(root = process.cwd()) {
   let text;
   try {
     text = readFileSync(`${root}/pnpm-workspace.yaml`, 'utf8');
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error(`cannot read pnpm-workspace.yaml: ${error.message}`);
+  }
+  const patterns = parseWorkspacePatterns(text);
+  if (patterns.length === 0) {
+    throw new Error('pnpm-workspace.yaml lists no packages patterns');
   }
   const included = [];
   const excluded = [];
-  for (const pattern of parseWorkspacePatterns(text)) {
+  for (const pattern of patterns) {
     if (pattern.startsWith('!')) excluded.push(pattern.slice(1));
     else included.push(pattern);
   }
@@ -304,7 +308,11 @@ export function workspaceDirs(root = process.cwd()) {
       if (excluded.some(pattern => posix.matchesGlob(dir, pattern))) dirs.delete(dir);
     }
   }
-  return [...dirs].sort();
+  const result = [...dirs].sort();
+  if (result.length === 0) {
+    throw new Error('pnpm-workspace.yaml resolves no workspace directories');
+  }
+  return result;
 }
 
 function workspaces() {

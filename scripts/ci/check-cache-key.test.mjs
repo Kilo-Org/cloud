@@ -499,7 +499,6 @@ test('lint-only root inputs change lint keys without moving typecheck or test ke
     ['.oxlintrc.json', '{"rules": {}}\n'],
     ['tools/oxlint/rule.ts', 'export const rule = 2;\n'],
     ['scripts/lint-all.sh', '#!/usr/bin/env bash\nexit 0\n'],
-    ['.github/workflows/ci.yml', 'name: CI\n# edit\n'],
   ]) {
     repo.write(file, content);
     repo.commit(`edit ${file}`);
@@ -512,6 +511,22 @@ test('lint-only root inputs change lint keys without moving typecheck or test ke
       }
       keys[kind].push(after);
     }
+  }
+
+  // The workflow defines every check kind's cache wiring, so editing it moves
+  // every kind's key, including typecheck and test.
+  const sharedKeys = {};
+  for (const kind of kinds) {
+    sharedKeys[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+  }
+  repo.write('.github/workflows/ci.yml', 'name: CI\n# edit\n');
+  repo.commit('edit .github/workflows/ci.yml');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      sharedKeys[kind],
+      `.github/workflows/ci.yml changes the ${kind} key`
+    );
   }
 });
 
@@ -576,12 +591,19 @@ test('every required ROOT_FILES_BY_KIND entry exists in the live repository', ()
       `ROOT_FILES_BY_KIND entry missing: ${entry}`
     );
   }
+  for (const kind of Object.keys(ROOT_FILES_BY_KIND)) {
+    assert.equal(
+      ROOT_FILES_BY_KIND[kind].includes('.github/workflows/ci.yml'),
+      true,
+      `${kind} hashes .github/workflows/ci.yml`
+    );
+  }
   for (const lintOnly of [
     '.oxlintrc.json',
     'oxlint-plugin-drizzle.js',
     'tools/oxlint',
+    'apps/mobile/.oxlintrc.json',
     'scripts/lint-all.sh',
-    '.github/workflows/ci.yml',
   ]) {
     for (const kind of ['test', 'typecheck']) {
       assert.equal(

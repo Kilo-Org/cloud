@@ -119,17 +119,38 @@ const EXTRA_INPUTS = [
 // [pattern, workspace]: files whose change affects only a workspace's checks
 // (not its deployed bundle), beyond the workspace that owns the file.
 const EXTRA_CHECK_INPUTS = [
-  // The STS and UTS repository suites (services/sts/test/repo,
-  // services/uts/test/repo) read every Worker config to check how each one
-  // reaches STS, the audit relay and UTS, so a config change in any workspace
-  // runs both suites in CI without redeploying either Worker.
-  [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/sts'],
-  [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/uts'],
   // services/sts/test/repo/issuer-defaults.test.ts pins github-egress's AWS deploy template and
   // built-bundle verifier to the canonical production STS issuer.
   [
     /^services\/github-egress\/deploy\/aws\/(template\.egress\.json|verify-bundle\.mjs)$/,
     'services/sts',
+  ],
+];
+
+// [pattern, workspace, test files]: files whose change affects only tests in a
+// workspace, beyond the workspace that owns the file.
+const EXTRA_TEST_INPUTS = [
+  // The STS and UTS repository suites (services/sts/test/repo,
+  // services/uts/test/repo) read every Worker config to check how each one
+  // reaches STS, the audit relay and UTS, so a config change in any workspace
+  // runs only those repository suites in CI.
+  [
+    /(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/,
+    'services/sts',
+    [
+      'services/sts/test/repo/issuer-defaults.test.ts',
+      'services/sts/test/repo/policy-reader-names.test.ts',
+      'services/sts/test/repo/secrets-copier-batch-d.test.ts',
+      'services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts',
+      'services/sts/test/repo/secrets-copier-kilo-ops.test.ts',
+      'services/sts/test/repo/secrets-copier.test.ts',
+      'services/sts/test/repo/worker-configs.test.ts',
+    ],
+  ],
+  [
+    /(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/,
+    'services/uts',
+    ['services/uts/test/repo/worker-configs.test.ts'],
   ],
 ];
 
@@ -406,7 +427,9 @@ export function relativeReferences(dirs) {
       }
       const literal = match[1].split('*')[0];
       const target = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, '');
-      if (target.startsWith('..')) continue;
+      // Installed dependencies under node_modules are not tracked repository
+      // sources, so a mock path there is not a reference to a workspace input.
+      if (target.startsWith('..') || target.split('/').includes('node_modules')) continue;
       references.push([file, target, isPath]);
     }
   }
@@ -590,13 +613,14 @@ function stripJsonc(raw) {
   return clean;
 }
 
-// Collect path-alias patterns from a workspace's tsconfig.json and any
-// extended configs by parsing JSONC. Returns null (fail closed) if any config
-// cannot be read or parsed so inherited/commented aliases are never skipped.
-function workspaceAliasPatterns(dir) {
+// Collect path aliases and their targets from a workspace's tsconfig.json and
+// any extended configs by parsing JSONC. Returns null (fail closed) if any
+// config cannot be read or parsed, so inherited/commented aliases are never
+// skipped.
+function workspaceAliases(dir) {
   const start = posix.join(dir, 'tsconfig.json');
   if (!existsSync(start)) return [];
-  const patterns = new Set();
+  const aliases = [];
   const visited = new Set();
   const queue = [start];
   while (queue.length) {
@@ -610,10 +634,29 @@ function workspaceAliasPatterns(dir) {
       return null;
     }
     if (!parsed || typeof parsed !== 'object') return null;
-    if (parsed.compilerOptions?.baseUrl) patterns.add('*');
-    const paths = parsed.compilerOptions?.paths;
-    if (paths && typeof paths === 'object') {
-      for (const key of Object.keys(paths)) patterns.add(key);
+    const compilerOptions = parsed.compilerOptions;
+    if (
+      compilerOptions !== undefined &&
+      (!compilerOptions || typeof compilerOptions !== 'object')
+    ) {
+      return null;
+    }
+    const configDir = posix.dirname(file);
+    let base = configDir;
+    if (compilerOptions?.baseUrl !== undefined) {
+      if (typeof compilerOptions.baseUrl !== 'string') return null;
+      base = posix.normalize(posix.join(configDir, compilerOptions.baseUrl));
+      aliases.push({ pattern: '*', base, targets: null });
+    }
+    const paths = compilerOptions?.paths;
+    if (paths !== undefined) {
+      if (!paths || typeof paths !== 'object' || Array.isArray(paths)) return null;
+      for (const [pattern, targets] of Object.entries(paths)) {
+        if (!Array.isArray(targets) || targets.some(target => typeof target !== 'string')) {
+          return null;
+        }
+        aliases.push({ pattern, base, targets });
+      }
     }
     const extList = Array.isArray(parsed.extends)
       ? parsed.extends
@@ -653,7 +696,7 @@ function workspaceAliasPatterns(dir) {
       queue.push(resolved);
     }
   }
-  return [...patterns];
+  return aliases;
 }
 
 function matchesAlias(specifier, pattern) {
@@ -670,7 +713,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
   const aliasCache = new Map();
   const aliasesFor = dir => {
     if (!dir) return [];
-    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliasPatterns(dir));
+    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliases(dir));
     return aliasCache.get(dir);
   };
   const specifierCache = new Map();
@@ -693,7 +736,30 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
       return { kind: 'resolved', files: resolved };
     }
     const aliases = aliasesFor(owner(dirs, file));
-    if (aliases === null || aliases.some(pattern => matchesAlias(clean, pattern))) return null;
+    if (aliases === null) return null;
+    const matchedAliases = aliases.filter(alias => matchesAlias(clean, alias.pattern));
+    if (matchedAliases.length > 0) {
+      const files = new Set();
+      for (const alias of matchedAliases) {
+        if (alias.targets === null) return null;
+        const star = alias.pattern.indexOf('*');
+        const capture =
+          star < 0 ? '' : clean.slice(star, clean.length - (alias.pattern.length - star - 1));
+        let resolvedAny = false;
+        for (const target of alias.targets) {
+          const mapped = star < 0 ? target : target.replace('*', () => capture);
+          const base = posix.normalize(posix.join(alias.base, mapped));
+          if (base.startsWith('..') || base.startsWith('/')) return null;
+          const resolved = resolveModuleFiles(base);
+          if (!resolved) continue;
+          resolvedAny = true;
+          for (const candidate of resolved) files.add(candidate);
+        }
+        if (!resolvedAny) return null;
+      }
+      if (files.size === 0) return null;
+      return { kind: 'resolved', files: [...files] };
+    }
     if (
       clean.startsWith('/') ||
       clean.startsWith('#') ||
@@ -966,6 +1032,7 @@ export function selectAffected({
   const fullChecks = new Set();
   const changed = new Set();
   const runtimeChanged = new Set();
+  const extraTestReaders = new Map();
   // Workspaces whose own changed files are all test files. They join the
   // selection without their readers, unless something else adds them to
   // `changed`.
@@ -993,6 +1060,13 @@ export function selectAffected({
       }
       for (const [pattern, reader] of EXTRA_CHECK_INPUTS) {
         if (pattern.test(file) && readers.has(reader)) changed.add(reader);
+      }
+      for (const [pattern, reader, testFiles] of EXTRA_TEST_INPUTS) {
+        if (pattern.test(file) && readers.has(reader)) {
+          const files = extraTestReaders.get(reader) ?? new Set();
+          for (const testFile of testFiles) files.add(testFile);
+          extraTestReaders.set(reader, files);
+        }
       }
       continue;
     }
@@ -1109,6 +1183,10 @@ export function selectAffected({
   // changed data.
   const narrowedSet = new Set(narrowed);
   const testOnly = new Map();
+  for (const [reader, files] of extraTestReaders) {
+    if (!readers.has(reader) || affected.has(reader)) continue;
+    testOnly.set(reader, new Set(files));
+  }
   for (const { reader, readerFile, target, workspace, changed: file } of tested) {
     if (!reader || affected.has(reader)) continue;
     // A narrowed change touches only test files, so it leaves the data a reader
@@ -1124,8 +1202,8 @@ export function selectAffected({
     full_checks: full ? ['lint', 'typecheck'] : [...fullChecks].sort(),
     dirs: [...affected].sort(),
     // Runtime-only workspaces whose deployed output can change: excludes
-    // test-file cross-workspace imports, test-only EXTRA_CHECK_INPUTS, and
-    // test-only workspace changes.
+    // test-file cross-workspace imports, test-only inputs, and test-only
+    // workspace changes.
     deploy_dirs: [...deployAffected].sort(),
     packages: [...affected].map(dir => nameOf.get(dir)).sort(),
     test_only_dirs: [...testOnly.keys()].sort(),

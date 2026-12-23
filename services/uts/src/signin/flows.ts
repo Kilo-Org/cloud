@@ -60,6 +60,8 @@ import {
 import type { SignInCreator, SignInLinker, SignInResolver } from './lazy-import';
 import { appLinkReturnTo, appLinkUrl, openLinkHandoff, readAppLinkReturnTo } from './link-handoff';
 import type { SignInConfig, SsoConfig } from './providers/config';
+import { provesReauthentication } from './providers/specs';
+import { requiresReauthentication } from './reauthentication';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
 import type { SsoConnectionCard, SsoDispatch } from './providers/flow-store';
 import type {
@@ -72,7 +74,7 @@ import type {
   StartFlowResult,
 } from './providers/store';
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
-import { sessionCookie, sessionCookieValue } from './session';
+import { replacedSession, sessionCookie, sessionCookieValue } from './session';
 import { signUpCookie } from './signup/cookie';
 import { type SignupJa4BrowserAccess, signupJa4ForProof } from './signup/ja4';
 
@@ -173,7 +175,8 @@ export type SignInChoiceOptions = {
 
 /**
  * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
- * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
+ * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge. A request
+ * for a new authentication leaves out the providers that cannot prove one.
  */
 export function signInChoices(
   methods: SignInMethods,
@@ -183,7 +186,13 @@ export function signInChoices(
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
-  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => isTileProvider(settings, provider))
+  const reauthenticate = requiresReauthentication(returnTo);
+  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => {
+    const configured = settings.providers[provider];
+    return (
+      configured.status === 'on' && (!reauthenticate || provesReauthentication(configured.spec))
+    );
+  })
     .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
     .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {
@@ -417,6 +426,7 @@ export type SignInRefusal =
   | 'no_sso_connection'
   | 'invalid_link'
   | 'provider_refused'
+  | 'reauthentication_required'
   | 'code_locked'
   | 'codes_stopped'
   | 'network_limited'
@@ -484,6 +494,11 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   provider_refused: {
     status: 400,
     message: 'The provider did not complete this sign-in. Start the sign-in again.',
+  },
+  reauthentication_required: {
+    status: 403,
+    message:
+      'This request needs a new sign-in, and the provider did not confirm one. Go back and use a passkey, your email address or another sign-in method.',
   },
   code_locked: {
     status: 403,
@@ -1090,7 +1105,8 @@ export async function beginConnectionFlow(
     sso,
     redirectUri,
     { state: start.flow.state, challenge },
-    start.workosConnectionId
+    start.workosConnectionId,
+    { reauthenticate: requiresReauthentication(returnTo) }
   );
   const cookie = flowCookie(flowCookieName(start.flow.stateHash), start.flow.binder);
   // A form post's answer navigates on through a page: a submit redirect would put WorkOS's own
@@ -1303,7 +1319,14 @@ export async function finishFlow(
   methods: SignInMethods,
   provider: FlowProvider,
   state: string | null,
-  identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
+  identityOf:
+    | ((secrets: {
+        verifier: string;
+        nonce: string;
+        /** The flow's start, when its request needs an authentication newer than that. */
+        reauthenticatedSince?: Date;
+      }) => Promise<IdentityResult>)
+    | null
 ): Promise<Response> {
   const cancelled = (
     back: string | null = appSignInHref(methods.config.environment),
@@ -1431,7 +1454,21 @@ export async function finishFlow(
       await pageBack(storedReturnTo),
       await deviceRecovery()
     );
-  const secrets = await flowSecrets(binder);
+  const { verifier, nonce } = await flowSecrets(binder);
+  const reauthenticate = flow.intent === 'sign_in' && requiresReauthentication(storedReturnTo);
+  // The address an email sign-in proved in this browser for this same request, whose account still
+  // needs one of its own providers. It is the new authentication, so the provider proves none.
+  const mailboxProof =
+    flow.intent === 'sign_in' && provider !== 'workos' && methods.email.status === 'on'
+      ? await readMailboxProof(request, methods.email.hashKey, storedReturnTo)
+      : null;
+  const secrets = {
+    verifier,
+    nonce,
+    ...(reauthenticate && mailboxProof === null
+      ? { reauthenticatedSince: flow.startedAt ?? new Date() }
+      : {}),
+  };
   const connection = flow.connection;
   let callbackAuthority: OrgAuthority | null = null;
   if (provider === 'workos' && connection !== null) {
@@ -1483,7 +1520,9 @@ export async function finishFlow(
         ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds, recovery)
         : kind === 'denied'
           ? refusalPage('provider_refused', back, recovery)
-          : upstreamFailurePage(false, back, 2, recovery)
+          : kind === 'stale'
+            ? refusalPage('reauthentication_required', back, recovery)
+            : upstreamFailurePage(false, back, 2, recovery)
     );
   }
   // A bound renewal is settled server-side against its initiating session and account, so it
@@ -1559,7 +1598,7 @@ export async function finishFlow(
             result.accountId !== undefined
           ) {
             const accountId = result.accountId;
-            const proof = await readMailboxProof(request, methods.email.hashKey, storedReturnTo);
+            const proof = mailboxProof;
             const local =
               proof === null || proof.claims.accountId !== accountId
                 ? null
@@ -1619,6 +1658,7 @@ export async function finishFlow(
                   ? store.finishResolvedEmail({
                       environment: methods.config.environment,
                       sessionTokenHash,
+                      ...(await replacedSession(request)),
                       network: requestNetwork(request),
                       proof: {
                         outcome: 'redeemed_email',
@@ -1629,6 +1669,7 @@ export async function finishFlow(
                         mailboxRecovery: proof.sealed,
                       },
                       method: proof.claims.method,
+                      provenAuthTime: new Date(proof.claims.observedAt),
                       expectedAccount: accountId,
                       recoveryObservedAt: at,
                     })
@@ -1673,11 +1714,24 @@ export async function finishFlow(
             return withCleared(response);
           }
           if (result.outcome === 'email_in_use' && result.providers !== undefined) {
-            const offered = offeredStepUpProviders(methods, result.providers);
+            const known = offeredStepUpProviders(methods, result.providers);
+            // Without a proved address, only a provider that proves a new authentication can
+            // finish a request for one; the refusal steers to the passkey and email sign-in.
+            const offered =
+              reauthenticate && mailboxProof === null
+                ? known.filter(name => {
+                    const settings = methods.settings.providers[name];
+                    return settings.status === 'on' && provesReauthentication(settings.spec);
+                  })
+                : known;
             if (offered.length === 0) {
               logStepUp('email_in_use_step_up_unavailable', provider);
               return withCleared(
-                refusalPage('link_required', await pageBack(storedReturnTo), await deviceRecovery())
+                refusalPage(
+                  known.length === 0 ? 'link_required' : 'reauthentication_required',
+                  await pageBack(storedReturnTo),
+                  await deviceRecovery()
+                )
               );
             }
             const dest = continuedReturnPath(storedReturnTo);
@@ -1726,6 +1780,10 @@ export async function finishFlow(
                 ...(proved.issuer === undefined ? {} : { providerIssuer: proved.issuer }),
                 ...(proved.sid === undefined ? {} : { providerSid: proved.sid }),
                 ...(flow.createdAt === undefined ? {} : { flowStartedAt: flow.createdAt }),
+                // An email proof names an existing account, so it dates no new one.
+                ...(proved.authenticatedAt === undefined
+                  ? {}
+                  : { provenAuthTime: proved.authenticatedAt }),
               })
             );
             if (pending === null)
@@ -1779,6 +1837,26 @@ export async function finishFlow(
     );
     if (linked !== null) return linked;
   }
+  // WorkOS states no authentication time: its flow asked the identity provider for a new one.
+  let provenAuthTime =
+    provider === 'workos' && reauthenticate ? new Date() : proved.authenticatedAt;
+  if (mailboxProof !== null) {
+    // Only the account that proved the mailbox can inherit its authentication time.
+    const provedAccount = mailboxProof.claims.accountId;
+    if (reauthenticate) expectedAccount ??= provedAccount;
+    if (expectedAccount === provedAccount) {
+      // The proof lives 10 minutes, so a request may ask for an authentication newer than it.
+      provenAuthTime = new Date(mailboxProof.claims.observedAt);
+    } else if (reauthenticate) {
+      const refused = refusalPage(
+        'reauthentication_required',
+        await pageBack(storedReturnTo),
+        await deviceRecovery()
+      );
+      refused.headers.append('Set-Cookie', CLEARED_MAILBOX_PROOF);
+      return withCleared(refused);
+    }
+  }
   const sessionToken = randomCredential();
   let result;
   try {
@@ -1790,6 +1868,8 @@ export async function finishFlow(
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
+        ...(await replacedSession(request)),
+        ...(provenAuthTime === undefined ? {} : { provenAuthTime }),
         expectedAccount,
         ...(prefetchedMethod === undefined ? {} : { prefetchedMethod }),
         ...(provider === 'workos' &&
@@ -1863,7 +1943,11 @@ export async function finishFlow(
         back.returnTo,
         provider === 'workos' ? identity.identity.workosConnectionId : null
       );
-      return signedInRedirect(sessionToken, completed, provider, [cleared, ...back.cookies]);
+      return signedInRedirect(sessionToken, completed, provider, [
+        cleared,
+        ...(mailboxProof === null ? [] : [CLEARED_MAILBOX_PROOF]),
+        ...back.cookies,
+      ]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);

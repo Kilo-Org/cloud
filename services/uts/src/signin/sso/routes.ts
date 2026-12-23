@@ -18,6 +18,7 @@ import {
   readForm,
   returnPathOf,
 } from '../flows';
+import { requiresReauthentication } from '../reauthentication';
 import { isSameOriginPost } from '../requests';
 import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { type SsoConfig, logMisconfigured } from '../providers/config';
@@ -61,7 +62,12 @@ export async function startSso(
       failureReturnTo,
     },
     (flow, connection) =>
-      connection === null ? null : workosAuthorizationUrl(sso, redirectUri, flow, connection, email)
+      connection === null
+        ? null
+        : workosAuthorizationUrl(sso, redirectUri, flow, connection, {
+            loginHint: email,
+            reauthenticate: requiresReauthentication(returnTo),
+          })
   );
 }
 

@@ -47,7 +47,7 @@ import {
   unavailablePage,
 } from '../pages';
 import { lastMethodCookie } from '../last-method';
-import { sessionCookie } from '../session';
+import { replacedSession, sessionCookie } from '../session';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
@@ -494,7 +494,12 @@ export async function handleEmailRequest(
     if (entryRetryAfter !== null)
       return rateLimitedPage(entryRetryAfter, null, null, appSignInHref(environment));
     const sessionToken = randomCredential();
-    const sessionTokenHash = await sha256(sessionToken);
+    const session = {
+      environment,
+      network,
+      sessionTokenHash: await sha256(sessionToken),
+      ...(await replacedSession(request)),
+    };
     const email = mailAddress(form.get('email'));
     // Pasted codes arrive with the spaces or hyphens people copy them with; strip both.
     const code = form.get('code')?.replace(/[\s-]+/g, '') ?? '';
@@ -548,12 +553,10 @@ export async function handleEmailRequest(
     try {
       result = await methods.store(store =>
         store.verifyEmailCode({
-          environment,
+          ...session,
           emailHash,
           sendLimitHash,
           codeHash,
-          sessionTokenHash,
-          network,
           binderHashes,
           purpose: recoveryCode ? 'mailbox_recovery' : 'sign_in',
           // A code typed in a browser that did not start its email returns to this form's own
@@ -571,11 +574,7 @@ export async function handleEmailRequest(
       );
     }
     if (result.outcome === 'redeemed_email') {
-      const resolved = await completeRedeemedEmail(request, methods, result, 'email_code', {
-        environment,
-        network,
-        sessionTokenHash,
-      });
+      const resolved = await completeRedeemedEmail(request, methods, result, 'email_code', session);
       if (resolved instanceof Response) return resolved;
       result = resolved;
     }
@@ -686,17 +685,20 @@ export async function handleEmailRequest(
   }
   const binderHash = binder === null ? null : await sha256(binder);
   const sessionToken = randomCredential();
-  const sessionTokenHash = await sha256(sessionToken);
+  const session = {
+    environment,
+    network,
+    sessionTokenHash: await sha256(sessionToken),
+    ...(await replacedSession(request)),
+  };
   let result;
   try {
     result = await methods.store(store =>
       store.completeEmailLink({
-        environment,
+        ...session,
         linkHash,
         binderHash,
         otherBrowser: reviewing ? false : form.get('other_browser') === 'confirmed',
-        sessionTokenHash,
-        network,
         ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
       })
     );
@@ -708,11 +710,7 @@ export async function handleEmailRequest(
     return unavailablePage(retryable, null, null, appSignInHref(environment));
   }
   if (result.outcome === 'redeemed_email') {
-    const resolved = await completeRedeemedEmail(request, methods, result, 'email_link', {
-      environment,
-      network,
-      sessionTokenHash,
-    });
+    const resolved = await completeRedeemedEmail(request, methods, result, 'email_link', session);
     if (resolved instanceof Response) {
       resolved.headers.append(
         'Set-Cookie',
@@ -803,7 +801,10 @@ async function completeRedeemedEmail(
   methods: SignInMethods,
   proof: RedeemedEmail,
   method: ResolvedEmailSignIn['method'],
-  session: Pick<ResolvedEmailSignIn, 'environment' | 'network' | 'sessionTokenHash'>
+  session: Pick<
+    ResolvedEmailSignIn,
+    'environment' | 'network' | 'sessionTokenHash' | 'replacedSessionTokenHash'
+  >
 ) {
   const observedAt = new Date().toISOString();
   const resolve = methods.resolve;

@@ -439,6 +439,7 @@ describe('relay routing and auth handling', () => {
 describe('installation token revocation', () => {
   it.each([
     [204, true],
+    [401, false],
     [404, false],
     [500, false],
   ] as const)('answers %s as %s', async (status, expected) => {
@@ -458,6 +459,110 @@ describe('installation token revocation', () => {
   it('answers false when GitHub cannot be reached', async () => {
     const { tokens } = client('throw');
     expect(await tokens.revokeInstallationToken('ghs_synthetic')).toBe(false);
+  });
+
+  it.each([
+    [204, { status: 'revoked' }],
+    [401, { status: 'already_revoked' }],
+    [404, { status: 'unavailable', retryAfterMs: null, httpStatus: 404, cause: 'other' }],
+    [500, { status: 'unavailable', retryAfterMs: null, httpStatus: 500, cause: 'other' }],
+  ] as const)('classifies revocation outcome for %s', async (status, expected) => {
+    const { tokens } = client(status);
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual(expected);
+  });
+
+  it('classifies a 429 revocation with Retry-After as unavailable rate_limit', async () => {
+    const { tokens } = client(() =>
+      Response.json(
+        { message: 'Too many requests' },
+        { status: 429, headers: { 'retry-after': '45' } }
+      )
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 45_000,
+      httpStatus: 429,
+      cause: 'rate_limit',
+    });
+  });
+
+  it('applies the 60s default wait to a 429 revocation without Retry-After', async () => {
+    const { tokens } = client(() => new Response(null, { status: 429 }));
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 60_000,
+      httpStatus: 429,
+      cause: 'rate_limit',
+    });
+  });
+
+  it('applies the 60s default wait to a rate-limit 403 revocation without Retry-After', async () => {
+    const { tokens } = client(() =>
+      Response.json({ message: 'API rate limit exceeded for app' }, { status: 403 })
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 60_000,
+      httpStatus: 403,
+      cause: 'rate_limit',
+    });
+  });
+
+  it('classifies a timeout or transport failure during revocation as unavailable transport', async () => {
+    const { tokens } = client('throw');
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: null,
+      cause: 'transport',
+    });
+  });
+
+  it('treats a relay-refusal 401 revocation as retryable and evicts the relay token', async () => {
+    const invalidated: string[] = [];
+    const { tokens } = client(
+      () =>
+        Response.json(
+          { error: 'invalid_token' },
+          { status: 401, headers: { [GITHUB_RELAY_ERROR_HEADER]: 'expired' } }
+        ),
+      {
+        baseUrl: 'https://example.test/sts-github-app',
+        relayAuth: {
+          token: async () => 'stale-sts-jwt',
+          invalidate: token => invalidated.push(token),
+        },
+      }
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 401,
+      cause: 'relay_refused',
+    });
+    expect(invalidated).toEqual(['stale-sts-jwt']);
+  });
+
+  it('treats a relayed non-relay 401 revocation as already_revoked without evicting the relay token', async () => {
+    const invalidated: string[] = [];
+    const { tokens } = client(
+      () =>
+        new Response(null, {
+          status: 401,
+          headers: { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE },
+        }),
+      {
+        baseUrl: 'https://example.test/sts-github-app',
+        relayAuth: {
+          token: async () => 'fresh-sts-jwt',
+          invalidate: token => invalidated.push(token),
+        },
+      }
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'already_revoked',
+    });
+    expect(invalidated).toEqual([]);
   });
 });
 

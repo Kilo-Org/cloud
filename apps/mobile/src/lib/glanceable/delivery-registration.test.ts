@@ -40,6 +40,10 @@ const sessionCardsMock = vi.hoisted(() => ({
   instances: [] as { getPushToken: () => Promise<string | null> }[],
 }));
 
+const authToken = vi.hoisted(() => ({
+  current: null as { value: string; epoch: number } | null,
+}));
+
 /* eslint-disable import/first */
 vi.mock('@/lib/auth/logout-reconciliation', () => logoutMock);
 vi.mock('@/lib/auth/logout-cleanup', () => ({
@@ -86,19 +90,21 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: vi.fn(),
 }));
 // A delete mints its authorization from the grant, which a Node test has none of. The suite drives
-// the signed-in token through `setActiveToken`, so the mock mints exactly that token and refuses
-// once the epoch has moved.
-vi.mock('@/lib/auth/uts-api', () => ({
-  kiloApiAccessToken: () => {
-    const active = getActiveToken();
-    return active === null
-      ? Promise.reject(new Error('not authenticated'))
-      : Promise.resolve(active.token);
-  },
-}));
+// the signed-in token through `holdAuthToken`, so the mock mints exactly that token and refuses
+// once no token is held or the epoch has moved.
+vi.mock('@/lib/auth/uts-api', async () => {
+  const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+  return {
+    kiloApiAccessToken: () => {
+      const held = authToken.current;
+      return held === null || held.epoch !== currentAuthEpoch()
+        ? Promise.reject(new Error('not authenticated'))
+        : Promise.resolve(held.value);
+    },
+  };
+});
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getActiveToken, setActiveToken } from '@/lib/auth/token-owner';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import {
@@ -132,6 +138,10 @@ import {
   setAndroidSessionScope,
 } from './session-activity-tokens-android';
 /* eslint-enable import/first */
+
+function holdAuthToken(value: string): void {
+  authToken.current = { value, epoch: currentAuthEpoch() };
+}
 
 const NOW = 1_750_000_000_000;
 
@@ -222,7 +232,7 @@ describe('delivery registerTokens', () => {
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
     setSignOutActive(false);
-    setActiveToken('access-1', null);
+    holdAuthToken('access-1');
     setNotificationPermissionGrantedValue(true);
   });
 
@@ -486,7 +496,7 @@ describe('delivery registerTokens', () => {
 
     // The next session publishes its token: the kept token unregisters once.
     setSignOutActive(false);
-    setActiveToken('access-2', null);
+    holdAuthToken('access-2');
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
@@ -516,7 +526,7 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
 
     // A refresh publishes a new access token: the kept token unregisters with it.
-    setActiveToken('access-2', null);
+    holdAuthToken('access-2');
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
     expect(rows.size).toBe(0);
@@ -1262,7 +1272,7 @@ describe('delivery session card tokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     setSignOutActive(false);
-    setActiveToken('access-1', null);
+    holdAuthToken('access-1');
   });
 
   it('deletes the previous token once the rotated one is registered', async () => {

@@ -131,7 +131,6 @@ function deps(stub: Stub = {}): InternalDeps & {
   return {
     bulkRequested: false,
     serviceTokens: tokens,
-    canary: { environment: 'development', appUserId: null },
     subjects,
     importSubjects: subjects,
     published,
@@ -374,7 +373,6 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       bulkRequested: false,
-      canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
     expect(answer).toMatchObject({ status: 503, retryAfter: '60' });
@@ -746,123 +744,57 @@ describe('import and authority sync', () => {
       ).status
     ).toBe(400);
 
-    // Production admits only the one configured app user id, after the body checks and before any
-    // store work; an absent id fails closed.
-    const canaryId = 'oauth/google:canary';
-    const canaryDeps: InternalDeps = {
-      ...deps(),
-      canary: { environment: 'production', appUserId: canaryId },
-    };
-    const importer = canaryDeps.importSubjects;
-    if (!importer) throw new Error('Canary import fixture missing');
-    const unopened: InternalDeps = {
-      ...canaryDeps,
-      importSubjects: {
-        ...importer,
-        subjects: () => {
-          throw new Error('the store must not open for a refused import');
-        },
-      },
-    };
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    try {
-      const outsider = await call(
-        post(
-          '/internal/accounts/import',
-          { ...importBody, app_user_id: 'oauth/google:other' },
-          'web uts:accounts.import'
-        ),
-        unopened
-      );
-      expect(outsider).toEqual({
-        status: 403,
-        retryAfter: null,
-        body: { error: 'account_not_allowed' },
-      });
-      expect(JSON.stringify(outsider.body)).not.toContain('oauth/google');
-      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-        { event: 'uts.account_canary.refused', scope: 'uts:accounts.import' },
-      ]);
-      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
-        'oauth/google'
-      );
+    const baseDeps = deps();
+    expect(
+      (
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
+            'web uts:accounts.import'
+          ),
+          baseDeps
+        )
+      ).status
+    ).toBe(400);
 
-      expect(
-        (
-          await call(
-            post(
-              '/internal/accounts/import',
-              { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
-              'web uts:accounts.import'
+    const receivedInputs: Array<{ enforceSsoPolicy?: boolean }> = [];
+    const trackingImporter = baseDeps.importSubjects;
+    if (!trackingImporter) throw new Error('importSubjects missing');
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+        ...baseDeps,
+        importSubjects: {
+          ...trackingImporter,
+          subjects: work =>
+            trackingImporter.subjects(inner =>
+              work({
+                ...inner,
+                importAccount: async input => {
+                  receivedInputs.push({ enforceSsoPolicy: input.enforceSsoPolicy });
+                  return inner.importAccount(input);
+                },
+              })
             ),
-            unopened
-          )
-        ).status
-      ).toBe(400);
+        },
+      })
+    ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+    expect(receivedInputs).toEqual([{ enforceSsoPolicy: true }]);
 
-      expect(
-        (
-          await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
-            ...unopened,
-            canary: { environment: 'production', appUserId: null },
-          })
-        ).status
-      ).toBe(403);
-
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: canaryId },
-            'web uts:accounts.import'
-          ),
-          canaryDeps
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-
-      const bulkDeps: InternalDeps = {
-        ...unopened,
-        bulkRequested: true,
-        canary: { environment: 'production', appUserId: null },
-      };
-      expect(
-        await call(
-          post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
-          bulkDeps
-        )
-      ).toEqual({
-        status: 503,
-        retryAfter: '60',
-        body: { error: 'bulk_import_not_ready' },
-      });
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: canaryId },
-            'web uts:accounts.import'
-          ),
-          { ...canaryDeps, bulkRequested: true }
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-      expect(
-        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
-      ).toMatchObject({ status: 403 });
-
-      // Outside production the import admits any account id, as before.
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: 'oauth/google:other' },
-            'web uts:accounts.import'
-          ),
-          { ...canaryDeps, canary: { environment: 'development', appUserId: null } }
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-    } finally {
-      warn.mockRestore();
-    }
+    const bulkDeps: InternalDeps = {
+      ...baseDeps,
+      bulkRequested: true,
+    };
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), bulkDeps)
+    ).toEqual({
+      status: 503,
+      retryAfter: '60',
+      body: { error: 'bulk_import_not_ready' },
+    });
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
+    ).toMatchObject({ status: 403 });
 
     const sync = 'web uts:authority.sync';
     const common = { operation_id: randomUUID(), actor: 'system:scim', source_version: 4 };

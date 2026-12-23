@@ -63,11 +63,10 @@ export function awsRequestCode(error: unknown): string | undefined {
 }
 
 /**
- * EC2 answers these launch errors with no instance created, but with a 5xx status (for example
- * `InsufficientInstanceCapacity` returns 503). The code decides, so the cleanup confirms at once
- * and a capacity or throttling error keeps the bounded create retry.
+ * Capacity responses are tied to an availability zone or host, so they stay retryable regardless
+ * of HTTP status (AWS answers some with 400 and others with 503).
  */
-const EC2_DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
+const EC2_CAPACITY_RESPONSE_CODES: ReadonlySet<string> = new Set([
   'InsufficientAddressCapacity',
   'InsufficientCapacity',
   'InsufficientCapacityOnHost',
@@ -76,8 +75,22 @@ const EC2_DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
   'InsufficientReservedInstanceCapacity',
   'InsufficientReservedInstancesCapacity',
   'InsufficientVolumeCapacity',
+]);
+
+/** Throttling codes are definitive rejections with no resource created, and stay retryable. */
+const EC2_THROTTLING_REJECTION_CODES: ReadonlySet<string> = new Set([
   'RequestLimitExceeded',
   'Throttling',
+]);
+
+/**
+ * EC2 answers these launch errors with no instance created, but with a 5xx status (for example
+ * `InsufficientInstanceCapacity` returns 503). The code decides, so the cleanup confirms at once
+ * and a capacity or throttling error keeps the bounded create retry.
+ */
+const EC2_DEFINITIVE_REJECTION_CODES: ReadonlySet<string> = new Set([
+  ...EC2_CAPACITY_RESPONSE_CODES,
+  ...EC2_THROTTLING_REJECTION_CODES,
 ]);
 
 /** The EC2 client validates a successful response with this status, after the instance exists. */
@@ -95,5 +108,20 @@ export function awsEc2RequestRejected(error: unknown): boolean {
   if (error.status < 400 || error.status >= 500) return false;
   return (
     error.status !== EC2_POST_RESPONSE_CHECK_STATUS && error.status !== EC2_PROXY_TIMEOUT_STATUS
+  );
+}
+
+/**
+ * A definitive rejection that may succeed on a later attempt: throttling (429 or a throttling
+ * error code) or a capacity response. Permanent rejections such as 400 validation errors and
+ * 403 authorization errors are not retryable.
+ */
+export function awsEc2RetryableRejection(error: unknown): boolean {
+  if (!(error instanceof AwsRequestError) || !awsEc2RequestRejected(error)) return false;
+  return (
+    isTransientAwsRequestError(error) ||
+    EC2_CAPACITY_RESPONSE_CODES.has(error.code) ||
+    EC2_THROTTLING_REJECTION_CODES.has(error.code) ||
+    /throttl/i.test(error.code)
   );
 }

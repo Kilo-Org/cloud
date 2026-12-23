@@ -94,6 +94,7 @@ describe('GET /api/up', () => {
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
@@ -117,6 +118,8 @@ describe('GET /api/up', () => {
       const stale = await GET(makeRequest('retired-monitor-secret'));
       expect(stale.status).toBe(401);
       await expect(stale.json()).resolves.toEqual(UNHEALTHY);
+      expect(stale.headers.get('www-authenticate')).toBe('Bearer');
+      expect(stale.headers.get('cache-control')).toBe('no-store');
     } finally {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
@@ -192,6 +195,8 @@ describe('GET /api/up', () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
@@ -201,6 +206,8 @@ describe('GET /api/up', () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 

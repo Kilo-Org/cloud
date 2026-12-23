@@ -3,6 +3,7 @@
 import { originPatternMatches } from './browser-agent-checks';
 import type { IsolatedFrameTree } from './browser-agent-isolated-probe';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
+import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 
 /**
  * Frame scoping for the scripting backend's snapshot (Firefox, SPEC "Frame
@@ -37,10 +38,12 @@ export interface ScriptingFrameRef extends ScriptingRef {
 /** One document's snapshot lines and refs, with the frame lines among them. */
 export interface ScriptingSnapshotPart {
   readonly frames: readonly ScriptingFramePlaceholder[];
-  readonly lines: readonly string[];
+  readonly lines: readonly BrowserAriaSnapshotLine[];
   /** The executed document's normalized origin; a child frame's read carries it for the post-read check. */
   readonly origin?: string | undefined;
   readonly refs: readonly ScriptingRef[];
+  /** True when the document's own walker stopped at the line cap before returning its lines. */
+  readonly truncated?: boolean | undefined;
 }
 
 export interface ScriptingFrameScope {
@@ -65,7 +68,7 @@ export interface ScriptingFrameScope {
 }
 
 export interface ScriptingSplice {
-  readonly lines: readonly string[];
+  readonly lines: readonly BrowserAriaSnapshotLine[];
   /**
    * The refs of the frame lines a readable frame's document replaces. Acting on
    * one would only reach the owner element, so they are dropped as the debugger
@@ -74,9 +77,12 @@ export interface ScriptingSplice {
   readonly readableFrameRefs: readonly string[];
   /** The refs of every spliced child frame, without its readable frame lines' refs; the root document's own refs are the caller's. */
   readonly refs: readonly ScriptingFrameRef[];
+  /** The root frame and every child frame accepted into the snapshot, in document order. */
+  readonly readableFrameIds: readonly number[];
+  /** True when the splice dropped lines past the snapshot line cap. */
+  readonly truncated: boolean;
 }
 
-const INDENT = '  ';
 /** The origin a withheld line names when the browser could not say which frame an element hosts. */
 const UNKNOWN_FRAME_ORIGIN = 'unknown';
 /** Frame documents one snapshot reads; every frame after them is withheld. */
@@ -86,8 +92,19 @@ export const MAX_SCRIPTING_FRAME_CONCURRENCY = 4;
 /** The time every frame read of one snapshot shares; a frame not read by then is withheld. */
 export const SCRIPTING_FRAME_READS_DEADLINE_MS = 20_000;
 
-const withheldLine = (line: string, origin: string): string =>
-  `${line} [origin withheld: ${origin}]`;
+const withheldLine = (line: BrowserAriaSnapshotLine, origin: string): BrowserAriaSnapshotLine => ({
+  ...line,
+  attributes: `${line.attributes ?? ''} [origin withheld: ${origin}]`,
+});
+
+const withDepth = (line: BrowserAriaSnapshotLine, depth: number): BrowserAriaSnapshotLine =>
+  line.depth === depth ? line : { ...line, depth };
+
+const withoutRef = (line: BrowserAriaSnapshotLine): BrowserAriaSnapshotLine => {
+  const { ref: _ref, ...rest } = line;
+
+  return rest;
+};
 
 /** Renumbers one accepted child snapshot's local refs into the caller's document-order ref space. */
 const renumberPart = (
@@ -112,27 +129,14 @@ const renumberPart = (
   const frames = part.frames.map(frame =>
     frame.ref === undefined ? frame : { ...frame, ref: mapRef(frame.ref) }
   );
-  // The walker strips quotes from accessible names without escaping backslashes.
-  // A name may end in a lone backslash before its closing quote; `\\?` accepts it.
-  const structuralRef = /^( *-\s(?!text: )[^\s":]+)((?: "(?:[^"\\]|\\.)*\\?")?) \[ref=([^\]]+)\]/u;
   const lines = part.lines.map(line => {
-    const match = structuralRef.exec(line);
-
-    if (match === null) {
+    if (line.ref === undefined) {
       return line;
     }
 
-    const [, head = '', name = '', ref] = match;
+    const mapped = mapping.get(line.ref);
 
-    if (ref === undefined) {
-      return line;
-    }
-
-    const mapped = mapping.get(ref);
-
-    return mapped === undefined
-      ? line
-      : `${head}${name} [ref=${mapped}]${line.slice(match[0].length)}`;
+    return mapped === undefined ? line : { ...line, ref: mapped };
   });
 
   return { ...part, frames, lines, refs };
@@ -168,11 +172,13 @@ export const spliceScriptingFrames = async (
   const { allocateRef } = scope;
   const deadline = Date.now() + SCRIPTING_FRAME_READS_DEADLINE_MS;
   const readableFrameRefs: string[] = [];
+  const readableFrameIds: number[] = [scope.rootFrameId];
   const refs: ScriptingFrameRef[] = [];
   const slotWaiters: (() => void)[] = [];
   let reads = 0;
   let produced = 0;
   let activeReads = 0;
+  let partTruncated = root.truncated === true;
 
   const acquireSlot = async (): Promise<void> => {
     if (activeReads < MAX_SCRIPTING_FRAME_CONCURRENCY) {
@@ -231,12 +237,15 @@ export const spliceScriptingFrames = async (
     part: ScriptingSnapshotPart,
     frameId: string,
     base: number
-  ): Promise<readonly string[]> => {
+  ): Promise<readonly BrowserAriaSnapshotLine[]> => {
     const placeholders = new Map(part.frames.map(frame => [frame.line, frame]));
-    const out: string[] = [];
+    const out: BrowserAriaSnapshotLine[] = [];
     const launched = new Map<number, Promise<ReadOutcome>>();
 
-    const resolveTarget = (line: string, placeholder: ScriptingFramePlaceholder) => {
+    const resolveTarget = (
+      line: BrowserAriaSnapshotLine,
+      placeholder: ScriptingFramePlaceholder
+    ) => {
       const childId = tree?.owners.get(frameId)?.[placeholder.owner];
       const child = childId === undefined ? undefined : frames.get(childId);
 
@@ -246,8 +255,7 @@ export const spliceScriptingFrames = async (
 
       const depth = base + placeholder.depth + 1;
       const remaining = maxDepth === undefined ? undefined : maxDepth - depth;
-      const bare =
-        placeholder.ref === undefined ? line : line.replace(` [ref=${placeholder.ref}]`, '');
+      const bare = placeholder.ref === undefined ? line : withoutRef(line);
 
       if (remaining !== undefined && remaining < 0) {
         return { bare, kind: 'bare' } as const;
@@ -280,8 +288,13 @@ export const spliceScriptingFrames = async (
         return true;
       }
 
-      const indented = `${INDENT.repeat(base)}${part.lines[index]}`;
-      const target = resolveTarget(indented, placeholder);
+      const line = part.lines[index];
+
+      if (line === undefined) {
+        return false;
+      }
+
+      const target = resolveTarget(line, placeholder);
 
       if (target.kind !== 'read') {
         return false;
@@ -303,22 +316,22 @@ export const spliceScriptingFrames = async (
 
     const appendLine = async (
       index: number,
-      line: string,
+      line: BrowserAriaSnapshotLine,
       placeholder: ScriptingFramePlaceholder | undefined
     ): Promise<void> => {
-      const indented = `${INDENT.repeat(base)}${line}`;
+      const adjusted = withDepth(line, base + line.depth);
 
       produced += 1;
 
       if (placeholder === undefined) {
-        out.push(indented);
+        out.push(adjusted);
         return;
       }
 
-      const target = resolveTarget(indented, placeholder);
+      const target = resolveTarget(adjusted, placeholder);
 
       if (target.kind === 'withheld') {
-        out.push(withheldLine(indented, target.origin));
+        out.push(withheldLine(adjusted, target.origin));
         return;
       }
 
@@ -333,7 +346,7 @@ export const spliceScriptingFrames = async (
 
       // Do not start or await a read whose frame cannot fit in the remaining line budget.
       if (produced >= MAX_BROWSER_TOOL_SNAPSHOT_LINES) {
-        out.push(withheldLine(indented, target.child.origin));
+        out.push(withheldLine(adjusted, target.child.origin));
         return;
       }
 
@@ -345,7 +358,7 @@ export const spliceScriptingFrames = async (
 
       if (pending === undefined) {
         if (reads >= MAX_SCRIPTING_FRAME_READS || deadline - Date.now() <= 0) {
-          out.push(withheldLine(indented, target.child.origin));
+          out.push(withheldLine(adjusted, target.child.origin));
           return;
         }
 
@@ -371,17 +384,26 @@ export const spliceScriptingFrames = async (
         inner.origin !== target.child.origin ||
         !readable(inner.origin)
       ) {
-        out.push(withheldLine(indented, target.child.origin));
+        out.push(withheldLine(adjusted, target.child.origin));
         return;
       }
 
       const accepted = allocateRef === undefined ? inner : renumberPart(inner, allocateRef);
+      const childFrameId = Number(target.child.id);
+
+      if (!readableFrameIds.includes(childFrameId)) {
+        readableFrameIds.push(childFrameId);
+      }
+
+      if (inner.truncated === true) {
+        partTruncated = true;
+      }
 
       if (placeholder.ref !== undefined) {
         readableFrameRefs.push(placeholder.ref);
       }
 
-      refs.push(...accepted.refs.map(ref => ({ ...ref, frameId: Number(target.child.id) })));
+      refs.push(...accepted.refs.map(ref => ({ ...ref, frameId: childFrameId })));
 
       // eslint-disable-next-line no-await-in-loop -- child documents follow their frame line in document order
       const nested = await render(accepted, target.child.id, base + placeholder.depth + 1);
@@ -399,16 +421,13 @@ export const spliceScriptingFrames = async (
 
   const lines = await render(root, String(scope.rootFrameId), 0);
   const dropped = new Set(readableFrameRefs);
+  const truncated = partTruncated || lines.length > MAX_BROWSER_TOOL_SNAPSHOT_LINES;
 
   return {
-    lines:
-      lines.length > MAX_BROWSER_TOOL_SNAPSHOT_LINES
-        ? [
-            ...lines.slice(0, MAX_BROWSER_TOOL_SNAPSHOT_LINES),
-            `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`,
-          ]
-        : lines,
+    lines: truncated ? lines.slice(0, MAX_BROWSER_TOOL_SNAPSHOT_LINES) : lines,
+    readableFrameIds,
     readableFrameRefs,
     refs: refs.filter(ref => !dropped.has(ref.ref)),
+    truncated,
   };
 };

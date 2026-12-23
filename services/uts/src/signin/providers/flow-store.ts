@@ -388,7 +388,9 @@ export async function readFlow(
     })
     .from(f)
     .where(liveFlow(state, binder, provider));
-  return flow ?? null;
+  if (flow === undefined) return null;
+  const { createdAt, ...stored } = flow;
+  return { ...stored, startedAt: new Date(createdAt) };
 }
 
 /**

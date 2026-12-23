@@ -258,7 +258,7 @@ async function main() {
 
   // The tier B gate: the same session 11 minutes after its sign-in.
   await admin.query(
-    `UPDATE uts.device_sessions SET auth_time = now() - interval '11 minutes'
+    `UPDATE uts.device_sessions SET proven_auth_time = now() - interval '11 minutes'
      WHERE id = (SELECT device_session_id FROM uts.refresh_grants WHERE id = $1)`,
     [tokens.grantId]
   );

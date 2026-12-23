@@ -1,4 +1,4 @@
-import { getTableName, type SQL } from 'drizzle-orm';
+import { getTableName, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuditWrite } from '../../src/audit/write';
@@ -107,12 +107,16 @@ function fakeTx() {
     return { rows, rowCount: rows.length } as never;
   };
 
-  const select = () => {
+  const SUBQUERY_TABLE = Symbol('subquery_table');
+  const select = (fields?: Record<string, unknown>) => {
     let from = '';
     let where = '';
     const builder = {
       from(table: unknown) {
-        from = String(getTableName(table as never));
+        from =
+          typeof table === 'object' && table !== null && SUBQUERY_TABLE in table
+            ? String((table as Record<symbol, string>)[SUBQUERY_TABLE])
+            : String(getTableName(table as never));
         return builder;
       },
       innerJoin() {
@@ -130,6 +134,13 @@ function fakeTx() {
       },
       for() {
         return builder;
+      },
+      as(alias: string) {
+        const subquery: Record<string | symbol, unknown> = { [SUBQUERY_TABLE]: from || alias };
+        for (const key of Object.keys(fields ?? {})) {
+          subquery[key] = sql.raw(`"${alias}"."${key}"`);
+        }
+        return subquery;
       },
       then<Result = unknown>(
         onFulfilled?: (value: unknown) => Result,

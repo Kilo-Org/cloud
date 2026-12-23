@@ -15,7 +15,13 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
-import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
+import {
+  type DiscordSpec,
+  type GitHubSpec,
+  type OidcSpec,
+  type ProviderSpec,
+  provesReauthentication,
+} from './specs';
 import type { ProviderIdentity } from './store';
 
 /**
@@ -53,15 +59,22 @@ const APPLE_AUDIENCE = UTS_APPLE_ISSUER;
  * Required" before its token endpoint sees the request).
  */
 const USER_AGENT = 'kilo-uts';
+/** How far a provider's clock may stand from the flow's start when `auth_time` is checked. */
+const AUTH_TIME_SKEW_SECONDS = 60;
 
 export type FlowValues = { state: string; challenge: string; nonce: string };
 
-/** The provider's authorization URL for one flow. */
+/**
+ * The provider's authorization URL for one flow. `reauthenticate` asks the provider to
+ * authenticate the user again; the ID token's `auth_time` then proves it (`providerIdentity`),
+ * because the user's browser carries this request and could drop the parameters.
+ */
 export function authorizationUrl(
   spec: ProviderSpec,
   clientId: string,
   redirectUri: string,
-  flow: FlowValues
+  flow: FlowValues,
+  reauthenticate = false
 ): URL {
   const url = new URL(spec.endpoints.authorization);
   const params = url.searchParams;
@@ -78,6 +91,10 @@ export function authorizationUrl(
     params.set('nonce', flow.nonce);
     if (spec.responseMode === 'form_post') params.set('response_mode', 'form_post');
     if (spec.resource !== null) params.set('resource', spec.resource);
+    if (reauthenticate) {
+      params.set('prompt', 'login');
+      params.set('max_age', '0');
+    }
   }
   return url;
 }
@@ -85,13 +102,17 @@ export function authorizationUrl(
 /**
  * WorkOS's authorization URL for one flow, with its PKCE challenge. `loginHint`, the address the
  * person already typed, lets WorkOS and the organization's identity provider pre-fill it.
+ * `reauthenticate` sends `prompt=login`, which makes the organization's identity provider
+ * authenticate the user again (`ForceAuthn` for SAML). The WorkOS profile states no `auth_time`,
+ * so UTS relies on that request: an organization that requires SSO admits no other method to fall
+ * back to.
  */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
   flow: Pick<FlowValues, 'state' | 'challenge'>,
   connection: string,
-  loginHint?: string
+  { loginHint, reauthenticate = false }: { loginHint?: string; reauthenticate?: boolean } = {}
 ): URL {
   const url = new URL(sso.endpoints.authorization);
   url.searchParams.set('response_type', 'code');
@@ -102,6 +123,7 @@ export function workosAuthorizationUrl(
   url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('connection', connection);
   if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
+  if (reauthenticate) url.searchParams.set('prompt', 'login');
   return url;
 }
 
@@ -113,10 +135,11 @@ export function workosAuthorizationUrl(
  * provider refused the user's authorization; the user starts again (a 400 page). `refused`: the
  * provider's answer failed its checks, or our client authentication is wrong (an identity that
  * does not verify, a body that does not parse, a redirect, a 401), so the upstream is broken
- * rather than the sign-in (a 502 page).
+ * rather than the sign-in (a 502 page). `stale`: the flow needs a new authentication and the
+ * provider did not prove one, so the user picks a method that can (a 403 page).
  */
 export type ProviderFailure = {
-  kind: 'retryable' | 'denied' | 'refused';
+  kind: 'retryable' | 'denied' | 'refused' | 'stale';
   reason: string;
   /** Seconds a retryable answer asked for; absent lets the page use its own default of two. */
   retryAfterSeconds?: number;
@@ -822,6 +845,8 @@ const ProviderSidSchema = z
   .max(512)
   .refine(value => value.trim().length > 0 && !value.includes('\u0000'));
 const RawAttributesSchema = z.record(z.string(), z.unknown());
+/** Read apart: a provider's malformed `auth_time` fails only a flow that needs it. */
+const AuthTimeSchema = z.number().nonnegative();
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 
 function isUsableDisplayName(value: string | undefined): value is string {
@@ -938,6 +963,24 @@ export function oidcEmailProven(
   return true;
 }
 
+/**
+ * OIDC Core 3.1.3.7: refuses an ID token whose `auth_time` is absent, precedes the flow that asked
+ * for a new authentication, or lies in the future, so UTS never states a new `auth_time` for an
+ * older upstream session. Answers when the user authenticated, never before the flow's start or
+ * after now, which the clock skew it admits would otherwise allow.
+ */
+function requireNewAuthentication(authTime: unknown, since: Date): Date {
+  const seconds = AuthTimeSchema.safeParse(authTime).data;
+  if (seconds === undefined) throw new ProviderError('stale', 'id_token_auth_time_missing');
+  if (
+    seconds < Math.floor(since.getTime() / 1000) - AUTH_TIME_SKEW_SECONDS ||
+    seconds > Math.ceil(Date.now() / 1000) + AUTH_TIME_SKEW_SECONDS
+  ) {
+    throw new ProviderError('stale', 'id_token_auth_time_stale');
+  }
+  return new Date(Math.max(since.getTime(), Math.min(seconds * 1000, Date.now())));
+}
+
 const OidcTokenSchema = z.looseObject({ id_token: z.string().min(1) });
 
 async function oidcIdentity(
@@ -946,7 +989,8 @@ async function oidcIdentity(
   code: string,
   redirectUri: string,
   verifier: string,
-  nonce: string
+  nonce: string,
+  reauthenticatedSince: Date | undefined
 ): Promise<ProviderIdentity> {
   const fields: Record<string, string> = {
     grant_type: 'authorization_code',
@@ -965,6 +1009,10 @@ async function oidcIdentity(
   const nonceHolds =
     claims.nonce === undefined ? spec.idTokenNonce === 'if_present' : claims.nonce === nonce;
   if (!nonceHolds) throw new ProviderError('refused', 'id_token_nonce');
+  const authenticatedAt =
+    reauthenticatedSince === undefined
+      ? undefined
+      : requireNewAuthentication(payload.auth_time, reauthenticatedSince);
   const email = normalizeEmail(claims.email);
   // Google's hosted domain, only where Google proved the address: the claim is Google's alone.
   const hostedDomain =
@@ -979,6 +1027,7 @@ async function oidcIdentity(
     subject: claims.sub,
     issuer: claims.iss,
     ...(sid === undefined ? {} : { sid }),
+    ...(authenticatedAt === undefined ? {} : { authenticatedAt }),
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,
@@ -1080,17 +1129,37 @@ async function discordIdentity(
   };
 }
 
-/** The checked identity of a provider callback's code. */
+/**
+ * The checked identity of a provider callback's code. `reauthenticatedSince`, the start of a flow
+ * that needs a new authentication, refuses a provider that cannot prove one before its code is
+ * spent, and an ID token that proves an older one.
+ */
 export async function providerIdentity(
   spec: ProviderSpec,
   credentials: ClientCredentials,
-  callback: { code: string; redirectUri: string; verifier: string; nonce: string }
+  callback: {
+    code: string;
+    redirectUri: string;
+    verifier: string;
+    nonce: string;
+    reauthenticatedSince?: Date;
+  }
 ): Promise<IdentityResult> {
   try {
-    const { code, redirectUri, verifier, nonce } = callback;
+    const { code, redirectUri, verifier, nonce, reauthenticatedSince } = callback;
+    if (reauthenticatedSince !== undefined && !provesReauthentication(spec))
+      throw new ProviderError('stale', 'reauthentication_unsupported');
     const identity =
       spec.protocol === 'oidc'
-        ? await oidcIdentity(spec, credentials, code, redirectUri, verifier, nonce)
+        ? await oidcIdentity(
+            spec,
+            credentials,
+            code,
+            redirectUri,
+            verifier,
+            nonce,
+            reauthenticatedSince
+          )
         : spec.protocol === 'github'
           ? await githubIdentity(spec, credentials, code, redirectUri, verifier)
           : await discordIdentity(spec, credentials, code, redirectUri, verifier);

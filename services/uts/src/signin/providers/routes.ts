@@ -18,9 +18,11 @@ import {
   returnPathOf,
 } from '../flows';
 import { appOriginOf, appSignInHref, messagePage, unavailablePage } from '../pages';
+import { readMailboxProof } from '../email/recovery';
+import { requiresReauthentication } from '../reauthentication';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
-import { specWithEndpoints } from './specs';
+import { provesReauthentication, specWithEndpoints } from './specs';
 
 /**
  * `GET /signin/oauth/<provider>/start` and the provider's callback (design 5.1). A provider that is
@@ -85,12 +87,23 @@ export async function handleProviderRequest(
     // Cross-site navigations stay allowed (an `/authorize` hint redirect, an app link).
     if (!isDocumentNavigation(request)) return jsonResponse({ error: 'forbidden' }, 403);
     const params = new URL(request.url).searchParams;
+    const returnTo = returnPathOf(params.get('return_to'));
+    // An email address proved for this request is the new authentication: the provider then only
+    // names the account.
+    const reauthenticate =
+      params.get('intent') !== 'link' &&
+      requiresReauthentication(returnTo) &&
+      (methods.email.status !== 'on' ||
+        (await readMailboxProof(request, methods.email.hashKey, returnTo)) === null);
+    // The sign-in page does not offer such a provider here; a direct start gets the way back to it.
+    if (reauthenticate && !provesReauthentication(spec))
+      return refusalPage('reauthentication_required', returnTo);
     return await beginFlow(
       request,
       methods,
       provider.data,
       {
-        returnTo: returnPathOf(params.get('return_to')),
+        returnTo,
         webReturnPath:
           params.get('return_to') === null ? null : utsAppReturnPath(params.get('return_to') ?? ''),
         intent: params.get('intent'),
@@ -99,7 +112,7 @@ export async function handleProviderRequest(
         ssoDomain: null,
         answer: 'redirect',
       },
-      values => authorizationUrl(spec, credentials.clientId, redirectUri, values)
+      values => authorizationUrl(spec, credentials.clientId, redirectUri, values, reauthenticate)
     );
   }
 
@@ -119,12 +132,7 @@ export async function handleProviderRequest(
     return await finishFlow(request, methods, provider.data, params.get('state'), null);
   }
   return await finishFlow(request, methods, provider.data, params.get('state'), secrets =>
-    providerIdentity(spec, credentials, {
-      code,
-      redirectUri,
-      verifier: secrets.verifier,
-      nonce: secrets.nonce,
-    })
+    providerIdentity(spec, credentials, { code, redirectUri, ...secrets })
   );
 }
 

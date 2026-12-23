@@ -526,31 +526,56 @@ export function isClosingDelimiterQuote(
     const restOfLine = text.slice(afterQuote, lineEnd);
     return (
       INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
-      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=/.test(restOfLine)
+      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine)
     );
   }
   if (nextQuote.kind === 'capped') {
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=/.test(head) ||
+      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head) ||
       (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
   const between = text.slice(afterQuote, nextQuote.index);
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
-  // Distinguish `note="bad token:" password=";s3cr3t!"` / `password="foo\nbar"` / long values
-  // (nextQuote opens a new quoted value) from `password: " aGVsbG8="` (nextQuote closes a value).
-  const afterNextQuote = nextQuote.index + (escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1);
-  const nextClose = findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth);
-  if (nextClose.kind === 'found') {
-    const betweenNext = text.slice(afterNextQuote, nextClose.index);
-    return (
-      !INTER_FIELD_DELIMITERS_RE.test(betweenNext) && !TRAILING_KEY_ASSIGN_RE.test(betweenNext)
-    );
-  }
-  const nextCh = text[afterNextQuote];
-  return nextCh !== undefined && nextCh !== '\r' && nextCh !== '\n' && !/^[ \t,;}\])]/.test(nextCh);
+  // Distinguish `note="bad token:" password="aGVsbG8="` / `password=" foo\nbar"` / long values
+  // (nextQuote opens a new quoted value, so remaining matching quotes on the line—or across
+  // subsequent lines for multiline values—have odd parity) from `password: " aGVsbG8="` /
+  // `password: " aGVsbG8=" user="alice"` (nextQuote closes the value, so remaining quotes have
+  // even parity).
+  const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
+  const afterNextQuote = nextQuote.index + quoteLen;
+  const countRemainingQuotes = (start: number, stopAtNewline: boolean): number => {
+    const scanLimit = Math.min(text.length, start + 4096);
+    let count = 0;
+    let i = start;
+    while (i < scanLimit) {
+      const ch = text[i];
+      if (stopAtNewline && (ch === '\n' || ch === '\r')) break;
+      if (ch === '\\') {
+        let bs = 0;
+        while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+        const after = text[i + bs];
+        if (after === quote) {
+          if (bs === escapeDepth) count += 1;
+          i += bs + 1;
+          continue;
+        }
+        i += bs;
+        continue;
+      }
+      if (ch === quote && escapeDepth === 0) {
+        count += 1;
+      }
+      i += 1;
+    }
+    return count;
+  };
+  const sameLineCount = countRemainingQuotes(afterNextQuote, true);
+  if (sameLineCount > 0) return sameLineCount % 2 === 1;
+  const multiLineCount = countRemainingQuotes(afterNextQuote, false);
+  return multiLineCount % 2 === 1;
 }
 
 export function skipConsumedSpanParity(

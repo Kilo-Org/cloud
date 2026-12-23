@@ -499,7 +499,9 @@ async function resolveAutoModelId(
     ].filter(id => !isLatestAliasId(id) && !isVirtualAutoModelId(id));
     if (candidates.length === 0) return null;
     const denied = new Set(state?.deniedModelIds ?? []);
-    const tableCandidateSet = state ? new Set(tableCandidateIds) : new Set<string>();
+    const tableCandidateSet = state?.tableCandidateIds
+      ? new Set(tableCandidateIds)
+      : new Set<string>();
     for (const candidate of candidates) {
       if (denied.has(candidate)) continue;
       if (tableCandidateSet.has(candidate)) return candidate;
@@ -531,7 +533,12 @@ async function resolveAutoModelId(
       ctx.organizationGroupPolicyPromise,
       getGatewaySettingsRouting(),
     ]);
-    if (policy && !(await getEffectiveModelDecision(policy, modelId)).allowed) return false;
+    if (policy) {
+      const denied = free
+        ? !(await getEffectiveModelDecision(policy, modelId)).allowed
+        : (await deniedAutoRoutingCandidates(policy, [modelId])).length > 0;
+      if (denied) return false;
+    }
     if (await isConfiguredUnavailableModel(modelId)) return false;
     if (
       isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) &&

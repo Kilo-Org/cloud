@@ -2468,6 +2468,34 @@ describe('handleSystemOneRequest', () => {
       );
     });
 
+    it("refuses Kilo's Vercel route when the cached endpoints serve the model only outside the region", async () => {
+      setEnterpriseRegion('eu');
+      jest
+        .mocked(resolveEmbeddingOrDecisionRoute)
+        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+      jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
+        endpoints: [
+          {
+            providerId: 'typesafe-ai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
+        ],
+        coldDefault: false,
+      });
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      expect(response.status).toBe(404);
+      await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
+      expect(getCachedVercelModelEndpointsForModelWithSource).toHaveBeenCalledWith(
+        VERCEL_SYSTEM_ONE_MODEL,
+        'evaluation'
+      );
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
     it("omits the region from Kilo's Vercel route without one", async () => {
       setEnterpriseRegion();
       jest

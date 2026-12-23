@@ -7723,6 +7723,16 @@ describe('kilo-auto/efficient classifier billing', () => {
     async tier => {
       const model = `kilo-auto/${tier}`;
       const target = fallbackTargets[tier];
+      const lunaTarget = 'openai/gpt-6-luna';
+      const haikuTarget = 'anthropic/claude-haiku-5.5';
+      const deniedTargets = [target, lunaTarget, haikuTarget];
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => {
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.efficient) return fallbackTargets.efficient;
+        if (modelId === AUTO_ROUTING_FALLBACK_MODELS.frontier) return fallbackTargets.frontier;
+        if (modelId === '~openai/gpt-luna-latest') return lunaTarget;
+        if (modelId === '~anthropic/claude-haiku-latest') return haikuTarget;
+        return modelId;
+      });
       const actualResolution = jest.requireActual<typeof AutoModelResolution>(
         '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
       );
@@ -7738,12 +7748,14 @@ describe('kilo-auto/efficient classifier billing', () => {
       });
       mockedGetBalanceAndOrgSettings.mockResolvedValue({
         balance: 1000,
-        settings: { model_deny_list: [target] },
+        settings: { model_deny_list: deniedTargets },
         plan: 'enterprise',
       });
-      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([target]);
+      mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(deniedTargets);
       mockedGetEffectiveModelDecision.mockImplementation(async (_, id) =>
-        id === target ? { allowed: false, denialSource: 'organization_model' } : { allowed: true }
+        deniedTargets.includes(id)
+          ? { allowed: false, denialSource: 'organization_model' }
+          : { allowed: true }
       );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: null,

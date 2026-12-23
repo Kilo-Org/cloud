@@ -441,9 +441,14 @@ export async function resolveAutoModel(
     }
   }
   // Bind the fallback once so policy, provider selection and spending checks use the same model.
-  const fallback = params.resolveFallback
-    ? await params.resolveFallback(tier)
-    : await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
+  let fallback: string | null;
+  try {
+    fallback = params.resolveFallback
+      ? await params.resolveFallback(tier)
+      : await resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[tier]);
+  } catch {
+    return { kind: 'auto_routing_unavailable' };
+  }
   if (!fallback || isLatestAliasId(fallback) || isVirtualAutoModelId(fallback)) {
     return { kind: 'auto_routing_unavailable' };
   }

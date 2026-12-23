@@ -288,6 +288,30 @@ describe('file tool metadata cache', () => {
     }
   });
 
+  it('prunes expired entries when reading or writing another entry', () => {
+    clearFileToolMetadataCache();
+    let now = 1_000;
+    const stub = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const deleteSpy = jest.spyOn(Map.prototype, 'delete');
+    try {
+      const first = trackedMetadata();
+      const second = trackedMetadata();
+      readFileToolMetadata(first.metadata);
+      readFileToolMetadata(second.metadata);
+
+      deleteSpy.mockClear();
+      now += FILE_TOOL_METADATA_CACHE_TTL_MS;
+      readFileToolMetadata(trackedMetadata().metadata);
+
+      expect(deleteSpy).toHaveBeenCalledWith(first.metadata);
+      expect(deleteSpy).toHaveBeenCalledWith(second.metadata);
+    } finally {
+      deleteSpy.mockRestore();
+      stub.mockRestore();
+      clearFileToolMetadataCache();
+    }
+  });
+
   it('expires entries after the TTL and supports explicit invalidation', () => {
     clearFileToolMetadataCache();
     let now = 1_000;

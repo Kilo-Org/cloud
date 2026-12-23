@@ -40,6 +40,12 @@ type FileToolMetadata = z.infer<typeof fileToolMetadataSchema>;
 
 const fileToolMetadataCache = new Map<object, { value: FileToolMetadata; expiresAt: number }>();
 
+function pruneExpiredFileToolMetadata(now: number): void {
+  for (const [key, entry] of fileToolMetadataCache) {
+    if (entry.expiresAt <= now) fileToolMetadataCache.delete(key);
+  }
+}
+
 export function clearFileToolMetadataCache() {
   fileToolMetadataCache.clear();
 }
@@ -83,23 +89,22 @@ export type ToolFileChanges = {
 export function readFileToolMetadata(value: unknown): FileToolMetadata {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
   const now = Date.now();
+  pruneExpiredFileToolMetadata(now);
   const cached = fileToolMetadataCache.get(value);
   if (cached) {
-    if (cached.expiresAt > now) {
-      fileToolMetadataCache.delete(value);
-      fileToolMetadataCache.set(value, cached);
-      return cached.value;
-    }
     fileToolMetadataCache.delete(value);
+    fileToolMetadataCache.set(value, cached);
+    return cached.value;
   }
   const parsed = fileToolMetadataSchema.parse(value);
   fileToolMetadataCache.set(value, {
     value: parsed,
     expiresAt: now + FILE_TOOL_METADATA_CACHE_TTL_MS,
   });
-  if (fileToolMetadataCache.size > MAX_FILE_TOOL_METADATA_CACHE_ENTRIES) {
+  while (fileToolMetadataCache.size > MAX_FILE_TOOL_METADATA_CACHE_ENTRIES) {
     const oldest = fileToolMetadataCache.keys().next().value;
-    if (oldest !== undefined) fileToolMetadataCache.delete(oldest);
+    if (oldest === undefined) break;
+    fileToolMetadataCache.delete(oldest);
   }
   return parsed;
 }

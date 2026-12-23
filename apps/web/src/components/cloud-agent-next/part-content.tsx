@@ -1,9 +1,9 @@
 'use client';
 
 import ReactMarkdown from 'react-markdown';
-import type { Components } from 'react-markdown';
+import type { Components, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { createContext, memo, useContext } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Brain, Loader2 } from 'lucide-react';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
 import { ToolCardShell } from './ToolCardShell';
@@ -131,6 +131,25 @@ const markdownComponents: Components = {
   },
 };
 const remarkPlugins = [remarkGfm];
+const STREAMING_COALESCE_MS = 64;
+
+const MarkdownContent = memo(function MarkdownContent({
+  text,
+  plugins,
+}: {
+  text: string;
+  plugins: Options['remarkPlugins'];
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={plugins}
+      components={markdownComponents}
+      urlTransform={toSafeHttpUrl}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 export const TextPartRenderer = memo(function TextPartRenderer({
   text,
@@ -140,22 +159,75 @@ export const TextPartRenderer = memo(function TextPartRenderer({
   isStreaming?: boolean;
 }) {
   const parseCache = useMarkdownParseCache();
-  const plugins =
-    parseCache && !isStreaming
-      ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)]
-      : remarkPlugins;
+  const streaming = Boolean(isStreaming);
+  const [displayedText, setDisplayedText] = useState(text);
+  const latestTextRef = useRef(text);
+  const streamingRef = useRef(streaming);
+  const lastFlushRef = useRef(Date.now());
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cachePlugins = useMemo(
+    () => (parseCache ? [remarkGfm, createMarkdownParseCachePlugin(parseCache)] : remarkPlugins),
+    [parseCache]
+  );
+  const plugins = streaming ? remarkPlugins : cachePlugins;
+  const renderedText = streaming ? displayedText : text;
+
+  useEffect(() => {
+    latestTextRef.current = text;
+    streamingRef.current = streaming;
+
+    const clearTimer = () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
+    if (!streaming) {
+      clearTimer();
+      lastFlushRef.current = Date.now();
+      if (displayedText !== text) setDisplayedText(text);
+      return;
+    }
+
+    if (displayedText === text) {
+      clearTimer();
+      return;
+    }
+
+    const now = Date.now();
+    const elapsed = now - lastFlushRef.current;
+    if (elapsed >= STREAMING_COALESCE_MS) {
+      clearTimer();
+      lastFlushRef.current = now;
+      setDisplayedText(text);
+      return;
+    }
+
+    if (timerRef.current === null) {
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (!streamingRef.current) return;
+        lastFlushRef.current = Date.now();
+        setDisplayedText(latestTextRef.current);
+      }, STREAMING_COALESCE_MS - elapsed);
+    }
+  }, [displayedText, streaming, text]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    []
+  );
 
   return (
     <div className="prose prose-sm prose-invert prose-p:my-2 prose-headings:mt-4 prose-headings:mb-2 prose-headings:text-sm prose-headings:font-semibold prose-ul:my-2 prose-ol:my-2 prose-li:my-0.5 prose-pre:my-2 prose-pre:text-xs max-w-none overflow-hidden px-2 leading-relaxed">
-      {text ? (
-        <ReactMarkdown
-          remarkPlugins={plugins}
-          components={markdownComponents}
-          urlTransform={toSafeHttpUrl}
-        >
-          {text}
-        </ReactMarkdown>
-      ) : null}
+      {renderedText ? <MarkdownContent text={renderedText} plugins={plugins} /> : null}
     </div>
   );
 });

@@ -241,6 +241,11 @@ export class FeedLedger {
       : { kind: 'all' };
   }
 
+  /** The start of the backfill read in progress, or null when none is running. */
+  backfillStartedAt(): number | null {
+    return this.#backfill.status === 'reading' ? this.#backfill.startedAt : null;
+  }
+
   /**
    * Ends the backfill that started at `startedAt`. A good one adds its entries and moves the last
    * good time forward, never back past a read that started later; entries only grow until they

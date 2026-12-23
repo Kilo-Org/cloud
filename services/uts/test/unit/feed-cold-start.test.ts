@@ -16,6 +16,7 @@ import type * as revocationStore from '../../src/revocation/store';
 const feedBackfill = vi.hoisted(() => ({
   entered: 0,
   gate: null as Promise<void> | null,
+  onEntered: null as (() => void) | null,
 }));
 
 vi.mock('cloudflare:workers', () => ({
@@ -56,13 +57,15 @@ vi.mock('../../src/revocation/store', async importOriginal => {
     ...actual,
     readFeedEntries: (async () => {
       feedBackfill.entered += 1;
+      feedBackfill.onEntered?.();
       if (feedBackfill.gate !== null) await feedBackfill.gate;
       return { status: 'read' as const, entries: [], rev: 0 };
     }) as typeof actual.readFeedEntries,
   };
 });
 
-const { UtsFeedDO, FEED_ALARM_INTERVAL_MS } = await import('../../src/feed/UtsFeedDO');
+const { UtsFeedDO, FEED_ALARM_INTERVAL_MS, FEED_BACKFILL_DEADLINE_MS } =
+  await import('../../src/feed/UtsFeedDO');
 
 const KEY_STATE = 'feed-key-state';
 const FEED_ID = 'production:feed:0';
@@ -223,6 +226,7 @@ function stateAt(feed: number, now: number): Promise<SignerState> {
 beforeEach(() => {
   feedBackfill.entered = 0;
   feedBackfill.gate = null;
+  feedBackfill.onEntered = null;
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(globalThis, 'fetch').mockResolvedValue({
@@ -406,6 +410,61 @@ describe('UtsFeedDO cold start resilience', () => {
     expect(publish).toEqual({ status: 'stored', vouching: true });
     expect(storage.transactionCalls).toBe(2);
     expect(feedBackfill.entered).toBe(1);
+  });
+
+  it('recovers head and publish waiting on a startup backfill started by another request', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 1);
+    const instance = await start(storage);
+    expect(storage.data.has(KEY_STATE)).toBe(false);
+
+    const gate = Promise.withResolvers<void>();
+    feedBackfill.gate = gate.promise;
+    // The retry load runs in this request and starts the startup backfill there.
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(feedBackfill.entered).toBe(1);
+    expect(storage.transactionCalls).toBe(1);
+
+    const head = instance.head();
+    const publish = instance.publish([]);
+    const early = await Promise.race([
+      Promise.all([head, publish]).then(() => 'settled' as const),
+      new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 0)),
+    ]);
+    expect(early).toBe('pending');
+    gate.resolve();
+    await expect(head).resolves.toMatchObject({ status: 'ok' });
+    await expect(publish).resolves.toEqual({ status: 'stored', vouching: true });
+    expect(feedBackfill.entered).toBe(1);
+    expect(storage.transactionCalls).toBe(1);
+  });
+
+  it('bounds the recovery alarm wait by its own timer when the startup backfill timer is lost', async () => {
+    const storage = new FakeStorage();
+    storage.failNextSetAlarm(1);
+    const instance = await start(storage);
+    expect(storage.data.has(KEY_STATE)).toBe(true);
+
+    const gate = Promise.withResolvers<void>();
+    feedBackfill.gate = gate.promise;
+    const entered = Promise.withResolvers<void>();
+    feedBackfill.onEntered = () => entered.resolve();
+    const clock = { now: Date.now() };
+    vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+
+    // The startup backfill read never settles, and the clock moves past its deadline while its
+    // own timer (which workerd could cancel with the starting event) stays pending.
+    const alarm = instance.alarm();
+    await entered.promise;
+    clock.now += FEED_BACKFILL_DEADLINE_MS;
+    const outcome = await Promise.race([
+      alarm.then(() => 'alarm' as const),
+      new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 200)),
+    ]);
+    expect(outcome).toBe('alarm');
+    expect(feedBackfill.entered).toBe(1);
+    gate.resolve();
+    await alarm;
   });
 
   it('recovers through alarm and awaits the startup backfill without a duplicate query', async () => {

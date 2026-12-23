@@ -91,6 +91,17 @@ export const HEAD_BACKFILL_WAIT_MS = 600;
  */
 export const PUBLISH_BACKFILL_WAIT_MS = 1000;
 
+/** Initial and maximum interval at which a waiter rechecks the ledger's plain backfill state. */
+const BACKFILL_WAIT_INITIAL_MS = 5;
+const BACKFILL_WAIT_MAX_MS = 250;
+
+/** Waits `ms` in the caller's own event context, never sharing another event's timer. */
+function waitFor(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+}
+
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
   | { status: 'refused'; reason: 'unauthorized' }
@@ -198,8 +209,12 @@ export class UtsFeedDO extends DurableObject<Env> {
   /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
   #loading = false;
   #loadWaiters: Array<() => void> = [];
-  /** The first backfill started on load; a cold head or publish may wait for it, within budget. */
-  #initialBackfill: Promise<void> | null = null;
+  /**
+   * When the backfill started on load began, or null before any load. Plain data, not a shared
+   * promise: workerd ties promises and timers to the event that created them, so a waiter polls
+   * the ledger state with its own timer instead.
+   */
+  #startupBackfillStartedAt: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -392,11 +407,16 @@ export class UtsFeedDO extends DurableObject<Env> {
     // Set first, so a failure below still leaves the next run in place.
     await this.ctx.storage.setAlarm(now + feedAlarmIntervalMs(identityStoreBinding(this.env)));
     await this.#rotateKeys(phase, now);
-    // A recovery load already started the first backfill; await it instead of issuing a second
-    // concurrent backfill query.
-    const startupBackfill = wasUnloaded ? this.#initialBackfill : null;
-    if (startupBackfill !== null) await startupBackfill;
-    else await this.#backfill(now);
+    // A recovery load already started the first backfill; wait for its plain ledger state with
+    // this alarm's own timer instead of awaiting a promise created in the load's event, so the
+    // wait stays bounded even if that event was cancelled. The ledger's stall rule keeps the next
+    // alarm from issuing a second concurrent query.
+    if (wasUnloaded && this.#startupBackfillStartedAt !== null) {
+      const startedAt = this.#startupBackfillStartedAt;
+      await this.#waitForStartupBackfill(startedAt + FEED_BACKFILL_DEADLINE_MS);
+    } else {
+      await this.#backfill(now);
+    }
     this.#ledger.expire(Date.now());
     const size = this.#ledger.sizeReport(Date.now());
     if (size !== null) {
@@ -493,20 +513,32 @@ export class UtsFeedDO extends DurableObject<Env> {
    * after `startedAt`. `timed_out`: the budget ran out and the object still does not vouch.
    */
   async #awaitStartupBackfill(startedAt: number, budgetMs: number): Promise<'done' | 'timed_out'> {
-    const initial = this.#initialBackfill;
-    if (this.#ledger.vouches(Date.now()) || initial === null) return 'done';
-    const remainingMs = budgetMs - (Date.now() - startedAt);
-    let timedOut = remainingMs <= 0;
-    if (!timedOut) {
-      const waited = Promise.withResolvers<'timeout'>();
-      const timer = setTimeout(() => waited.resolve('timeout'), remainingMs);
-      try {
-        timedOut = (await Promise.race([initial, waited.promise])) === 'timeout';
-      } finally {
-        clearTimeout(timer);
+    return (await this.#waitForStartupBackfill(startedAt + budgetMs)) ? 'done' : 'timed_out';
+  }
+
+  /**
+   * Waits on the ledger's plain backfill state, with the waiter's own timer, until the backfill
+   * started on load is no longer reading or the ledger vouches, or `deadlineAt` passes. Returns
+   * whether it settled before the deadline. Never awaits a promise or timer created by another
+   * event, which workerd may cancel with that event.
+   */
+  async #waitForStartupBackfill(deadlineAt: number): Promise<boolean> {
+    let waitMs = BACKFILL_WAIT_INITIAL_MS;
+    for (;;) {
+      const now = Date.now();
+      const readingSince = this.#ledger.backfillStartedAt();
+      if (
+        readingSince === null ||
+        readingSince !== this.#startupBackfillStartedAt ||
+        this.#ledger.vouches(now)
+      ) {
+        return true;
       }
+      const remainingMs = deadlineAt - now;
+      if (remainingMs <= 0) return false;
+      await waitFor(Math.min(waitMs, remainingMs));
+      waitMs = Math.min(waitMs * 2, BACKFILL_WAIT_MAX_MS);
     }
-    return timedOut && !this.#ledger.vouches(Date.now()) ? 'timed_out' : 'done';
   }
 
   /** The entries and `rev` of one backfill read, or null when it failed or found more than the cap. */
@@ -594,9 +626,11 @@ export class UtsFeedDO extends DurableObject<Env> {
     // Start the first backfill outside the load gate: a restarted object holds no ledger, and
     // relying on a due alarm to backfill first lets an incoming head answer unavailable while
     // both feed objects restart together on a deploy. The backfill runs in the background so
-    // publicKeys and list reads stay available; head waits for it only within
+    // publicKeys and list reads stay available; head waits for its ledger state only within
     // HEAD_BACKFILL_WAIT_MS and publish within PUBLISH_BACKFILL_WAIT_MS.
-    this.#initialBackfill = this.#backfill(Date.now()).catch(error => {
+    const backfillAt = Date.now();
+    this.#startupBackfillStartedAt = backfillAt;
+    void this.#backfill(backfillAt).catch(error => {
       console.error(
         JSON.stringify({ event: 'uts.feed.backfill_failed', read: 'all', error: String(error) })
       );

@@ -10,6 +10,7 @@ import {
 } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../grants/refresh-queries';
+import { DEFAULT_PERSONAL_DOMAIN_SSO_MODE } from '../grants/personal-domain-sso-mode';
 import {
   noPersonalGrantSso,
   resolvePersonalGrantSso,
@@ -148,7 +149,7 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
 export function identityStoreTickets(
   store: IdentityStore,
   ports: AuthorityPorts,
-  mode: PersonalDomainSsoMode = 'observe',
+  mode: PersonalDomainSsoMode = DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
   release?: () => void
 ): TicketStore {
   async function issueAuthority(input: IssueTicketInput, requestedOrgId: string | null) {

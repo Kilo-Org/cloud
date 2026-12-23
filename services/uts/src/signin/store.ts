@@ -27,6 +27,7 @@ import {
   lockReplacedSession,
   type SessionEndWithBackchannelLogouts,
 } from '../bff/session-end';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -618,7 +619,7 @@ export function identityStoreSignIn(
 ): SignInStore {
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
-  const personalMode = ports.personalDomainSsoMode ?? 'observe';
+  const personalMode = resolvePersonalDomainSsoMode(ports.personalDomainSsoMode);
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     freshSso === null
       ? Promise.resolve({

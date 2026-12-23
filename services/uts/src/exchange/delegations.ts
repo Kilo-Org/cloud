@@ -18,6 +18,7 @@ import {
   revocations,
   runtimeDelegations as leases,
 } from '../db/schema';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
 import { resolvePersonalGrantSso, type PersonalDomainSsoMode } from '../grants/personal-sso';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
@@ -87,7 +88,7 @@ export function runtimeDelegations(
   ports: AuthorityPorts,
   options: { personalDomainSsoMode?: PersonalDomainSsoMode } = {}
 ): RuntimeDelegations {
-  const personalMode = options.personalDomainSsoMode ?? 'observe';
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   const prefetchedAuthority = async (binding: OrgBinding | null) => {
     const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
     const [authority, sessionSso] = await Promise.all([

@@ -32,6 +32,7 @@ import { delegatedServiceAccountMembership } from '../subjects/service-account';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
+import { resolvePersonalDomainSsoMode } from './personal-domain-sso-mode';
 import {
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
@@ -384,7 +385,7 @@ export function identityStoreGrants(
   options: GrantStoreOptions = {},
   release?: () => void
 ): GrantStore {
-  const mode = options.personalDomainSsoMode ?? 'observe';
+  const mode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   const authorityOf = (binding: OrgBinding | null) =>
     binding === null
       ? Promise.resolve<OrgAuthorityAnswer | null>(null)

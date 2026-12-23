@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
+  PersonalDomainSsoModeSchema,
+  resolvePersonalDomainSsoMode,
+} from '../../src/grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
   personalGrantRefOf,
   personalGrantSsoAllows,
   personalOriginalConnectionAllows,
@@ -34,6 +40,17 @@ const meta = {
 } as const;
 
 afterEach(() => vi.restoreAllMocks());
+
+describe('personal-domain SSO mode contract', () => {
+  it('validates only observe and enforce and resolves an absent mode to the shared default', () => {
+    expect(PersonalDomainSsoModeSchema.parse('observe')).toBe('observe');
+    expect(PersonalDomainSsoModeSchema.parse('enforce')).toBe('enforce');
+    expect(PersonalDomainSsoModeSchema.safeParse('off').success).toBe(false);
+    expect(DEFAULT_PERSONAL_DOMAIN_SSO_MODE).toBe('observe');
+    expect(resolvePersonalDomainSsoMode(undefined)).toBe(DEFAULT_PERSONAL_DOMAIN_SSO_MODE);
+    expect(noPersonalGrantSso.mode).toBe(DEFAULT_PERSONAL_DOMAIN_SSO_MODE);
+  });
+});
 
 describe('personalGrantSsoAllows original connection', () => {
   it('allows a proof whose original connection is still live', () => {

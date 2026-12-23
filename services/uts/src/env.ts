@@ -22,6 +22,7 @@ import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 import { DEFAULT_ROTATION_PERIOD_MS } from './rotation/config';
+import * as SsoMode from './grants/personal-domain-sso-mode';
 
 const HostSchema = z
   .string()
@@ -55,11 +56,8 @@ const EnvVarsSchema = z
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
-    /**
-     * Personal grants whose primary-email domain requires SSO they do not prove:
-     * `observe` (the default) only logs the cohort, `enforce` refuses the grant.
-     */
-    UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
+    /** Personal grants whose primary-email domain requires SSO they do not prove. */
+    UTS_PERSONAL_DOMAIN_SSO_MODE: SsoMode.PersonalDomainSsoModeSchema.optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
@@ -194,7 +192,7 @@ export type UtsConfig = {
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
   mobileOrgPendingInteractions?: true;
   /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
-  personalDomainSsoMode?: 'observe' | 'enforce';
+  personalDomainSsoMode?: SsoMode.PersonalDomainSsoMode;
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
   /**
@@ -398,7 +396,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mobileOrgPendingInteractions: true as const }
       : {}),
-    personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
+    personalDomainSsoMode: SsoMode.resolvePersonalDomainSsoMode(vars.UTS_PERSONAL_DOMAIN_SSO_MODE),
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),

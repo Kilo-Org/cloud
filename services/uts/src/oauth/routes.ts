@@ -55,6 +55,7 @@ import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
 import type { SignInDeps } from '../signin/deps';
 import type { SignInAccess } from '../signin/store';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
@@ -304,10 +305,11 @@ export function oauthService(
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
+  const personalDomainSsoMode = resolvePersonalDomainSsoMode(config.personalDomainSsoMode);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
-    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+    personalDomainSsoMode,
   };
   const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
   const methodStore = providerSignInAccess(
@@ -440,7 +442,7 @@ export function oauthService(
     dpopNonceState ??= readDpopNonce(env, config);
     return dpopNonceState;
   };
-  const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
+  const grantOptions = { personalDomainSsoMode };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
@@ -469,7 +471,7 @@ export function oauthService(
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
-        tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        tickets: ticketAccess(binding.connectionString, ctx, ports, personalDomainSsoMode),
         dpopNonce,
       },
       clientAttesters: () => clientAttesters(env),
@@ -521,7 +523,7 @@ export function oauthService(
               },
               runtime: {
                 store: runtimeDelegations(binding.connectionString, ctx, ports, {
-                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                  personalDomainSsoMode,
                 }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,

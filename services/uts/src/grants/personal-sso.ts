@@ -11,20 +11,17 @@ import {
 } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
 import {
+  DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
+  type PersonalDomainSsoMode,
+} from './personal-domain-sso-mode';
+import {
   localSsoActivation,
   orgAuthorityUnavailable,
   originalConnectionLive,
   type OrgProof,
 } from '../subjects/selected-sso';
 
-/**
- * How a personal (organization-less) grant statement treats a primary-email domain whose
- * organization requires SSO the grant does not prove. `observe` logs the cohort and allows the
- * statement, so no legacy grant breaks during the observation window; `enforce` refuses. The
- * switch is `UTS_PERSONAL_DOMAIN_SSO_MODE` (src/env.ts), `observe` unless a deployment names
- * `enforce`.
- */
-export type PersonalDomainSsoMode = 'observe' | 'enforce';
+export type { PersonalDomainSsoMode } from './personal-domain-sso-mode';
 
 /**
  * The SSO answers a grant statement resolved before its transaction, for a grant that binds no
@@ -46,7 +43,7 @@ export type PersonalGrantSso = {
 
 /** The personal answers of a statement that resolved none: every check below is skipped. */
 export const noPersonalGrantSso: PersonalGrantSso = {
-  mode: 'observe',
+  mode: DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
   sessionSso: undefined,
   domainSso: undefined,
 };

@@ -1302,7 +1302,7 @@ const resolveFrameChainGeometry = (input: {
   }
 
   let clipped: ScreenshotBox | undefined = undefined;
-  let origin: { readonly x: number; readonly y: number } = { x: 0, y: 0 };
+  let origin = { x: 0, y: 0 };
   let transformed = false;
   const rootOriginByFrame = new Map<string, { readonly x: number; readonly y: number }>();
   const transformedFrames = new Set<string>();

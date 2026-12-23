@@ -1,5 +1,8 @@
 import { isIP } from 'node:net';
 import * as z from 'zod';
+import { ADMIN_ONLY_TRPC_PROCEDURES } from '@kilocode/uts-contracts';
+
+export { ADMIN_ONLY_TRPC_PROCEDURES };
 
 /**
  * The admin network allowlist: one environment value, one parser, one set of
@@ -206,24 +209,8 @@ export const ADMIN_ONLY_TRPC_NAMESPACES = [
   'debug.',
 ] as const;
 
-/**
- * Kilo-admin procedures inside mixed namespaces, matched by exact name. Each
- * is called only by a Kilo admin, from admin UI or an admin-only control, and
- * never batched with a non-admin call. `privileged-inventory.test.ts` checks
- * both lists against the router in both directions.
- */
-export const ADMIN_ONLY_TRPC_PROCEDURES = [
-  'organizations.reviewAgent.triggerBitbucketCodeReview',
-  'organizations.seatPurchases',
-  'organizations.sso.addSsoDomain',
-  'organizations.sso.createConfig',
-  'organizations.sso.deleteConfig',
-  'organizations.sso.generateAdminPortalLink',
-  'organizations.sso.removeSsoDomain',
-  'organizations.updatePlan',
-  'organizations.updateSeatsRequired',
-  'test.adminHello',
-] as const;
+// `ADMIN_ONLY_TRPC_PROCEDURES` is re-exported from `@kilocode/uts-contracts` above so the
+// MCP invoke guard and admin edge policy share one registry.
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

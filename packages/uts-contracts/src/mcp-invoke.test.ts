@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ADMIN_ONLY_TRPC_PROCEDURES } from './admin-only-procedures';
 import {
   isMcpDelegatedReadPath,
   isGuardedMcpTarget,
@@ -197,6 +198,27 @@ describe('MCP invoke tenant binding', () => {
       'user.registerActivityToken',
       'user.unregisterActivityToken',
     ])('guards %s', path => {
+      expect(isGuardedMcpTarget(path)).toBe(true);
+    });
+
+    const adminOnlyTargets = [
+      'organizations.reviewAgent.triggerBitbucketCodeReview',
+      'organizations.seatPurchases',
+      'organizations.sso.addSsoDomain',
+      'organizations.sso.createConfig',
+      'organizations.sso.deleteConfig',
+      'organizations.sso.generateAdminPortalLink',
+      'organizations.sso.removeSsoDomain',
+      'organizations.updatePlan',
+      'organizations.updateSeatsRequired',
+      'test.adminHello',
+    ];
+
+    it('exposes the shared admin-only registry', () => {
+      expect(ADMIN_ONLY_TRPC_PROCEDURES).toEqual(adminOnlyTargets);
+    });
+
+    it.each(adminOnlyTargets)('guards shared admin-only procedure %s', path => {
       expect(isGuardedMcpTarget(path)).toBe(true);
     });
 

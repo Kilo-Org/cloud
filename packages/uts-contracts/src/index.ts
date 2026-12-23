@@ -1,4 +1,5 @@
 export * from './account';
+export * from './admin-only-procedures';
 export * from './apple-app-attest';
 export * from './account-import-continuity';
 export * from './account-operator';

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { computeSignalFingerprint } from '@kilocode/app-shared/observability';
 
+import { requestPrelude } from './telemetry';
+
 import {
   boundEvidence,
   boundMechanism,

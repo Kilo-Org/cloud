@@ -102,7 +102,7 @@ describe('resolveCloudAgentSessionIds', () => {
     expect(legacyResult.get(cloudIdV2)).toBe(v2SessionId);
   });
 
-  it('prefers the v1 session_id over the v2 row only with includeLegacyV1', async () => {
+  it('prefers the v2 session_id over the v1 row even with includeLegacyV1', async () => {
     const sharedCloudId = crypto.randomUUID();
 
     const [v1Session] = await db
@@ -131,6 +131,6 @@ describe('resolveCloudAgentSessionIds', () => {
       includeLegacyV1: true,
     });
     expect(legacyResult.size).toBe(1);
-    expect(legacyResult.get(sharedCloudId)).toBe(v1Session.session_id);
+    expect(legacyResult.get(sharedCloudId)).toBe(v2SessionId);
   });
 });

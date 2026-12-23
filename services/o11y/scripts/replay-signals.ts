@@ -70,6 +70,7 @@ import {
   createReplaySignalState,
   INGESTION_MARGIN_MS,
   isWithinDir,
+  mergeReplaySourceStatus,
   onTickGrid,
   parseKiloReadResult,
   ReplayTransportError,
@@ -78,6 +79,7 @@ import {
   runReplayTick,
   type ReplayTransport,
 } from '../src/signals/replay-client';
+import { REFUSAL_SOURCE_IDS, type RefusalSourceId } from '../src/signals/state-types';
 import { SIGNAL_DATASET } from '../src/signals/telemetry';
 import { SIGNAL_RUN_INTERVAL_MINUTES } from '../src/signals/tick';
 
@@ -87,7 +89,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const REAL_REPO_ROOT = resolveRealAncestorPath(REPO_ROOT);
 
 const USAGE = `Usage:
-  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--pace-ms N] [--kilo-read PATH]
+  tsx services/o11y/scripts/replay-signals.ts --start ISO --end ISO --output PATH --cache-dir DIR [--emit-from ISO] [--sources vercel|all] [--pace-ms N] [--kilo-read PATH]
   tsx services/o11y/scripts/replay-signals.ts --check-data --start ISO --end ISO [--datasets a,b] [--cache-dir DIR] [--pace-ms N] [--kilo-read PATH]`;
 
 function usageError(message: string): never {
@@ -168,6 +170,7 @@ async function main(): Promise<number> {
       'cache-dir': { type: 'string' },
       'kilo-read': { type: 'string', default: join(homedir(), '.local/bin/kilo-read') },
       datasets: { type: 'string' },
+      sources: { type: 'string', default: 'all' },
       'check-data': { type: 'boolean', default: false },
     },
   });
@@ -214,6 +217,12 @@ async function main(): Promise<number> {
     return exitCode;
   }
 
+  const sourcesArg = values.sources ?? 'all';
+  if (sourcesArg !== 'all' && sourcesArg !== 'vercel') {
+    usageError('--sources must be vercel or all');
+  }
+  const sources: readonly RefusalSourceId[] =
+    sourcesArg === 'all' ? REFUSAL_SOURCE_IDS : ['vercel'];
   const outputPath = outsideRepo(values.output, '--output');
   if (cache === undefined) usageError('missing --cache-dir');
   const emitFromMs =
@@ -244,6 +253,8 @@ async function main(): Promise<number> {
     start: new Date(startMs).toISOString(),
     end: new Date(endMs).toISOString(),
     emitFrom: new Date(emitFromMs).toISOString(),
+    sources: sourcesArg,
+    sourceStatus: {} as Record<string, string>,
     ticks: 0,
     warmupTicks: 0,
     incompleteTicks: 0,
@@ -256,7 +267,8 @@ async function main(): Promise<number> {
   };
   for (let atMs = startMs; atMs <= endMs; atMs += stepMs) {
     cutoffMs = atMs;
-    const tick = await runReplayTick({ client, state, nowMs: atMs });
+    const tick = await runReplayTick({ client, state, nowMs: atMs, sources });
+    summary.sourceStatus = mergeReplaySourceStatus(summary.sourceStatus, tick.sourceStatus);
     const warmup = atMs < emitFromMs;
     if (warmup) summary.warmupTicks += 1;
     else summary.ticks += 1;
@@ -274,6 +286,7 @@ async function main(): Promise<number> {
         incomplete: !tick.complete,
         baselineIncomplete: !tick.baselineComplete,
         detectors: tick.detectorStatus,
+        sources: tick.sourceStatus,
       });
     }
     if (warmup) continue;

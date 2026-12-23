@@ -1185,10 +1185,7 @@ for (const [name, defect] of [
     },
   ],
   ['push paths filter added', workflow => (workflow.on.push.paths = ['apps/web/src/**'])],
-  [
-    'change-detection job removed',
-    workflow => delete workflow.jobs[detectJobName],
-  ],
+  ['change-detection job removed', workflow => delete workflow.jobs[detectJobName]],
   [
     'merge dump step escapes the gate',
     workflow => {

@@ -238,9 +238,10 @@ const SURFACES = [
   },
   {
     entry: 'services/kilo-ops',
-    // Its only check is the Cloudflare Access JWT (see EXCEPTIONS), which Kilo
-    // does not issue: a discrepancy with decision Q1, kept as listed.
-    noKiloCheck: 'services/kilo-ops',
+    removedInSource: {
+      paths: ['services/kilo-ops'],
+      removedBy: 'chore/remove-kilo-ops (2026-12-22)',
+    },
   },
   {
     entry: 'packages/mcp-gateway',
@@ -460,7 +461,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       "const PROBE = new TextEncoder().encode('kilo-web signing key check');",
-      'await crypto.subtle.verify(algorithm, publicKey, signature, PROBE)',
+      'await crypto.subtle.verify(operationAlgorithm, publicKey, signature, PROBE)',
     ],
   },
   'packages/worker-utils/src/callback-token.ts': {
@@ -544,11 +545,6 @@ const EXCEPTIONS = {
     reason: 'Third party (section 9.6): Google OIDC push token',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['https://accounts.google.com', 'https://www.googleapis.com/oauth2/v3/certs'],
-  },
-  'services/kilo-ops/src/cf-access.middleware.ts': {
-    reason: 'Third party: Cloudflare Access JWT of the team domain',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
   'services/sts/src/dos/capability-auth.ts': {
     reason:
@@ -1036,9 +1032,9 @@ test('workspace patterns cover nested globs and reject unsupported forms', () =>
 const fixtureSources = {
   'services/new-worker/src/auth.ts': 'export const ok = (t, s) => verifyKiloToken(t, s);\n',
   'services/gmail-push/src/auth/oidc.ts': `${readRepoFile('services/gmail-push/src/auth/oidc.ts')}\nconst again = await jwtVerify(t, k);\n`,
-  'services/kilo-ops/src/cf-access.middleware.ts': readRepoFile(
-    'services/kilo-ops/src/cf-access.middleware.ts'
-  ).replaceAll('.cloudflareaccess.com', '.example.com'),
+  'services/gmail-push/src/auth/oidc.ts#drop-issuer': readRepoFile(
+    'services/gmail-push/src/auth/oidc.ts'
+  ).replaceAll('https://accounts.google.com', 'https://example.com'),
   'apps/loose/auth.ts': 'if (!timingSafeEqual(a, b)) deny();\n',
 };
 
@@ -1084,10 +1080,10 @@ test('a second check in an excepted third-party file fails', () => {
 test('an excepted file that drops its pinned issuer fails', () => {
   assert.deepEqual(
     mutatedViolations({
-      'services/kilo-ops/src/cf-access.middleware.ts':
-        fixtureSources['services/kilo-ops/src/cf-access.middleware.ts'],
+      'services/gmail-push/src/auth/oidc.ts':
+        fixtureSources['services/gmail-push/src/auth/oidc.ts#drop-issuer'],
     }),
-    ['services/kilo-ops/src/cf-access.middleware.ts: no longer contains .cloudflareaccess.com']
+    ['services/gmail-push/src/auth/oidc.ts: no longer contains https://accounts.google.com']
   );
 });
 

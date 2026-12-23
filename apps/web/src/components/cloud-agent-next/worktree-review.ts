@@ -333,41 +333,99 @@ function normalizeReviewQuoteText(text: string): string {
   return text.replace(/\s+/g, '');
 }
 
-export function rebaseWorktreeReviewComment(
+function buildQuotePrefix(pattern: readonly string[]): number[] {
+  const prefix = new Array<number>(pattern.length).fill(0);
+  let matched = 0;
+  for (let index = 1; index < pattern.length; index += 1) {
+    while (matched > 0 && pattern[matched] !== pattern[index]) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (pattern[matched] === pattern[index]) matched += 1;
+    prefix[index] = matched;
+  }
+  return prefix;
+}
+
+function findUniqueQuoteMatchKmp(
+  rowCount: number,
+  savedNormalized: readonly string[],
+  getRowText: (rowIndex: number) => string
+): number | null {
+  const patternLength = savedNormalized.length;
+  if (patternLength === 0) return null;
+  const prefix = buildQuotePrefix(savedNormalized);
+  let matched = 0;
+  let matchStart: number | null = null;
+  for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+    const text = getRowText(rowIndex);
+    while (matched > 0 && savedNormalized[matched] !== text) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (savedNormalized[matched] === text) matched += 1;
+    if (matched === patternLength) {
+      if (matchStart !== null) return null;
+      matchStart = rowIndex - patternLength + 1;
+      matched = prefix[matched - 1] ?? 0;
+    }
+  }
+  return matchStart;
+}
+
+type NormalizedRowIndex = Map<string, number[]>;
+
+function findUniqueQuoteMatchIndexed(
+  normalizedRows: readonly string[],
+  normalizedIndex: NormalizedRowIndex,
+  savedNormalized: readonly string[]
+): number | null {
+  const patternLength = savedNormalized.length;
+  if (patternLength === 0 || patternLength > normalizedRows.length) return null;
+  let bestPositions: readonly number[] | null = null;
+  let bestSavedIndex = -1;
+  for (let index = 0; index < patternLength; index += 1) {
+    const positions = normalizedIndex.get(savedNormalized[index] ?? '');
+    if (!positions || positions.length === 0) return null;
+    if (bestPositions === null || positions.length < bestPositions.length) {
+      bestPositions = positions;
+      bestSavedIndex = index;
+    }
+  }
+  if (bestPositions === null) return null;
+  if (bestPositions.length * patternLength > normalizedRows.length + patternLength) {
+    return findUniqueQuoteMatchKmp(
+      normalizedRows.length,
+      savedNormalized,
+      rowIndex => normalizedRows[rowIndex] ?? ''
+    );
+  }
+  let matchStart: number | null = null;
+  const lastStart = normalizedRows.length - patternLength;
+  for (const position of bestPositions) {
+    const start = position - bestSavedIndex;
+    if (start < 0 || start > lastStart) continue;
+    let matches = true;
+    for (let offset = 0; offset < patternLength; offset += 1) {
+      if (normalizedRows[start + offset] !== savedNormalized[offset]) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    if (matchStart !== null) return null;
+    matchStart = start;
+  }
+  return matchStart;
+}
+
+function createRebasedReviewComment(
   comment: WorktreeReviewComment,
   capture: WorktreeReviewCapture,
   file: WorktreeFileRecord,
-  diff: FileDiffMetadata
+  diff: FileDiffMetadata,
+  rows: readonly UnifiedRow[],
+  savedLines: WorktreeReviewAnchor['quote']['lines'],
+  matchStart: number
 ): WorktreeReviewComment | null {
-  if (comment.anchor.path !== file.path || comment.anchor.capture.scope !== capture.scope)
-    return comment;
-  if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) return comment;
-  if (getWorktreeReviewCaptureError(capture)) return null;
-  const fileError = fileDiffError(capture, file, diff);
-  if (fileError) return null;
-  let rows: UnifiedRow[];
-  try {
-    rows = collectUnifiedRows(diff);
-  } catch {
-    return null;
-  }
-  const savedLines = comment.anchor.quote.lines;
-  let matchStart = -1;
-  let matchCount = 0;
-  for (let start = 0; start <= rows.length - savedLines.length; start += 1) {
-    const candidate = rows.slice(start, start + savedLines.length);
-    if (
-      candidate.every(
-        (row, index) =>
-          normalizeReviewQuoteText(row.text) ===
-          normalizeReviewQuoteText(savedLines[index]?.text ?? '')
-      )
-    ) {
-      matchStart = start;
-      matchCount += 1;
-    }
-  }
-  if (matchCount !== 1) return null;
   const matchedRows = rows.slice(matchStart, matchStart + savedLines.length);
   if (!unifiedRowsAreAdjacent(matchedRows)) return null;
   const lines: WorktreeReviewAnchor['quote']['lines'] = matchedRows.map((row, index) => ({
@@ -388,20 +446,92 @@ export function rebaseWorktreeReviewComment(
   return { ...comment, anchor: cloneAnchor(anchor) };
 }
 
+export function rebaseWorktreeReviewComment(
+  comment: WorktreeReviewComment,
+  capture: WorktreeReviewCapture,
+  file: WorktreeFileRecord,
+  diff: FileDiffMetadata
+): WorktreeReviewComment | null {
+  if (comment.anchor.path !== file.path || comment.anchor.capture.scope !== capture.scope)
+    return comment;
+  if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) return comment;
+  if (getWorktreeReviewCaptureError(capture)) return null;
+  const fileError = fileDiffError(capture, file, diff);
+  if (fileError) return null;
+  let rows: UnifiedRow[];
+  try {
+    rows = collectUnifiedRows(diff);
+  } catch {
+    return null;
+  }
+  const savedLines = comment.anchor.quote.lines;
+  const savedNormalized = savedLines.map(line => normalizeReviewQuoteText(line?.text ?? ''));
+  const matchStart = findUniqueQuoteMatchKmp(rows.length, savedNormalized, rowIndex =>
+    normalizeReviewQuoteText(rows[rowIndex]?.text ?? '')
+  );
+  if (matchStart === null) return null;
+  return createRebasedReviewComment(comment, capture, file, diff, rows, savedLines, matchStart);
+}
+
 export function rebaseWorktreeReviewCommentsForFile(
   comments: readonly WorktreeReviewComment[],
   capture: WorktreeReviewCapture,
   file: WorktreeFileRecord,
   diff: FileDiffMetadata | null
 ): WorktreeReviewComment[] {
-  return comments.flatMap(comment => {
+  if (!diff) return [...comments];
+  const candidates: Array<{ index: number; comment: WorktreeReviewComment }> = [];
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index];
+    if (!comment) continue;
     if (comment.anchor.path !== file.path || comment.anchor.capture.scope !== capture.scope)
-      return [comment];
-    if (comment.anchor.capture.sourceCloudAgentSessionId !== capture.sourceCloudAgentSessionId) {
-      return [comment];
+      continue;
+    if (comment.anchor.capture.sourceCloudAgentSessionId !== capture.sourceCloudAgentSessionId)
+      continue;
+    if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) continue;
+    candidates.push({ index, comment });
+  }
+  if (candidates.length === 0) return [...comments];
+  if (getWorktreeReviewCaptureError(capture)) return [...comments];
+  if (fileDiffError(capture, file, diff)) return [...comments];
+  let rows: UnifiedRow[];
+  try {
+    rows = collectUnifiedRows(diff);
+  } catch {
+    return [...comments];
+  }
+  const normalizedRows = new Array<string>(rows.length);
+  const normalizedIndex: NormalizedRowIndex = new Map();
+  for (let index = 0; index < rows.length; index += 1) {
+    const normalized = normalizeReviewQuoteText(rows[index]?.text ?? '');
+    normalizedRows[index] = normalized;
+    const positions = normalizedIndex.get(normalized);
+    if (positions) {
+      positions.push(index);
+    } else {
+      normalizedIndex.set(normalized, [index]);
     }
-    if (!diff) return [comment];
-    const next = rebaseWorktreeReviewComment(comment, capture, file, diff);
-    return next ? [next] : [comment];
-  });
+  }
+  const result = [...comments];
+  for (const { index, comment } of candidates) {
+    const savedLines = comment.anchor.quote.lines;
+    const savedNormalized = savedLines.map(line => normalizeReviewQuoteText(line?.text ?? ''));
+    const matchStart = findUniqueQuoteMatchIndexed(
+      normalizedRows,
+      normalizedIndex,
+      savedNormalized
+    );
+    if (matchStart === null) continue;
+    const rebased = createRebasedReviewComment(
+      comment,
+      capture,
+      file,
+      diff,
+      rows,
+      savedLines,
+      matchStart
+    );
+    if (rebased) result[index] = rebased;
+  }
+  return result;
 }

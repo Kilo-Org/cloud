@@ -1,10 +1,14 @@
-import { getSettingsDirtyState, isValidDayCount } from '@kilocode/app-shared/security-agent';
+import {
+  getSettingsDirtyState,
+  isValidDayCount,
+  type SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
 import { Clock } from '@/components/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { SLA_ROWS, SlaDayRow, type SlaSeverity } from '@/components/security-agent/sla-day-row';
+import { SLA_ROWS, SlaDayRow } from '@/components/security-agent/sla-day-row';
 import { SettingsSaveButton } from '@/components/security-agent/settings-save-button';
 import { useSettingsSaveFeedback } from '@/components/security-agent/settings-save-feedback';
 import { PlatformErrorScreen } from '@/components/platform-error-screen';
@@ -59,7 +63,7 @@ export function SlaSettingsScreen({ scope }: Readonly<{ scope: string }>) {
   const connectivity = useCommittedConnectivityStatus();
 
   const [slaEnabled, setSlaEnabled] = useState(false);
-  const [slaDays, setSlaDays] = useState<Record<SlaSeverity, number>>({
+  const [slaDays, setSlaDays] = useState<Record<SecuritySeverity, number>>({
     critical: Number.NaN,
     high: Number.NaN,
     medium: Number.NaN,
@@ -112,7 +116,7 @@ export function SlaSettingsScreen({ scope }: Readonly<{ scope: string }>) {
     high: isValidDayCount(slaDays.high),
     medium: isValidDayCount(slaDays.medium),
     low: isValidDayCount(slaDays.low),
-  } satisfies Record<SlaSeverity, boolean>;
+  } satisfies Record<SecuritySeverity, boolean>;
   const valid = !slaEnabled || Object.values(daysValid).every(Boolean);
   const patch = {
     slaEnabled,

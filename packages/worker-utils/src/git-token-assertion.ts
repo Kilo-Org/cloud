@@ -29,13 +29,25 @@ const TYPE = 'kilo-git-user+jwt';
 const LIFETIME_SECONDS = 60;
 const KEY_ID = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const KEY_BYTES = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const privateKey = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  kid: KEY_ID,
-  x: KEY_BYTES,
-  d: KEY_BYTES,
-});
+const privateKey = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    kid: KEY_ID,
+    x: KEY_BYTES,
+    d: KEY_BYTES,
+  }),
+  z.strictObject({
+    kty: z.literal('EC'),
+    crv: z.literal('P-384'),
+    alg: z.literal('ES384'),
+    use: z.literal('sig').optional(),
+    kid: KEY_ID,
+    x: Es384PublicJwkSchema.shape.x,
+    y: Es384PublicJwkSchema.shape.y,
+    d: Es384PublicJwkSchema.shape.x,
+  }),
+]);
 const keyMetadata = { kid: KEY_ID, use: z.literal('sig').optional() };
 const publicKey = z.discriminatedUnion('kty', [
   // The deployed Git assertion JWKS omits alg on Ed25519 keys only.
@@ -105,7 +117,7 @@ type Binding = {
   /** Required by the receiver for the route family it admitted. */
   expectedFallback?: 'unenrolled';
 };
-type SigningKey = { kid: string; key: CryptoKey };
+type SigningKey = { kid: string; key: CryptoKey; alg: 'EdDSA' | 'ES384' };
 type VerifyingKey = { key: CryptoKey; alg: z.infer<typeof WebAssertionAlgorithmSchema> };
 export type GitAssertionVerifyingKeys = ReadonlyMap<string, VerifyingKey>;
 
@@ -115,9 +127,21 @@ export async function sha256GitRequestBody(bytes: Uint8Array<ArrayBuffer>): Prom
 }
 
 export async function readGitAssertionSigningKey(value: string): Promise<SigningKey> {
-  const { kid, ...jwk } = privateKey.parse(JSON.parse(value));
-  const key = await crypto.subtle.importKey('jwk', jwk, 'Ed25519', false, ['sign']);
-  return { kid, key };
+  const parsed = privateKey.parse(JSON.parse(value));
+  const { kid } = parsed;
+  if (parsed.kty === 'EC') {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: parsed.kty, crv: parsed.crv, x: parsed.x, y: parsed.y, d: parsed.d },
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      false,
+      ['sign']
+    );
+    return { kid, key, alg: 'ES384' };
+  }
+  const { kty, crv, x, d } = parsed;
+  const key = await crypto.subtle.importKey('jwk', { kty, crv, x, d }, 'Ed25519', false, ['sign']);
+  return { kid, key, alg: 'EdDSA' };
 }
 
 export async function readGitAssertionVerifyingKeys(
@@ -157,7 +181,7 @@ export async function signGitUserAssertion(
     exp: now + LIFETIME_SECONDS,
   });
   return new SignJWT(payload)
-    .setProtectedHeader({ alg: 'EdDSA', typ: TYPE, kid: key.kid })
+    .setProtectedHeader({ alg: key.alg, typ: TYPE, kid: key.kid })
     .sign(key.key);
 }
 

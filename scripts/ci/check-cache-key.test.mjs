@@ -590,10 +590,6 @@ test('every required ROOT_FILES_BY_KIND entry exists in the live repository', ()
         `${kind} must not hash lint-only input ${lintOnly}`
       );
     }
-    assert.equal(
-      ROOT_FILES_BY_KIND.lint.includes(lintOnly),
-      true,
-      `lint hashes ${lintOnly}`
-    );
+    assert.equal(ROOT_FILES_BY_KIND.lint.includes(lintOnly), true, `lint hashes ${lintOnly}`);
   }
 });

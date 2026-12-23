@@ -506,12 +506,8 @@ export const CLOUDFLARE_PRODUCTION_ZONES = {
  *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
  * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
  * STS, UTS, UTS-Feed, audit-relay, internal-read-proxy or cloud-agent-next from another workload's scoped token.
- * The object also refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
- *   `scriptTags`, or with no tags selected) for every workload except the sole remaining
- *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exception below: `ci-deploy-kilo-bench` (cross-repo deploy
- *   whose second Worker has no script tag yet) remains account-wide until T6-A2 tags its Workers,
- *   so its token can still in principle replace a reserved Worker; reserved tags do not close
- *   that accepted residual for that workload.
+ * The object also refuses and withdraws any account-wide Workers Scripts Write grant
+ * (`scriptsWriteGroupId` with no `scriptTags`, or with no tags selected) for every workload.
  * While `forbiddenGroupIds`, `allowedGroups` or `reservedScriptTags` is empty the deploy-token
  * object mints nothing once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect
  * before step 3.
@@ -527,16 +523,6 @@ export type CloudflareDeployPins = {
     Record<string, { readonly script: string; readonly ownerWorkload: string }>
   >;
 };
-
-/**
- * The sole workload that may hold account-wide Workers Scripts Write with no `scriptTags`
- * (`allowsAccountWideScripts` in `policy/schema.ts` additionally pins its identity and
- * `intendedScripts`): `ci-deploy-kilo-bench` (cross-repo deploy; only one of its Workers has a
- * script tag). Remove this entry when T6-A2 tags its Workers and its grant gains `scriptTags`.
- * The deploy-token object checks this same list, so no other workload can mint or keep an
- * account-wide token.
- */
-export const ACCOUNT_WIDE_SCRIPTS_WORKLOADS: readonly string[] = ['ci-deploy-kilo-bench'];
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
 // `GET /user/tokens/permission_groups` and `GET /zones?name=kiloapps.io` in a Super

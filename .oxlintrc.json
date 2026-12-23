@@ -219,7 +219,6 @@
         "services/git-token-service/**/*.ts",
         "services/gmail-push/**/*.ts",
         "services/kilo-mcp/**/*.ts",
-        "services/kilo-ops/**/*.ts",
         "services/latency-ingest/**/*.ts",
         "services/model-eval-ingest/**/*.ts",
         "services/notifications/**/*.ts",

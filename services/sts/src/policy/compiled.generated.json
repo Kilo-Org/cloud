@@ -735,7 +735,6 @@
           "kilo-chat",
           "kilo-code-review-worker",
           "kilo-mcp",
-          "kilo-ops",
           "kiloclaw",
           "kiloclaw-billing",
           "kiloclaw-inbound-email",
@@ -767,7 +766,6 @@
           "kilo-chat": "e221ac48a3d84fe9a03a6ea432f3a0d3",
           "kilo-code-review-worker": "b7585ace2e1145db97e2f411241dc4ea",
           "kilo-mcp": "d29b6d8ba9dd4798b935305683b55e25",
-          "kilo-ops": "250e65a6c58340a4b6cbae806cc9b31d",
           "kiloclaw": "9889c4fa567048e3801f182a4f0f8972",
           "kiloclaw-billing": "1d33a6700dce437da1d2babe7d53f739",
           "kiloclaw-inbound-email": "5d290745bebf41d387336b573956aa97",
@@ -787,7 +785,6 @@
         },
         "intendedRoutes": [
           "ai-attribution.kiloapps.io/*",
-          "ops.kiloapps.io/*",
           "*.kiloclaw.ai/*"
         ],
         "permissionGroupsByScript": {
@@ -799,9 +796,6 @@
         "intendedRoutesByScript": {
           "kilo-ai-attribution": [
             "ai-attribution.kiloapps.io/*"
-          ],
-          "kilo-ops": [
-            "ops.kiloapps.io/*"
           ],
           "kiloclaw": [
             "*.kiloclaw.ai/*"
@@ -1015,6 +1009,11 @@
           "kilo-bench-dashboard",
           "kilo-bench-ingest"
         ],
+        "scriptTags": {
+          "kilo-bench-dashboard": "f29106504f8a4673860a1ea6483e33b6",
+          "kilo-bench-ingest": "750de67b848c4fcb955d8a0f876d9ad8"
+        },
+        "allowAllScripts": true,
         "intendedRoutes": [
           "bench.kiloapps.io/*",
           "bench-ingest.kiloapps.io/*"
@@ -2938,19 +2937,6 @@
       "uts-feed:revocation.read"
     ]
   },
-  "kilo-ops.yaml": {
-    "workload": "kilo-ops",
-    "environments": [
-      "production"
-    ],
-    "identity": {
-      "kind": "worker-binding"
-    },
-    "secrets": [
-      "O11Y_CF_AE_API_TOKEN",
-      "GF_SECRET_KEY"
-    ]
-  },
   "kiloclaw-billing.yaml": {
     "workload": "kiloclaw-billing",
     "environments": [
@@ -3052,6 +3038,7 @@
         "permissions": {
           "actions": "read",
           "contents": "read",
+          "deployments": "read",
           "pull_requests": "read"
         },
         "maxPerHour": 30
@@ -3213,7 +3200,8 @@
           "Kilo-Org/cloud"
         ],
         "permissions": {
-          "contents": "read"
+          "contents": "read",
+          "deployments": "read"
         },
         "maxPerHour": 60
       }

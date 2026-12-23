@@ -93,16 +93,16 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # On canonical main pushes, verify via GitHub API whether a merge_group
-      # kilo-app CI run already succeeded for the exact Git tree SHA at
-      # HEAD^{tree}. Fails closed to full CI on direct pushes, admin bypasses,
-      # or any API error.
+      # On canonical main pushes, skip the suite when a merge_group run of
+      # this workflow already succeeded for the exact Git tree at HEAD^{tree}.
+      # The twice-daily release workflow requires a non-skipped shard job on
+      # its target commit and falls back to workflow_call when push reused.
       - name: Verify canonical merge-queue CI reuse on main
         id: main_reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
         env:
           GH_TOKEN: ${{ github.token }}
-          MAIN_TREE_REUSE_WORKFLOW: kilo-app-ci.yml
+          WORKFLOW_FILE: kilo-app-ci.yml
         run: |
           res=$(node scripts/ci/verify-main-tree-reuse.mjs)
           echo "$res"
@@ -131,6 +131,7 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       - name: Detect mobile-relevant changes
         id: detect
+        if: steps.main_reuse.outputs.reused != 'true'
         env:
           PR_OR_GROUP_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}

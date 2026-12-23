@@ -2350,7 +2350,7 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
       "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'"
     );
     assert.equal(reuse.env.GH_TOKEN, '${{ github.token }}');
-    assert.equal(reuse.env.MAIN_TREE_REUSE_WORKFLOW, workflow);
+    assert.equal(reuse.env.WORKFLOW_FILE, workflow);
     assert.match(reuse.run, /node scripts\/ci\/verify-main-tree-reuse\.mjs/);
     assert.equal(job.permissions?.actions, 'read', `${file}: the reuse API read is allowed`);
   }
@@ -2376,10 +2376,7 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
 
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
-  assert.equal(
-    job['runs-on'],
-    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
-  );
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
   const targetCache = job.steps.find(
     step =>
       String(step.uses).startsWith('actions/cache@') &&

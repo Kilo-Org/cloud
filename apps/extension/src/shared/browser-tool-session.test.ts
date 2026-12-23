@@ -3485,6 +3485,23 @@ describe('browser tool session scripting backend', () => {
     expect(dataTransfers[0]?.entries).toStrictEqual([['text/plain', 'hello']]);
   });
 
+  it('refuses browser_drop local file paths on the scripting backend before running page code', async () => {
+    const { scriptApi, session } = createScriptingSession();
+
+    await expect(
+      session.callTool('kilo_browser_drop', {
+        data: { 'text/plain': 'hello' },
+        paths: ['/tmp/receipt.pdf'],
+        target: '#name',
+      })
+    ).resolves.toStrictEqual({
+      error:
+        'Browser drop with paths is not available in Firefox: the page cannot read local files. Pass data instead.',
+      ok: false,
+    });
+    expect(scriptApi.codes).toStrictEqual([]);
+  });
+
   it('accepts the webp screenshot type the contract advertises', async () => {
     const { session } = createScriptingSession();
 

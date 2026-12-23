@@ -156,6 +156,43 @@ describe('SignalStateDO history retention', () => {
   });
 });
 
+describe('SignalStateDO per-source baselines', () => {
+  it('stores additional source baselines in existing signal_baseline rows 2-5', async () => {
+    const sourceBaselines = {
+      kilo_audit: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 1,
+      },
+      vercel_events: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 0,
+      },
+      cloudflare_logpush: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 2,
+      },
+      cloudflare_workers_uts: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 0,
+      },
+    };
+    await commitOnce(runId => ({
+      ...emptyCommit(runId, T0),
+      sourceBaselines,
+    }));
+    const loaded = await getSignalStateDOStub(env).loadSignalState();
+    expect(loaded.sourceBaselines).toEqual(sourceBaselines);
+    const rows = await runInDurableObject(getSignalStateDOStub(env), (_instance, state) =>
+      state.storage.sql.exec<{ id: number }>('SELECT id FROM signal_baseline ORDER BY id').toArray()
+    );
+    expect(rows.map(row => row.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
 describe('signal tick evaluation', () => {
   it('takes a new deployment start from its first busy minute, not the detection tick', () => {
     const [changed] = nextDeployments(

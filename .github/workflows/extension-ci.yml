@@ -71,7 +71,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
         env:
           GH_TOKEN: ${{ github.token }}
-          MAIN_TREE_REUSE_WORKFLOW: extension-ci.yml
+          WORKFLOW_FILE: extension-ci.yml
         run: |
           res=$(node scripts/ci/verify-main-tree-reuse.mjs)
           echo "$res"

@@ -20,9 +20,8 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: kilo-bench-deploy
     permissionGroups: # ids from GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups
-      # Bootstrap exception: deploy-prod.yml deploys dashboard and ingest with one token.
-      # Cloudflare returned 10007 for kilo-bench-ingest on 2026-12-10; it has no tag until its
-      # first deploy. Then map both tags, set allowAllScripts, and drop this group.
+      # deploy-prod.yml deploys dashboard and ingest with one token; scriptTags + allowAllScripts
+      # below scope this group to Individual Workers Editor on those two Workers only.
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
       # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
       - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
@@ -31,6 +30,10 @@ dynamic:
       - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io
     intendedScripts: [kilo-bench-dashboard, kilo-bench-ingest]
+    scriptTags:
+      kilo-bench-dashboard: 'f29106504f8a4673860a1ea6483e33b6'
+      kilo-bench-ingest: '750de67b848c4fcb955d8a0f876d9ad8'
+    allowAllScripts: true
     intendedRoutes: ['bench.kiloapps.io/*', 'bench-ingest.kiloapps.io/*']
     intendedRoutesByScript:
       kilo-bench-dashboard: ['bench.kiloapps.io/*']

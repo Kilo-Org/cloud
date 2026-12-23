@@ -12,6 +12,7 @@ import {
   deviceMessagePage,
   emailCheckPage,
   emailLinkLandingPage,
+  ipv6LoopbackRedirectPage,
   messagePage,
   passkeyStepUpPage,
   passkeysPage,
@@ -894,7 +895,7 @@ describe('sign-in page tiles', () => {
       '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
     );
     expect(html).toContain(
-      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">'
+      '<label for="other-providers-state" class="button button-ghost provider-views-toggle" id="other-providers-toggle">'
     );
     expect(html).toContain('<span>Other sign-in options</span>');
     expect(html).toContain('<span>Back to main options</span>');
@@ -1442,10 +1443,10 @@ describe('consent permissions grouping', () => {
   it('styles the permission fieldset without browser borders or mobile overflow', async () => {
     const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
     expect(css).toContain(
-      '.consent-permissions {\n  display: grid;\n  gap: 0.75rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
+      '.consent-permissions {\n  display: grid;\n  gap: 0.5rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
     );
     expect(css).toContain(
-      '.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }'
+      '.consent-permissions legend { padding: 0; font-size: 0.8125rem; font-weight: 500; line-height: 1.4; color: var(--foreground); }'
     );
   });
 });
@@ -1843,7 +1844,8 @@ describe('lazy import refusal', () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');
       expect(html).toContain('id="passkey-name"');
-      expect(html).toContain('<button type="submit" id="passkey-register">Add a passkey</button>');
+      expect(html).toContain('<button type="submit" id="passkey-register">');
+      expect(html).toContain('<span>Add a passkey</span></button>');
     });
 
     it('renders plain-English scopes, org display name, collapsible redirect details, and Deny on confirmAppPage', async () => {
@@ -1963,11 +1965,21 @@ describe('device approval page cross-device safeguards (RFC 10027)', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
     const html = await response.text();
-    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toMatch(
+      /<span class="code-hero-value" id="device-user-code"[^>]*>ABCD-EFGH<\/span>/
+    );
+    expect(html).toContain('<div class="details-panel">');
     expect(html).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'
     );
     expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
     expect(html).not.toContain('http-equiv="refresh"');
+  });
+
+  it('wraps ipv6LoopbackRedirectPage in the standard Kilo auth-shell and card', async () => {
+    const html = await ipv6LoopbackRedirectPage(new URL('http://[::1]:54321/cb?code=abc')).text();
+    expect(html).toContain('<main class="auth-shell">');
+    expect(html).toContain('<section class="card" aria-labelledby="page-title">');
+    expect(html).toContain('<span>Kilo</span>');
   });
 });

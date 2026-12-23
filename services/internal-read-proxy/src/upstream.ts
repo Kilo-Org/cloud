@@ -323,7 +323,7 @@ const EQUALS_EXTRA_KEY_RE = /(?:key|signature|code)$/i;
 const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
 const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;
 const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){[(]+$/;
-const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\]){\[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
 const STANDALONE_AUTH_SCHEME_RE =
   /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
 const AUTH_SCHEME_PREFIX_RE = /(Bearer|Basic)(?:[^\S\r\n]*\r?\n[^\S\r\n]*|[^\S\r\n]+)/iy;
@@ -546,9 +546,9 @@ export function isClosingDelimiterQuote(
   // guaranteeing linear-time matching with zero catastrophic backtracking while supporting both
   // `key=value` and `key: value` intermediate fields and structural delimiters.
   const INTERMEDIATE_FIELD_START_RE =
-    /^[ \t]*(?:[,;}\]){\[(][ \t]*)*[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])]|[ \t]*:[ \t]*[^\s,;}\])])/;
+    /^[ \t]*(?:[,;}\]){[(][ \t]*)*[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])]|[ \t]*:[ \t]*[^\s,;}\])])/;
   const STRUCTURED_TRAILING_KEY_RE =
-    /^[ \t]*(?:[,;}\]){\[(][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\]){\[(][^\s,;}\]){\[(]*|[ \t]*:[ \t]*[^\s,;}\]){\[(]+)[ \t,;}\]){\[(]+)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+    /^[ \t]*(?:[,;}\]){[(][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\]){[(][^\s,;}\]){[(]*|[ \t]*:[ \t]*[^\s,;}\]){[(]+)[ \t,;}\]){[(]+)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
   const hasNextQuoteAfterSensitiveKey = (start: number): boolean => {
     // Match the exact first closing quote that `scanQuotedValue` would consume (no 4096 cap, no
     // apostrophe skipping) so `isClosingDelimiterQuote` stays 1:1 with `scanQuotedValue`.
@@ -566,7 +566,7 @@ export function isClosingDelimiterQuote(
             (escapeDepth === 3 && bs % 8 === 3);
           if (matchesDepth) {
             const prefix = text.slice(Math.max(start, i - 64), i);
-            const m = /(?:^|[\s,;}\]){\[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+            const m = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
             return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + bs + 1 < text.length;
           }
           i += bs + 1;
@@ -577,7 +577,7 @@ export function isClosingDelimiterQuote(
       }
       if (c === quote && escapeDepth === 0) {
         const prefix = text.slice(Math.max(start, i - 64), i);
-        const m = /(?:^|[\s,;}\]){\[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+        const m = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
         return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + 1 < text.length;
       }
       i += 1;

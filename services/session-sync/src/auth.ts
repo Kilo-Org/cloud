@@ -2,7 +2,6 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -57,6 +56,7 @@ import {
   readLocalSessionSyncPolicy,
 } from './local-session-sync-policy';
 import { getSessionSyncDb } from './postgres';
+import { readRequestBytes, type RequestBodyFailure } from './request-body';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 
 export type { Principal };
@@ -283,15 +283,20 @@ async function missingCredential(
   return response;
 }
 
+function exchangeBodyFailure(reason: RequestBodyFailure): Response {
+  if (reason === 'missing') return failure(400, 'invalid_request', 'A JSON body is required');
+  if (reason === 'too_large')
+    return failure(413, 'payload_too_large', 'The request body is too large');
+  if (reason === 'timeout') return failure(408, 'request_timeout', 'The request body timed out');
+  if (reason === 'aborted') return failure(400, 'invalid_request', 'The request body was aborted');
+  return failure(400, 'invalid_request', 'The request body could not be read');
+}
+
 async function readExchangeBody(request: Request): Promise<ExchangeBody | Response> {
+  const read = await readRequestBytes(request, MAX_EXCHANGE_BODY_BYTES);
+  if (!read.ok) return exchangeBodyFailure(read.reason);
   let text: string;
   try {
-    if (!request.body) return failure(400, 'invalid_request', 'A JSON body is required');
-    const read = await readBoundedStream(
-      request.body as ReadableStream<Uint8Array>,
-      MAX_EXCHANGE_BODY_BYTES
-    );
-    if (!read.ok) return failure(413, 'payload_too_large', 'The request body is too large');
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes);
   } catch {
     return failure(400, 'invalid_request', 'The request body could not be read');

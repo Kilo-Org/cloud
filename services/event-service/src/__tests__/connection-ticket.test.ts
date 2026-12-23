@@ -1009,7 +1009,7 @@ describe('event-service WebSocket connection tickets', () => {
     });
   });
 
-  it('consumes a ticket with one read and coalesced cleanup, without a transaction', async () => {
+  it('consumes a ticket in a transaction with coalesced cleanup', async () => {
     const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
     const secret = crypto.randomUUID();
     await runInDurableObject(stub, async (instance, state) => {
@@ -1037,7 +1037,7 @@ describe('event-service WebSocket connection tickets', () => {
         expect(order).toEqual(['deleteAlarm', 'deleteAll']);
         alarmPending.resolve();
         await expect(consuming).resolves.toEqual({ userId: 'user-ticket-consume-writes' });
-        expect(transaction).not.toHaveBeenCalled();
+        expect(transaction).toHaveBeenCalledTimes(1);
         expect(del).not.toHaveBeenCalled();
       } finally {
         alarmPending.resolve();

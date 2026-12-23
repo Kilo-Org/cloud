@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import type {
+  AutoRoutingClassifierModelResponse,
+  ClassifierProvider,
+} from '@kilocode/auto-routing-contracts';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import {
+  getCachedVercelModelEndpointsForModelWithSource,
   getOpenRouterSystemOneModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -12,7 +18,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   autoRoutingPolicyForMember,
-  getAllowedClassifiers,
+  getPermittedClassifiers,
   getOrganizationClassifierBlock,
 } from './auto-routing-classifier-policy';
 
@@ -22,6 +28,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ),
   getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(),
+  getCachedVercelModelEndpointsForModelWithSource: jest.fn(),
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
@@ -52,6 +59,7 @@ function policy(
 }
 
 beforeEach(() => {
+  vercelEndpoints({});
   delete getOpenRouterSystemOneModelIdsFromDatabase.getWithSource;
   jest
     .mocked(getModelIdToProviderSlugsIndex)
@@ -77,21 +85,31 @@ beforeEach(() => {
     );
 });
 
-describe('getAllowedClassifiers', () => {
+describe('getPermittedClassifiers', () => {
   it.each([
     null,
     policy({ requireModelInCurrentSnapshot: false, memberGrant: { mode: 'unrestricted' } }),
   ])('restricts nothing without an organization model policy', async unrestricted => {
     await expect(
-      getAllowedClassifiers({ policy: unrestricted, privacy: undefined, openRouterDisabled: false })
-    ).resolves.toBeUndefined();
+      getPermittedClassifiers({
+        policy: unrestricted,
+        privacy: undefined,
+        openRouterDisabled: false,
+        dataRegion: null,
+      })
+    ).resolves.toEqual({});
     expect(getOpenRouterSystemOneModelIdsFromDatabase).not.toHaveBeenCalled();
   });
 
   it('permits no classifier when OpenRouter is off, whatever the model policy', async () => {
     await expect(
-      getAllowedClassifiers({ policy: null, privacy: undefined, openRouterDisabled: true })
-    ).resolves.toEqual({});
+      getPermittedClassifiers({
+        policy: null,
+        privacy: undefined,
+        openRouterDisabled: true,
+        dataRegion: null,
+      })
+    ).resolves.toEqual({ allowedClassifiers: {} });
   });
 
   it.each([
@@ -138,12 +156,13 @@ describe('getAllowedClassifiers', () => {
     ],
   ])('applies %s', async (_name, overrides, expected) => {
     await expect(
-      getAllowedClassifiers({
+      getPermittedClassifiers({
         policy: policy(overrides),
         privacy: undefined,
         openRouterDisabled: false,
+        dataRegion: null,
       })
-    ).resolves.toEqual(expected);
+    ).resolves.toEqual({ allowedClassifiers: expected });
   });
 
   it.each([
@@ -155,32 +174,153 @@ describe('getAllowedClassifiers', () => {
       .mocked(resolveOpenRouterModelAlias)
       .mockImplementation(async id => (id === JEV_LATEST ? 'typesafe/jev-2:free' : id));
     await expect(
-      getAllowedClassifiers({ policy: restricted, privacy, openRouterDisabled: false })
-    ).resolves.toEqual({ [JEV]: { model: JEV }, [CLEF]: { model: CLEF } });
+      getPermittedClassifiers({
+        policy: restricted,
+        privacy,
+        openRouterDisabled: false,
+        dataRegion: null,
+      })
+    ).resolves.toEqual({
+      allowedClassifiers: { [JEV]: { model: JEV }, [CLEF]: { model: CLEF } },
+    });
   });
 
   it('leaves out an alias whose current target is unknown', async () => {
     jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
-    const allowed = await getAllowedClassifiers({
+    const { allowedClassifiers } = await getPermittedClassifiers({
       policy: policy(),
       privacy: undefined,
       openRouterDisabled: false,
+      dataRegion: null,
     });
-    expect(Object.keys(allowed ?? {})).toEqual([JEV, CLEF]);
+    expect(Object.keys(allowedClassifiers ?? {})).toEqual([JEV, CLEF]);
   });
 
   it('permits no classifier instead of failing the request when the evaluation fails', async () => {
     jest.mocked(getProviderSlugsForModels).mockRejectedValue(new Error('replica unavailable'));
     await expect(
-      getAllowedClassifiers({ policy: policy(), privacy: undefined, openRouterDisabled: false })
-    ).resolves.toEqual({});
+      getPermittedClassifiers({
+        policy: policy(),
+        privacy: undefined,
+        openRouterDisabled: false,
+        dataRegion: null,
+      })
+    ).resolves.toEqual({ allowedClassifiers: {} });
   });
 
   it('permits no classifier for a restricted organization while the catalog is empty', async () => {
     jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());
     await expect(
-      getAllowedClassifiers({ policy: policy(), privacy: undefined, openRouterDisabled: false })
-    ).resolves.toEqual({});
+      getPermittedClassifiers({
+        policy: policy(),
+        privacy: undefined,
+        openRouterDisabled: false,
+        dataRegion: null,
+      })
+    ).resolves.toEqual({ allowedClassifiers: {} });
+  });
+});
+
+type RegionalEndpoint = {
+  providerId: string;
+  regions: OrganizationDataRegion[];
+  hasNoTraining?: boolean;
+  hasZdr?: boolean;
+};
+
+/** Vercel serves the classifier in no region unless a test lists its endpoints by Vercel ID. */
+function vercelEndpoints(byModel: Record<string, RegionalEndpoint[]>, coldDefault = false) {
+  jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockImplementation(async id => ({
+    endpoints:
+      byModel[id]?.map(({ regions, hasNoTraining = true, hasZdr = true, providerId }) => ({
+        providerId,
+        hasNoTraining,
+        hasZdr,
+        regions: new Set(regions),
+      })) ?? null,
+    coldDefault,
+  }));
+}
+
+const GEMINI = 'google/gemini-decision-2';
+
+describe('getPermittedClassifiers with an inference region', () => {
+  const permitted = (
+    overrides: Partial<EffectiveOrganizationModelPolicy> | null = null,
+    privacy?: ClassifierProvider,
+    dataRegion: OrganizationDataRegion = 'eu'
+  ) =>
+    getPermittedClassifiers({
+      policy: overrides && policy(overrides),
+      privacy,
+      openRouterDisabled: true,
+      dataRegion,
+    });
+
+  beforeEach(() => {
+    jest
+      .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+      .mockResolvedValue(new Set([JEV, JEV_LATEST, CLEF, GEMINI]));
+    jest.mocked(getProviderSlugsForModels).mockResolvedValue(
+      new Map([
+        [JEV, new Set(['typesafe'])],
+        [CLEF, new Set(['cloudflare'])],
+        [GEMINI, new Set(['google-vertex', 'google-ai-studio'])],
+      ])
+    );
+    vercelEndpoints({
+      'typesafe-ai/jev-1.13.0': [{ providerId: 'typesafe-ai', regions: ['us'], hasZdr: false }],
+      [GEMINI]: [
+        { providerId: 'google', regions: [], hasZdr: false },
+        { providerId: 'vertex', regions: ['us', 'eu'] },
+      ],
+    });
+  });
+
+  const geminiOnVertex = { [GEMINI]: { model: GEMINI, only: ['vertex'] } };
+
+  it('names the classifiers Vercel serves in the region, by their Vercel IDs', async () => {
+    await expect(permitted()).resolves.toEqual({
+      allowedClassifiers: {},
+      regionalClassifiers: { region: 'eu', models: geminiOnVertex },
+    });
+    const jev = { model: 'typesafe-ai/jev-1.13.0', only: ['typesafe-ai'] };
+    await expect(permitted(null, undefined, 'us')).resolves.toEqual({
+      allowedClassifiers: {},
+      regionalClassifiers: {
+        region: 'us',
+        models: { ...geminiOnVertex, [JEV]: jev, [JEV_LATEST]: jev },
+      },
+    });
+  });
+
+  it.each<[string, Partial<EffectiveOrganizationModelPolicy>]>([
+    ['the model is denied', { organizationModelDenyList: [GEMINI] }],
+    ['another provider is required', { organizationProviderCeiling: ['google-ai-studio'] }],
+  ])('permits none when %s', async (_name, overrides) => {
+    await expect(permitted(overrides)).resolves.toEqual({ allowedClassifiers: {} });
+  });
+
+  it('translates the permitted OpenRouter providers to Vercel', async () => {
+    await expect(
+      permitted({ organizationProviderCeiling: ['google-vertex'] })
+    ).resolves.toMatchObject({ regionalClassifiers: { models: geminiOnVertex } });
+  });
+
+  it.each<[ClassifierProvider, Partial<RegionalEndpoint>]>([
+    [{ data_collection: 'deny' }, { hasNoTraining: false }],
+    [{ zdr: true }, { hasZdr: false }],
+  ])('leaves out an endpoint that cannot honor %j', async (privacy, endpoint) => {
+    await expect(permitted(null, privacy)).resolves.toHaveProperty('regionalClassifiers');
+    vercelEndpoints({ [GEMINI]: [{ providerId: 'vertex', regions: ['eu'], ...endpoint }] });
+    await expect(permitted(null, privacy)).resolves.toEqual({ allowedClassifiers: {} });
+    await expect(permitted()).resolves.toHaveProperty('regionalClassifiers');
+  });
+
+  it('permits none in a region without a classifier or without Vercel metadata', async () => {
+    await expect(permitted(null, undefined, 'jp')).resolves.toEqual({ allowedClassifiers: {} });
+    vercelEndpoints({}, true);
+    await expect(permitted()).resolves.toEqual({ allowedClassifiers: {} });
   });
 });
 
@@ -211,6 +351,17 @@ describe('autoRoutingPolicyForMember', () => {
     }
   );
 
+  it('sends the regional classifiers beside an empty OpenRouter list', async () => {
+    vercelEndpoints({ 'typesafe-ai/jev-1.13.0': [{ providerId: 'typesafe-ai', regions: ['eu'] }] });
+    await expect(policyWith({ data_region: 'eu' })).resolves.toMatchObject({
+      allowedClassifiers: {},
+      regionalClassifiers: {
+        region: 'eu',
+        models: { [JEV]: { model: 'typesafe-ai/jev-1.13.0', only: ['typesafe-ai'] } },
+      },
+    });
+  });
+
   it('reports an unrestricted organization explicitly', async () => {
     await expect(policyWith({}, true)).resolves.toEqual({
       deniedModelIds: [],
@@ -231,10 +382,14 @@ describe('autoRoutingPolicyForMember', () => {
 });
 
 describe('getOrganizationClassifierBlock', () => {
-  async function blockWith(settings: object, classifier = JEV) {
+  async function blockWith(
+    settings: object,
+    model = JEV,
+    regional?: AutoRoutingClassifierModelResponse['regional']
+  ) {
     const user = await insertTestUser();
     const organization = await createTestOrganization(`block-${user.id}`, user.id, 0, settings);
-    return getOrganizationClassifierBlock(organization.id, classifier);
+    return getOrganizationClassifierBlock(organization.id, { model, regional });
   }
 
   it.each([
@@ -246,6 +401,43 @@ describe('getOrganizationClassifierBlock', () => {
     [{ model_deny_list: [JEV] }, { reason: 'model_access', model: JEV }],
   ])('explains %j as %j', async (settings, expected) => {
     await expect(blockWith(settings)).resolves.toEqual(expected);
+  });
+
+  describe('with an inference region', () => {
+    const regional = { model: CLEF, override: null, defaultModel: CLEF, keyConfigured: true };
+    const serveRegional = () =>
+      vercelEndpoints({ [CLEF]: [{ providerId: 'cloudflare', regions: ['eu'] }] });
+
+    it('reports nothing once the worker can classify in the region', async () => {
+      serveRegional();
+      await expect(blockWith({ data_region: 'eu' }, JEV, regional)).resolves.toBeNull();
+    });
+
+    it.each([
+      ['the worker has no key', { ...regional, keyConfigured: false }, 'eu'],
+      ['the worker is older', undefined, 'eu'],
+      ['no classifier runs in the region', regional, 'jp'],
+      ['the regional classifier is not one that runs there', { ...regional, model: JEV }, 'eu'],
+    ])('names the region when %s', async (_name, worker, data_region) => {
+      serveRegional();
+      await expect(blockWith({ data_region }, JEV, worker)).resolves.toEqual({
+        reason: 'inference_region',
+      });
+    });
+
+    it('names the regional classifier when a policy blocks it', async () => {
+      serveRegional();
+      await expect(
+        blockWith({ data_region: 'eu', model_deny_list: [CLEF] }, JEV, regional)
+      ).resolves.toEqual({ reason: 'model_access', model: CLEF });
+    });
+
+    it('fails instead of reporting a block while Vercel metadata is unavailable', async () => {
+      vercelEndpoints({}, true);
+      await expect(blockWith({ data_region: 'eu' }, JEV, regional)).rejects.toThrow(
+        'Classifier catalog unavailable'
+      );
+    });
   });
 
   it('names a blocked alias, which has its own setting', async () => {

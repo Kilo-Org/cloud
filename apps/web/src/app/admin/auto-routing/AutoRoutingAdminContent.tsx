@@ -354,6 +354,11 @@ export function AutoRoutingBreakdownTables({
   );
 }
 
+function regionalModelLabel(regional: AutoRoutingClassifierModelResponse['regional']) {
+  if (!regional) return 'unavailable';
+  return regional.keyConfigured ? regional.model : `${regional.model} (off, no API key)`;
+}
+
 function ClassifierTab({
   classifierModelQuery,
   systemOneModelsQuery,
@@ -420,7 +425,7 @@ function ClassifierTab({
           <CardTitle className="text-base">Classifier model override</CardTitle>
           <MetricHelp
             label="Classifier model override"
-            description="Classifier models are System One models. When unset, the latest classifier benchmark winner is used, or the default model when no winner is published. Setting an override bypasses the benchmark winner. Saving updates KV config without a redeploy."
+            description="Classifier models are System One models. When unset, the latest classifier benchmark winner is used, or the default model when no winner is published. Setting an override bypasses the benchmark winner. Saving updates KV config without a redeploy. Organizations with an inference region that does not serve the effective model use the regional model."
           />
         </CardHeader>
         <CardContent className="flex flex-col gap-4 p-4 pt-0">
@@ -448,6 +453,14 @@ function ClassifierTab({
             <dt className="text-muted-foreground">Default model</dt>
             <dd className="font-mono text-xs truncate">
               {classifierModelQuery.data?.defaultModel ?? <Skeleton className="h-4 w-48" />}
+            </dd>
+            <dt className="text-muted-foreground">Regional model</dt>
+            <dd className="font-mono text-xs truncate">
+              {classifierModelQuery.isLoading ? (
+                <Skeleton className="h-4 w-48" />
+              ) : (
+                regionalModelLabel(classifierModelQuery.data?.regional)
+              )}
             </dd>
           </dl>
           <div className="grid gap-4 lg:grid-cols-[1fr_auto_auto] lg:items-end">

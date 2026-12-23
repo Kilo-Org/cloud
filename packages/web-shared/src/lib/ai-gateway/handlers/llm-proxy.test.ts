@@ -9109,6 +9109,52 @@ describe('auto routing with organization gateway settings', () => {
     expect(deniedModelIds).not.toContain(inRegionModel);
   });
 
+  it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+    'sends %s the classifiers of the region beside an empty OpenRouter list',
+    async model => {
+      const classifier = 'google/gemini-decision-2';
+      regionEnabled();
+      jest.mocked(evaluateEffectiveModelAccessPolicy).mockReturnValue({
+        ...groupPolicy,
+        requireModelInCurrentSnapshot: false,
+        memberGrant: { mode: 'unrestricted' },
+      });
+      jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
+      jest
+        .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+        .mockResolvedValue(new Set([classifier, 'lab/us-only']));
+      getOpenRouterSystemOneModelIdsFromDatabase.getWithSource = async () => ({
+        value: new Set([classifier, 'lab/us-only']),
+        coldDefault: false,
+      });
+      jest
+        .mocked(getCachedVercelModelEndpointsForModelWithSource)
+        .mockImplementation(async (id, type) => ({
+          endpoints: [
+            {
+              providerId: 'vertex',
+              hasNoTraining: true,
+              hasZdr: true,
+              regions: new Set(
+                type === 'evaluation' && id === classifier ? (['us', 'eu'] as const) : ['us']
+              ),
+            },
+          ],
+          coldDefault: false,
+        }));
+
+      await handleLlmProxyRequest(makeRequest(makeBody(model)));
+
+      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0]).toMatchObject({
+        allowedClassifiers: {},
+        regionalClassifiers: {
+          region: 'eu',
+          models: { [classifier]: { model: classifier, only: ['vertex'] } },
+        },
+      });
+    }
+  );
+
   it('filters personal classifier candidates and rechecks a pick outside the cached table', async () => {
     const newModel = 'vendor/new-model';
     jest

@@ -35,11 +35,7 @@ import {
 import { findCustomRouter, type CustomRouterOwner } from './custom-router-store';
 import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 import type { ClassifierAnalyticsStatus } from './classifier-analytics';
-import {
-  getClassifierModel,
-  getDecisionLogSampleRate,
-  getShadowRoutingTable,
-} from './classifier-config';
+import { getDecisionLogSampleRate, getShadowRoutingTable } from './classifier-config';
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import {
   computeContentHashes,
@@ -65,7 +61,7 @@ import {
   type DecisionSelection,
   type ShadowDecision,
 } from './decision-engine';
-import { classifyUnderPolicy } from './classifier-policy';
+import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
 import { requestContext } from './secrets';
@@ -354,6 +350,7 @@ function recordDecision(
       status: summary.status,
       cacheHit: summary.cacheHit,
       classifierModel: summary.classifierModel,
+      classifierRegion: ctx.payload.regionalClassifiers?.region ?? null,
       requestedModel: ctx.payload.input.requestedModel,
       apiKind: ctx.payload.input.apiKind,
       sessionId: ctx.payload.sessionId,
@@ -507,7 +504,14 @@ async function classifyAndRecordUsage(
     );
     if (!classifier) return null;
     c.executionCtx.waitUntil(
-      recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
+      recordClassifierUsage(
+        c.env,
+        payload,
+        identity,
+        classifier.cost,
+        usageCreatedAt,
+        classifier.inferenceProvider
+      )
     );
     return classifier;
   } catch (error) {
@@ -589,7 +593,7 @@ export async function runDecision(
     const [hashes, userIdHash, classifierModel, successSampleRate] = await Promise.all([
       computeContentHashes(payload.input),
       hashIdentifierForTelemetry(payload.userId),
-      getClassifierModel(c.env, requestContext(c)),
+      getClassifierModelUnderPolicy(c.env, payload, requestContext(c)),
       getDecisionLogSampleRate(c.env),
     ]);
     timings.prepMs = performance.now() - prepStartedAt;
@@ -1254,7 +1258,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
   if (!routing.routingTable) return c.json({ error: 'Routing preview unavailable' }, 503);
 
   try {
-    const classifierModel = await getClassifierModel(c.env, requestContext(c));
+    const classifierModel = await getClassifierModelUnderPolicy(c.env, payload, requestContext(c));
     // Keep the accounting retry queue separate from every live conversation's state.
     const now = Date.now();
     const requestId = crypto.randomUUID();

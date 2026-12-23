@@ -7,12 +7,16 @@ import {
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
-import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
+import {
+  DEFAULT_CLASSIFIER_MODEL,
+  DEFAULT_REGIONAL_CLASSIFIER_MODEL,
+} from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
 
 export { CLASSIFIER_MODEL_CONFIG_KEY };
+export const REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY = 'regional_classifier_model';
 export const DECISION_LOG_SAMPLE_RATE_CONFIG_KEY = 'decision_log_sample_rate';
 export const MANUAL_SAMPLE_RATE_CONFIG_KEY = 'manual_sample_rate';
 export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';
@@ -101,6 +105,12 @@ const classifierModelCache = ttlCached(
   }
 );
 
+const regionalClassifierOverrideCache = ttlCached(
+  CONFIG_CACHE_TTL_MS,
+  async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>) =>
+    (await env.AUTO_ROUTING_CONFIG.get(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY))?.trim() || null
+);
+
 const decisionLogSampleRateCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async (env: ClassifierConfigEnv) => {
@@ -150,6 +160,7 @@ export function getShadowRoutingTable(
 
 export function clearClassifierConfigCache(): void {
   classifierModelCache.clear();
+  regionalClassifierOverrideCache.clear();
   decisionLogSampleRateCache.clear();
   manualSampleRateCache.clear();
   shadowRoutingTableCache.clear();
@@ -190,6 +201,19 @@ export async function getClassifierModel(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   return (await getClassifierModelInfo(env, ctx)).model;
+}
+
+/**
+ * The classifier for organizations whose inference region does not serve the configured one:
+ * KV override ?? default.
+ */
+export async function getRegionalClassifierModelInfo(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
+): Promise<{ model: string; override: string | null }> {
+  const override = await regionalClassifierOverrideCache
+    .get(env)
+    .catch(failClosed(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, null));
+  return { model: override ?? DEFAULT_REGIONAL_CLASSIFIER_MODEL, override };
 }
 
 export function getDecisionLogSampleRate(env: ClassifierConfigEnv): Promise<number> {

@@ -232,6 +232,7 @@ export const publicDecideHandler = publicHandler(async c => {
     classifierPolicy = {
       ...(policy?.classifierProvider && { classifierProvider: policy.classifierProvider }),
       ...(allowedClassifiers && { allowedClassifiers }),
+      ...(policy?.regionalClassifiers && { regionalClassifiers: policy.regionalClassifiers }),
     };
   }
   // An unreadable policy admits no gateway entry. The listed client entries can still serve;

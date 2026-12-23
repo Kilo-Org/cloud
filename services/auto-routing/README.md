@@ -23,8 +23,9 @@ consumers may apply stricter reporting bounds of their own.
 
 ## Classifier policy
 
-Every classifier call goes to System One on Kilo's OpenRouter connection, and obeys the policies of
-the organization the request runs in. `/decide`, `/classify` and `/preview` payloads carry two fields:
+Every classifier call goes to System One on Kilo's OpenRouter connection, or on Kilo's Vercel AI
+Gateway for an organization with an inference region, and obeys the policies of the organization the
+request runs in. `/decide`, `/classify` and `/preview` payloads carry these fields:
 
 - `classifierProvider`: the `data_collection` and `zdr` preferences to send. For `/decide` this is the
   stricter of the request's and the organization's settings; `/preview` has only the organization's.
@@ -32,11 +33,12 @@ the organization the request runs in. `/decide`, `/classify` and `/preview` payl
   alias cannot move to a denied one, and the only providers that may serve it. Absent means
   unrestricted. It reflects the organization's model and provider lists and group policies, and
   leaves out free models under `data_collection: deny` or `zdr`. It is empty when
-  `disable_openrouter` or `data_region` is set: this worker has no Vercel AI Gateway key, and
-  OpenRouter cannot pin a region.
+  `disable_openrouter` or `data_region` is set.
+- `regionalClassifiers`: set only for an organization with a `data_region` that serves a permitted
+  classifier. See [Inference region](#inference-region).
 
 The gateway lists every permitted System One model because only this worker knows which one it is
-configured to use. For custom router requests that reach this worker directly, both fields come from
+configured to use. For custom router requests that reach this worker directly, these fields come from
 the gateway's denied-models endpoint; an unreadable policy permits no classifier. That answer is
 cached for 60 seconds per member and pool, like the model policy it arrives with, so a changed
 setting can take that long to reach this route. Gateway requests evaluate the policy every time.
@@ -45,6 +47,31 @@ A classifier that is not permitted never receives the prompt. The decision is re
 failed classification: a cached classification or the conversation's current pick still serves,
 otherwise the usual fallback does. That is intended: organizations that block the classifier give up
 routing by task.
+
+### Inference region
+
+OpenRouter cannot pin a region, so region-bound prompts go only to Kilo's Vercel AI Gateway with
+`inferenceRegion: { scope: 'zone', geoRegion }`. Vercel rejects the request rather than leave the
+region. `regionalClassifiers` names the region and the classifiers that Vercel's endpoint metadata
+says run there under every policy, with Vercel's model and provider IDs. A payload that carries it
+never reaches OpenRouter, on any error or retry.
+
+The worker uses the configured classifier when it is listed, and otherwise the regional classifier:
+the `regional_classifier_model` key in the `AUTO_ROUTING_CONFIG` KV namespace, or
+`DEFAULT_REGIONAL_CLASSIFIER_MODEL`. When neither is listed (no classifier runs in the region, or a
+policy forbids it), the decision is `policy_denied`.
+
+The Vercel key is the optional STS secret `AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY`. While it is
+missing, region-bound requests are `policy_denied` as well and nothing else changes. Adding or
+removing it takes effect without a deploy once the bundle refreshes. `GET /admin/classifier-model`
+reports the regional classifier and whether the key is readable; the admin panel shows both.
+
+`allowedClassifiers` stays empty beside `regionalClassifiers`, so the gateway and this worker can
+deploy in either order: an older one classifies nothing for these organizations. Only the draft
+preview, whose request contract is strict, answers 503 while a newer gateway calls an older worker.
+
+`auto_routing_decision` logs carry `classifierRegion`, and usage records the `vercel` provider and
+the inference region.
 
 ## Draft routing preview
 
@@ -79,8 +106,9 @@ unavailable, and an older worker refuses a request that carries `currentModel`.
 the account and organization routing policy, then admits up to five previews per account per
 minute across profiles and organizations. The quota fails closed if Redis is unavailable.
 Each classifier call is billed to the resolved payer even if the draft is never submitted.
-The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
-transport return a refusal before the draft reaches the worker.
+Organization settings that only turn OpenRouter off return a refusal before the draft reaches the
+worker. With an inference region, the worker decides, and the gateway returns the region refusal when
+it cannot classify there.
 The [classifier policy](#classifier-policy) applies. When it blocks the classifier, the worker answers
 403 `classifier_not_allowed` and the gateway a 404 that names the organization's settings, so clients
 can tell it from an outage (503).

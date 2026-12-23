@@ -85,15 +85,22 @@ export { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 // Shares the gateway's client header value cap so routing and gateway cannot drift.
 export const MAX_PARENT_SESSION_ID_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
-import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier-policy';
+import {
+  AllowedClassifiersSchema,
+  ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+} from './classifier-policy';
 
 export {
   AllowedClassifiersSchema,
   CLASSIFIER_NOT_ALLOWED_ERROR,
   ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+  selectRegionalClassifier,
   type AllowedClassifiers,
   type ClassifierPolicy,
   type ClassifierProvider,
+  type RegionalClassifiers,
 } from './classifier-policy';
 
 // What the gateway mirrors to the auto-routing worker per request: the
@@ -112,6 +119,7 @@ export const MirrorPayloadSchema = z.object({
   // Optional so an older gateway still decides; its classifier request is then unrestricted.
   classifierProvider: ClassifierProviderSchema.optional(),
   allowedClassifiers: AllowedClassifiersSchema.optional(),
+  regionalClassifiers: RegionalClassifiersSchema.optional(),
   // Authenticated user id, or the gateway's synthetic anonymous id
   // ('anon:<ip>'). Scopes the worker's conversation identity.
   userId: z.string().trim().min(1),
@@ -201,6 +209,7 @@ export const AutoRoutingPreviewRequestSchema = MirrorPayloadSchema.pick({
   constraints: true,
   classifierProvider: true,
   allowedClassifiers: true,
+  regionalClassifiers: true,
 })
   .required({ router: true })
   .extend({
@@ -378,6 +387,18 @@ export const AutoRoutingClassifierModelResponseSchema = z.object({
   override: z.string().nullable(),
   benchmarkWinner: z.string().nullable(),
   defaultModel: z.string(),
+  // The classifier for organizations whose inference region does not serve `model`. Missing from a
+  // worker that cannot classify in a region.
+  regional: z
+    .object({
+      // Effective model: override ?? default.
+      model: z.string(),
+      override: z.string().nullable(),
+      defaultModel: z.string(),
+      // Whether the worker can read its Vercel AI Gateway key; without it nothing is classified.
+      keyConfigured: z.boolean(),
+    })
+    .optional(),
 });
 export type AutoRoutingClassifierModelResponse = z.infer<
   typeof AutoRoutingClassifierModelResponseSchema

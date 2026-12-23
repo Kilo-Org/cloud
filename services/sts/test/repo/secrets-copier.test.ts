@@ -79,6 +79,8 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
+  'auto-routing|AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY':
+    '/workloads/auto-routing/AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -226,6 +228,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
+          'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY',
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
@@ -273,7 +276,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 4 + 2 + 1);
+    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 5 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

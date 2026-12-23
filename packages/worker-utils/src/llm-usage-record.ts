@@ -8,6 +8,9 @@ export function buildDefaultedLlmUsageRecord(input: {
   organizationId: string | null;
   model: string;
   requestedModel: string | null;
+  /** The gateway that billed Kilo; OpenRouter unless named. */
+  provider?: string;
+  inferenceProvider?: string | null;
   metadata?: Partial<UsageRecordRequest['metadata']>;
   bouncerUsageEvent?: UsageRecordRequest['bouncer_usage_event'];
 }): UsageRecordRequest {
@@ -22,12 +25,12 @@ export function buildDefaultedLlmUsageRecord(input: {
       cache_write_tokens: 0,
       cache_hit_tokens: 0,
       created_at: input.createdAt,
-      provider: 'openrouter',
+      provider: input.provider ?? 'openrouter',
       model: input.model,
       requested_model: input.requestedModel,
       has_error: false,
       organization_id: input.organizationId,
-      inference_provider: null,
+      inference_provider: input.inferenceProvider ?? null,
       project_id: null,
     },
     metadata: {

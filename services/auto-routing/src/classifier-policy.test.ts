@@ -1,7 +1,9 @@
 import type { ClassifierPolicy, NormalizedClassifierInput } from '@kilocode/auto-routing-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { classifyUnderPolicy } from './classifier-policy';
+import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
+import { clearClassifierConfigCache } from './classifier-config';
 import { ClassifierRunError } from './model-classifier';
+import { stsBinding } from './test-support/sts-bundle';
 import type * as ModelClassifierModule from './model-classifier';
 
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
@@ -69,5 +71,111 @@ describe('classifyUnderPolicy', () => {
   ])('never sends the prompt to %s under %j', async (model, policy) => {
     await expect(classifyUnderPolicy(env, input, model, ctx, policy)).resolves.toBeNull();
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+});
+
+describe('with an inference region', () => {
+  const REGIONAL_KEY = 'AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY';
+  const regional = { model: 'lab/regional', only: ['host'] };
+  const policy: ClassifierPolicy = {
+    // A wider list must not reopen OpenRouter.
+    allowedClassifiers: {
+      'lab/regional': { model: 'lab/regional' },
+      'lab/v1': { model: 'lab/v1' },
+    },
+    regionalClassifiers: { region: 'eu', models: { '~lab/regional-latest': regional } },
+  };
+  const envWith = (secrets: Record<string, string | undefined>) => ({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: stsBinding(secrets),
+  });
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset().mockImplementation(async () => new Response(null, { status: 400 }));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  it('sends the pinned request to Vercel only and reports the listed classifier', async () => {
+    await expect(
+      classifyUnderPolicy(
+        envWith({ [REGIONAL_KEY]: 'vck-test', OPENROUTER_API_KEY: 'sk-or-test' }),
+        input,
+        '~lab/regional-latest',
+        ctx,
+        policy,
+        4_000
+      )
+    ).rejects.toMatchObject({ classifierModel: '~lab/regional-latest', failureStage: 'http_400' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://ai-gateway.vercel.sh/typesafe/v1/systemone');
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      model: 'lab/regional',
+      providerOptions: {
+        gateway: { only: ['host'], inferenceRegion: { scope: 'zone', geoRegion: 'eu' } },
+      },
+    });
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the bundle reports missing', { [REGIONAL_KEY]: undefined, OPENROUTER_API_KEY: 'sk-or' }],
+    ['STS does not grant yet', { OPENROUTER_API_KEY: 'sk-or' }],
+    ['is empty', { [REGIONAL_KEY]: '', OPENROUTER_API_KEY: 'sk-or' }],
+  ])('sends nothing while the key %s', async (_name, secrets) => {
+    await expect(
+      classifyUnderPolicy(envWith(secrets), input, '~lab/regional-latest', ctx, policy, 4_000)
+    ).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a slow key read within the budget', async () => {
+    const slow = {
+      ...envWith({}),
+      STS: { ...stsBinding({}), getBundle: () => new Promise<never>(() => {}) },
+    };
+    await expect(
+      classifyUnderPolicy(slow, input, '~lab/regional-latest', ctx, policy, 20)
+    ).rejects.toThrow('timed out');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['lab/v1', 'lab/regional', 'toString'])(
+    'sends nothing to %s, which is not listed for the region',
+    async model => {
+      await expect(
+        classifyUnderPolicy(envWith({ [REGIONAL_KEY]: 'vck-test' }), input, model, ctx, policy)
+      ).resolves.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['the configured one when it runs there', ['lab/v1', 'lab/regional'], null, 'lab/v1'],
+    ['the regional override', ['lab/regional'], 'lab/regional', 'lab/regional'],
+    ['the regional default', ['google/gemini-decision-2'], null, 'google/gemini-decision-2'],
+    ['the configured one, unlisted, when neither runs there', ['lab/other'], null, 'lab/v1'],
+  ])('uses %s', async (_name, listed, override, expected) => {
+    clearClassifierConfigCache();
+    const config: Record<string, string | null> = {
+      classifier_model: 'lab/v1',
+      regional_classifier_model: override,
+    };
+    const kvEnv = {
+      AUTO_ROUTING_CONFIG: {
+        get: async (key: string) => config[key] ?? null,
+        getWithMetadata: async () => ({ value: null, metadata: null }),
+      },
+      BENCHMARK_SERVICE: { fetch: async () => Response.json({ winner: null }) },
+    } as unknown as Parameters<typeof getClassifierModelUnderPolicy>[0];
+    const models = Object.fromEntries(listed.map(id => [id, regional]));
+    await expect(
+      getClassifierModelUnderPolicy(kvEnv, { regionalClassifiers: { region: 'eu', models } })
+    ).resolves.toBe(expected);
+    clearClassifierConfigCache();
   });
 });

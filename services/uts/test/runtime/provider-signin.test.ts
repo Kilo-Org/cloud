@@ -5,6 +5,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { handleRequest } from '../../src/http';
 import { hkdfSync } from 'node:crypto';
 import {
@@ -23,11 +24,16 @@ import {
   finishFlow,
   flowCookieName,
   lazyImportRefusal,
+  signInChoices,
 } from '../../src/signin/flows';
 import { signInHandoff } from '../../src/signin/handoff';
+import { requiresReauthentication } from '../../src/signin/reauthentication';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { s256Challenge } from '../../src/oauth/pkce';
+import { handleOAuthRequest } from '../../src/oauth/routes';
+import type { ConsentStep } from '../../src/third-party/consent';
 import type { BrowserSession, CliOrgPreflight } from '../../src/signin/store';
 import { SESSION_COOKIE } from '../../src/signin/session';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
@@ -43,7 +49,7 @@ import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest, startSso } from '../../src/signin/sso/routes';
 import { sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
-import { storeFailure } from './oauth-support';
+import { fakeGrants, oauthDeps, storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
 /**
@@ -532,6 +538,284 @@ describe('provider routes', () => {
         },
       },
     ]);
+  });
+
+  describe('a request for a new authentication', () => {
+    const REAUTH_RETURN = `/authorize?${new URLSearchParams({
+      client_id: 'https://client.example.com/oauth/client.json',
+      scope: 'openid',
+      prompt: 'login',
+    }).toString()}`;
+    const state = 'S'.repeat(43);
+    const signedIn = {
+      sessionId: crypto.randomUUID(),
+      accountId: 'a',
+      accountCreated: false,
+      methodLinked: false,
+      authTime: new Date(),
+      amr: ['oauth'] as const,
+    };
+    const flowOf = (returnTo: string, startedAt: Date) => ({
+      intent: 'sign_in' as const,
+      returnTo,
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+      startedAt,
+    });
+    const callback = async (cookies = '') =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: {
+          Cookie: `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}${cookies}`,
+        },
+      });
+    const identity = {
+      subject: 'g-1',
+      email: null,
+      emailProven: false,
+      workosConnectionId: null,
+      workosOrganizationId: null,
+    };
+
+    const reauthSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_ANACONDA_CLIENT_ID: 'anaconda-client',
+        SIGNIN_ANACONDA_CLIENT_SECRET: 'anaconda-secret',
+        SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+        SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+      }),
+      config
+    );
+
+    it.each([
+      ['prompt=login', { prompt: 'login' }],
+      ['max_age=3600', { max_age: '3600' }],
+    ] as const)(
+      'still asks for one at %s after a silent sign-in that returned elsewhere',
+      async (_, fields) => {
+        const clientId = 'https://client.example.com/oauth/client.json';
+        const redirectUri = 'https://client.example.com/callback';
+        const url = `${ISSUER}/authorize?${new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: 'code',
+          code_challenge: await s256Challenge('V'.repeat(43)),
+          code_challenge_method: 'S256',
+          scope: 'openid',
+          ...fields,
+        }).toString()}`;
+        const browser: { session: BrowserSession | null } = { session: null };
+        const { methods, calls } = methodsWith({
+          readFlow: async () => flowOf('/signin/done', new Date()),
+          completeFlow: async input => {
+            // What the store writes: a new session, dated proven only as the callback states.
+            browser.session = {
+              sessionId: crypto.randomUUID(),
+              accountId: 'a',
+              amr: ['oauth'],
+              authTime: new Date(Date.now() + 1),
+              provenAuthTime: input.provenAuthTime ?? null,
+            };
+            return { outcome: 'signed_in', returnTo: '/signin/done', signedIn };
+          },
+        });
+        const signIn = {
+          ...fakeSignIn({ readSession: async () => browser.session }).deps,
+          methods: { ...methods, emailHashKey: new Uint8Array(32) },
+        };
+        const consent: ConsentStep = async (_request, _pending, session) => ({
+          status: 'approved',
+          approval: {
+            clientKind: 'third_party',
+            consentId: crypto.randomUUID(),
+            accountId: session.accountId,
+            browserSessionId: session.sessionId,
+            authTime: session.authTime,
+            provenAuthTime: session.provenAuthTime,
+            amr: session.amr,
+            orgId: null,
+          },
+        });
+        const grants = fakeGrants({
+          issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+        });
+        const cookies: string[] = [];
+        const authorize = async () => {
+          const response = await handleOAuthRequest(
+            new Request(url, { headers: { Cookie: cookies.join('; ') } }),
+            '/authorize',
+            oauthDeps(grants.access, {
+              signIn,
+              handoff: signInHandoff(signIn, consent),
+              clients: async () => ({
+                kind: 'client',
+                client: {
+                  clientId,
+                  name: 'OIDC client',
+                  redirectUris: [redirectUri],
+                  authorizationCode: true,
+                  deviceGrant: false,
+                },
+              }),
+            })
+          );
+          if (response === null) throw new Error('/authorize is not served');
+          return response;
+        };
+
+        const first = await authorize();
+        expect(first.status).toBe(200);
+        const stamp = first.headers.get('Set-Cookie');
+        if (stamp !== null) cookies.push(cookiePair(stamp));
+
+        // In another tab, GitHub signs in from its own old session.
+        const finished = await finishFlow(await callback(), methods, 'github', state, async () => ({
+          status: 'ok',
+          identity,
+        }));
+        expect(finished.status).toBe(303);
+        expect(calls.at(-1)?.input).not.toHaveProperty('provenAuthTime');
+        cookies.push(`${SESSION_COOKIE}=${'D'.repeat(43)}`);
+
+        const reloaded = await authorize();
+        expect(reloaded.status).toBe(200);
+        expect(await reloaded.text()).toContain('Sign in or create an account');
+        expect(grants.calls).toEqual([]);
+
+        // The same session with a proven authentication completes the request.
+        const stored = browser.session;
+        if (stored === null) throw new Error('no session was stored');
+        browser.session = { ...stored, provenAuthTime: stored.authTime };
+        const approved = await authorize();
+        expect(approved.status).toBe(302);
+        expect(grants.calls.map(({ method }) => method)).toEqual(['issueCode']);
+      }
+    );
+
+    it('dates an SSO sign-in as proven only when its flow asked for a new one', async () => {
+      let returnTo = REAUTH_RETURN;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf(returnTo, new Date()),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo, signedIn }),
+      });
+      const identityOf = async () => ({ status: 'ok' as const, identity });
+      const before = Date.now();
+      await finishFlow(await callback(), methods, 'workos', state, identityOf);
+      returnTo = '/signin/done';
+      await finishFlow(await callback(), methods, 'workos', state, identityOf);
+      const [forced, silent] = calls.filter(call => call.method === 'completeFlow');
+      const { provenAuthTime } = z.object({ provenAuthTime: z.date() }).parse(forced?.input);
+      expect(provenAuthTime.getTime()).toBeGreaterThanOrEqual(before);
+      expect(silent?.input).not.toHaveProperty('provenAuthTime');
+    });
+
+    it('reaches the provider and the SSO connection as prompt=login', async () => {
+      const { methods } = methodsWith({
+        startFlow: async input => ({
+          outcome: 'started',
+          workosConnectionId: input.provider === 'workos' ? 'conn_1' : null,
+        }),
+      });
+      const query = new URLSearchParams({ return_to: REAUTH_RETURN }).toString();
+      const anaconda = await handleProviderRequest(
+        new Request(`${ISSUER}/signin/oauth/anaconda/start?${query}`, {
+          headers: { 'CF-Connecting-IP': '198.51.100.201' },
+        }),
+        '/signin/oauth/anaconda/start',
+        { ...methods, settings: reauthSettings }
+      );
+      const params = new URL(anaconda?.headers.get('Location') ?? '').searchParams;
+      expect([params.get('prompt'), params.get('max_age')]).toEqual(['login', '0']);
+
+      const sso = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: {
+            Origin: ISSUER,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'CF-Connecting-IP': '198.51.100.202',
+          },
+          body: new URLSearchParams({ email: 'person@corp.example', return_to: REAUTH_RETURN }),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      const html = (await sso?.text()) ?? '';
+      const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+      expect(new URL(target.replaceAll('&amp;', '&')).searchParams.get('prompt')).toBe('login');
+    });
+
+    it('neither offers nor starts a provider that cannot prove one', async () => {
+      const { methods, calls } = methodsWith({
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      });
+      const withGitHub: SignInMethods = { ...methods, settings: reauthSettings };
+      const offered = (returnTo: string) =>
+        signInChoices(withGitHub, new Request(`${ISSUER}${returnTo}`), returnTo).providers;
+      expect(offered('/signin/done')).toHaveLength(3);
+      expect(offered(REAUTH_RETURN)).toEqual([expect.objectContaining({ provider: 'anaconda' })]);
+
+      const start = (returnTo: string) =>
+        handleProviderRequest(
+          new Request(
+            `${ISSUER}/signin/oauth/github/start?${new URLSearchParams({ return_to: returnTo }).toString()}`,
+            { headers: { 'CF-Connecting-IP': '198.51.100.203' } }
+          ),
+          '/signin/oauth/github/start',
+          withGitHub
+        );
+      const refused = await start(REAUTH_RETURN);
+      expect(refused?.status).toBe(403);
+      expect(await refused?.text()).toContain('This request needs a new sign-in');
+      expect(calls).toEqual([]);
+      expect((await start('/signin/done'))?.status).toBe(303);
+    });
+
+    it('asks for an authentication newer than the flow, and opens no session without one', async () => {
+      const startedAt = new Date(Date.now() - 30_000);
+      let returnTo = REAUTH_RETURN;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf(returnTo, startedAt),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo, signedIn }),
+      });
+      const asked: (Date | undefined)[] = [];
+      const stale = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return {
+          status: 'failed',
+          failure: { kind: 'stale', reason: 'id_token_auth_time_stale' },
+        };
+      });
+      expect(stale.status).toBe(403);
+      expect(await stale.text()).toContain('This request needs a new sign-in');
+      expect(stale.headers.get('Set-Cookie') ?? '').not.toMatch(/__Host-uts_session=[A-Za-z0-9]/);
+      expect(calls).toEqual([]);
+
+      returnTo = '/authorize?client_id=kilo-cli';
+      const plain = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return { status: 'ok', identity };
+      });
+      expect(plain.status).toBe(303);
+      expect(asked).toEqual([startedAt, undefined]);
+    });
+
+    it('names the session the browser already holds, so the sign-in replaces it', async () => {
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf('/signin/done', new Date()),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo: '/signin/done', signedIn }),
+      });
+      const held = 'D'.repeat(43);
+      const identityOf = async () => ({ status: 'ok' as const, identity });
+      const request = await callback(`; ${SESSION_COOKIE}=${held}`);
+      await finishFlow(request, methods, 'google', state, identityOf);
+      await finishFlow(await callback(), methods, 'google', state, identityOf);
+      const [replacing, first] = calls.filter(call => call.method === 'completeFlow');
+      expect(replacing?.input).toMatchObject({ replacedSessionTokenHash: await sha256(held) });
+      expect(first?.input).not.toHaveProperty('replacedSessionTokenHash');
+    });
   });
 
   it('keeps a step-up device flow through the provider start and callback', async () => {
@@ -2960,6 +3244,22 @@ describe('IdP-initiated SSO', () => {
     expect(await result.response.text()).toContain('id="continue"');
   });
 
+  it('requires fresh authentication on the ordinary fallback for a connection hint', async () => {
+    const { handoff } = handoffWith({ ssoConnectionCard: async () => undefined });
+    const target = new URL(authorizeUrl());
+    target.searchParams.set('scope', 'openid');
+    target.searchParams.set('prompt', 'consent login');
+    const result = await handoff(new Request(target), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    const returnTo = /data-return-to="([^"]+)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
+    if (returnTo === undefined) throw new Error('the picker names no passkey return path');
+    const next = new URL(returnTo, ISSUER);
+    expect(next.searchParams.get('connection_id')).toBeNull();
+    expect(next.searchParams.get('prompt')).toBe('login');
+    expect(requiresReauthentication(returnTo)).toBe(true);
+  });
+
   it('leaves the selector-free ordinary page when the confirmed start cannot begin', async () => {
     const ip = '203.0.113.33';
     const binding = await bindingFor(posted(ip), card);
@@ -3737,14 +4037,14 @@ describe('email routes', () => {
     expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
     expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
     expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
-    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: 50%/);
     expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
-    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
-    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*transform: translateY\(-50%\)/);
     expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
-    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
-    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
-    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
+    // Primary buttons override the badge to a dark contrasting pill.
+    expect(style).toMatch(
+      /:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/
+    );
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
@@ -5676,6 +5976,250 @@ describe('existing-method step-up', () => {
     );
     expect(calls.map(call => call.method)).toEqual(['verifyEmailCode', 'finishResolvedEmail']);
     expect(calls[1].input).not.toHaveProperty('expectedAccount');
+  });
+
+  it.each([original, 'another-account'])(
+    'carries the time of a mailbox proof for %s into ordinary sign-in only for its owner',
+    async accountId => {
+      const observedAt = Date.now() - 300_000;
+      const { methods, calls } = methodsOf({
+        ...flow,
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: { ...session, accountId },
+        }),
+      });
+      const response = await callback(
+        methods,
+        async () => ({ outcome: 'ready', accountId }),
+        await proofCookie(original, observedAt)
+      );
+      expect(response.status).toBe(303);
+      const completed = calls.find(call => call.method === 'completeFlow')?.input;
+      expect(completed).toHaveProperty('expectedAccount', accountId);
+      if (accountId === original) {
+        expect(completed).toHaveProperty('provenAuthTime', new Date(observedAt));
+      } else {
+        expect(completed).not.toHaveProperty('provenAuthTime');
+      }
+    }
+  );
+
+  describe('for a request that needs a new authentication', () => {
+    const reauthReturn = `/authorize?${new URLSearchParams({
+      client_id: 'https://client.example.com/oauth/client.json',
+      scope: 'openid',
+      prompt: 'login',
+    }).toString()}`;
+    const reauthFlow: ProviderFixture = {
+      ...flow,
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: reauthReturn,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+        startedAt: new Date(),
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: reauthReturn,
+        signedIn: session,
+      }),
+    };
+
+    /** The proof cookie an email code redeemed for `reauthReturn` leaves in this browser. */
+    async function emailProof(): Promise<string> {
+      const { methods } = methodsOf({
+        verifyEmailCode: async () => ({
+          outcome: 'redeemed_email',
+          turnstilePassed: false,
+          bound: true,
+          returnTo: reauthReturn,
+          email,
+        }),
+        finishResolvedEmail: async input => ({
+          outcome: 'account_missing',
+          returnTo: input.proof.returnTo,
+        }),
+      });
+      const response =
+        (await handleEmailRequest(
+          emailPost('/signin/email/code', { email, code: '123456' }),
+          '/signin/email/code',
+          {
+            ...methods,
+            resolve: async () => ({
+              outcome: 'mailbox_step_up',
+              accountId: original,
+              providers: ['github'],
+            }),
+          }
+        )) ?? new Response();
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('/signin/oauth/github/start');
+      const proof = setCookies(response).find(value =>
+        value.startsWith('__Host-uts_mailbox_proof=')
+      );
+      if (proof === undefined) throw new Error('no mailbox proof was set');
+      return cookiePair(proof);
+    }
+
+    const githubCallback = async (
+      methods: SignInMethods,
+      resolve: NonNullable<SignInMethods['resolve']>,
+      proof: string | null,
+      asked: (Date | undefined)[] = []
+    ) => {
+      const binder = `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}`;
+      return await finishFlow(
+        new Request(`${ISSUER}/signin/oauth/github/callback`, {
+          headers: { Cookie: proof === null ? binder : `${binder}; ${proof}` },
+        }),
+        { ...methods, resolve },
+        'github',
+        state,
+        async secrets => {
+          asked.push(secrets.reauthenticatedSince);
+          return await google();
+        }
+      );
+    };
+
+    it('lets an account provider finish the email step-up as the email authentication', async () => {
+      const before = Date.now();
+      const proof = await emailProof();
+      const { methods, calls } = methodsOf({
+        ...reauthFlow,
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      });
+      const query = new URLSearchParams({ return_to: reauthReturn }).toString();
+      const start = await handleProviderRequest(
+        new Request(`${ISSUER}/signin/oauth/github/start?${query}`, {
+          headers: { Cookie: proof, 'CF-Connecting-IP': '198.51.100.204' },
+        }),
+        '/signin/oauth/github/start',
+        methods
+      );
+      expect(start?.status).toBe(303);
+
+      const asked: (Date | undefined)[] = [];
+      const response = await githubCallback(
+        methods,
+        async () => ({ outcome: 'ready', accountId: original }),
+        proof,
+        asked
+      );
+      expect(response.status).toBe(303);
+      expect(asked).toEqual([undefined]);
+      expect(setCookies(response)).toContain(CLEARED_MAILBOX_PROOF);
+      const completed = z
+        .object({ expectedAccount: z.string(), provenAuthTime: z.date() })
+        .parse(calls.find(call => call.method === 'completeFlow')?.input);
+      expect(completed.expectedAccount).toBe(original);
+      expect(completed.provenAuthTime.getTime()).toBeGreaterThanOrEqual(before);
+    });
+
+    it.each([
+      ['completeFlow', { outcome: 'ready', accountId: original }],
+      ['finishResolvedEmail', { outcome: 'mailbox_unverified', accountId: original }],
+    ] as const)(
+      'dates the sign-in %s settles from the email proof, so a newer request still asks again',
+      async (settledBy, resolution) => {
+        const observedAt = new Date(Date.now() - 300_000);
+        const proof = await issueMailboxProof(new Uint8Array(32), {
+          accountId: original,
+          email,
+          method: 'email_code',
+          observedAt: observedAt.toISOString(),
+          returnTo: reauthReturn,
+        });
+        if (proof === null) throw new Error('fixture proof did not seal');
+        const { methods, calls } = methodsOf({
+          ...reauthFlow,
+          consumeFlow: async () => true,
+          finishResolvedEmail: async input => ({
+            outcome: 'signed_in',
+            returnTo: input.proof.returnTo,
+            signedIn: session,
+          }),
+        });
+        const resolve = vi
+          .fn<NonNullable<SignInMethods['resolve']>>()
+          .mockResolvedValueOnce(resolution)
+          .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+        const response = await githubCallback(methods, resolve, cookiePair(proof));
+        expect(response.status).toBe(303);
+        const { provenAuthTime } = z
+          .object({ provenAuthTime: z.date() })
+          .parse(calls.find(call => call.method === settledBy)?.input);
+        expect(provenAuthTime).toEqual(observedAt);
+
+        // `prompt=login` was asked after the address was proved.
+        const signIn = fakeSignIn({
+          readSession: async () => ({
+            sessionId: session.sessionId,
+            accountId: original,
+            amr: ['oauth'],
+            authTime: new Date(),
+            provenAuthTime,
+          }),
+        });
+        const shown = await signInHandoff(signIn.deps, async () => ({ status: 'denied' }))(
+          new Request(`${ISSUER}${reauthReturn}`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${'D'.repeat(43)}` },
+          }),
+          {
+            client: {
+              kind: 'third_party',
+              clientId: 'https://client.example.com/oauth/client.json',
+              name: 'Example',
+              redirectKind: 'https',
+            },
+            redirectUri: 'https://client.example.com/callback',
+            scopes: ['uts:openid'],
+            audiences: ['uts'],
+            orgHint: null,
+            oidc: { promptNone: false, nonce: null, freshAfterMs: observedAt.getTime() + 60_000 },
+          }
+        );
+        if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+        expect(await shown.response.text()).toContain('Sign in or create an account');
+      }
+    );
+
+    it('refuses the provider when it names another account than the proved address', async () => {
+      const { methods, calls } = methodsOf(reauthFlow);
+      const response = await githubCallback(
+        methods,
+        async () => ({ outcome: 'ready', accountId: 'another-account' }),
+        await emailProof()
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain('This request needs a new sign-in');
+      expect(setCookies(response)).toContain(CLEARED_MAILBOX_PROOF);
+      expect(calls).toEqual([]);
+    });
+
+    it('offers a colliding account only a provider that can finish the request', async () => {
+      const { methods } = methodsOf(reauthFlow);
+      const collides: NonNullable<SignInMethods['resolve']> = async () => ({
+        outcome: 'email_in_use',
+        accountId: original,
+        providers: ['github'],
+      });
+      // Without a proved address GitHub would end in a refusal, so the page steers to email.
+      const steered = await githubCallback(methods, collides, null);
+      expect(steered.status).toBe(403);
+      const html = await steered.text();
+      expect(html).toContain('your email address');
+      expect(html).not.toContain('/signin/oauth/');
+
+      const offered = await githubCallback(methods, collides, await emailProof());
+      expect(offered.status).toBe(409);
+      expect(await offered.text()).toContain('/signin/oauth/github/start');
+    });
   });
 
   it('offers specific recovery guidance when Web names no provider this server offers', async () => {

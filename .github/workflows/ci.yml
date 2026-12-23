@@ -25,10 +25,12 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       main_reused: ${{ steps.main_reuse.outputs.reused }}
       browser_acl: ${{ steps.filters.outputs.browser_acl }}
       vercel_firewall_rules: ${{ steps.filters.outputs.vercel_firewall_rules }}
+      kwf_reused: ${{ steps.kwf_receipt.outputs.reused }}
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
@@ -89,13 +91,37 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      # On PRs opened by the pinned KWF publisher app, verify the GPG-signed
+      # KWF receipt trailer on the PR head commit via the GitHub API. Fails
+      # closed to full CI on any mismatch or API error; merge_group and push
+      # runs never take this path and always run full CI.
+      - name: Verify KWF GPG-signed verification receipt on PR
+        id: kwf_receipt
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
+            ! changed=$(git diff --name-only HEAD^1 HEAD -- scripts/ci/ scripts/affected-workspaces.mjs .github/workflows/ci.yml) ||
+            [ -n "$changed" ]; then
+            echo '{"reused":false,"reason":"verifier-or-workflow-changed"}'
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          res=$(node scripts/ci/verify-kwf-receipt.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
       # stale base.sha drift), merge_group.base_sha on merge_group, and
       # event.before on main push.
       - name: Resolve diff base SHA
         id: base
-        if: steps.main_reuse.outputs.reused != 'true'
+        if: steps.main_reuse.outputs.reused != 'true' && steps.kwf_receipt.outputs.reused != 'true'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -125,6 +151,7 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
         run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
 
       # Only dependency-input diffs call scripts/changed-dependencies.mjs
@@ -142,11 +169,11 @@ jobs:
         id: affected
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
           TEST_SCRIPTS_DB: ${{ steps.filters.outputs.test_scripts_db }}
         run: |
-          if [ "$MAIN_REUSED" = "true" ]; then
+          if [ "$SKIP_HEAVY" = "true" ]; then
             empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
             {
               echo "affected=$empty"
@@ -205,12 +232,12 @@ jobs:
         id: workspaces
         env:
           AFFECTED: ${{ steps.affected.outputs.affected }}
-          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           HARNESS_SDK: ${{ steps.filters.outputs.harness_sdk }}
           RUNNER_DEFAULT: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
           RUNNER_MEDIUM: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
         run: |
-          if [ "$MAIN_REUSED" = "true" ]; then
+          if [ "$SKIP_HEAVY" = "true" ]; then
             echo "matrix=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -380,6 +407,7 @@ jobs:
           scripts/ci/mcp-catalog-token.test.mjs
           scripts/ci/resolve-base-sha.test.mjs
           scripts/ci/verify-main-tree-reuse.test.mjs
+          scripts/ci/verify-kwf-receipt.test.mjs
           scripts/ci/match-path-filters.test.mjs
           scripts/pnpm-store-node-cache.test.mjs
           scripts/ci/check-cache-key.test.mjs
@@ -2428,6 +2456,10 @@ jobs:
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
+
+      - name: Run kilo-mcp official MCP conformance
+        if: matrix.workspace.name == 'kilo-mcp' && steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter kilo-mcp conformance
 
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'

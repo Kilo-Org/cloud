@@ -149,6 +149,8 @@ describe('isReplicationSlotMonitored', () => {
   it('temporarily ignores Snowflake slots only', () => {
     expect(isReplicationSlotMonitored('snowflake_backend_slot')).toBe(false);
     expect(isReplicationSlotMonitored('snowflake_connector_gfqyzuertw')).toBe(false);
+    expect(isReplicationSlotMonitored('openflow_replication_slot')).toBe(false);
+    expect(isReplicationSlotMonitored('openflow_replication_slot_other')).toBe(true);
     expect(isReplicationSlotMonitored('other_logical_consumer')).toBe(true);
   });
 });
@@ -325,11 +327,11 @@ describe('collectReplicationHealth', () => {
     expect(lost?.at_risk).toBe(true);
   });
 
-  it('keeps Snowflake slot telemetry without failing health while replication is disabled', async () => {
-    mockPrimary(
-      [walSenderRow()],
-      [slotRow({ slot_name: 'snowflake_backend_slot', active: false, wal_status: 'lost' })]
+  it('keeps Snowflake and Openflow slot telemetry without failing health while disabled', async () => {
+    const slots = ['snowflake_backend_slot', 'openflow_replication_slot'].map(slot_name =>
+      slotRow({ slot_name, active: false, wal_status: 'lost' })
     );
+    mockPrimary([walSenderRow()], slots);
 
     const report = await collectReplicationHealth({
       inventory: inventoryOf(['us-west']),
@@ -337,9 +339,7 @@ describe('collectReplicationHealth', () => {
     });
 
     expect(report.healthy).toBe(true);
-    expect(report.slots).toEqual([
-      expect.objectContaining({ slot_name: 'snowflake_backend_slot', at_risk: true }),
-    ]);
+    expect(report.slots).toEqual(slots.map(slot => ({ ...slot, at_risk: true })));
   });
 
   it('isolates a throwing probe as an unreachable replica without blanking primary data', async () => {

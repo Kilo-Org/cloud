@@ -166,11 +166,16 @@ export async function handlePushedAuthorization(
     };
   }
 
-  if (pushed.toString().length > MAX_PUSHED_PARAMS_LENGTH) {
-    return oauthError('invalid_request', 400, 'the pushed request is too large');
-  }
+  const tooLarge = () => oauthError('invalid_request', 400, 'the pushed request is too large');
+  // An ID Token is longer than the stored request may be; its short sealed form is counted below.
+  const counted = new URLSearchParams(pushed);
+  counted.delete('id_token_hint');
+  if (counted.toString().length > MAX_PUSHED_PARAMS_LENGTH) return tooLarge();
 
-  return await validatePushedAuthorization(request, pushed, deps, async clientId => {
+  return await validatePushedAuthorization(request, pushed, deps, async (clientId, sealedHint) => {
+    if (sealedHint === null) pushed.delete('id_token_hint');
+    else pushed.set('id_token_hint', sealedHint);
+    if (pushed.toString().length > MAX_PUSHED_PARAMS_LENGTH) return tooLarge();
     const nowMs = Date.now();
     if (!authenticatedWeb) {
       const attestationRefused = await clientAttestationRefusal(

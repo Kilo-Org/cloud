@@ -460,7 +460,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       "const PROBE = new TextEncoder().encode('kilo-web signing key check');",
-      'await crypto.subtle.verify(algorithm, publicKey, signature, PROBE)',
+      'await crypto.subtle.verify(operationAlgorithm, publicKey, signature, PROBE)',
     ],
   },
   'packages/worker-utils/src/callback-token.ts': {

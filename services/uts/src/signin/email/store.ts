@@ -443,7 +443,12 @@ export async function finishEmailSignIn(
   tx: UtsDb,
   input: Pick<
     ResolvedEmailSignIn,
-    'environment' | 'sessionTokenHash' | 'network' | 'recoveryObservedAt'
+    | 'environment'
+    | 'sessionTokenHash'
+    | 'replacedSessionTokenHash'
+    | 'network'
+    | 'provenAuthTime'
+    | 'recoveryObservedAt'
   >,
   proof: { email: string; returnTo: string },
   method: 'email_code' | 'email_link',

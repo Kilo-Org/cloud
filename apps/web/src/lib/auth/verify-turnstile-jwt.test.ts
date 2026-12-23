@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
-import { LEGACY_RAW_SECRET_MAX_IAT, verifyPurposeJwt } from './purpose-jwt-secret';
+import { verifyPurposeJwt } from './purpose-jwt-secret';
 import jwt from 'jsonwebtoken';
 
 // Mock Next.js server functions - must be before imports that use them
@@ -216,17 +216,8 @@ describe('verifyTurnstileJWT', () => {
     expect(mockCookiesDelete).not.toHaveBeenCalled();
   });
 
-  it('accepts a pre-rollout token signed with the shared secret and issued by the cutoff', async () => {
-    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
-    mockRequestHeaders = { 'x-forwarded-for': testIP };
-
-    const result = await verifyTurnstileJWT('test-context');
-
-    expect(result.success).toBe(true);
-  });
-
-  it('refuses a shared-secret token without a key id issued after the rollout cutoff', async () => {
-    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT + 1) });
+  it('refuses a shared-secret token without a key id', async () => {
+    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, Math.floor(Date.now() / 1000)) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
     const result = await verifyTurnstileJWT('test-context');

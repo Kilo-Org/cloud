@@ -1274,39 +1274,32 @@ describe('fetch user-access-token endpoint', () => {
     });
   });
 
-  it.each([false, true])(
-    'emits App metadata only after tolerant consumers deploy: %s',
-    async enabled => {
-      const credential = {
-        connected: true,
-        token: 'synthetic-app-token',
-        expiresAtEpochMs: Date.now() + 3600000,
-        githubLogin: 'octocat',
-        authorizationId: 'auth-1',
-        credentialVersion: 1,
-        credentialSource: 'github_app',
-        refreshSupported: true,
-      };
-      serviceMocks.getUserAccessToken.mockResolvedValueOnce(credential);
-      const response = await handler.fetch(
-        new Request('https://git-token-service.example/internal/github-user-authorizations/token', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
-          },
-          body: JSON.stringify({ op: 'fetch' }),
-        }),
-        {
-          ...env,
-          GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED: String(enabled),
-        }
-      );
-      expect(response.status).toBe(200);
-      const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = credential;
-      await expect(response.json()).resolves.toEqual(enabled ? credential : legacy);
-    }
-  );
+  it('always emits App source and refresh metadata', async () => {
+    const credential = {
+      connected: true,
+      token: 'synthetic-app-token',
+      expiresAtEpochMs: Date.now() + 3600000,
+      githubLogin: 'octocat',
+      authorizationId: 'auth-1',
+      credentialVersion: 1,
+      credentialSource: 'github_app',
+      refreshSupported: true,
+    };
+    serviceMocks.getUserAccessToken.mockResolvedValueOnce(credential);
+    const response = await handler.fetch(
+      new Request('https://git-token-service.example/internal/github-user-authorizations/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: await tokenFor('user_1', GITHUB_USER_ACCESS_TOKEN_AUDIENCE),
+        },
+        body: JSON.stringify({ op: 'fetch' }),
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(credential);
+  });
 
   it.each([new Headers({ Authorization: 'Bearer invalid' }), new Headers()])(
     'does not run getUserAccessToken before user authentication succeeds (%s)',

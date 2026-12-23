@@ -37,8 +37,39 @@ export type SignalBaselineRecord = {
   backfillFailures: number;
 };
 
+/** The refusal telemetry sources, each with its own baseline and backfill progress. */
+export const REFUSAL_SOURCE_IDS = [
+  'vercel',
+  'kilo_audit',
+  'vercel_events',
+  'cloudflare_logpush',
+  'cloudflare_workers_uts',
+] as const;
+export type RefusalSourceId = (typeof REFUSAL_SOURCE_IDS)[number];
+/** Additional sources beyond `vercel`; `vercel` keeps baseline row id 1 for deployed-DO compatibility. */
+export const EXTRA_REFUSAL_SOURCE_IDS = [
+  'kilo_audit',
+  'vercel_events',
+  'cloudflare_logpush',
+  'cloudflare_workers_uts',
+] as const;
+export type ExtraRefusalSourceId = (typeof EXTRA_REFUSAL_SOURCE_IDS)[number];
+/**
+ * Fixed `signal_baseline` row ids: row 1 stays `vercel` (no migration), the
+ * additional sources slot into rows 2-5.
+ */
+export const REFUSAL_SOURCE_BASELINE_ROW_IDS: Readonly<Record<RefusalSourceId, number>> = {
+  vercel: 1,
+  kilo_audit: 2,
+  vercel_events: 3,
+  cloudflare_logpush: 4,
+  cloudflare_workers_uts: 5,
+};
+
 export type SignalStateSnapshot = {
   baseline: SignalBaselineRecord | null;
+  /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
+  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
   episodes: StoredEpisodeRecord[];
   servedRoutes: ServedRouteRecord[];
   refusalKeys: RefusalKeyRecord[];

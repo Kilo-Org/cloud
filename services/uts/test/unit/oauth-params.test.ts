@@ -402,6 +402,7 @@ describe('request parameters', () => {
         'https://git-token-service.kilosessions.ai': 'git-token-service',
         'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
         'https://mcp.kiloapps.io/mcp': 'kilo-mcp',
+        'https://pages.kiloapps.io': 'pages',
         'https://pages-dev.kiloapps.io': 'pages-dev',
         'https://ai-gateway.kilo.ai': 'kilo-gateway',
         'https://sts.kilo-sts.dev': 'sts',

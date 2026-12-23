@@ -24,7 +24,8 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: mockOrganization }),
+  useOrganizationWithMembers: (id: string, options?: { enabled?: boolean }) =>
+    mockUseOrganizationWithMembers(id, options),
   useOrganizationTrial: () => ({
     data: { ...mockTrial, checkoutOrganization: mockCheckoutOrganization },
   }),
@@ -69,6 +70,10 @@ let mockTrial: {
 const authorizedCheckout = { id: 'parent', name: 'Billing parent', plan: 'enterprise' } as const;
 let mockCheckoutOrganization: typeof authorizedCheckout | null = authorizedCheckout;
 
+const mockUseOrganizationWithMembers = jest.fn((_id: string, _options?: { enabled?: boolean }) => ({
+  data: mockOrganization,
+}));
+
 const mockOrganization = {
   id: 'child',
   name: 'Child organization',
@@ -111,6 +116,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  mockUseOrganizationWithMembers.mockClear();
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
   mockPathname = '/organizations/child';
@@ -145,10 +151,15 @@ function LockState() {
   return createElement('output', { 'data-locked': String(isLocked) });
 }
 
-function renderTrial(role: OrganizationRole, organizationId = mockOrganization.id) {
+function renderTrial(
+  role: OrganizationRole,
+  organizationId = mockOrganization.id,
+  organizationName = mockOrganization.name
+) {
   return renderToStaticMarkup(
     createElement(OrganizationTrialWrapper, {
       organizationId,
+      organizationName,
       role,
       children: createElement(
         React.Fragment,
@@ -215,6 +226,61 @@ describe('OrganizationAdminContextProvider effective roles', () => {
 });
 
 describe('OrganizationTrialWrapper effective roles', () => {
+  it.each([
+    {
+      status: 'trial_active',
+      pathname: '/organizations/child',
+      expectLocked: false,
+      daysRemaining: 5,
+    },
+    {
+      status: 'subscribed',
+      pathname: '/organizations/child',
+      expectLocked: false,
+      daysRemaining: 0,
+    },
+    {
+      status: 'trial_expired_soft',
+      pathname: '/organizations/child',
+      expectLocked: true,
+      daysRemaining: -5,
+    },
+    {
+      status: 'trial_expired_hard',
+      pathname: '/organizations/child',
+      expectLocked: true,
+      daysRemaining: -5,
+    },
+    {
+      status: 'trial_expired_hard',
+      pathname: '/organizations/child/payment-details',
+      expectLocked: false,
+      daysRemaining: -5,
+    },
+  ] as const)(
+    'renders $status at $pathname without fetching organization members',
+    ({ status, pathname, expectLocked, daysRemaining }) => {
+      mockTrial = {
+        status,
+        plan: 'enterprise',
+        trialEndsAt: '2026-07-09T12:00:00.000Z',
+        daysRemaining,
+        isParentManaged: true,
+      };
+      mockPathname = pathname;
+
+      const html = renderTrial('owner');
+
+      expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+      if (expectLocked) {
+        expect(html).toContain('Access Blocked');
+        expect(html).toContain('Child organization');
+      } else {
+        expect(html).not.toContain('Access Blocked');
+      }
+    }
+  );
+
   it.each(['owner', 'admin', 'billing_manager'] as const)(
     'offers checkout to an authorized parent %s and displays the effective trial',
     role => {

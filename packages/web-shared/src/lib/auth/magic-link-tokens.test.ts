@@ -9,8 +9,16 @@ import {
   getMagicLinkUrl,
   releaseSignInCode,
   reserveSignInCode,
+  SIGN_IN_CODE_EXPIRY_MINUTES,
+  SIGN_IN_CODE_MAX_ATTEMPTS,
   verifyAndConsumeMagicLinkToken,
 } from './magic-link-tokens';
+import {
+  EMAIL_CODE_POLICY_DEFAULTS,
+  EMAIL_CODE_PURPOSES,
+  MAGIC_LINK_TOKEN_PURPOSES,
+  NORMALIZED_EMAIL_CODE_PURPOSES,
+} from './email-code-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -42,6 +50,39 @@ async function verifyAndConsumeSignInCode(
 }
 
 describe('Magic Link Tokens', () => {
+  it('derives shared purpose labels and policy thresholds from one canonical source', () => {
+    expect(MAGIC_LINK_TOKEN_PURPOSES).toEqual([
+      'magic_link',
+      'sign_in_code',
+      'data_export_download',
+      'sign_in_method_change',
+      'passkey_enrollment',
+      'account_deletion',
+      'account_link',
+      'passkey_management',
+    ]);
+    expect(EMAIL_CODE_PURPOSES).toEqual([
+      'sign_in_code',
+      'account_deletion',
+      'account_link',
+      'passkey_management',
+    ]);
+    expect(NORMALIZED_EMAIL_CODE_PURPOSES).toEqual([
+      'sign_in_method_change',
+      'data_export_download',
+    ]);
+    expect(SIGN_IN_CODE_EXPIRY_MINUTES).toBe(EMAIL_CODE_POLICY_DEFAULTS.expiryMinutes);
+    expect(SIGN_IN_CODE_MAX_ATTEMPTS).toBe(EMAIL_CODE_POLICY_DEFAULTS.maxFailedAttempts);
+    expect(EMAIL_CODE_POLICY_DEFAULTS).toEqual({
+      expiryMinutes: 10,
+      maxFailedAttempts: 5,
+      lockoutMinutes: 15,
+      resendCooldownSeconds: 60,
+      maxSendsPerHour: 5,
+      reservationMinutes: 2,
+    });
+  });
+
   const testEmail = 'test@example.com';
 
   beforeEach(async () => {

@@ -13,6 +13,7 @@ import {
   reserveSignInCode,
   SIGN_IN_CODE_MAX_ATTEMPTS,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
@@ -106,9 +107,9 @@ async function verifyPendingLinkCode(
   // this expand deploy is at 100% and in-flight 10-minute codes have drained.
   const linkCodePurpose =
     (await findEmailCodeChallengePurpose(user.google_user_email, challengeId, [
-      'account_link',
-      'sign_in_code',
-    ])) ?? 'account_link';
+      MAGIC_LINK_TOKEN_PURPOSE.accountLink,
+      MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+    ])) ?? MAGIC_LINK_TOKEN_PURPOSE.accountLink;
   const reserve = await reserveSignInCode(
     user.google_user_email,
     parsed.data.code,

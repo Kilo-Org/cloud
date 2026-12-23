@@ -6,6 +6,7 @@ import {
   createSignInCode,
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -76,11 +77,11 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
 
   const codeEmail = getDeliveredEmailAddress(user.google_user_email);
   const { code, challengeId } = await createSignInCode(codeEmail, {
-    purpose: 'passkey_management',
+    purpose: MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
   });
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
-    await deleteSignInCode(codeEmail, code, 'passkey_management');
+    await deleteSignInCode(codeEmail, code, MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement);
     return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 500 });
   }
 

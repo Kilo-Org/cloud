@@ -9,6 +9,7 @@ import {
   releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -128,10 +129,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // drains to 0; contract to strictly ['passkey_management'].
     const emailCodePurpose =
       (await findEmailCodeChallengePurpose(data.email, data.challengeId, [
-        'passkey_management',
-        'sign_in_code',
-      ])) ?? 'passkey_management';
-    if (emailCodePurpose === 'sign_in_code') {
+        MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement,
+        MAGIC_LINK_TOKEN_PURPOSE.signInCode,
+      ])) ?? MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement;
+    if (emailCodePurpose === MAGIC_LINK_TOKEN_PURPOSE.signInCode) {
       captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
     }
 

@@ -4,6 +4,7 @@ import {
   createSignInCode,
   deleteSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { sendAccountLinkCodeEmail } from '@kilocode/web-shared/lib/email';
 import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -68,7 +69,7 @@ export const POST = withRestTiming(
     }
 
     const { code, challengeId } = await createSignInCode(user.google_user_email, {
-      purpose: 'account_link',
+      purpose: MAGIC_LINK_TOKEN_PURPOSE.accountLink,
     });
     await setPendingLinkEmailChallenge(secret, challengeId);
     const result = await sendAccountLinkCodeEmail(
@@ -78,7 +79,7 @@ export const POST = withRestTiming(
     );
     if (!result.sent) {
       await releaseEmailCodeSend(secret);
-      await deleteSignInCode(user.google_user_email, code, 'account_link');
+      await deleteSignInCode(user.google_user_email, code, MAGIC_LINK_TOKEN_PURPOSE.accountLink);
       return NextResponse.json(
         { error: 'EMAIL_DELIVERY_FAILED', message: 'The code could not be sent. Try again.' },
         { status: 502 }

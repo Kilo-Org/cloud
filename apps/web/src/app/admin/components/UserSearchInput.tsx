@@ -43,6 +43,10 @@ export function UserSearchInput({
 
   const emitChange = useCallback(
     (nextValue: string) => {
+      // The prop already reflects this value, so the parent may skip the
+      // navigation (e.g. during an in-flight push) and never echo it back.
+      // Recording it as pending would leave local and prop values diverged.
+      if (nextValue === value) return;
       const pending = pendingEmissionsRef.current;
       if (!pending.includes(nextValue)) {
         pending.push(nextValue);
@@ -50,7 +54,7 @@ export function UserSearchInput({
       }
       onChange(nextValue);
     },
-    [onChange]
+    [onChange, value]
   );
 
   // Update local value when the prop changes externally. Prop updates that

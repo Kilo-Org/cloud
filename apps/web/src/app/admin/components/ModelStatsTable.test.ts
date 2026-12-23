@@ -300,6 +300,29 @@ it('preserves keystrokes typed after a debounced push before navigation settles'
   expect(parsedPushUrl(1).searchParams.get('search')).toBe('gpt-5');
 });
 
+it('reconciles a clear issued while a typed push is still settling', async () => {
+  const input = searchInput();
+  await act(async () => {
+    setInputValue(input, 'abc');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+  expect(parsedPushUrl().searchParams.get('search')).toBe('abc');
+
+  await act(async () => {
+    clearButton().click();
+  });
+  expect(searchInput().value).toBe('');
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('');
+
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(2);
+  expect(parsedPushUrl(1).searchParams.has('search')).toBe(false);
+});
+
 it('does not reschedule a duplicate clear before navigation settles', async () => {
   await rerenderWithSearchParams(new URLSearchParams('search=claude&page=3'));
 

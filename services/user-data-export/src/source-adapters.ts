@@ -26,9 +26,9 @@ export type ExportRecord = {
  * no organization column.
  *
  * The three contributor-champion tables likewise describe an individual only: contributor
- * profiles and pull requests, and program memberships, joined to the requester by an
- * explicit account link or a case-insensitive email match. They have no organization
- * reading, so organization exports never ask for them.
+ * profiles, pull requests and program memberships, joined to the requester by an explicit
+ * account link or a case-insensitive email match. They have no organization reading, so
+ * organization exports never ask for them.
  *
  * All are declared here rather than left to the probe, which would report their tables as
  * unavailable on every organization export and make an inapplicable source look like a
@@ -48,18 +48,19 @@ export const USER_ONLY_SOURCES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Contributor-champion rows are associated with a person either through the membership's
- * explicit account link or through a case-insensitive email match against the warehouse
- * `users` row — the same rules account deletion and the leaderboard use. The warehouse
- * `users` table is the snapshot the rest of the export reads; the live primary is never
- * consulted. These predicates are part of the closed scope set below so the query guard
- * can pin each one to its table.
+ * Contributor-champion rows are associated with a person through the membership's
+ * explicit account link, a case-insensitive manual-email match on the contributor profile,
+ * or a case-insensitive match between a pull request author email and the warehouse
+ * `users` row. The event-email match is how GitHub-synced contributors — whose
+ * `manual_email` stays null — are associated with an account on the leaderboard and
+ * profile badge. The warehouse `users` table is the snapshot the rest of the export reads;
+ * the live primary is never consulted. These predicates are part of the closed scope set
+ * below so the query guard can pin each one to its table.
  */
-export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = 'linked_kilo_user_id = $1';
-export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE =
-  '(id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(manual_email) = (SELECT lower(email) FROM users WHERE user_id = $1))';
-export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE =
-  '(contributor_id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(github_author_email) = (SELECT lower(email) FROM users WHERE user_id = $1))';
+const CONTRIBUTOR_CHAMPION_USER_EMAIL = '(SELECT lower(email) FROM users WHERE user_id = $1)';
+export const CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE = `(linked_kilo_user_id = $1 OR contributor_id IN (SELECT id FROM contributor_champion_contributors WHERE lower(manual_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}) OR contributor_id IN (SELECT contributor_id FROM contributor_champion_events WHERE lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}))`;
+export const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE = `(id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(manual_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL} OR id IN (SELECT contributor_id FROM contributor_champion_events WHERE lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL}))`;
+export const CONTRIBUTOR_CHAMPION_EVENT_SCOPE = `(contributor_id IN (SELECT contributor_id FROM contributor_champion_memberships WHERE linked_kilo_user_id = $1) OR lower(github_author_email) = ${CONTRIBUTOR_CHAMPION_USER_EMAIL})`;
 
 export type SourcePage = { records: ExportRecord[]; nextCursor: ExportCursor | null };
 
@@ -512,8 +513,8 @@ const CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS: Record<
   github_login: warehouseText,
   github_profile_url: warehouseText,
   github_user_id: warehouseIntegerText,
-  first_contribution_at: warehouseText,
-  last_contribution_at: warehouseText,
+  first_contribution_at: value => nullableTimestamp(value, 'first_contribution_at'),
+  last_contribution_at: value => nullableTimestamp(value, 'last_contribution_at'),
   all_time_contributions: warehouseIntegerText,
   manual_email: warehouseText,
 };
@@ -529,7 +530,7 @@ const CONTRIBUTOR_CHAMPION_EVENT_FIELDS: Record<
   github_pr_title: warehouseText,
   github_author_login: warehouseText,
   github_author_email: warehouseText,
-  merged_at: warehouseText,
+  merged_at: value => isoTimestamp(value, 'merged_at'),
 };
 
 const CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS: Record<
@@ -539,9 +540,9 @@ const CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS: Record<
   contributor_id: warehouseText,
   selected_tier: warehouseText,
   enrolled_tier: warehouseText,
-  enrolled_at: warehouseText,
+  enrolled_at: value => nullableTimestamp(value, 'enrolled_at'),
   credit_amount_microdollars: warehouseIntegerText,
-  credits_last_granted_at: warehouseText,
+  credits_last_granted_at: value => nullableTimestamp(value, 'credits_last_granted_at'),
   credits_window_granted_microdollars: warehouseIntegerText,
 };
 
@@ -560,6 +561,17 @@ LIMIT $3`,
   scope: CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   table: 'contributor_champion_contributors',
   columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_FIELDS)],
+  dependencies: [
+    {
+      table: 'contributor_champion_memberships',
+      columns: ['contributor_id', 'linked_kilo_user_id'],
+    },
+    {
+      table: 'contributor_champion_events',
+      columns: ['contributor_id', 'github_author_email'],
+    },
+    { table: 'users', columns: ['user_id', 'email'] },
+  ],
 } as const satisfies SourceQueryDefinition;
 
 const contributorChampionEventQuery = {
@@ -572,6 +584,13 @@ LIMIT $3`,
   scope: CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   table: 'contributor_champion_events',
   columns: ['id', ...Object.keys(CONTRIBUTOR_CHAMPION_EVENT_FIELDS)],
+  dependencies: [
+    {
+      table: 'contributor_champion_memberships',
+      columns: ['contributor_id', 'linked_kilo_user_id'],
+    },
+    { table: 'users', columns: ['user_id', 'email'] },
+  ],
 } as const satisfies SourceQueryDefinition;
 
 const contributorChampionMembershipQuery = {
@@ -584,6 +603,17 @@ LIMIT $3`,
   scope: CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   table: 'contributor_champion_memberships',
   columns: ['id', 'linked_kilo_user_id', ...Object.keys(CONTRIBUTOR_CHAMPION_MEMBERSHIP_FIELDS)],
+  dependencies: [
+    {
+      table: 'contributor_champion_contributors',
+      columns: ['id', 'manual_email'],
+    },
+    {
+      table: 'contributor_champion_events',
+      columns: ['contributor_id', 'github_author_email'],
+    },
+    { table: 'users', columns: ['user_id', 'email'] },
+  ],
 } as const satisfies SourceQueryDefinition;
 
 /**
@@ -2816,6 +2846,16 @@ export type SourceQueryDefinition = {
   readonly scope: ScopePredicate;
   readonly table: string;
   readonly columns: readonly string[];
+  /**
+   * Other warehouse tables the query reads in subqueries. The availability probe must
+   * check these tables and columns too, since the warehouse loads table by table and a
+   * source whose own table has landed can still fail at read time when a table its scope
+   * references is missing.
+   */
+  readonly dependencies?: readonly {
+    readonly table: string;
+    readonly columns: readonly string[];
+  }[];
 };
 
 /**
@@ -2955,7 +2995,11 @@ export const warehouseColumnProbeQuery = `SELECT table_name, column_name
 FROM information_schema.columns
 WHERE table_schema = 'public' AND table_name = ANY($1::text[])`;
 
-export type WarehouseTableRequirement = { table: string; requiredColumns: readonly string[] };
+export type WarehouseTableRequirement = {
+  table: string;
+  requiredColumns: readonly string[];
+  dependencies?: readonly { table: string; requiredColumns: readonly string[] }[];
+};
 
 const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set(Object.values(SCOPE_COLUMNS));
 
@@ -2977,11 +3021,23 @@ for (const definition of Object.values(sourceQueryDefinitions)) {
 
 const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, definitions]) => {
   const columns = uniqueColumns(definitions.flatMap(definition => definition.columns));
+  const dependencyColumns = new Map<string, Set<string>>();
+  for (const definition of definitions) {
+    for (const dependency of definition.dependencies ?? []) {
+      const required = dependencyColumns.get(dependency.table) ?? new Set<string>();
+      for (const column of dependency.columns) required.add(column);
+      dependencyColumns.set(dependency.table, required);
+    }
+  }
   return {
     table,
     ownerColumns: columns.filter(column => OWNER_SCOPE_COLUMNS.has(column)),
     nonOwnerColumns: columns.filter(column => !OWNER_SCOPE_COLUMNS.has(column)),
     subjectScoped: definitions.some(definition => SUBJECT_SCOPE_PREDICATES.has(definition.scope)),
+    dependencies: [...dependencyColumns].map(([dependencyTable, required]) => ({
+      table: dependencyTable,
+      requiredColumns: [...required],
+    })),
   };
 });
 
@@ -3046,6 +3102,7 @@ export function warehouseRequirements(
       return {
         table,
         requiredColumns: [...ownerColumns, ...metadata.nonOwnerColumns],
+        ...(metadata.dependencies.length > 0 ? { dependencies: metadata.dependencies } : {}),
       };
     });
 }
@@ -3055,9 +3112,15 @@ export async function findPresentWarehouseTables(
   requirements: WarehouseTableRequirement[]
 ): Promise<Set<string>> {
   if (requirements.length === 0) return new Set();
-  const rows = await warehouseQuery(warehouseColumnProbeQuery, [
-    requirements.map(requirement => requirement.table),
-  ]);
+  const tables = [
+    ...new Set([
+      ...requirements.map(requirement => requirement.table),
+      ...requirements.flatMap(requirement =>
+        (requirement.dependencies ?? []).map(dependency => dependency.table)
+      ),
+    ]),
+  ];
+  const rows = await warehouseQuery(warehouseColumnProbeQuery, [tables]);
   const columnsByTable = new Map<string, Set<string>>();
   for (const row of rows) {
     const table = requiredString(row.table_name, 'table_name');
@@ -3066,14 +3129,21 @@ export async function findPresentWarehouseTables(
     columns.add(column);
     columnsByTable.set(table, columns);
   }
+  const hasColumns = (table: string, requiredColumns: readonly string[]) => {
+    const columns = columnsByTable.get(table);
+    // No columns at all means the table itself is absent.
+    if (!columns) return false;
+    return requiredColumns.every(column => columns.has(column));
+  };
   return new Set(
     requirements
-      .filter(requirement => {
-        const columns = columnsByTable.get(requirement.table);
-        // No columns at all means the table itself is absent.
-        if (!columns) return false;
-        return requirement.requiredColumns.every(column => columns.has(column));
-      })
+      .filter(
+        requirement =>
+          hasColumns(requirement.table, requirement.requiredColumns) &&
+          (requirement.dependencies ?? []).every(dependency =>
+            hasColumns(dependency.table, dependency.requiredColumns)
+          )
+      )
       .map(requirement => requirement.table)
   );
 }

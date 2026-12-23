@@ -9452,13 +9452,15 @@ describe('User', () => {
           id: linkedContributorId,
           github_login: 'canary-linked-contributor',
           github_profile_url: 'https://example.test/canary-linked',
-          manual_email: 'Canary-Contributor-Owner@Example.Test',
+          // Deliberately not the deleted user's address: this contributor must be
+          // anonymized through its membership link alone.
+          manual_email: 'linked-manual@example.test',
         },
         {
           id: emailContributorId,
           github_login: 'canary-email-contributor',
           github_profile_url: 'https://example.test/canary-email',
-          manual_email: 'canary-contributor-owner@example.test',
+          manual_email: 'Canary-Contributor-Owner@Example.Test',
         },
         {
           id: otherContributorId,

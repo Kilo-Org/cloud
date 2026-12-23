@@ -3430,12 +3430,10 @@ export async function anonymizeCloudUserData(
     .where(
       sql`lower(${contributor_champion_events.github_author_email}) = lower(${originalEmail})`
     );
-  await tx
-    .update(contributor_champion_memberships)
-    .set({ linked_kilo_user_id: null })
-    .where(eq(contributor_champion_memberships.linked_kilo_user_id, userId));
   // Clear manual_email for manually-enrolled contributors linked to this user
-  // (either by exact email match OR via membership link)
+  // (either by exact email match OR via membership link). This must run before the
+  // memberships update below nulls `linked_kilo_user_id`, or the membership-link arm
+  // matches no rows and a linked contributor whose manual email differs is left behind.
   await tx
     .update(contributor_champion_contributors)
     .set({ manual_email: null })
@@ -3448,6 +3446,10 @@ export async function anonymizeCloudUserData(
         )`
       )
     );
+  await tx
+    .update(contributor_champion_memberships)
+    .set({ linked_kilo_user_id: null })
+    .where(eq(contributor_champion_memberships.linked_kilo_user_id, userId));
 
   // ── 4. Delete owned content and nullify FK references ───────────────
   await tx.delete(user_feedback).where(eq(user_feedback.kilo_user_id, userId));

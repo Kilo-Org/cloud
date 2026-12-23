@@ -143,17 +143,20 @@
  *        `contributor_champion_contributors`
  *                                 contributor profile fields: GitHub login, profile URL
  *                                 and user id, contribution dates and count, and manual
- *                                 email. Scoped to the person by membership link or
- *                                 case-insensitive email match
+ *                                 email. Scoped to the person by membership link or a
+ *                                 case-insensitive email match on the manual email or a
+ *                                 pull request author email
  *        `contributor_champion_events`
  *                                 pull request details (repository, number, URL, title,
  *                                 author login and email, merge time) scoped to the person
- *                                 by membership link or case-insensitive email match
+ *                                 by membership link or a case-insensitive pull request
+ *                                 author email match
  *        `contributor_champion_memberships`
  *                                 program memberships with selected and enrolled tiers,
  *                                 enrollment and credit-window state, scoped to the
- *                                 person's linked Kilo user id. The link itself is not
- *                                 returned
+ *                                 person by the linked Kilo user id or the same email
+ *                                 associations as contributor profiles. The link itself is
+ *                                 not returned
  *
  *      One entry for the three, because they ship in the same change. None has an
  *      organization reading, so all are personal exports only.

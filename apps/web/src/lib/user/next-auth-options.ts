@@ -1287,16 +1287,21 @@ const authProviders = new Map<string, AuthProviderDefinition>(
               }
 
               // Carry the epoch the consume transaction locked: if a
-              // recovery rotates the pepper before the jwt callback mints,
-              // that callback refuses instead of stamping the new pepper.
-              // A null capture (no account row at consume) stamps nothing.
+              // recovery rotates the pepper before the jwt callback mints or
+              // before a UTS proof is parked, downstream checks refuse instead
+              // of reading or stamping the post-recovery pepper. When an
+              // existing account row was locked with a `null` pepper, stamp
+              // `null` explicitly (`allowNull: true`) so `null -> rotated`
+              // recoveries are caught while first sign-ups remain unstamped.
               const stamped = {
                 id: `email-${tokenData.email}`,
                 email: tokenData.email,
                 name: tokenData.email.split('@')[0],
                 image: '',
               };
-              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume);
+              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume, {
+                allowNull: tokenData.accountLockedAtConsume,
+              });
               return stamped;
             }),
         }),

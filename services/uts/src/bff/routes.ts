@@ -10,6 +10,7 @@ import {
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_REVOKE_KID_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
@@ -23,6 +24,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
   UTS_DEVICE_LIST_PATH,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_LINK_HANDOFF_PARAM,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
@@ -30,6 +32,7 @@ import {
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
+  UtsTokenKidSchema,
   parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
@@ -251,6 +254,21 @@ async function mintSessionToken(
   } else if (codeParam.status !== 'absent') {
     return oauthError('invalid_request', 400, 'a confirmation code names no other scope');
   }
+  let revokeKid: string | undefined;
+  const revokeKidParam = params.one(UTS_BROWSER_REVOKE_KID_PARAM);
+  if (revokeKidParam.status !== 'absent') {
+    if (scope.data !== UTS_KEYS_REVOKE_KID_SCOPE) {
+      return oauthError('invalid_request', 400, 'revoke_kid names no other scope');
+    }
+    if (revokeKidParam.status !== 'present' || typeof revokeKidParam.value !== 'string') {
+      return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
+    }
+    const parsedKid = UtsTokenKidSchema.safeParse(revokeKidParam.value);
+    if (!parsedKid.success || parsedKid.data !== revokeKidParam.value.trim()) {
+      return oauthError('invalid_request', 400, 'revoke_kid must be one signing key id');
+    }
+    revokeKid = parsedKid.data;
+  }
   const result = await deps.sessions(sessions =>
     sessions.mint({
       ...input,
@@ -259,6 +277,7 @@ async function mintSessionToken(
       orgId,
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
       ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
+      ...(revokeKid === undefined ? {} : { revokeKid }),
       ...(entry.subjects.kind === 'staff'
         ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
         : {}),

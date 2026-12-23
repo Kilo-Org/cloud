@@ -3,6 +3,8 @@ import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   KILO_CHAT_USE_SCOPE,
   SANDBOX_V1_SCOPES,
+  UTS_BROWSER_REVOKE_KID_PARAM,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -555,6 +557,35 @@ it('names the git-token-service origin for the repository-list target', async ()
     value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
   });
   expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
+it('encodes revoke_kid on uts:keys.revoke-kid mints only when provided', async () => {
+  const kid = `uts-token-03-${'A'.repeat(43)}`;
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    if (init.body instanceof URLSearchParams) sent.push(init.body);
+    return answer(UTS_KEYS_REVOKE_KID_SCOPE);
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, {
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      revokeKid: kid,
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: UTS_KEYS_REVOKE_KID_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+
+  expect(sent[0]?.get(UTS_BROWSER_REVOKE_KID_PARAM)).toBe(kid);
+  expect(sent[1]?.has(UTS_BROWSER_REVOKE_KID_PARAM)).toBe(false);
 });
 
 function ticketAnswer(audience: string) {

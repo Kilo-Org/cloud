@@ -48,6 +48,7 @@ export const adminUtsSigningKeysRouter = createTRPCRouter({
       });
       const staffAccessToken = await mintOperatorBrowserToken(ctx, {
         scope: UTS_KEYS_REVOKE_KID_SCOPE,
+        revokeKid: input.kid,
         unavailable: signingKeyUnavailable,
       });
       const result = await utsSigningKeyOperator.revokeKid({

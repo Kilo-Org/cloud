@@ -705,3 +705,21 @@ test('buildFlakeEvents clamps long excerpts and test names to CiFlakeEventSchema
   assert.equal(event.event, 'merge_group');
   assert.equal(event.attempt1Excerpt.includes('\u001b'), false);
 });
+
+test('redactFlakeExcerpt scrubs quoted JSON and Jest/Vitest diff credentials as well as Bearer tokens', async () => {
+  const { redactFlakeExcerpt } = await import('./run-with-flake-telemetry.mjs');
+  const syntheticBearer = ['fake', 'bearer', 'value', '987654'].join('_');
+  const syntheticAuth = ['raw', 'auth', 'sample', 'value'].join('-');
+  const raw = [
+    `Expected: {"password": "demo-pass-val", "authorization": "${syntheticAuth}"}`,
+    "Received: { apiKey: 'demo_api_val', token: 'demo_tok_val' }",
+    `Header: Authorization: Bearer ${syntheticBearer}`,
+  ].join('\n');
+  const scrubbed = redactFlakeExcerpt(raw);
+  assert.equal(scrubbed.includes('demo-pass-val'), false);
+  assert.equal(scrubbed.includes(syntheticAuth), false);
+  assert.equal(scrubbed.includes('demo_api_val'), false);
+  assert.equal(scrubbed.includes('demo_tok_val'), false);
+  assert.equal(scrubbed.includes(syntheticBearer), false);
+  assert.equal(scrubbed.includes('[REDACTED]'), true);
+});

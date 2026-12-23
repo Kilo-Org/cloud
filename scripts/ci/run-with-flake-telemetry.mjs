@@ -200,9 +200,9 @@ function relativeTestFile(filePath, root, env) {
 
 const SECRET_SCRUB_PATTERNS = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
-  [/\b(authorization\s*[:=]\s*)([^\s"',;]+)/gi, '$1[REDACTED]'],
+  [/\b(authorization["']?\s*[:=]\s*["']?)([^\s"',;]+)/gi, '$1[REDACTED]'],
   [
-    /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)\s*[:=]\s*)([^\s&"',;]+)/gi,
+    /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)["']?\s*[:=]\s*["']?)([^\s&"',;]+)/gi,
     '$1[REDACTED]',
   ],
   [

@@ -659,7 +659,9 @@ function redactBareSecretFields(text: string): string {
     }
 
     out += text.slice(cursor, match.index) + key + ':' + SECRET;
-    skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    if (ch === '"' || ch === "'") {
+      skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    }
     cursor = valueEnd;
     BARE_FIELD_KEY_RE.lastIndex = valueEnd;
   }
@@ -695,7 +697,9 @@ function redactKeyValueEquals(text: string): string {
     }
 
     out += text.slice(cursor, match.index) + prefix + SECRET;
-    skipConsumedSpanParity(text, parity, keyStart, valueEnd);
+    if (ch === '"' || ch === "'") {
+      skipConsumedSpanParity(text, parity, keyStart, valueEnd);
+    }
     cursor = valueEnd;
     KEY_VALUE_EQUALS_RE.lastIndex = valueEnd;
   }

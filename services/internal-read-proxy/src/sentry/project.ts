@@ -191,7 +191,14 @@ function redactBareSecrets(text: string): string {
     // while still consuming any placeholder-prefixed tail (`[secret]tail`, `[secret] extra`) whole.
     if (valueEnd === valueStart + 8 && text.slice(valueStart, valueEnd) === '[secret]') continue;
     (chunks ??= []).push(text.slice(copiedUntil, match.index), '[redacted-header]=[secret]');
-    skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    const first = text[valueStart];
+    if (
+      first === '"' ||
+      first === "'" ||
+      (first === '\\' && (text[valueStart + 1] === '"' || text[valueStart + 1] === "'"))
+    ) {
+      skipConsumedSpanParity(text, parity, match.index, valueEnd);
+    }
     copiedUntil = valueEnd;
     key.lastIndex = valueEnd;
   }

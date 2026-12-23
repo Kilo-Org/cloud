@@ -357,6 +357,13 @@ describe('redactSensitive', () => {
     expect(redactSensitive('secret: "\nmy-secret" password: ";s3cr3t!"')).toBe(
       'secret:[secret] password:[secret]'
     );
+    for (const [raw, secret] of [
+      ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
+      ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
+      ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const) {
+      expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
+    }
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

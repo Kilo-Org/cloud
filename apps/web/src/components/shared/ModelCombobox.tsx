@@ -1,13 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -16,13 +15,16 @@ import {
 import { BookOpenCheck, Brain, ChevronsUpDown, Check, Image, Star } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
-  buildModelOptionGroups,
-  getModelOptionKeywords,
+  buildModelListLayout,
+  computeVirtualWindowRange,
+  createModelSearchIndex,
+  filterModelSearchIndex,
+  groupIndexedModelOptions,
+  MODEL_OPTION_ROW_HEIGHT,
   NO_FAVORITES,
   type ModelOption,
-  type ModelOptionGroup,
 } from './model-combobox-options';
-import { favoriteToggleAction, isFavoriteOption } from './model-favorites';
+import { favoriteToggleAction } from './model-favorites';
 import { useModelFavorites } from '@/lib/hooks/use-model-preferences';
 import { usePreferredModels } from './usePreferredModels';
 
@@ -106,19 +108,11 @@ export function ModelCombobox({
   favorites,
 }: ModelComboboxProps) {
   const [open, setOpen] = useState(false);
-  const pendingStarFocusRef = useRef<string | null>(null);
   const handleOpenChange = (value: boolean) => {
     if (value) onLoadModels?.();
-    else pendingStarFocusRef.current = null;
     setOpen(value);
   };
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-
-  const handleSearchChange = useCallback(() => {
-    listRef.current?.scrollTo({ top: 0 });
-  }, []);
-
   const preferredModels = usePreferredModels();
   const {
     favorites: favoriteModels,
@@ -127,46 +121,13 @@ export function ModelCombobox({
     addFavorite,
     removeFavorite,
   } = useModelFavorites({ enabled: favorites === true });
-  // The disabled query still observes cached favorites; only an opted-in
-  // picker may group or star them.
-  const favoriteIds = useMemo(
-    () => (favorites ? new Set(favoriteModels) : NO_FAVORITES),
-    [favorites, favoriteModels]
-  );
-  const modelGroups = useMemo(
-    () => buildModelOptionGroups(models, preferredModels, favoriteIds),
-    [models, preferredModels, favoriteIds]
-  );
-
-  // Toggling remounts the row into another group and drops focus to the body;
-  // restore it to the same model's star, or the search input when the star is
-  // gone (an unavailable model that was just un-favorited).
-  useEffect(() => {
-    const modelId = pendingStarFocusRef.current;
-    if (!modelId) return;
-    pendingStarFocusRef.current = null;
-    const list = listRef.current;
-    if (!list) return;
-    const star = list.querySelector<HTMLButtonElement>(
-      `button[data-model-id="${CSS.escape(modelId)}"]`
-    );
-    if (star) star.focus();
-    else list.parentElement?.querySelector<HTMLInputElement>('[cmdk-input]')?.focus();
-  }, [favoriteIds]);
-
-  const handleToggleFavorite = useCallback(
-    (model: ModelOption) => {
-      pendingStarFocusRef.current = model.id;
-      const action = favoriteToggleAction(model, favoriteModels);
-      if (action.type === 'remove') {
-        for (const id of action.models) removeFavorite({ model: id });
-      } else {
-        addFavorite({ model: action.model });
-      }
+  const handleSelectModel = useCallback(
+    (modelId: string) => {
+      onValueChange(modelId);
+      setOpen(false);
     },
-    [favoriteModels, addFavorite, removeFavorite]
+    [onValueChange]
   );
-  const onToggleFavorite = favorites ? handleToggleFavorite : undefined;
 
   const selectedModel = [pinnedModel, ...models].find(model => model?.id === value);
   const isCompact = variant === 'compact';
@@ -289,35 +250,21 @@ export function ModelCombobox({
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
-          <Command>
-            <CommandInput placeholder={searchPlaceholder} onValueChange={handleSearchChange} />
-            {favorites && favoritesError && (
-              <FavoritesReadError message={favoritesError} onRetry={refetchFavorites} />
-            )}
-            <CommandEmpty>{noResultsText}</CommandEmpty>
-            <CommandList ref={listRef} className="max-h-64 overflow-auto">
-              {pinnedModel && (
-                <PinnedModelOption
-                  model={pinnedModel}
-                  value={value}
-                  onSelect={modelId => {
-                    onValueChange(modelId);
-                    setOpen(false);
-                  }}
-                />
-              )}
-              <ModelOptionGroups
-                groups={modelGroups}
-                value={value}
-                onSelect={modelId => {
-                  onValueChange(modelId);
-                  setOpen(false);
-                }}
-                favoriteIds={favoriteIds}
-                onToggleFavorite={onToggleFavorite}
-              />
-            </CommandList>
-          </Command>
+          <ModelComboboxContent
+            models={models}
+            value={value}
+            pinnedModel={pinnedModel}
+            preferredModels={preferredModels}
+            favorites={favorites === true}
+            favoriteModels={favoriteModels}
+            favoritesError={favoritesError}
+            onRetryFavorites={refetchFavorites}
+            addFavorite={addFavorite}
+            removeFavorite={removeFavorite}
+            onSelect={handleSelectModel}
+            searchPlaceholder={searchPlaceholder}
+            noResultsText={noResultsText}
+          />
         </PopoverContent>
       </Popover>
     );
@@ -363,35 +310,21 @@ export function ModelCombobox({
           align="start"
           style={{ width: triggerRef.current?.offsetWidth }}
         >
-          <Command>
-            <CommandInput placeholder={searchPlaceholder} onValueChange={handleSearchChange} />
-            {favorites && favoritesError && (
-              <FavoritesReadError message={favoritesError} onRetry={refetchFavorites} />
-            )}
-            <CommandEmpty>{noResultsText}</CommandEmpty>
-            <CommandList ref={listRef} className="max-h-64 overflow-auto">
-              {pinnedModel && (
-                <PinnedModelOption
-                  model={pinnedModel}
-                  value={value}
-                  onSelect={modelId => {
-                    onValueChange(modelId);
-                    setOpen(false);
-                  }}
-                />
-              )}
-              <ModelOptionGroups
-                groups={modelGroups}
-                value={value}
-                onSelect={modelId => {
-                  onValueChange(modelId);
-                  setOpen(false);
-                }}
-                favoriteIds={favoriteIds}
-                onToggleFavorite={onToggleFavorite}
-              />
-            </CommandList>
-          </Command>
+          <ModelComboboxContent
+            models={models}
+            value={value}
+            pinnedModel={pinnedModel}
+            preferredModels={preferredModels}
+            favorites={favorites === true}
+            favoriteModels={favoriteModels}
+            favoritesError={favoritesError}
+            onRetryFavorites={refetchFavorites}
+            addFavorite={addFavorite}
+            removeFavorite={removeFavorite}
+            onSelect={handleSelectModel}
+            searchPlaceholder={searchPlaceholder}
+            noResultsText={noResultsText}
+          />
         </PopoverContent>
       </Popover>
       {!isCompact && helperText && <p className="text-muted-foreground text-xs">{helperText}</p>}
@@ -414,13 +347,210 @@ function FavoritesReadError({ message, onRetry }: { message: string; onRetry: ()
   );
 }
 
+const PINNED_OPTION_HEIGHT = 44;
+const LIST_VIEWPORT_HEIGHT = 256;
+const EMPTY_SEARCH_INDEX: ReturnType<typeof createModelSearchIndex> = [];
+
+type ModelComboboxContentProps = {
+  models: ModelOption[];
+  value?: string;
+  pinnedModel?: ModelOption;
+  preferredModels: ReadonlyArray<string>;
+  favorites: boolean;
+  favoriteModels: string[];
+  favoritesError?: string | null;
+  onRetryFavorites: () => void;
+  addFavorite: (input: { model: string }) => void;
+  removeFavorite: (input: { model: string }) => void;
+  onSelect: (modelId: string) => void;
+  searchPlaceholder: string;
+  noResultsText: string;
+};
+
+function ModelComboboxContent({
+  models,
+  value,
+  pinnedModel,
+  preferredModels,
+  favorites,
+  favoriteModels,
+  favoritesError,
+  onRetryFavorites,
+  addFavorite,
+  removeFavorite,
+  onSelect,
+  searchPlaceholder,
+  noResultsText,
+}: ModelComboboxContentProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const pendingStarFocusRef = useRef<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+
+  // The disabled query still observes cached favorites; only an opted-in
+  // picker may group or star them.
+  const favoriteIds = useMemo(
+    () => (favorites ? new Set(favoriteModels) : NO_FAVORITES),
+    [favorites, favoriteModels]
+  );
+  const favoriteModelsRef = useRef(favoriteModels);
+  favoriteModelsRef.current = favoriteModels;
+  const addFavoriteRef = useRef(addFavorite);
+  addFavoriteRef.current = addFavorite;
+  const removeFavoriteRef = useRef(removeFavorite);
+  removeFavoriteRef.current = removeFavorite;
+
+  const searchIndex = useMemo(() => createModelSearchIndex(models), [models]);
+  const pinnedIndex = useMemo(
+    () => (pinnedModel ? createModelSearchIndex([pinnedModel]) : EMPTY_SEARCH_INDEX),
+    [pinnedModel]
+  );
+  const filteredIndex = useMemo(
+    () => filterModelSearchIndex(searchIndex, search),
+    [searchIndex, search]
+  );
+  const showPinned =
+    pinnedModel !== undefined && filterModelSearchIndex(pinnedIndex, search).length > 0;
+  const modelLayout = useMemo(() => {
+    const groups = groupIndexedModelOptions(filteredIndex, preferredModels, favoriteIds);
+    return buildModelListLayout(groups);
+  }, [filteredIndex, preferredModels, favoriteIds]);
+  const pinnedOffset = pinnedModel && showPinned ? PINNED_OPTION_HEIGHT : 0;
+  const visibleRange = computeVirtualWindowRange(
+    modelLayout.entries,
+    Math.max(0, scrollTop - pinnedOffset),
+    LIST_VIEWPORT_HEIGHT
+  );
+  const visibleEntries = modelLayout.entries.slice(visibleRange.start, visibleRange.end);
+
+  const handleSearchChange = useCallback((nextSearch: string) => {
+    setSearch(nextSearch);
+    setScrollTop(0);
+    listRef.current?.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const handleScroll = () => setScrollTop(list.scrollTop);
+    list.addEventListener('scroll', handleScroll, { passive: true });
+    return () => list.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  const handleToggleFavorite = useCallback((model: ModelOption) => {
+    pendingStarFocusRef.current = model.id;
+    const action = favoriteToggleAction(model, favoriteModelsRef.current);
+    if (action.type === 'remove') {
+      for (const id of action.models) removeFavoriteRef.current({ model: id });
+    } else {
+      addFavoriteRef.current({ model: action.model });
+    }
+  }, []);
+  const onToggleFavorite = favorites ? handleToggleFavorite : undefined;
+
+  // Toggling remounts the row into another group and drops focus to the body;
+  // restore it to the same model's star, scrolling the row into the window
+  // first when it moved out of view, or to the search input when the star is
+  // gone (an unavailable model that was just un-favorited).
+  useEffect(() => {
+    const modelId = pendingStarFocusRef.current;
+    if (!modelId) return;
+    const list = listRef.current;
+    if (!list) return;
+    const entry = modelLayout.entries.find(
+      candidate => candidate.type === 'option' && candidate.model.id === modelId
+    );
+    if (entry && entry.type === 'option') {
+      const rowTop = entry.top + pinnedOffset;
+      const viewportHeight = list.clientHeight || LIST_VIEWPORT_HEIGHT;
+      const currentTop = list.scrollTop;
+      if (rowTop < currentTop || rowTop + entry.height > currentTop + viewportHeight) {
+        const maxScrollTop = Math.max(0, list.scrollHeight - viewportHeight);
+        const nextTop = Math.max(
+          0,
+          Math.min(rowTop - Math.max(0, (viewportHeight - entry.height) / 2), maxScrollTop)
+        );
+        if (Math.abs(nextTop - currentTop) > 0.5) {
+          list.scrollTop = nextTop;
+          setScrollTop(nextTop);
+          return;
+        }
+      }
+    }
+    const star = list.querySelector<HTMLButtonElement>(
+      `button[data-model-id="${CSS.escape(modelId)}"]`
+    );
+    if (star) star.focus();
+    else list.parentElement?.querySelector<HTMLInputElement>('[cmdk-input]')?.focus();
+    pendingStarFocusRef.current = null;
+  }, [favoriteIds, modelLayout, pinnedOffset, scrollTop]);
+
+  return (
+    <Command shouldFilter={false}>
+      <CommandInput placeholder={searchPlaceholder} onValueChange={handleSearchChange} />
+      {favorites && favoritesError && (
+        <FavoritesReadError message={favoritesError} onRetry={onRetryFavorites} />
+      )}
+      {!showPinned && modelLayout.entries.length === 0 && (
+        <div className="py-6 text-center text-sm">{noResultsText}</div>
+      )}
+      <CommandList ref={listRef} className="max-h-64 overflow-auto">
+        {pinnedModel && showPinned && (
+          <PinnedModelOption
+            model={pinnedModel}
+            isSelected={pinnedModel.id === value}
+            onSelect={onSelect}
+          />
+        )}
+        {modelLayout.entries.length > 0 && (
+          <div style={{ position: 'relative', height: modelLayout.totalHeight }}>
+            {visibleEntries.map(entry =>
+              entry.type === 'heading' ? (
+                <div
+                  key={entry.key}
+                  role="presentation"
+                  className="text-muted-foreground px-3 py-1.5 text-xs font-medium"
+                  style={{
+                    position: 'absolute',
+                    top: entry.top,
+                    left: 0,
+                    right: 0,
+                    height: entry.height,
+                  }}
+                >
+                  {entry.heading}
+                </div>
+              ) : (
+                <ModelOptionRow
+                  key={entry.key}
+                  model={entry.model}
+                  keywords={entry.keywords}
+                  searchText={entry.searchText}
+                  isFavorite={entry.isFavorite}
+                  isSelected={entry.model.id === value}
+                  showFavorite={
+                    onToggleFavorite !== undefined && (!entry.model.unavailable || entry.isFavorite)
+                  }
+                  top={entry.top}
+                  onSelect={onSelect}
+                  onToggleFavorite={onToggleFavorite}
+                />
+              )
+            )}
+          </div>
+        )}
+      </CommandList>
+    </Command>
+  );
+}
+
 function PinnedModelOption({
   model,
-  value,
+  isSelected,
   onSelect,
 }: {
   model: ModelOption;
-  value?: string;
+  isSelected: boolean;
   onSelect: (value: string) => void;
 }) {
   return (
@@ -428,7 +558,6 @@ function PinnedModelOption({
       <CommandItem
         key={model.id}
         value={`${model.name} ${model.id}`}
-        keywords={getModelOptionKeywords(model)}
         onSelect={() => onSelect(model.id)}
         className="flex items-center gap-2"
       >
@@ -439,81 +568,74 @@ function PinnedModelOption({
           </div>
         </div>
         <Check
-          className={cn(
-            'ml-auto h-4 w-4 shrink-0',
-            model.id === value ? 'opacity-100' : 'opacity-0'
-          )}
+          className={cn('ml-auto h-4 w-4 shrink-0', isSelected ? 'opacity-100' : 'opacity-0')}
         />
       </CommandItem>
     </CommandGroup>
   );
 }
 
-function ModelOptionGroups({
-  groups,
-  value,
+const ModelOptionRow = memo(function ModelOptionRow({
+  model,
+  keywords,
+  searchText,
+  isFavorite,
+  isSelected,
+  showFavorite,
+  top,
   onSelect,
-  favoriteIds,
   onToggleFavorite,
 }: {
-  groups: ModelOptionGroup[];
-  value?: string;
+  model: ModelOption;
+  keywords: string[];
+  searchText: string;
+  isFavorite: boolean;
+  isSelected: boolean;
+  showFavorite: boolean;
+  top: number;
   onSelect: (value: string) => void;
-  favoriteIds: ReadonlySet<string>;
   onToggleFavorite?: (model: ModelOption) => void;
 }) {
-  return groups.map(group => (
-    <CommandGroup key={group.id} heading={group.heading}>
-      {group.models.map(model => {
-        const keywords = getModelOptionKeywords(model);
-        return (
-          <CommandItem
-            key={model.id}
-            value={keywords.join(' ')}
-            keywords={keywords}
-            disabled={model.unavailable}
-            onSelect={() => onSelect(model.id)}
-            className="flex items-center gap-2"
-          >
-            <div className="flex min-w-0 flex-1 flex-col">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate">{model.name}</span>
-                {model.supportsVision === true && (
-                  <RowIconHint icon={Image} label="Supports vision" />
-                )}
-                {model.supportsReasoning === true && (
-                  <RowIconHint icon={Brain} label="Supports reasoning" />
-                )}
-                {model.showGatewayMetadata !== false && <ModelMetadataBadges model={model} />}
-                {model.unavailable && (
-                  <span className="border-border bg-muted text-muted-foreground inline-flex shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium">
-                    Unavailable
-                  </span>
-                )}
-              </div>
-              <span className="text-muted-foreground truncate text-xs">
-                {model.displayId ?? model.id}
-              </span>
-            </div>
-            <Check
-              className={cn(
-                'ml-auto h-4 w-4 shrink-0',
-                model.id === value ? 'opacity-100' : 'opacity-0'
-              )}
-            />
-            {onToggleFavorite && (!model.unavailable || isFavoriteOption(model, favoriteIds)) && (
-              <FavoriteStar
-                model={model}
-                isFavorite={isFavoriteOption(model, favoriteIds)}
-                onToggle={onToggleFavorite}
-              />
-            )}
-          </CommandItem>
-        );
-      })}
-    </CommandGroup>
-  ));
-}
+  return (
+    <CommandItem
+      value={searchText}
+      keywords={keywords}
+      disabled={model.unavailable}
+      onSelect={() => onSelect(model.id)}
+      className="flex items-center gap-2"
+      style={{
+        position: 'absolute',
+        top,
+        left: 4,
+        right: 4,
+        height: MODEL_OPTION_ROW_HEIGHT,
+      }}
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate">{model.name}</span>
+          {model.supportsVision === true && <RowIconHint icon={Image} label="Supports vision" />}
+          {model.supportsReasoning === true && (
+            <RowIconHint icon={Brain} label="Supports reasoning" />
+          )}
+          {model.showGatewayMetadata !== false && <ModelMetadataBadges model={model} />}
+          {model.unavailable && (
+            <span className="border-border bg-muted text-muted-foreground inline-flex shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium">
+              Unavailable
+            </span>
+          )}
+        </div>
+        <span className="text-muted-foreground truncate text-xs">
+          {model.displayId ?? model.id}
+        </span>
+      </div>
+      <Check className={cn('ml-auto h-4 w-4 shrink-0', isSelected ? 'opacity-100' : 'opacity-0')} />
+      {showFavorite && onToggleFavorite && (
+        <FavoriteStar model={model} isFavorite={isFavorite} onToggle={onToggleFavorite} />
+      )}
+    </CommandItem>
+  );
+});
 
 function FavoriteStar({
   model,

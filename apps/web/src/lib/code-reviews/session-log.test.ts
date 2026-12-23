@@ -236,10 +236,86 @@ describe('applySessionLogCursor', () => {
   });
 
   test('falls back to a full snapshot for malformed cursors', () => {
-    const page = applySessionLogCursor(baseEntries, 'not-a-cursor');
+    const validHash = applySessionLogCursor(baseEntries).nextCursor.split(':')[2];
+    const malformedCursors = [
+      'not-a-cursor',
+      'v2:0:abc',
+      'v1:0:',
+      'v1:2',
+      'v1:-1:abc',
+      'v1:1.5:abc',
+      'v1:abc:abc',
+      'v1:2:abc:extra',
+      `v2:2:${validHash}`,
+      `v1:2:${validHash}:extra`,
+    ];
 
-    expect(page.incremental).toBe(false);
+    for (const cursor of malformedCursors) {
+      const page = applySessionLogCursor(baseEntries, cursor);
+
+      expect({ cursor, incremental: page.incremental, fromIndex: page.fromIndex }).toEqual({
+        cursor,
+        incremental: false,
+        fromIndex: 0,
+      });
+      expect(page.entries).toBe(baseEntries);
+      expect(page.nextCursor).toMatch(/^v1:2:/);
+    }
+  });
+
+  test('treats a zero-entry cursor as an incremental delta from the start', () => {
+    const emptyCursor = applySessionLogCursor([]).nextCursor;
+
+    expect(emptyCursor).toMatch(/^v1:0:/);
+
+    const page = applySessionLogCursor(baseEntries, emptyCursor);
+
+    expect(page.incremental).toBe(true);
     expect(page.fromIndex).toBe(0);
-    expect(page.entries).toBe(baseEntries);
+    expect(page.entries).toEqual(baseEntries);
+    expect(page.entries).not.toBe(baseEntries);
+  });
+
+  test('reads each entry field at most once when hashing for a poll', () => {
+    const createTrackedEntry = (message: string, content?: string) => {
+      const entry = {
+        get timestamp() {
+          reads += 1;
+          return 't';
+        },
+        get eventType() {
+          reads += 1;
+          return 'text';
+        },
+        get message() {
+          reads += 1;
+          return message;
+        },
+        get content() {
+          reads += 1;
+          return content ?? '';
+        },
+      };
+      return entry;
+    };
+    let reads = 0;
+    const trackedEntries = [createTrackedEntry('first'), createTrackedEntry('second', 'detail')];
+
+    const first = applySessionLogCursor(trackedEntries);
+    reads = 0;
+    const second = applySessionLogCursor(trackedEntries, first.nextCursor);
+
+    expect(second.incremental).toBe(true);
+    expect(reads).toBe(trackedEntries.length * 4);
+    expect(second.entries).toEqual([]);
+
+    reads = 0;
+    const appended = createTrackedEntry('third');
+    const third = applySessionLogCursor([...trackedEntries, appended], second.nextCursor);
+
+    expect(third.incremental).toBe(true);
+    expect(third.fromIndex).toBe(2);
+    expect(reads).toBe((trackedEntries.length + 1) * 4);
+    expect(third.entries).toEqual([appended]);
   });
 });

@@ -25,9 +25,22 @@ function hashString(hash: number, value: string): number {
   return next;
 }
 
-function hashEntryPrefix(entries: CursorableSessionLogEntry[], count: number): string {
+function toHashString(hash: number): string {
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Hashes every entry once, optionally capturing the running hash after the
+ * first `prefixCount` entries so prefix verification and the next cursor share
+ * a single pass over the transcript.
+ */
+function hashSessionLogEntries(
+  entries: CursorableSessionLogEntry[],
+  prefixCount?: number
+): { prefix: string | undefined; full: string } {
   let hash = FNV_OFFSET_BASIS;
-  for (let index = 0; index < count; index += 1) {
+  let prefix = prefixCount === 0 ? toHashString(hash) : undefined;
+  for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index];
     hash = hashString(hash, entry.timestamp);
     hash = hashString(hash, '\u0000');
@@ -37,16 +50,11 @@ function hashEntryPrefix(entries: CursorableSessionLogEntry[], count: number): s
     hash = hashString(hash, '\u0000');
     hash = hashString(hash, entry.content ?? '');
     hash = hashString(hash, '\u0001');
+    if (prefixCount !== undefined && index + 1 === prefixCount) {
+      prefix = toHashString(hash);
+    }
   }
-  return (hash >>> 0).toString(36);
-}
-
-function encodeSessionLogCursor(
-  entries: CursorableSessionLogEntry[],
-  count: number = entries.length
-): string {
-  const bounded = Math.max(0, Math.min(count, entries.length));
-  return `${CURSOR_VERSION}:${bounded}:${hashEntryPrefix(entries, bounded)}`;
+  return { prefix, full: toHashString(hash) };
 }
 
 function decodeSessionLogCursor(cursor: string): { count: number; hash: string } | null {
@@ -57,20 +65,30 @@ function decodeSessionLogCursor(cursor: string): { count: number; hash: string }
   return { count, hash };
 }
 
+/**
+ * Returns the entries that changed since the cursor, or a full snapshot when
+ * the cursor is missing, malformed, or no longer matches the transcript.
+ *
+ * The cursor hash covers every delivered entry, so growth of the mutable tail
+ * entry (for example a streaming assistant message) changes the prefix hash
+ * and intentionally falls back to a full snapshot. That trades a larger
+ * payload for the guarantee that an incremental delta is only sent when its
+ * base prefix is unchanged.
+ */
 export function applySessionLogCursor<T extends CursorableSessionLogEntry>(
   entries: T[],
   cursor?: string
 ): SessionLogCursorPage<T> {
-  const nextCursor = encodeSessionLogCursor(entries);
-  if (!cursor) {
-    return { entries, incremental: false, fromIndex: 0, nextCursor };
-  }
+  const decoded = cursor ? decodeSessionLogCursor(cursor) : null;
+  const canIncrement = decoded !== null && decoded.count <= entries.length;
+  const prefixCount = decoded !== null && canIncrement ? decoded.count : undefined;
+  const { prefix, full } = hashSessionLogEntries(entries, prefixCount);
+  const nextCursor = `${CURSOR_VERSION}:${entries.length}:${full}`;
 
-  const decoded = decodeSessionLogCursor(cursor);
-  if (!decoded || decoded.count > entries.length) {
+  if (!cursor || !decoded || !canIncrement) {
     return { entries, incremental: false, fromIndex: 0, nextCursor };
   }
-  if (hashEntryPrefix(entries, decoded.count) !== decoded.hash) {
+  if (prefix !== decoded.hash) {
     return { entries, incremental: false, fromIndex: 0, nextCursor };
   }
 

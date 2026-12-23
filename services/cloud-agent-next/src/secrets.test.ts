@@ -388,10 +388,10 @@ describe('readCloudAgentStreamTicketSecret', () => {
     await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBe('bundle-nextauth');
   });
 
-  it('fails closed outside production when STS getBundle fails or denies instead of falling back', async () => {
+  it('fails closed outside production when STS denies the bundle instead of falling back', async () => {
     const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
       status: 'denied' as const,
-      reason: 'not_granted' as const,
+      reason: 'unknown_workload' as const,
     }));
     const env: CloudAgentNextSecretsEnv = {
       ENVIRONMENT: 'development',
@@ -401,6 +401,20 @@ describe('readCloudAgentStreamTicketSecret', () => {
     };
 
     await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    expect(getBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed outside production when STS omits CLOUD_AGENT_STREAM_TICKET_SECRET from both secrets and missing (not_granted)', async () => {
+    const { binding, getBundle } = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }, []));
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'sts',
+      STS: binding,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+
+    await expect(readCloudAgentStreamTicketSecret(env)).resolves.toBeNull();
+    expect(getBundle).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed outside production when a configured secrets-store CLOUD_AGENT_STREAM_TICKET_SECRET binding rejects', async () => {

@@ -240,7 +240,9 @@ function GroupsPageContent({
             <DefaultPolicyRow
               Icon={modelAccessDefinition.Icon}
               label={modelAccessDefinition.label}
-              summary={defaultModelPolicy && modelAccessDefinition.summarize(defaultModelPolicy)}
+              summary={
+                defaultModelPolicy && modelAccessDefinition.summarize(defaultModelPolicy, 'default')
+              }
               onSelect={openDefaults}
             />
             {showNamedPolicies &&
@@ -355,7 +357,7 @@ function GroupsPageContent({
                             <PolicyBadge
                               Icon={modelAccessDefinition.Icon}
                               tooltip={`${modelAccessDefinition.label} policy`}
-                              text={modelAccessDefinition.summarize(modelPolicy)}
+                              text={modelAccessDefinition.summarize(modelPolicy, 'group')}
                               onSelect={canManage ? openGroup : undefined}
                             />
                           )}

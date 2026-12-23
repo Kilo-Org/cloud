@@ -31,10 +31,15 @@ benchmark captures and historical mappings such as `enkrypt-identity.ts` and
 
 ## Workflow
 
-1. Run the read-only report from the repository root:
+1. Compare the embedding and security agent models with OpenRouter's public lists. In the first
+   diff, `<` is no longer listed and `>` has no metadata yet. The second command prints security
+   agent models that are no longer listed:
 
    ```sh
-   pnpm exec tsx scripts/check-model-metadata.ts
+   ids() { grep -oE "(id: |KILO_DEFAULT_EMBEDDING_MODEL = )'[^']+'" "$1" | cut -d"'" -f2 | sort -u; }
+   live() { curl -fsS "https://openrouter.ai/api/v1/$1" | jq -r '.data[].id' | sort -u; }
+   diff <(ids packages/web-shared/src/lib/ai-gateway/embeddings/kilo-embedding-models.ts) <(live embeddings/models)
+   comm -23 <(ids packages/worker-utils/src/security-agent-config.ts | grep -v '^kilo-auto/') <(live models)
    ```
 
 2. Query production usage, read-only (see below).
@@ -44,7 +49,7 @@ benchmark captures and historical mappings such as `enkrypt-identity.ts` and
    request without `dimensions`, which gives `dimension`, and one with a smaller value. Set
    `dimensionMode: 'fixed'` only when the option itself is unsupported or ignored; an error that
    lists allowed sizes means the model is not fixed.
-5. Apply the rules, update the tests, and rerun the report.
+5. Apply the rules, update the tests, and rerun the comparison.
 
 ## Production usage
 

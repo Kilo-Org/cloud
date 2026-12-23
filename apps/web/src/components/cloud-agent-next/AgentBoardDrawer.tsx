@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -48,6 +48,31 @@ function markdownImage({ alt }: { alt?: string }) {
   return <>{alt || 'Image'}</>;
 }
 const markdownComponents = { a: markdownLink, img: markdownImage };
+const remarkPlugins = [remarkGfm];
+
+function sameParticipant(a: AgentBoardParticipant, b: AgentBoardParticipant) {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.label !== b.label) return false;
+  if (a.kind === 'main' || b.kind === 'main') return true;
+  return (
+    a.kind === 'agent' &&
+    b.kind === 'agent' &&
+    a.sessionId === b.sessionId &&
+    a.color === b.color &&
+    a.cells.length === b.cells.length &&
+    a.cells.every((cell, index) => cell === b.cells[index])
+  );
+}
+
+function sameBoardRow(a: AgentBoardRow, b: AgentBoardRow) {
+  if (a === b) return true;
+  if (a.id !== b.id || a.body !== b.body || a.to.label !== b.to.label) return false;
+  if (!sameParticipant(a.from, b.from)) return false;
+  if (a.to.participants.length !== b.to.participants.length) return false;
+  return a.to.participants.every((participant, index) =>
+    sameParticipant(participant, b.to.participants[index])
+  );
+}
 
 function ParticipantAvatar({ participant }: { participant: AgentBoardParticipant }) {
   if (participant.kind === 'main')
@@ -96,40 +121,43 @@ function ParticipantName({
   );
 }
 
-function BoardMessage({ row, onOpen }: { row: AgentBoardRow; onOpen: OpenChildSession }) {
-  const recipient = row.to.participants.length === 1 ? row.to.participants[0] : undefined;
-  return (
-    <article className="flex flex-col gap-1.5 py-3.5">
-      <div
-        role="group"
-        aria-label={`From ${row.from.label} to ${row.to.label}`}
-        className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs"
-      >
-        <ParticipantAvatar participant={row.from} />
-        <ParticipantName participant={row.from} label={row.from.label} onOpen={onOpen} />
-        <ArrowRight className="size-3 shrink-0 opacity-60" aria-hidden="true" />
-        <span className="flex shrink-0 items-center gap-[3px]">
-          {row.to.participants.map(participant => (
-            <ParticipantAvatar
-              key={participant.kind === 'main' ? 'main' : participant.sessionId}
-              participant={participant}
-            />
-          ))}
-        </span>
-        <ParticipantName participant={recipient} label={row.to.label} onOpen={onOpen} />
-      </div>
-      <div className="prose prose-sm prose-invert line-clamp-4 max-w-none break-words [&_ol]:my-1 [&_p]:my-0 [&_p+p]:mt-1 [&_pre]:my-1 [&_ul]:my-1">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={markdownComponents}
-          urlTransform={toSafeHttpUrl}
+const BoardMessage = memo(
+  function BoardMessage({ row, onOpen }: { row: AgentBoardRow; onOpen: OpenChildSession }) {
+    const recipient = row.to.participants.length === 1 ? row.to.participants[0] : undefined;
+    return (
+      <article className="flex flex-col gap-1.5 py-3.5">
+        <div
+          role="group"
+          aria-label={`From ${row.from.label} to ${row.to.label}`}
+          className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs"
         >
-          {row.body}
-        </ReactMarkdown>
-      </div>
-    </article>
-  );
-}
+          <ParticipantAvatar participant={row.from} />
+          <ParticipantName participant={row.from} label={row.from.label} onOpen={onOpen} />
+          <ArrowRight className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+          <span className="flex shrink-0 items-center gap-[3px]">
+            {row.to.participants.map(participant => (
+              <ParticipantAvatar
+                key={participant.kind === 'main' ? 'main' : participant.sessionId}
+                participant={participant}
+              />
+            ))}
+          </span>
+          <ParticipantName participant={recipient} label={row.to.label} onOpen={onOpen} />
+        </div>
+        <div className="prose prose-sm prose-invert line-clamp-4 max-w-none break-words [&_ol]:my-1 [&_p]:my-0 [&_p+p]:mt-1 [&_pre]:my-1 [&_ul]:my-1">
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            components={markdownComponents}
+            urlTransform={toSafeHttpUrl}
+          >
+            {row.body}
+          </ReactMarkdown>
+        </div>
+      </article>
+    );
+  },
+  (previous, next) => previous.onOpen === next.onOpen && sameBoardRow(previous.row, next.row)
+);
 
 export function AgentBoardDrawer({
   state,
@@ -144,14 +172,30 @@ export function AgentBoardDrawer({
   const [seenRevision, setSeenRevision] = useState<number | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const openingTranscript = useRef(false);
+  const latestRevision = useRef<number | null>(null);
+  const latestOnOpenChildSession = useRef(onOpenChildSession);
+  latestOnOpenChildSession.current = onOpenChildSession;
   const board = state.status === 'current' ? state.board : null;
   const rows = useMemo(() => (board ? projectAgentBoard(board) : []), [board]);
+  latestRevision.current = board?.revision ?? null;
   const scrollToLatest = useCallback((element: HTMLDivElement | null) => {
     if (element) element.scrollTop = element.scrollHeight;
   }, []);
+  const markSeen = useCallback(() => {
+    if (latestRevision.current !== null) setSeenRevision(latestRevision.current);
+  }, []);
+  const openTranscript = useCallback(
+    (entry: Parameters<OpenChildSession>[0]) => {
+      openingTranscript.current = true;
+      markSeen();
+      trigger.current?.focus();
+      setOpen(false);
+      latestOnOpenChildSession.current(entry);
+    },
+    [markSeen]
+  );
   if (!board || rows.length === 0) return null;
   const unread = !open && (seenRevision === null || seenRevision < board.revision);
-  const markSeen = () => setSeenRevision(board.revision);
   const label = unread ? 'Board, new messages' : 'Board';
   return (
     <Sheet
@@ -202,17 +246,7 @@ export function AgentBoardDrawer({
           )}
           <div className="divide-y">
             {rows.map(row => (
-              <BoardMessage
-                key={row.id}
-                row={row}
-                onOpen={entry => {
-                  openingTranscript.current = true;
-                  markSeen();
-                  trigger.current?.focus();
-                  setOpen(false);
-                  onOpenChildSession(entry);
-                }}
-              />
+              <BoardMessage key={row.id} row={row} onOpen={openTranscript} />
             ))}
           </div>
         </div>

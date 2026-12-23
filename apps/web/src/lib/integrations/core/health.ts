@@ -48,6 +48,40 @@ export function isPlatformIntegrationActive(
   );
 }
 
+export type GitHubIntegrationUnavailableReason =
+  | 'suspended'
+  | 'disconnected'
+  | 'reauth_required'
+  | 'not_configured';
+
+export const GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES: Record<
+  GitHubIntegrationUnavailableReason,
+  string
+> = {
+  suspended: 'GitHub integration is suspended',
+  disconnected: 'GitHub integration is disconnected',
+  reauth_required: 'GitHub integration requires reauthorization',
+  not_configured: 'GitHub integration is not properly configured',
+};
+
+/**
+ * Why a stored GitHub installation cannot serve repositories or workflows. A
+ * locally disconnected row is reported before a suspension because
+ * disconnecting sets both, and the person who disconnected needs the reconnect
+ * step, not a suspension notice.
+ */
+export function getGitHubIntegrationUnavailableReason(integration: {
+  integration_status: string | null;
+  suspended_at: string | null;
+  auth_invalid_at: string | null;
+  github_disconnected_at?: string | null;
+}): GitHubIntegrationUnavailableReason {
+  if (integration.github_disconnected_at) return 'disconnected';
+  if (isPlatformIntegrationSuspended(integration)) return 'suspended';
+  if (integration.auth_invalid_at) return 'reauth_required';
+  return 'not_configured';
+}
+
 export function platformIntegrationHealthSql(): SQL {
   return sql`
     ${platform_integrations.integration_status} = ${INTEGRATION_STATUS.ACTIVE}

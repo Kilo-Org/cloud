@@ -1,4 +1,6 @@
 import {
+  GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
+  getGitHubIntegrationUnavailableReason,
   isPlatformIntegrationActive,
   isPlatformIntegrationHealthy,
   isPlatformIntegrationSuspended,
@@ -65,6 +67,48 @@ describe('isPlatformIntegrationSuspended', () => {
   it('rejects a missing integration', () => {
     expect(isPlatformIntegrationSuspended(null)).toBe(false);
     expect(isPlatformIntegrationSuspended(undefined)).toBe(false);
+  });
+});
+
+describe('getGitHubIntegrationUnavailableReason', () => {
+  it('reports a local disconnect before a suspension or invalid authorization', () => {
+    expect(
+      getGitHubIntegrationUnavailableReason({
+        ...healthyIntegration,
+        suspended_at: '2026-09-04T00:00:00.000Z',
+        github_disconnected_at: '2026-09-04T00:00:00.000Z',
+        auth_invalid_at: '2026-09-04T00:00:00.000Z',
+      })
+    ).toBe('disconnected');
+    expect(GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES.disconnected).toBe(
+      'GitHub integration is disconnected'
+    );
+  });
+
+  it('reports suspension before invalid authorization', () => {
+    expect(
+      getGitHubIntegrationUnavailableReason({
+        ...healthyIntegration,
+        integration_status: 'suspended',
+        auth_invalid_at: '2026-09-04T00:00:00.000Z',
+      })
+    ).toBe('suspended');
+  });
+
+  it('reports invalid authorization and otherwise a configuration problem', () => {
+    expect(
+      getGitHubIntegrationUnavailableReason({
+        ...healthyIntegration,
+        github_disconnected_at: null,
+        auth_invalid_at: '2026-09-04T00:00:00.000Z',
+      })
+    ).toBe('reauth_required');
+    expect(
+      getGitHubIntegrationUnavailableReason({
+        ...healthyIntegration,
+        github_disconnected_at: null,
+      })
+    ).toBe('not_configured');
   });
 });
 

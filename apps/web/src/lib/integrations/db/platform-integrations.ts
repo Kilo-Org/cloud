@@ -19,7 +19,7 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { eq, and, or, isNull, inArray, asc, desc, sql, ne } from 'drizzle-orm';
+import { eq, and, or, isNull, isNotNull, inArray, asc, desc, sql, ne } from 'drizzle-orm';
 import type {
   GitHubRequester,
   IntegrationPermissions,
@@ -1223,6 +1223,14 @@ export async function getAllIntegrationsForOwner(owner: Owner) {
 /**
  * Gets only the scalar columns needed to derive setup statuses for an owner,
  * avoiding TOAST reads and JSONB deserialization of unused integration blobs.
+ *
+ * Roleless organization GitHub associations are resolved by the shared
+ * organization workflow predicate in SQL, so shadowed or otherwise ineligible
+ * legacy rows never surface as connections. Stored-role rows are always kept:
+ * the shared setup-status endpoint reports every existing connection, while
+ * workflow availability is derived separately. `organizationWorkflowGitHubPreferenceSql`
+ * orders a stored workflow association ahead of an older roleless one, matching
+ * every other organization GitHub lookup.
  */
 export async function getIntegrationSetupStatusRowsForOwner(owner: Owner) {
   const ownershipCondition = ownerCondition(owner);
@@ -1233,9 +1241,28 @@ export async function getIntegrationSetupStatusRowsForOwner(owner: Owner) {
       integration_type: platform_integrations.integration_type,
       integration_status: platform_integrations.integration_status,
       platform_account_login: platform_integrations.platform_account_login,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+      github_connection_role: platform_integrations.github_connection_role,
+      platform_installation_id: platform_integrations.platform_installation_id,
     })
     .from(platform_integrations)
-    .where(ownershipCondition);
+    .where(
+      and(
+        ownershipCondition,
+        or(
+          ne(platform_integrations.platform, PLATFORM.GITHUB),
+          isNotNull(platform_integrations.github_connection_role),
+          organizationWorkflowGitHubConnectionSql()
+        )
+      )
+    )
+    .orderBy(
+      desc(organizationWorkflowGitHubPreferenceSql()),
+      asc(platform_integrations.created_at),
+      asc(platform_integrations.id)
+    );
 }
 
 /**

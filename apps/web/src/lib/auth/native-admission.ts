@@ -1124,14 +1124,33 @@ export class KeyCollisionError extends Error {
 
 // ── Cleanup ────────────────────────────────────────────────────────────────
 
+/** Rows one expired-challenge delete statement removes at most. */
+export const ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+export const ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Delete expired admission challenges. Called by the cron job.
+ * Delete expired admission challenges in bounded, indexed batches. Called by
+ * the cron jobs. Uses the existing `expires_at` index and counts deleted rows
+ * from `rowCount` instead of materializing them through `RETURNING`.
  */
 export async function cleanupExpiredAdmissionChallenges(): Promise<number> {
-  const result = await db
-    .delete(native_admission_challenges)
-    .where(lt(native_admission_challenges.expires_at, new Date().toISOString()))
-    .returning({ challenge: native_admission_challenges.challenge });
-
-  return result.length;
+  const cutoff = new Date().toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${native_admission_challenges}
+      WHERE challenge = ANY (ARRAY(
+        SELECT challenge FROM ${native_admission_challenges}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

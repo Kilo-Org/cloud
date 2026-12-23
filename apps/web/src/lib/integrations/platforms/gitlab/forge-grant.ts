@@ -33,6 +33,7 @@ import {
 } from '@/lib/agent-config/db/agent-configs';
 import { RetryableWorkGrantEnrollmentError } from '@/lib/agent-config/db/unattended-work-grants';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   createGitForgeGrant,
   hasForgeGrantMetadataKey,
@@ -478,7 +479,7 @@ export async function enrollGitLabForgeGrant(
     .where(
       and(
         eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_status, 'active'),
+        platformIntegrationHealthSql(),
         owner.type === 'org'
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
           : eq(platform_integrations.owned_by_user_id, owner.id)
@@ -783,7 +784,7 @@ export async function enrollGitLabForgeGrant(
           .where(
             and(
               eq(platform_integrations.id, snapshot.integration.id),
-              eq(platform_integrations.integration_status, 'active')
+              platformIntegrationHealthSql()
             )
           )
           .for('update');
@@ -1106,8 +1107,7 @@ export async function gitLabForgeBearer(
       and(
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
+        platformIntegrationHealthSql(),
         organizationId === null
           ? and(
               eq(platform_integrations.owned_by_user_id, actor.userId),

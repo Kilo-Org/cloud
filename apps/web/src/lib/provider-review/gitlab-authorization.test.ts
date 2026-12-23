@@ -55,6 +55,9 @@ function integrationRow(overrides: {
     id: 'intg_1',
     platform: 'gitlab',
     integration_status: overrides.status ?? 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     owned_by_user_id: 'user_1',
     owned_by_organization_id: null,
     metadata:
@@ -120,6 +123,18 @@ describe('authorizeProject — owner resolution', () => {
     mockGetIntegrationForOwner.mockResolvedValue(
       integrationRow({ gitlab_instance_url: 'https://gitlab.example.com', status: 'suspended' })
     );
+
+    await expect(authorizeProject(SELF_MANAGED_USER, 'group/sub/repo')).rejects.toMatchObject({
+      name: 'GitLabReviewError',
+      kind: 'reconnect',
+    });
+  });
+
+  it('refuses an auth-invalid integration as a reconnect', async () => {
+    mockGetIntegrationForOwner.mockResolvedValue({
+      ...integrationRow({ gitlab_instance_url: 'https://gitlab.example.com' }),
+      auth_invalid_at: new Date().toISOString(),
+    });
 
     await expect(authorizeProject(SELF_MANAGED_USER, 'group/sub/repo')).rejects.toMatchObject({
       name: 'GitLabReviewError',

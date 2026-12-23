@@ -18,7 +18,8 @@ import {
   ProviderReviewError,
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import type { Owner } from '@/lib/integrations/core/types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
@@ -292,7 +293,7 @@ async function resolveIntegration(
       'No GitLab connection found for this account. Connect GitLab first.'
     );
   }
-  if (integration.integration_status !== INTEGRATION_STATUS.ACTIVE) {
+  if (!isPlatformIntegrationHealthy(integration)) {
     throw new GitLabReviewError(
       'reconnect',
       'The GitLab connection is no longer active. Reconnect GitLab to continue.'

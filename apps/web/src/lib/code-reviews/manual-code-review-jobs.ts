@@ -25,6 +25,7 @@ import { assertCouncilCreationAllowed } from './core/council-entitlement';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
@@ -582,7 +583,7 @@ async function resolveConnectedGitHubSource(
   const integrations = (await getAllIntegrationsForOwner(owner)).filter(
     integration =>
       integration.platform === PLATFORM.GITHUB &&
-      integration.integration_status === 'active' &&
+      isPlatformIntegrationHealthy(integration) &&
       integration.github_connection_role === 'workflow'
   );
 
@@ -602,7 +603,7 @@ async function resolveConnectedGitHubSource(
       sawReadOnlyIntegration = true;
       continue;
     }
-    if (!integration.platform_installation_id || integration.suspended_at) continue;
+    if (!integration.platform_installation_id) continue;
 
     const appType = integration.github_app_type ?? 'standard';
     let tokenData: Awaited<ReturnType<typeof generateGitHubInstallationToken>>;
@@ -669,7 +670,7 @@ async function resolveConnectedGitLabSource(
   const parsed = parseGitLabMergeRequestUrl(url);
   const integrations = (await getAllIntegrationsForOwner(owner)).filter(
     integration =>
-      integration.platform === PLATFORM.GITLAB && integration.integration_status === 'active'
+      integration.platform === PLATFORM.GITLAB && isPlatformIntegrationHealthy(integration)
   );
 
   if (integrations.length === 0) {

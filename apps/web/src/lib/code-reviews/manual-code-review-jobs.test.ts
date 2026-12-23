@@ -249,6 +249,8 @@ describe('createManualCodeReviewJob connected GitHub source', () => {
     github_app_type: 'standard',
     platform_installation_id: 'installation-1',
     suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     owned_by_user_id: OWNER.id,
     owned_by_organization_id: null,
   };
@@ -351,6 +353,9 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       id: 'gitlab-integration-1',
       platform: 'gitlab',
       integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
       owned_by_user_id: OWNER.id,
       owned_by_organization_id: null,
       repositories: [

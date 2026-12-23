@@ -25,6 +25,7 @@ import {
   type Owner,
 } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
@@ -2138,6 +2139,7 @@ async function writeStoredProjectAccessToken(
         platform_account_id: platform_integrations.platform_account_id,
         platform_installation_id: platform_integrations.platform_installation_id,
         integration_status: platform_integrations.integration_status,
+        suspended_at: platform_integrations.suspended_at,
         auth_invalid_at: platform_integrations.auth_invalid_at,
       })
       .from(platform_integrations)
@@ -2189,8 +2191,7 @@ async function writeStoredProjectAccessToken(
         : [];
       const stillUnenrolled =
         !hasForgeGrantMetadataKey(currentMetadata, GITLAB_FORGE_GRANT_METADATA_KEY) &&
-        currentIntegration.integration_status === 'active' &&
-        currentIntegration.auth_invalid_at === null &&
+        isPlatformIntegrationHealthy(currentIntegration) &&
         reviewerConfig !== undefined &&
         configAllowsGitLabProject(
           reviewerConfig.config,

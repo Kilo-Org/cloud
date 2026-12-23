@@ -9,6 +9,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -24,7 +25,7 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   hasForgeGrantMetadataKey,
@@ -1032,8 +1033,7 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
             platform_integrations.integration_type,
             BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
           ),
-          eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
-          isNull(platform_integrations.auth_invalid_at)
+          platformIntegrationHealthSql()
         )
       )
       .for('update');
@@ -1061,8 +1061,7 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
             platform_integrations.integration_type,
             BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
           ),
-          eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
-          isNull(platform_integrations.auth_invalid_at),
+          platformIntegrationHealthSql(),
           sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
           sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
         )

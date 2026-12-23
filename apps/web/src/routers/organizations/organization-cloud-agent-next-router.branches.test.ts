@@ -141,12 +141,21 @@ jest.mock('@/lib/provider-review/bitbucket-read', () => ({
 
 // ----- fixtures ---------------------------------------------------------------
 
-const activeIntegration = { id: 'int-1', integration_status: 'active' };
+const activeIntegration = {
+  id: 'int-1',
+  integration_status: 'active',
+  suspended_at: null,
+  auth_invalid_at: null,
+  github_disconnected_at: null,
+};
 
 /** An active organization GitLab integration whose cache lists the project. */
 const gitlabIntegration = {
   id: 'int-1',
   integration_status: 'active',
+  suspended_at: null,
+  auth_invalid_at: null,
+  github_disconnected_at: null,
   metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
   repositories: [{ id: 7, name: 'proj', full_name: 'group/proj', private: true }],
 };
@@ -157,6 +166,7 @@ const githubInstallation = (id: string, repositoryFullNames: string[]) => ({
   integration_status: 'active',
   suspended_at: null,
   auth_invalid_at: null,
+  github_disconnected_at: null,
   repositories: repositoryFullNames.map((full_name, index) => ({ id: index + 1, full_name })),
 });
 

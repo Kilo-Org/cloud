@@ -621,14 +621,111 @@ describe('narrowProfilePermission', () => {
     ).toEqual({ bash: { '*': 'allow', 'rm *': 'deny' } });
   });
 
-  it('keeps a flat ask action only where the session denies nothing', () => {
+  it('composes a flat ask action with session denials instead of dropping it', () => {
     expect(narrowProfilePermission({}, 'ask')).toBe('ask');
     expect(narrowProfilePermission({ todowrite: 'allow' }, 'ask')).toBe('ask');
-    // A prompt where the session refuses a tool would be wider than the session.
-    expect(narrowProfilePermission({ edit: 'deny' }, 'ask')).toBeUndefined();
-    expect(narrowProfilePermission({ bash: { '*': 'deny' } }, 'ask')).toBeUndefined();
+    // When the session denies any tool, flat `'ask'` composes into a map that
+    // preserves every session denial while converting allowances and the default
+    // catch-all to `'ask'`.
+    expect(narrowProfilePermission({ edit: 'deny' }, 'ask')).toEqual({
+      '*': 'ask',
+      edit: 'deny',
+    });
+    expect(narrowProfilePermission({ bash: { '*': 'deny' } }, 'ask')).toEqual({
+      '*': 'ask',
+      bash: { '*': 'deny' },
+    });
     expect(narrowProfilePermission({ edit: 'deny' }, 'allow')).toBeUndefined();
     expect(narrowProfilePermission({}, 'allow')).toBe('allow');
+  });
+
+  it('preserves session denials and downgrades session allowances to ask for flat ask across nested and wildcard maps', () => {
+    const composedReview = narrowProfilePermission(reviewSession, 'ask') as PermissionMap;
+    expect(composedReview).toEqual({
+      '*': 'ask',
+      edit: 'deny',
+      bash: {
+        '*': 'deny',
+        'gh pr diff': 'ask',
+        'gh pr diff *': 'ask',
+        'git log': 'ask',
+        'git log *': 'ask',
+        'git push': 'deny',
+        'git push *': 'deny',
+      },
+      webfetch: 'deny',
+      todowrite: 'ask',
+    });
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'webfetch', 'https://x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'todowrite', 'x')).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'read', 'a.ts')).toBe('ask');
+    expect(
+      resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git log --oneline')
+    ).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'gh pr diff 1')).toBe('ask');
+    expect(
+      resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git push origin main')
+    ).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'rm -rf /')).toBe('deny');
+
+    // Session with catch-all wildcard tool key before an allow.
+    const wildcardDenyFirst: PermissionMap = { '*': 'deny', todowrite: 'allow' };
+    const composedDenyFirst = narrowProfilePermission(wildcardDenyFirst, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(wildcardDenyFirst, composedDenyFirst, 'edit', 'x')).toBe('deny');
+    expect(resolveWithToolGlobs(wildcardDenyFirst, composedDenyFirst, 'todowrite', 'x')).toBe(
+      'ask'
+    );
+
+    // Session with catch-all wildcard deny AFTER an allow (effective verdict is deny for all).
+    const wildcardDenyLast: PermissionMap = { todowrite: 'allow', '*': 'deny' };
+    const composedDenyLast = narrowProfilePermission(wildcardDenyLast, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(wildcardDenyLast, composedDenyLast, 'todowrite', 'x')).toBe('deny');
+    expect(resolveWithToolGlobs(wildcardDenyLast, composedDenyLast, 'edit', 'x')).toBe('deny');
+
+    // Session with non-`*` wildcard tool key + narrower tool pattern map.
+    const globDenySession: PermissionMap = {
+      'ba*': 'deny',
+      bash: { 'git log *': 'allow' },
+    };
+    const composedGlobDeny = narrowProfilePermission(globDenySession, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'bash', 'rm -rf /')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'bash', 'git log -1')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'read', 'a.ts')).toBe('ask');
+
+    // Session with partial wildcard pattern map (no catch-all `*` rule inside `session['*']`).
+    const partialWildcardSession: PermissionMap = {
+      edit: 'deny',
+      todowrite: 'allow',
+      bash: { '*': 'deny', 'git log *': 'allow' },
+      '*': { 'git *': 'deny', 'rm *': 'deny' },
+    };
+    const composedPartial = narrowProfilePermission(partialWildcardSession, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'edit', 'a.ts')).toBe(
+      'deny'
+    );
+    expect(
+      resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'rm x')
+    ).toBe('deny');
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'ls')).toBe(
+      'ask'
+    );
+    expect(
+      resolveWithToolGlobs(partialWildcardSession, composedPartial, 'bash', 'git log -1')
+    ).toBe('deny');
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'bash', 'ls')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'read', 'rm x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'read', 'ls')).toBe('ask');
   });
 
   it('ignores a rule value that carries no action and keeps the rest of the tool', () => {
@@ -867,6 +964,23 @@ describe('narrowProfileAgents', () => {
       { ...agent, config: { ...agent.config, permission: { edit: 'deny', todowrite: 'allow' } } },
     ]);
     expect(narrowed?.config.permission).toEqual({ edit: 'deny', todowrite: 'allow' });
+  });
+
+  it('preserves flat ask on a profile agent when the session contains denials', () => {
+    const [narrowed] = narrowProfileAgents(reviewSession, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const permission = narrowed?.config.permission as PermissionMap | undefined;
+    expect(permission).toBeDefined();
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'todowrite', 'x')).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'read', 'a.ts')).toBe('ask');
   });
 
   it('returns the agents unchanged for a session without a policy', () => {

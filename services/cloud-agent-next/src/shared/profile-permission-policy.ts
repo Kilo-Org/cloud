@@ -721,17 +721,101 @@ function valueHasAsk(value: PermissionValue | undefined): boolean {
   return Object.values(value).includes('ask');
 }
 
+function downgradeValueToAsk(value: PermissionValue): PermissionValue {
+  if (typeof value === 'string') return value === 'deny' ? 'deny' : 'ask';
+  const rules: PermissionRuleMap = {};
+  for (const [pattern, action] of Object.entries(value)) {
+    rules[pattern] = action === 'deny' ? 'deny' : 'ask';
+  }
+  return rules;
+}
+
+/**
+ * Compose a profile agent's flat `'ask'` against a session policy that holds
+ * denials. Every session `'deny'` rule stays `'deny'`, every session `'allow'`
+ * rule becomes `'ask'`, and default `'*': 'ask'` covers every remaining tool so
+ * the agent never falls back to unprompted session allowances.
+ */
+function composeFlatAsk(session: PermissionMap): PermissionMap {
+  const sessionWildcard = session['*'];
+  const sessionWildcardCoversAll =
+    typeof sessionWildcard === 'string' ||
+    (typeof sessionWildcard === 'object' &&
+      sessionWildcard !== null &&
+      Object.hasOwn(sessionWildcard, '*'));
+
+  if (sessionWildcardCoversAll) {
+    const composed: PermissionMap = {};
+    for (const [tool, value] of Object.entries(session)) {
+      composed[tool] = downgradeValueToAsk(value);
+    }
+    return composed;
+  }
+
+  if (sessionWildcard === undefined) {
+    const composed: PermissionMap = { '*': 'ask' };
+    for (const [tool, value] of Object.entries(session)) {
+      composed[tool] = downgradeValueToAsk(value);
+    }
+    return composed;
+  }
+
+  // `session['*']` is a pattern map without a catch-all `'*'` rule. Place `'*'`
+  // first with default `'*': 'ask'` followed by its own downgraded rules, then
+  // place earlier session entries after `'*'` with `session['*']`'s denials
+  // preserved so no earlier allowance can override a wildcard session denial.
+  const wildcardRules: PermissionRuleMap = { '*': 'ask' };
+  const wildcardDenies: Array<[string, 'deny']> = [];
+  for (const [pattern, action] of Object.entries(sessionWildcard)) {
+    wildcardRules[pattern] = action === 'deny' ? 'deny' : 'ask';
+    if (action === 'deny') wildcardDenies.push([pattern, 'deny']);
+  }
+  const composed: PermissionMap = { '*': wildcardRules };
+  let seenWildcard = false;
+  for (const [tool, value] of Object.entries(session)) {
+    if (tool === '*') {
+      seenWildcard = true;
+      continue;
+    }
+    if (seenWildcard || wildcardDenies.length === 0) {
+      composed[tool] = downgradeValueToAsk(value);
+      continue;
+    }
+    const downgraded = downgradeValueToAsk(value);
+    if (downgraded === 'deny') {
+      composed[tool] = 'deny';
+      continue;
+    }
+    if (typeof downgraded === 'string') {
+      // `value` was `'allow'` or `'ask'` before `session['*']`; `composed['*']`
+      // already asks by default and applies `session['*']`'s denials, so adding
+      // `tool: 'ask'` after `'*'` would lift those denials.
+      continue;
+    }
+    const rules: PermissionRuleMap = { ...downgraded };
+    for (const [denyPattern] of wildcardDenies) {
+      delete rules[denyPattern];
+      rules[denyPattern] = 'deny';
+    }
+    composed[tool] = rules;
+  }
+  return composed;
+}
+
 function narrowPermissionWithContext(
   context: PolicyContext,
   session: PermissionMap,
   agent: AgentPermission
 ): PermissionValue | PermissionMap | undefined {
   if (isPermissionAction(agent)) {
-    // A flat action covers every tool. A refusal applies as written. A flat ask
-    // or allowance is omitted when the session denies any tool, because a prompt
-    // or an allowance there would be wider than the session, so the session
-    // policy governs that agent.
+    // A flat action covers every tool. A refusal applies as written. A flat
+    // allowance is omitted when the session denies any tool, so the session
+    // policy governs that agent. A flat ask composes with session denials so
+    // denied tools remain denied while allowed and unmentioned tools still ask.
     if (agent === 'deny') return agent;
+    if (agent === 'ask') {
+      return context.sessionHasDenial() ? composeFlatAsk(session) : agent;
+    }
     return context.sessionHasDenial() ? undefined : agent;
   }
   if (typeof agent !== 'object' || agent === null) return undefined;

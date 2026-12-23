@@ -124,13 +124,6 @@ targets:
     kind: worker
     wranglerPath: services/kilo-mcp/wrangler.jsonc
     wranglerEnv: dev
-  worker:kilo-ops:
-    kind: worker
-    wranglerPath: services/kilo-ops/wrangler.jsonc
-  worker:kilo-ops-dev:
-    kind: worker
-    wranglerPath: services/kilo-ops/wrangler.jsonc
-    wranglerEnv: dev
   worker:kiloclaw:
     kind: worker
     wranglerPath: services/kiloclaw/wrangler.jsonc

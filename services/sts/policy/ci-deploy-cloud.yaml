@@ -65,7 +65,6 @@ dynamic:
       - kilo-chat
       - kilo-code-review-worker
       - kilo-mcp
-      - kilo-ops
       - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
       - kiloclaw-billing
       - kiloclaw-inbound-email
@@ -102,7 +101,6 @@ dynamic:
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
       kilo-mcp: 'd29b6d8ba9dd4798b935305683b55e25'
-      kilo-ops: '250e65a6c58340a4b6cbae806cc9b31d'
       kiloclaw: '9889c4fa567048e3801f182a4f0f8972'
       kiloclaw-billing: '1d33a6700dce437da1d2babe7d53f739'
       kiloclaw-inbound-email: '5d290745bebf41d387336b573956aa97'
@@ -121,7 +119,6 @@ dynamic:
       web-health-check: 'e4bb9d4283c04cc081136dda49232229'
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
-      - 'ops.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
     permissionGroupsByScript:
       o11y:
@@ -129,7 +126,6 @@ dynamic:
         - 'c8fed203ed3043cba015a93ad1616f1f' # Zone Read
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
-      kilo-ops: ['ops.kiloapps.io/*']
       kiloclaw: ['*.kiloclaw.ai/*']
     # 1 hour: the mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
     # but auto-routing-benchmark legitimately holds this token longer: it drains up to 20 minutes

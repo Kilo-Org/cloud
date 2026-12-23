@@ -761,13 +761,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'internal_or_infra',
     rationale: 'The Kilo MCP server gateway itself.',
   },
-  'kilo-ops/grafana': {
-    service: 'kilo-ops',
-    routes: ['ALL /*'],
-    status: 'excluded',
-    reason: 'internal_or_infra',
-    rationale: 'Staff-only Grafana operational dashboard proxy.',
-  },
   'kiloclaw/control-api': {
     service: 'kiloclaw',
     routes: ['GET /api/kiloclaw/status', 'GET /api/kiloclaw/config'],

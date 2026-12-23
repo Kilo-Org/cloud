@@ -1,0 +1,44 @@
+# Stateful Cloudflare resources for Kilo Pages production.
+# Every stateful resource MUST keep `lifecycle { prevent_destroy = true }`.
+
+import {
+  to = cloudflare_d1_database.pages_auth
+  id = "e115e769bcdd4c3d66af59d3332cb394/a0d01d25-7f79-4b1a-b8bb-27630082f219"
+}
+
+resource "cloudflare_d1_database" "pages_auth" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-auth"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  to = cloudflare_d1_database.pages_usage
+  id = "e115e769bcdd4c3d66af59d3332cb394/b341a253-7cff-414c-a65a-7c841c2a649a"
+}
+
+resource "cloudflare_d1_database" "pages_usage" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-usage"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  to = cloudflare_r2_bucket.pages_assets
+  id = "e115e769bcdd4c3d66af59d3332cb394/pages-assets/default"
+}
+
+resource "cloudflare_r2_bucket" "pages_assets" {
+  account_id = var.cloudflare_account_id
+  name       = "pages-assets"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}

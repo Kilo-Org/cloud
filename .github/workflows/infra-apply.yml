@@ -1,0 +1,75 @@
+name: Infra Apply
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/**'
+      - '!infra/README.md'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run plan-only or apply'
+        required: true
+        default: plan
+        type: choice
+        options:
+          - plan
+          - apply
+
+permissions: {}
+
+concurrency:
+  group: infra-apply
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: OpenTofu ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: '1.9.1'
+          tofu_wrapper: false
+
+      - name: Authenticate to Google Cloud (GCS state)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
+          service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
+
+      - name: Init and plan
+        working-directory: infra
+        run: |
+          tofu init -input=false
+          tofu plan -input=false -out=tfplan
+          tofu show -json tfplan > tfplan.json
+
+      - name: Enforce no-destroy plan guard
+        run: node infra/scripts/check-plan-no-destroy.mjs infra/tfplan.json
+
+      - name: Apply plan
+        if: github.event_name == 'push' || inputs.mode == 'apply'
+        working-directory: infra
+        run: tofu apply -input=false -auto-approve tfplan

@@ -8,6 +8,7 @@ import {
   sendAdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import {
+  isServiceFeeTerminalOmittedOutcome,
   observeServiceFeeAssessmentRefunds,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -199,15 +200,18 @@ export async function observeServiceFeeChargeRefunded(params: {
   if (!assessment.settledAt) {
     const refundedGrossMinor = Math.max(0, params.charge.amount_refunded);
     const isFullRefund = params.charge.amount > 0 && refundedGrossMinor >= params.charge.amount;
-    await persistRefundObservation({
+    const updated = await persistRefundObservation({
       store: params.store,
       assessment,
       refundedGrossMinor,
       refundedProductMinor: assessment.refundedProductMinor,
       refundedFeeMinor: assessment.refundedFeeMinor,
-      unresolved: !isFullRefund,
+      unresolved: !isFullRefund && !isServiceFeeTerminalOmittedOutcome(assessment.outcome),
       now: params.now,
     });
+    if (isServiceFeeTerminalOmittedOutcome(assessment.outcome)) {
+      return ignoredResult(updated, refundedGrossMinor);
+    }
     throw new ServiceFeeObservationNotReadyError(assessment.assessmentKey);
   }
 

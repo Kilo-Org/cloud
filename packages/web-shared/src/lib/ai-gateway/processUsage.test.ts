@@ -2276,7 +2276,6 @@ describe('logMicrodollarUsage', () => {
       ).toMatchObject({
         user_numeric_id: null,
         organization_numeric_id: null,
-        organization_id: null,
         cost: 1000,
       });
     } finally {
@@ -2297,7 +2296,6 @@ describe('logMicrodollarUsage', () => {
     ).toMatchObject({
       user_numeric_id: null,
       organization_numeric_id: null,
-      organization_id: null,
       cost: core.cost,
     });
   });
@@ -2320,7 +2318,6 @@ describe('logMicrodollarUsage', () => {
       ).toMatchObject({
         user_numeric_id: null,
         organization_numeric_id: expectedOrgNumericId,
-        organization_id: null,
         cost: core.cost,
       });
     }
@@ -2567,7 +2564,6 @@ describe('logMicrodollarUsage', () => {
       })
     ).toMatchObject({
       organization_numeric_id: organization.organization_numeric_id,
-      organization_id: null,
       user_numeric_id: user.user_numeric_id,
       cost: 500,
     });

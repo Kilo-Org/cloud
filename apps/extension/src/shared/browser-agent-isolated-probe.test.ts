@@ -5,6 +5,7 @@ import {
   maskIsolatedAgentScreenshot,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
+  readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -74,6 +75,42 @@ const runInPage = (
       )
     )
   );
+};
+
+const snapshotProbeCalls: {
+  readonly frameIds: readonly number[] | undefined;
+  readonly kind: string;
+  readonly selector: string | undefined;
+}[] = [];
+
+const snapshotProbe = (): IsolatedAgentProbe => {
+  snapshotProbeCalls.length = 0;
+
+  return (request, frameIds) => {
+    snapshotProbeCalls.push({ frameIds, kind: request.kind, selector: request.selector });
+
+    switch (request.kind) {
+      case 'hidden-text': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
+          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
+        ]);
+      }
+      case 'values': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ values: ['hunter2', ''] }) },
+          { frameId: 4, result: JSON.stringify({ values: ['4111 1111 1111 1111'] }) },
+        ]);
+      }
+      case 'boxes':
+      case 'focused':
+      case 'frame':
+      case 'presence':
+      case 'target': {
+        return Promise.resolve([]);
+      }
+    }
+  };
 };
 
 /** A probe that answers every frame from a fixed table, ignoring frames it was not asked for. */
@@ -297,6 +334,25 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({ closed: false, present: true });
   });
 
+  it('reports hidden text with the debugger probe rules', () => {
+    const page =
+      '<p>Visible</p><p style="opacity: 0">Invisible</p><p style="display: none">Gone</p>' +
+      '<p aria-hidden="true">Aria hidden</p><p style="visibility: hidden">Unseen</p>';
+
+    expect(
+      runInPage(page, 'hidden-text', {
+        selector: JSON.stringify(['Visible', 'Invisible', 'Gone', 'Aria hidden', 'Unseen']),
+        setup: window => {
+          window.Element.prototype.getClientRects = function getClientRects() {
+            return [
+              { height: 20, left: 0, top: 0, width: 100 } as DOMRect,
+            ] as unknown as DOMRectList;
+          };
+        },
+      })
+    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+  });
+
   it('reads sensitive values inside open and readable closed shadow roots', () => {
     expect(
       runInPage('<div id="open-host"></div><x-pay id="closed-host"></x-pay>', 'values', {
@@ -324,6 +380,19 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
+  });
+
+  it('runs hidden-text and sensitive-value probes across readable frames', async () => {
+    await expect(
+      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4], ['Secret', 'Other'])
+    ).resolves.toStrictEqual({
+      hiddenText: new Set(['Secret', 'Other']),
+      sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
+    });
+    expect(snapshotProbeCalls).toStrictEqual([
+      { frameIds: [0, 4], kind: 'hidden-text', selector: JSON.stringify(['Secret', 'Other']) },
+      { frameIds: [0, 4], kind: 'values', selector: undefined },
+    ]);
   });
 
   it('includes sensitive field boxes inside open and readable closed shadow roots', () => {

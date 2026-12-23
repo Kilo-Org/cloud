@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
-import { SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
+import { KILO_BROWSER_TOOL_PREFIX, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -55,13 +55,17 @@ export const webMcpCallArgumentError = (error: z.ZodError): string => {
  * only `data`, or an empty or malformed `paths`, names no file and is not an upload.
  */
 export const isUploadCall = (toolName: string, args: Record<string, unknown> = {}): boolean => {
-  if (toolName === 'browser_file_upload') {
+  const upstreamName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
+    ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
+    : toolName;
+
+  if (upstreamName === 'browser_file_upload') {
     return true;
   }
 
   const paths = dropPathsSchema.safeParse(args['paths']);
 
-  return toolName === 'browser_drop' && paths.success && paths.data.length > 0;
+  return upstreamName === 'browser_drop' && paths.success && paths.data.length > 0;
 };
 
 export interface BrowserGrant {
@@ -925,16 +929,45 @@ export const createStepTokenStore = ({
 /** Replaces a sensitive field's value wherever it leaked into tool text. */
 export const MASKED_VALUE = '[masked]';
 
-export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values
-    .toSorted((left, right) => right.length - left.length)
-    .reduce((masked, value) => {
-      if (value === '') {
-        return masked;
-      }
+const escapeRegExp = (value: string): string =>
+  value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
-      return masked.split(value).join(MASKED_VALUE);
-    }, text);
+/**
+ * Builds one reusable masker for a set of values: the sorted, alternated
+ * pattern is compiled once and can be applied to every field of a snapshot.
+ */
+export const createSensitiveValueMasker = (
+  values: readonly string[]
+): ((text: string) => string) => {
+  const sortedValues = values
+    .filter(value => value !== '')
+    .toSorted((left, right) => right.length - left.length);
+
+  if (sortedValues.length === 0) {
+    return text => text;
+  }
+
+  const pattern = new RegExp(sortedValues.map(value => escapeRegExp(value)).join('|'), 'g');
+
+  return text => {
+    if (text === '') {
+      return text;
+    }
+
+    return text
+      .split(MASKED_VALUE)
+      .map(segment => segment.replace(pattern, MASKED_VALUE))
+      .join(MASKED_VALUE);
+  };
+};
+
+export const maskSensitiveValues = (text: string, values: readonly string[]): string => {
+  if (text === '') {
+    return text;
+  }
+
+  return createSensitiveValueMasker(values)(text);
+};
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { RESOURCE_METADATA_PATH, protectedResourceMetadata } from './admin-middleware';
 import { registerApiMetricsRoutes } from './api-metrics-routes';
 import { evaluateAlerts } from './alerting/evaluate';
+import { evaluatePagesHealth } from './alerting/pages-health';
 import { registerAlertingConfigRoutes } from './alerting/config-routes';
 import { SessionMetricsParamsSchema } from './session-metrics-schema';
 import type { SessionMetricsParamsInput } from './session-metrics-schema';
@@ -33,7 +34,8 @@ export default class extends WorkerEntrypoint<Env> {
     try {
       await runScheduledJobs(
         () => evaluateAlerts(this.env, this.ctx),
-        () => summarizeInternalAuthCounter(this.env, this.ctx, controller.scheduledTime)
+        () => summarizeInternalAuthCounter(this.env, this.ctx, controller.scheduledTime),
+        () => evaluatePagesHealth(this.env, { ctx: this.ctx })
       );
     } finally {
       await signals;

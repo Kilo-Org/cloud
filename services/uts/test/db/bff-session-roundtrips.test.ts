@@ -69,17 +69,18 @@ async function insertSession(
   const tokenHash = sha256(token());
   if (handle === undefined) {
     const { rows } = await owner.query<{ id: string }>(
-      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
-       VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '29 days')
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, proven_auth_time, amr,
+         idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), now(), '{oauth}', now() + interval '14 days', now() + interval '29 days')
        RETURNING id`,
       [accountId, tokenHash]
     );
     return { id: rows[0].id, tokenHash };
   }
   const { rows } = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
-       handle_hash, handle_issued_at, handle_auth_time, handle_amr)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '29 days',
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, proven_auth_time, amr,
+       idle_expires_at, expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+     VALUES ($1, $2, now(), now(), '{oauth}', now() + interval '14 days', now() + interval '29 days',
        $3, now() - make_interval(secs => $4), now() - make_interval(secs => $4), '{oauth}')
      RETURNING id`,
     [accountId, tokenHash, sha256(handle), handleAuthSecondsAgo]

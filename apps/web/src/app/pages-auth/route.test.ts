@@ -34,26 +34,32 @@ describe('GET /pages-auth', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  test('sends a signed-in person to the fixed callback with a code for them', async () => {
-    const response = await enter(queryOf(PAGES_DEV, STATE));
+  test.each([
+    ['pages', 'https://pages.kiloapps.io'],
+    [PAGES_DEV, 'https://pages-dev.kiloapps.io'],
+  ])(
+    'sends a signed-in person to the fixed callback with a code for %s',
+    async (audience, expectedOrigin) => {
+      const response = await enter(queryOf(audience, STATE));
 
-    expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
-    expect(response.status).toBe(303);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
+      expect(response.status).toBe(303);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
 
-    const location = new URL(response.headers.get('location') ?? '');
-    expect(location.origin).toBe('https://pages-dev.kiloapps.io');
-    expect(location.pathname).toBe('/api/auth/kilo/callback');
-    expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
-    expect(location.searchParams.get('state')).toBe(STATE);
-    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
-      userId: 'user-1',
-      audience: PAGES_DEV,
-      state: STATE,
-      challenge: CHALLENGE,
-    });
-  });
+      const location = new URL(response.headers.get('location') ?? '');
+      expect(location.origin).toBe(expectedOrigin);
+      expect(location.pathname).toBe('/api/auth/kilo/callback');
+      expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
+      expect(location.searchParams.get('state')).toBe(STATE);
+      expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+        userId: 'user-1',
+        audience,
+        state: STATE,
+        challenge: CHALLENGE,
+      });
+    }
+  );
 
   test('sign-in is asked to come back to the same link', async () => {
     await enter(queryOf(PAGES_DEV, STATE));
@@ -151,7 +157,7 @@ describe('GET /pages-auth', () => {
     ['an audience that is not a deployment', queryOf('kilo-api', STATE)],
     ['an origin instead of an audience', queryOf('https://pages-dev.kiloapps.io', STATE)],
     ['a different case', queryOf('PAGES-DEV', STATE)],
-    ['the retired production deployment', queryOf('pages', STATE)],
+    ['an unknown Pages deployment', queryOf('pages-staging', STATE)],
     ['a short state', queryOf(PAGES_DEV, 'short')],
     ['a state with other characters', queryOf(PAGES_DEV, `${'S'.repeat(42)}/`)],
     ['a repeated state', `${queryOf(PAGES_DEV, STATE)}&state=${STATE}`],

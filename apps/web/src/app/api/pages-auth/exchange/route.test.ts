@@ -76,8 +76,9 @@ const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
-/** The retired production deployment; no longer a client. */
-const PAGES_RETIRED = 'pages';
+/** The production Pages deployment. */
+const PAGES_PROD = 'pages';
+const PAGES_PROD_ORIGIN = 'https://pages.kiloapps.io';
 const PAGES_DEV = 'pages-dev';
 const PAGES_DEV_SCOPE = 'pages-dev:tools.use';
 const SESSION_ID = '22e88d44-944f-40ff-ad96-1effbeeecd25';
@@ -137,9 +138,9 @@ const STS_GRANT = {
 /** Accepts only the scoped token, so a wrong bearer is the verifier's refusal. */
 function acceptSts() {
   jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
-  jest.mocked(verifyServiceToken).mockImplementation(async request =>
+  jest.mocked(verifyServiceToken).mockImplementation(async (request, _deployment, grants) =>
     extractBearerToken(request.headers.get('authorization')) === STS_BEARER
-      ? { ok: true, grant: STS_GRANT }
+      ? { ok: true, grant: grants[0] ?? STS_GRANT }
       : {
           ok: false,
           response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
@@ -327,7 +328,7 @@ describe('POST /api/pages-auth/exchange', () => {
           await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
         ).toBe(true);
         expect(
-          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_RETIRED })
+          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_PROD })
         ).toBe(false);
         expect(
           await isPagesMemberSearchProofFor(proof, { userId: 'user-2', audience: PAGES_DEV })
@@ -775,15 +776,25 @@ describe('POST /api/pages-auth/exchange', () => {
     expect(mockedFindUserById).not.toHaveBeenCalled();
   });
 
-  test('refuses the retired production deployment as an audience, whatever it presents', async () => {
-    const response = await exchange({
-      code: await codeFor(PAGES_RETIRED),
-      audience: PAGES_RETIRED,
-      state: STATE,
-    });
+  test('accepts the production Pages deployment with its own origin and STS workload', async () => {
+    const response = await exchange(
+      {
+        code: await codeFor(PAGES_PROD),
+        audience: PAGES_PROD,
+        state: STATE,
+        origin: PAGES_PROD_ORIGIN,
+        verifier: VERIFIER,
+      },
+      STS_BEARER
+    );
 
-    expect(response.status).toBe(401);
-    expect(mockedFindUserById).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalledWith(
+      expect.anything(),
+      STS_DEPLOYMENT,
+      [expect.objectContaining({ scope: 'web:pages-auth.exchange', workload: 'pages' })],
+      expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
+    );
   });
 
   test('refuses an audience that is not a deployment, whatever it presents', async () => {
@@ -800,7 +811,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('refuses a code minted for another deployment', async () => {
     const response = await exchange({
-      code: await codeFor(PAGES_RETIRED),
+      code: await codeFor(PAGES_PROD),
       audience: PAGES_DEV,
       state: STATE,
     });
@@ -939,7 +950,7 @@ describe('POST /api/pages-auth/exchange', () => {
     });
 
     test.each([
-      ['a token for the retired production deployment', tokenFor({ audience: PAGES_RETIRED })],
+      ['a token for the production deployment', tokenFor({ audience: PAGES_PROD })],
       ['a token for another audience', tokenFor({ audience: 'kilo-api' })],
     ])('refuses %s', async (_name, token) => {
       const response = await exchange({ token, audience: PAGES_DEV });
@@ -1117,7 +1128,8 @@ describe('POST /api/pages-auth/exchange', () => {
         transport: {
           ...issuer.transport(feed),
           scopeRegistry: (audience, scope) =>
-            audience === PAGES_DEV && scope === PAGES_DEV_SCOPE
+            (audience === PAGES_DEV && scope === PAGES_DEV_SCOPE) ||
+            (audience === PAGES_PROD && scope === 'pages:tools.use')
               ? { requiresSession: true, patEligible: false }
               : null,
         },
@@ -1181,16 +1193,23 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(codeResponse.status).toBe(200);
     });
 
-    test('does not treat the retired production deployment as a client', async () => {
-      const token = await issuer.token(claims({ aud: PAGES_RETIRED, scope: 'pages:tools.use' }));
-      const response = await exchange({ token, audience: PAGES_RETIRED });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: 'invalid_client' });
-      expect(mockUtsTransport).not.toHaveBeenCalled();
+    test('accepts a pages:tools.use UTS token for the production Pages deployment', async () => {
+      const token = await issuer.token(claims({ aud: PAGES_PROD, scope: 'pages:tools.use' }));
+      const response = await exchange({ token, audience: PAGES_PROD });
+      expect(response.status).toBe(200);
+      expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
+    });
+
+    test('refuses a UTS token minted for the other Pages deployment', async () => {
+      const prodToken = await issuer.token(claims({ aud: PAGES_PROD, scope: 'pages:tools.use' }));
+      await expectInvalidToken(await exchange({ token: prodToken, audience: PAGES_DEV }));
+
+      const devToken = await issuer.token(claims({ aud: PAGES_DEV, scope: PAGES_DEV_SCOPE }));
+      await expectInvalidToken(await exchange({ token: devToken, audience: PAGES_PROD }));
     });
 
     test.each([
-      ['multiple audiences', { aud: [PAGES_DEV, PAGES_RETIRED] }],
+      ['multiple audiences', { aud: [PAGES_DEV, PAGES_PROD] }],
       ['other issuer', { iss: 'https://untrusted.test' }],
       ['other environment', { env: 'production' }],
       ['no session', { sid: undefined }],

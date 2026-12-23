@@ -178,17 +178,17 @@ vars:
       - github-env:byoc-proxy-production
   RUNNER_DEFAULT_LABEL:
     description: Default GitHub Actions runner label.
-    production: blacksmith-2vcpu-ubuntu-2404
+    production: blacksmith-2vcpu-ubuntu-2404-arm
     targets:
       - github:repo
   RUNNER_LARGE_LABEL:
     description: Large GitHub Actions runner label.
-    production: blacksmith-8vcpu-ubuntu-2404
+    production: blacksmith-8vcpu-ubuntu-2404-arm
     targets:
       - github:repo
   RUNNER_MEDIUM_LABEL:
     description: Medium GitHub Actions runner label.
-    production: blacksmith-4vcpu-ubuntu-2404
+    production: blacksmith-4vcpu-ubuntu-2404-arm
     targets:
       - github:repo
   VERCEL_FIREWALL_OIDC_POLICY_ID:

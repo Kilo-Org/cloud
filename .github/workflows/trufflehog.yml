@@ -5,10 +5,17 @@ on:
     branches:
       - main
   pull_request:
+  merge_group:
+  schedule:
+    # Daily full-history scan catches secrets in older commits and in the
+    # current tree even when no PR or push touched them.
+    - cron: '17 3 * * *'
 
-# Cancel in-progress runs when a new commit is pushed to the same PR
+# Cancel in-progress runs when a new commit is pushed to the same PR.
+# Key scheduled full-history scans separately from main pushes so queued
+# pushes never cancel a pending scheduled scan.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -16,19 +23,55 @@ permissions:
 
 jobs:
   trufflehog:
-    # Scanning runs one worker per CPU, so the large runner halves the scan wall
-    # time while the mirrored checkout replaces the cold full history fetch.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 15
+    # Pull requests, merge groups, and main pushes scan only the commit diff on
+    # the default 2-vCPU runner using the local git mirror. The daily
+    # full-history scan is non-blocking and runs on flex scheduling.
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
+          persist-credentials: false
           # TruffleHog runs git inside a Docker container that mounts only the
           # workspace, so dissociate copies mirror objects into .git/objects.
           dissociate: true
+
+      - name: Setup Node
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # On canonical main pushes, skip the scan when a merge_group run of this
+      # workflow already scanned the exact Git tree at HEAD^{tree}.
+      - name: Verify canonical merge-queue scan reuse on main
+        id: main_reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: trufflehog.yml
+        run: |
+          res=$(node scripts/ci/verify-main-tree-reuse.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
+      - name: Secret Scanning (merge group)
+        if: >-
+          github.event_name == 'merge_group' &&
+          github.event.merge_group.base_sha != github.event.merge_group.head_sha
+        uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
+        with:
+          base: ${{ github.event.merge_group.base_sha }}
+          head: ${{ github.event.merge_group.head_sha }}
+          extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt
+
       - name: Secret Scanning
+        if: github.event_name != 'merge_group' && steps.main_reuse.outputs.reused != 'true'
         uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
         with:
           extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt

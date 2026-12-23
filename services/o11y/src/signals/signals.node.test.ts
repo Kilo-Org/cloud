@@ -466,6 +466,89 @@ describe('invariants', () => {
     );
   });
 
+  it('fails closed on malformed numeric fields instead of coercing them to zero', () => {
+    const malformedByokAmounts: unknown[] = [
+      null,
+      '',
+      '   ',
+      false,
+      true,
+      [],
+      -1,
+      1.5,
+      '01x',
+      9007199254740992,
+      '9007199254740993',
+    ];
+    for (const billedAmountMicrousd of malformedByokAmounts) {
+      const result = evaluateInvariant(
+        'byok_errored_billed_managed',
+        [
+          {
+            requestId: 'r1',
+            credentialSource: 'byok',
+            outcome: 'errored',
+            billedSource: 'managed',
+            billedAmountMicrousd,
+          },
+        ],
+        { nowMs }
+      );
+      expect(result.kind, JSON.stringify(billedAmountMicrousd)).toBe('schema_error');
+    }
+
+    const malformedActivity: unknown[] = [
+      '',
+      '   ',
+      false,
+      true,
+      [],
+      -1,
+      1.5,
+      9007199254740992,
+      '9007199254740993',
+    ];
+    for (const lastActivityAtMs of malformedActivity) {
+      const result = evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs }],
+        { nowMs }
+      );
+      expect(result.kind, JSON.stringify(lastActivityAtMs)).toBe('schema_error');
+    }
+
+    // Valid JS numbers and PostgreSQL bigint numeric strings still parse.
+    expect(
+      evaluateInvariant(
+        'byok_errored_billed_managed',
+        [
+          {
+            requestId: 'r1',
+            credentialSource: 'byok',
+            outcome: 'errored',
+            billedSource: 'managed',
+            billedAmountMicrousd: '0',
+          },
+        ],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+    expect(
+      evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs: String(T0) }],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+    expect(
+      evaluateInvariant(
+        'live_session_null_last_activity',
+        [{ sessionId: 's1', status: 'live', lastActivityAtMs: T0 }],
+        { nowMs }
+      ).kind
+    ).toBe('compliant');
+  });
+
   it('stuck_job_zero_completions fires only past two intervals with zero completions', () => {
     expect(
       evaluateInvariant(
@@ -843,19 +926,122 @@ describe('signal runner', () => {
     expect(requests).toHaveLength(0);
   });
 
-  it('seeds a silent chronic episode while the detector is collecting its baseline', async () => {
+  it('seeds a silent chronic episode during baseline, then notifies it exactly once', async () => {
     const finding = sampleFinding();
     const { requests, fetchImpl } = recordingFetch();
     const seeded = await run({ findings: [finding], baseline: ['zero_success'], fetchImpl });
     expect(requests).toHaveLength(0);
     expect(seeded.episodes.get(finding.fingerprint)?.episode.state).toBe('chronic');
-    // The persisting failure stays silent after the baseline completes.
-    await run({
+    // Once the baseline completes, the persisting failure is investigated once.
+    const notified = await run({
       findings: [finding],
       episodes: seeded.episodes,
       fetchImpl,
       nowMs: T0 + 5 * MINUTE,
     });
+    expect(notified.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body.episode.state).toBe('chronic');
+    // It then stays silent while chronic.
+    const silent = await run({
+      findings: [finding],
+      episodes: notified.episodes,
+      fetchImpl,
+      nowMs: T0 + 10 * MINUTE,
+    });
+    expect(silent.summary.dispatched).toBe(0);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('keeps a baseline seed across resolving and reopening during baseline, then one-shots once', async () => {
+    const finding = sampleFinding();
+    const { requests, fetchImpl } = recordingFetch();
+    let state = (await run({ findings: [finding], baseline: ['zero_success'], fetchImpl }))
+      .episodes;
+    expect(state.get(finding.fingerprint)).toMatchObject({
+      episode: { state: 'chronic' },
+      baselineSeeded: true,
+      dispatchedOpen: false,
+    });
+
+    // Three clean baseline runs resolve it; resolving clears the seed.
+    for (let i = 1; i <= 3; i++) {
+      state = (
+        await run({
+          episodes: state,
+          baseline: ['zero_success'],
+          fetchImpl,
+          nowMs: T0 + i * MINUTE,
+        })
+      ).episodes;
+    }
+    expect(state.get(finding.fingerprint)?.episode.state).toBe('closed');
+    expect(state.get(finding.fingerprint)?.baselineSeeded).toBeUndefined();
+
+    // Reopening during baseline seeds chronic again and is tracked as baseline-seeded.
+    state = (
+      await run({
+        findings: [finding],
+        episodes: state,
+        baseline: ['zero_success'],
+        fetchImpl,
+        nowMs: T0 + 4 * MINUTE,
+      })
+    ).episodes;
+    expect(state.get(finding.fingerprint)).toMatchObject({
+      episode: { state: 'chronic' },
+      baselineSeeded: true,
+      dispatchedOpen: false,
+    });
+    expect(requests).toHaveLength(0);
+
+    // Once the baseline completes, the one-shot open is delivered exactly once.
+    const notified = await run({
+      findings: [finding],
+      episodes: state,
+      fetchImpl,
+      nowMs: T0 + 5 * MINUTE,
+    });
+    expect(notified.summary.dispatched).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body).toMatchObject({
+      fingerprint: finding.fingerprint,
+      episode: { state: 'chronic' },
+    });
+    expect(notified.episodes.get(finding.fingerprint)).toMatchObject({
+      dispatchedOpen: true,
+    });
+    expect(notified.episodes.get(finding.fingerprint)?.baselineSeeded).toBeUndefined();
+  });
+
+  it('does not one-shot a two-cycle flap promoted to chronic without a baseline seed', async () => {
+    const finding = sampleFinding();
+    const closedFlap: StoredSignalEpisode = {
+      episode: {
+        state: 'closed',
+        consecutiveBelowCount: 0,
+        cycleTimestampsMs: [T0 - 2 * HOUR, T0 - HOUR],
+      },
+      finding,
+      dispatchedOpen: false,
+    };
+    const { requests, fetchImpl } = recordingFetch();
+    const promoted = await run({
+      findings: [finding],
+      episodes: new Map([[finding.fingerprint, closedFlap]]),
+      fetchImpl,
+    });
+    expect(promoted.summary.dispatched).toBe(0);
+    expect(requests).toHaveLength(0);
+    expect(promoted.episodes.get(finding.fingerprint)?.episode.state).toBe('chronic');
+    expect(promoted.episodes.get(finding.fingerprint)?.baselineSeeded).toBeUndefined();
+    const still = await run({
+      findings: [finding],
+      episodes: promoted.episodes,
+      fetchImpl,
+      nowMs: T0 + 5 * MINUTE,
+    });
+    expect(still.summary.dispatched).toBe(0);
     expect(requests).toHaveLength(0);
   });
 

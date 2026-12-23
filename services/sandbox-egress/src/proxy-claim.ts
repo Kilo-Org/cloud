@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -31,11 +31,12 @@ export const DEFAULT_SIGNAL_MARKER_FILE = '/var/lib/kilo-proxy/signal-complete';
  */
 export const DEFAULT_CLAIM_CONFIRMED_FILE = '/run/kilo-proxy/claim-confirmed';
 /**
- * Written when reconciliation yields .10 to another ENI. The release updater restarts the proxy,
- * which pulls in the failed claim unit again; this marker makes that boot exit before the takeover
- * claim, so it cannot take .10 back from the healthy replacement.
+ * Written when the proxy yields .10 to another ENI. It lives on persistent storage alongside the
+ * signal marker because the release updater restarts the proxy and a host reboot wipes /run; this
+ * marker makes every later boot exit before the takeover claim, so a displaced proxy cannot take
+ * .10 and the Elastic IP back from a healthy replacement.
  */
-export const DEFAULT_CLAIM_YIELDED_FILE = '/run/kilo-proxy/claim-yielded';
+export const DEFAULT_CLAIM_YIELDED_FILE = '/var/lib/kilo-proxy/claim-yielded';
 
 export interface ProxyClaimConfig {
   installationId: string;
@@ -87,6 +88,17 @@ function ownsAddressAndEip(
   expectedEgressIp: string
 ): boolean {
   return state.localIpv4s.includes(proxyAddress) && state.publicIp === expectedEgressIp;
+}
+
+function addressOwnedByPeer(
+  address: { networkInterfaceId?: string; instanceId?: string },
+  interfaceId: string,
+  instanceId: string
+): boolean {
+  return Boolean(
+    (address.networkInterfaceId !== undefined && address.networkInterfaceId !== interfaceId) ||
+    (address.instanceId !== undefined && address.instanceId !== instanceId)
+  );
 }
 
 async function waitForImdsOwnership(input: {
@@ -171,6 +183,137 @@ export type ProxyClaimBootResult =
   | { skipped: 'yielded' };
 
 /**
+ * Boot path for an instance that already completed its initial CloudFormation signal and then
+ * rebooted. /run markers and the local /32 were wiped, but the stack is finished: never use a
+ * forcible takeover claim, never signal FAILURE, and never unassign address ownership this ENI
+ * already holds. Restore local state if IMDS still confirms ownership; otherwise yield to a peer
+ * ENI holding .10, or reclaim an unassigned .10 without AllowReassignment.
+ */
+async function proxyClaimPostSignalBoot(
+  deps: ProxyClaimDeps,
+  input: {
+    expectedFile: string;
+    yieldedFile: string;
+    sleep: (ms: number) => Promise<void>;
+    now: () => number;
+  }
+): Promise<ProxyClaimBootResult> {
+  const { expectedFile, yieldedFile, sleep, now } = input;
+  const state = await deps.networkState();
+  const storedExpectedIp = await deps.readExpectedEgressIp(expectedFile);
+  const yieldToPeer = async (releasePrivateIp = false): Promise<ProxyClaimBootResult> => {
+    await deps.writeClaimYielded(yieldedFile);
+    await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+    if (releasePrivateIp) {
+      await deps.aws
+        .unassignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress)
+        .catch(() => {});
+    }
+    return { skipped: 'yielded' };
+  };
+
+  if (state.localIpv4s.includes(deps.config.proxyAddress) && state.publicIp) {
+    let expectedEgressIp = storedExpectedIp;
+    if (!expectedEgressIp) {
+      // /run is wiped on reboot, so verify the address IMDS reports against the allocation
+      // instead of trusting any public IP attached to this ENI.
+      const address = await deps.aws.describeAddress(deps.config.egressAllocationId);
+      if (address && !addressOwnedByPeer(address, state.interfaceId, deps.identity.instanceId)) {
+        expectedEgressIp = address.publicIp;
+      }
+    }
+    if (expectedEgressIp && state.publicIp === expectedEgressIp) {
+      await deps.configureLocalAddress(deps.config.proxyAddress);
+      await deps.writeExpectedEgressIp(expectedFile, state.publicIp);
+      return { interfaceId: state.interfaceId, expectedEgressIp: state.publicIp };
+    }
+  }
+
+  let awaitingImdsOwnership = false;
+  try {
+    const [holders, address] = await Promise.all([
+      deps.aws.describeNetworkInterfacesByPrivateIp(
+        deps.config.publicSubnetId,
+        deps.config.proxyAddress
+      ),
+      deps.aws.describeAddress(deps.config.egressAllocationId),
+    ]);
+    const otherHolder = holders.find(eni => eni.networkInterfaceId !== state.interfaceId);
+    if (otherHolder) return yieldToPeer();
+    if (!address) {
+      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
+    }
+    const weHoldPrivateIp = holders.some(eni => eni.networkInterfaceId === state.interfaceId);
+    let claimedPrivateIp = weHoldPrivateIp;
+    if (addressOwnedByPeer(address, state.interfaceId, deps.identity.instanceId)) {
+      return yieldToPeer(claimedPrivateIp);
+    }
+    const expectedEgressIp = address.publicIp;
+    if (!weHoldPrivateIp) {
+      try {
+        await deps.aws.assignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress, false);
+        claimedPrivateIp = true;
+      } catch (error) {
+        // A replacement may win the claim between DescribeNetworkInterfaces and Assign. Re-check
+        // before surfacing the error so a lost race yields cleanly instead of retrying blindly.
+        const racedHolders = await deps.aws.describeNetworkInterfacesByPrivateIp(
+          deps.config.publicSubnetId,
+          deps.config.proxyAddress
+        );
+        const racedOwner = racedHolders.find(eni => eni.networkInterfaceId !== state.interfaceId);
+        if (racedOwner) return yieldToPeer();
+        throw error;
+      }
+    }
+    try {
+      // Never forcibly take the Elastic IP back from a peer: the post-signal path must yield
+      // instead, and keep AllowReassociation=false so a concurrent claim cannot be stolen.
+      await deps.aws.associateAddress(
+        deps.config.egressAllocationId,
+        state.interfaceId,
+        state.primaryPrivateIp,
+        false
+      );
+    } catch (error) {
+      const [racedHolders, racedAddress] = await Promise.all([
+        deps.aws.describeNetworkInterfacesByPrivateIp(
+          deps.config.publicSubnetId,
+          deps.config.proxyAddress
+        ),
+        deps.aws.describeAddress(deps.config.egressAllocationId),
+      ]);
+      const racedOwner = racedHolders.find(eni => eni.networkInterfaceId !== state.interfaceId);
+      if (
+        racedOwner ||
+        (racedAddress &&
+          addressOwnedByPeer(racedAddress, state.interfaceId, deps.identity.instanceId))
+      ) {
+        return yieldToPeer(claimedPrivateIp);
+      }
+      throw error;
+    }
+    await deps.configureLocalAddress(deps.config.proxyAddress);
+    awaitingImdsOwnership = true;
+    await waitForImdsOwnership({
+      networkState: deps.networkState,
+      proxyAddress: deps.config.proxyAddress,
+      expectedEgressIp,
+      timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
+      sleep,
+      now,
+    });
+    awaitingImdsOwnership = false;
+    await deps.writeExpectedEgressIp(expectedFile, expectedEgressIp);
+    return { interfaceId: state.interfaceId, expectedEgressIp };
+  } catch (error) {
+    if (awaitingImdsOwnership) {
+      await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+/**
  * Option B boot sequence (runs before dnsmasq and stack-proxy.mjs):
  * 1. Preflight while on ephemeral IP (old proxy untouched): verify EIP and SSM proxy CA access.
  * 2. Claim 10.84.0.10 + associate EIP onto primary private IP.
@@ -181,6 +324,10 @@ export type ProxyClaimBootResult =
  * only because the proxy start pulled in the failed claim. It then does no AWS work: the takeover
  * claim could take the address back from a replacement that claimed it meanwhile. The same applies
  * when reconciliation yielded .10 to a replacement.
+ *
+ * Once the persistent signal-complete marker exists, the stack is finished and a reboot must never
+ * perform a forcible takeover: it restores ownership from IMDS or yields/reclaims without
+ * AllowReassignment, and never signals CloudFormation FAILURE.
  */
 export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<ProxyClaimBootResult> {
   const sleep = deps.sleep ?? (ms => delay(ms));
@@ -188,10 +335,14 @@ export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<ProxyClaimBo
   const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
   const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
   const yieldedFile = deps.config.claimYieldedFile ?? DEFAULT_CLAIM_YIELDED_FILE;
+  const signalFile = deps.config.signalMarkerFile ?? DEFAULT_SIGNAL_MARKER_FILE;
   let claimedInterfaceId: string | undefined;
 
   if (await deps.hasClaimConfirmed(confirmedFile)) return { skipped: 'reconcile-confirmed' };
   if (await deps.hasClaimYielded(yieldedFile)) return { skipped: 'yielded' };
+  if (await deps.hasSignalMarker(signalFile)) {
+    return proxyClaimPostSignalBoot(deps, { expectedFile, yieldedFile, sleep, now });
+  }
 
   try {
     // Stage 1: Preflight while on ephemeral IP (old proxy remains untouched).
@@ -439,6 +590,33 @@ async function removeKernelAddress(address: string) {
   await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
 }
 
+async function writeFileAtomically(path: string, content: string) {
+  const directory = dirname(path);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const tmp = `${path}.tmp-${process.pid}`;
+  const handle = await open(tmp, 'w', 0o600);
+  try {
+    await handle.writeFile(content);
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  const dirHandle = await open(directory, 'r').catch(() => undefined);
+  if (dirHandle) {
+    await dirHandle.sync().catch(() => {});
+    await dirHandle.close().catch(() => {});
+  }
+}
+
 const envSchema = awsStackProxyEnvV2Schema
   .pick({
     KILO_INSTALLATION_ID: true,
@@ -480,10 +658,7 @@ async function runCli(mode: string | undefined) {
     configureLocalAddress: configureKernelAddress,
     removeLocalAddress: removeKernelAddress,
     writeExpectedEgressIp: async (path, publicIp) => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const tmp = `${path}.tmp-${process.pid}`;
-      await writeFile(tmp, `${publicIp}\n`, { mode: 0o600 });
-      await rename(tmp, path);
+      await writeFileAtomically(path, `${publicIp}\n`);
     },
     readExpectedEgressIp: async path => {
       try {
@@ -499,8 +674,7 @@ async function runCli(mode: string | undefined) {
       await rm(path, { force: true });
     },
     writeSignalMarker: async path => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+      await writeFileAtomically(path, `${new Date().toISOString()}\n`);
     },
     hasSignalMarker: async path => existsSync(path),
     restartProxy: async () => {
@@ -516,13 +690,11 @@ async function runCli(mode: string | undefined) {
     },
     hasClaimConfirmed: async path => existsSync(path),
     writeClaimConfirmed: async path => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+      await writeFileAtomically(path, `${new Date().toISOString()}\n`);
     },
     hasClaimYielded: async path => existsSync(path),
     writeClaimYielded: async path => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+      await writeFileAtomically(path, `${new Date().toISOString()}\n`);
     },
     removeClaimYielded: async path => {
       await rm(path, { force: true });

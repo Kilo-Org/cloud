@@ -23,12 +23,32 @@ const sqlAsText: Plugin = {
 
 // `src/telemetry/report-consumer.glanceable.test.ts` loads
 // `apps/web/src/lib/active-sessions-list.ts` so the real active-session query
-// stays under test. That file imports its own modules through the web app's
-// `@/…` alias and through `@kilocode/web-shared/lib/…`, neither of which this
-// service resolves by package name, so map both here. Only those two prefixes
-// are rewritten: `@kilocode/db/…`, `@cloudflare/…` and friends keep their
+// stays under test. That file's graph imports its own modules through the web
+// app's `@/…` alias and through `@kilocode/web-shared/lib/…`, neither of which
+// this service resolves by package name, so map both here. Only the `@/` modules
+// that graph imports have aliases: a directory-wide alias makes the
+// affected-workspace detector walk all of `apps/web/src` and fail closed onto
+// every web change. `@kilocode/db/…`, `@cloudflare/…` and friends keep their
 // package names.
-const webAppSrc = fileURLToPath(new URL('../../apps/web/src/', import.meta.url).href);
+const webAppAliases = [
+  ['@/lib/active-sessions-read-error', '../../apps/web/src/lib/active-sessions-read-error.ts'],
+  ['@/lib/auth/kilo-token-signing', '../../apps/web/src/lib/auth/kilo-token-signing.ts'],
+  ['@/lib/bounded-service-fetch', '../../apps/web/src/lib/bounded-service-fetch.ts'],
+  [
+    '@/lib/cloud-agent/hosted-session-rows',
+    '../../apps/web/src/lib/cloud-agent/hosted-session-rows.ts',
+  ],
+  [
+    '@/lib/cloud-agent/session-sync-summaries',
+    '../../apps/web/src/lib/cloud-agent/session-sync-summaries.ts',
+  ],
+  ['@/lib/session-associated-pr', '../../apps/web/src/lib/session-associated-pr.ts'],
+  ['@/lib/session-ingest-web-request', '../../apps/web/src/lib/session-ingest-web-request.ts'],
+  ['@/lib/web-config.server', '../../apps/web/src/lib/web-config.server.ts'],
+].map(([find, relative]) => ({
+  find,
+  replacement: fileURLToPath(new URL(relative, import.meta.url).href),
+}));
 const webSharedSrc = fileURLToPath(new URL('../../packages/web-shared/src/', import.meta.url).href);
 const durableObjectsStub = fileURLToPath(
   new URL('./test/stubs/cloudflare-durable-objects.ts', import.meta.url).href
@@ -53,7 +73,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },
-      { find: /^@\//, replacement: webAppSrc },
+      ...webAppAliases,
       { find: /^@kilocode\/web-shared\//, replacement: webSharedSrc },
     ],
   },

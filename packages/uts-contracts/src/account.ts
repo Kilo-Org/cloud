@@ -1,6 +1,6 @@
 import { BotKeyRecordSchema, PatRecordSchema } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { ServiceAccountUserIdSchema } from './bot-identities';
+import { ServiceAccountUserIdSchema, StoredServiceAccountUserIdSchema } from './bot-identities';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -125,7 +125,7 @@ export const CreateBotKeyRequestSchema = z.strictObject({
 const BotKeyFieldsSchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
-  bot_user_id: z.string().min(1).nullable().optional(),
+  bot_user_id: StoredServiceAccountUserIdSchema.nullable().optional(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
@@ -144,7 +144,7 @@ export const UTS_JWT_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:jwt';
 
 export const CreateOidcTrustPolicyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
-  bot_user_id: z.string().min(1).max(128),
+  bot_user_id: ServiceAccountUserIdSchema,
   issuer: z.string().url().max(512),
   audience: z.string().min(1).max(512).optional(),
   subject_pattern: z.string().min(1).max(255),
@@ -161,7 +161,7 @@ export type CreateOidcTrustPolicyRequest = z.infer<typeof CreateOidcTrustPolicyR
 export const OidcTrustPolicySummarySchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
-  bot_user_id: z.string().min(1),
+  bot_user_id: StoredServiceAccountUserIdSchema,
   name: z.string().min(1),
   issuer: z.string().min(1),
   audience: z.string().min(1),

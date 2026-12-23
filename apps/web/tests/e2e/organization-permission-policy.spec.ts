@@ -1799,6 +1799,20 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           await expect
             .poll(() => name.evaluate(input => (input as HTMLInputElement).selectionStart))
             .toBe(0);
+          const guidance = drawer.getByRole('region', {
+            name: 'How organization permissions combine',
+          });
+          await expect(guidance).toBeVisible();
+          await expect(guidance).toContainText(
+            'Allow only means the organization does not restrict the action. It does not force execution: local, MDM, sandbox, hard-agent or another managed layer may still ask or deny.'
+          );
+          await expect(guidance).toContainText(
+            'All OS is the baseline. Matching Linux, macOS or Windows rules are added to it. An OS-specific Allow cannot relax an All OS Ask or Deny.'
+          );
+          await drawer.getByRole('tab', { name: 'MCP & Custom', exact: true }).click();
+          await expect(guidance).toBeVisible();
+          await expect(drawer.getByRole('region', { name: 'MCP tools' })).toBeVisible();
+          await drawer.getByRole('tab', { name: 'Built-in & Shell', exact: true }).click();
           await name.fill('Invalid draft');
           const json = await openPolicyJson(drawer);
           await expect(
@@ -2054,10 +2068,30 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         async () => {
           await button(page, 'Inspect member policy').click();
           const drawer = activeDrawer(page);
+          await expect(drawer).toContainText('Cloud-resolved policy input to Core');
+          await expect(drawer).toContainText('not a final runtime command decision');
+          await expect(drawer).toContainText(
+            'Local, MDM, sandbox and hard-agent restrictions are not represented'
+          );
           await drawer.getByLabel('Member', { exact: true }).selectOption(member.id);
           const revision = await permissionFixture.readRevision();
           await expect(drawer.getByText(`Revision ${revision}`, { exact: true })).toBeVisible();
+          await expect(drawer.getByText('Execution OS: All OS', { exact: true })).toBeVisible();
           await expectClientConfiguration(drawer, true);
+          const sources = drawer.getByRole('region', { name: 'Policy sources' });
+          await expect(sources).toContainText('Cloud-resolved input to Core');
+          await expect(sources).toContainText('not a final runtime command decision');
+          await expect(
+            sources.getByRole('list', { name: 'Organization default policy sources' })
+          ).toContainText(policyNames.browser);
+          await expect(
+            sources.getByRole('heading', { name: `Group: ${group.name}`, exact: true })
+          ).toBeVisible();
+          const groupSources = sources.getByRole('list', {
+            name: `Group policy sources for ${group.name}`,
+          });
+          await expect(groupSources).toContainText(policyNames.groupAllow);
+          await expect(groupSources).toContainText(policyNames.privacy);
 
           const modelAccess = drawer.getByRole('region', { name: 'Model access' });
           const search = modelAccess.getByRole('searchbox', { name: 'Search models' });
@@ -2080,6 +2114,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           expect(allOs).not.toHaveProperty('client_configuration');
 
           await drawer.getByLabel('Execution OS', { exact: true }).selectOption('windows');
+          await expect(drawer.getByText('Execution OS: Windows', { exact: true })).toBeVisible();
           await expectClientConfiguration(drawer, true);
           await expect(json).toContainText('"browser_open": "deny"');
           const windows = await readPolicy();
@@ -2123,6 +2158,12 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
               ...expected([browserAskLayer, browserAllowLayer]),
               response: await client.getPolicy(),
             });
+            expect(omitted.body).not.toHaveProperty('sources');
+            const memberResponseText = JSON.stringify(omitted.body);
+            expect(memberResponseText).not.toContain(policyNames.browser);
+            expect(memberResponseText).not.toContain(policyNames.groupAllow);
+            expect(memberResponseText).not.toContain(policyNames.privacy);
+            expect(memberResponseText).not.toContain(group.name);
             const linux = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
               response: await client.getPolicy('linux', { encoding: 'br' }),

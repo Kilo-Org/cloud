@@ -262,7 +262,7 @@ describe('POST /api/auth/native/otp', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_admission_unavailable');
   });
 
-  it('keeps the legacy flow and counts it when admission is absent', async () => {
+  it('admits proofless clients and counts it when admission is absent', async () => {
     const response = await POST(createRequest({ email: 'user@example.com' }));
 
     expect(response.status).toBe(200);

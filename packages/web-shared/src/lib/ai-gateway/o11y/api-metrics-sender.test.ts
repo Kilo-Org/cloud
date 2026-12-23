@@ -380,6 +380,10 @@ describe('api metrics sender, sts', () => {
 
   test('a cold send does not wait for a mint: it drops the metric and renews in the background', async () => {
     const mint = Promise.withResolvers<string>();
+    let mintSettled = false;
+    void mint.promise.finally(() => {
+      mintSettled = true;
+    });
     let started = false;
     mockTokenGetHeld.mockImplementation((_request, ctx) => {
       if (!started) {
@@ -391,9 +395,8 @@ describe('api metrics sender, sts', () => {
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
-    const startedAt = performance.now();
     expect(await runDeferred()).toBe(1);
-    expect(performance.now() - startedAt).toBeLessThan(100);
+    expect(mintSettled).toBe(false);
 
     // Nothing sent and the background mint runs under waitUntil.
     expect(mockFetch).not.toHaveBeenCalled();

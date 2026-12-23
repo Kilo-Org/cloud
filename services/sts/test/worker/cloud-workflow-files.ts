@@ -16,7 +16,6 @@ export const CLOUD_WORKFLOW_FILES = [
   'deploy-audit-relay.yml',
   'deploy-cloud-agent-next.yml',
   'deploy-internal-read-proxy.yml',
-  'deploy-o11y.yml',
   'deploy-production.yml',
   'deploy-sts.yml',
   'deploy-uts-feed.yml',

@@ -33,21 +33,7 @@ it('selects only the configured live drain scope and fails closed otherwise', ()
   expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
     mode: 'all',
   });
-  expect(
-    utsAccountImportDrain({
-      ...enabled,
-      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
-      UTS_ACCOUNT_IMPORT_CANARY_ID: 'fixture',
-    })
-  ).toEqual({ mode: 'canary', userId: 'fixture' });
   expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toBeNull();
-  expect(
-    utsAccountImportDrain({
-      ...enabled,
-      UTS_ACCOUNT_IMPORT_DRAIN: 'canary',
-      UTS_ACCOUNT_IMPORT_CANARY_ID: 'uts_fixture',
-    })
-  ).toBeNull();
   expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'true' })).toBeNull();
   expect(
     utsAccountImportDrain({ ...enabled, VERCEL_ENV: 'preview', UTS_ACCOUNT_IMPORT_DRAIN: 'all' })

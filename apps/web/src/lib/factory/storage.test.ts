@@ -11,6 +11,7 @@ import {
   agent_environment_profiles,
   device_sessions,
   kilocode_users,
+  organizations,
 } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
@@ -48,8 +49,15 @@ import {
   readFactoryJournalPage,
 } from './journal';
 import { applyFactoryMigrations, migrateFactoryDatabase } from './migrate';
+import { bindFactoryConfigurationProfile } from './profile-bindings';
+import { publishFactoryConfigurationProfile } from './profile-publication';
+import { FACTORY_PROFILE_INSTRUCTION_NAME } from './profile-projection';
+import { createCloudProfileStore, type FactoryProfileStore } from './profile-store';
 import {
   attemptInstructions,
+  configurationProfileBindings,
+  configurationProfileManagedItems,
+  configurationProfilePublications,
   contentVersions,
   factoryAccessGrants,
   factoryJournal,
@@ -101,6 +109,40 @@ async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
   return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
 }
 
+function factoryApiRequest(
+  token: string,
+  url: string,
+  options: {
+    method?: string;
+    idempotencyKey?: string;
+    body?: unknown;
+  } = {}
+) {
+  return new Request(url, {
+    method: options.method ?? 'GET',
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(options.idempotencyKey !== undefined
+        ? { 'idempotency-key': options.idempotencyKey }
+        : {}),
+      ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+}
+
+async function loadFactoryRoutes() {
+  const [collection, item, revisions, profile, publish, journal] = await Promise.all([
+    import('@/app/api/factory/configurations/route'),
+    import('@/app/api/factory/configurations/[configurationId]/route'),
+    import('@/app/api/factory/configurations/[configurationId]/revisions/[revisionId]/route'),
+    import('@/app/api/factory/configurations/[configurationId]/profile/route'),
+    import('@/app/api/factory/configurations/[configurationId]/publish/route'),
+    import('@/app/api/factory/configurations/[configurationId]/journal/route'),
+  ]);
+  return { collection, item, revisions, profile, publish, journal };
+}
+
 describe('Factory storage with real PostgreSQL', () => {
   const databaseName = `factory_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Client | undefined;
@@ -142,11 +184,13 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 6 }]);
+    expect(result.rows).toEqual([{ count: 7 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
     expect(columns.rows).toEqual([
+      { table_name: 'configuration_profile_bindings', column_name: 'owner_id' },
+      { table_name: 'configuration_profile_publications', column_name: 'owner_id' },
       { table_name: 'configurations', column_name: 'owner_id' },
       { table_name: 'content_versions', column_name: 'owner_id' },
       { table_name: 'idempotency_records', column_name: 'owner_id' },
@@ -156,9 +200,12 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
     );
     expect(tables.rows).toEqual([
+      { table_name: 'configuration_profile_bindings' },
+      { table_name: 'configuration_profile_managed_items' },
+      { table_name: 'configuration_profile_publications' },
       { table_name: 'configuration_revision_skills' },
       { table_name: 'configuration_revisions' },
       { table_name: 'configurations' },
@@ -182,9 +229,10 @@ describe('Factory storage with real PostgreSQL', () => {
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
-      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
+      'factory_configuration_profile_publications_revision_idx',
       'factory_configuration_revisions_prompt_content_idx',
       'factory_configuration_skills_content_idx',
       'factory_journal_configuration_cursor_idx',
@@ -214,20 +262,21 @@ describe('Factory storage with real PostgreSQL', () => {
     expect(currentRevisionConstraint.rows[0]?.definition).toMatch(
       /foreign key \(id, current_revision_id\) references factory\.configuration_revisions\(configuration_id, id\) deferrable initially deferred/i
     );
-    const taskRevisionConstraint = await client!.query<{
-      condeferrable: boolean;
-      condeferred: boolean;
-      definition: string;
-    }>(
-      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_tasks_current_revision_fk'"
+    const profileConstraints = await client!.query<{ conname: string }>(
+      "select conname from pg_constraint where connamespace = 'factory'::regnamespace and conname in ('factory_configuration_profile_bindings_profile_unique', 'factory_configuration_profile_managed_cloud_unique', 'factory_profile_binding_pending', 'factory_profile_publication_confirmed_pair', 'factory_profile_publication_confirmed_status') order by conname"
     );
-    expect(taskRevisionConstraint.rows).toHaveLength(1);
-    expect(taskRevisionConstraint.rows[0]).toMatchObject({
-      condeferrable: true,
-      condeferred: true,
-    });
-    expect(taskRevisionConstraint.rows[0]?.definition).toMatch(
-      /foreign key \(id, current_revision_id\) references factory\.task_revisions\(task_id, id\) deferrable initially deferred/i
+    expect(profileConstraints.rows).toEqual([
+      { conname: 'factory_configuration_profile_bindings_profile_unique' },
+      { conname: 'factory_configuration_profile_managed_cloud_unique' },
+      { conname: 'factory_profile_binding_pending' },
+      { conname: 'factory_profile_publication_confirmed_pair' },
+      { conname: 'factory_profile_publication_confirmed_status' },
+    ]);
+    const confirmedStatusConstraint = await client!.query<{ definition: string }>(
+      "select pg_get_constraintdef(oid) as definition from pg_constraint where connamespace = 'factory'::regnamespace and conname = 'factory_profile_publication_confirmed_status'"
+    );
+    expect(confirmedStatusConstraint.rows[0]?.definition).toMatch(
+      /NOT \(confirmed_revision_id IS DISTINCT FROM revision_id\)/i
     );
     const workflowColumn = await client!.query<{
       data_type: string;
@@ -242,6 +291,21 @@ describe('Factory storage with real PostgreSQL', () => {
     expect(workflowConstraint.rows).toHaveLength(1);
     expect(workflowConstraint.rows[0]?.definition).toMatch(
       /jsonb_typeof\(.*workflow.*\) = 'object'/i
+    );
+    const taskRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_tasks_current_revision_fk'"
+    );
+    expect(taskRevisionConstraint.rows).toHaveLength(1);
+    expect(taskRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(taskRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(id, current_revision_id\) references factory\.task_revisions\(task_id, id\) deferrable initially deferred/i
     );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
@@ -1590,6 +1654,1728 @@ describe('Factory storage with real PostgreSQL', () => {
     }
   });
 
+  it('binds personal profiles and publishes selected revisions idempotently with readback and reconciliation', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const freshOwnerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const params = (configurationId: string) => ({
+        params: Promise.resolve({ configurationId }),
+      });
+      type Summary = { id: string; version: number; currentRevisionId: string };
+      type Binding = {
+        configurationId: string;
+        profile: { id: string; name: string; created: boolean };
+        status: 'connected';
+      };
+      type Publication = {
+        configurationId: string;
+        revisionId: string;
+        profileId: string;
+        status: 'confirmed' | 'partial';
+        items: Array<{ kind: 'instruction' | 'skill'; name: string; id: string }>;
+        confirmedRevisionId: string | null;
+        confirmedAt: string | null;
+        issues: Array<{ kind: string; name: string | null; reason: string }>;
+      };
+      const postConfig = (token: string, key: string) =>
+        routes.collection.POST(
+          factoryApiRequest(token, baseUrl, { method: 'POST', idempotencyKey: key })
+        );
+      const patchConfig = (token: string, id: string, key: string, body: unknown) =>
+        routes.item.PATCH(
+          factoryApiRequest(token, `${baseUrl}/${id}`, {
+            method: 'PATCH',
+            idempotencyKey: key,
+            body,
+          }),
+          params(id)
+        );
+      const getConfig = (token: string, id: string) =>
+        routes.item.GET(factoryApiRequest(token, `${baseUrl}/${id}`), params(id));
+      const getRevision = (token: string, configurationId: string, revisionId: string) =>
+        routes.revisions.GET(
+          factoryApiRequest(token, `${baseUrl}/${configurationId}/revisions/${revisionId}`),
+          { params: Promise.resolve({ configurationId, revisionId }) }
+        );
+      const bindProfile = (token: string, id: string, key: string, body: unknown) =>
+        routes.profile.POST(
+          factoryApiRequest(token, `${baseUrl}/${id}/profile`, {
+            method: 'POST',
+            idempotencyKey: key,
+            body,
+          }),
+          params(id)
+        );
+      const publishRevision = (token: string, id: string, key: string, revisionId: string) =>
+        routes.publish.POST(
+          factoryApiRequest(token, `${baseUrl}/${id}/publish`, {
+            method: 'POST',
+            idempotencyKey: key,
+            body: { revisionId },
+          }),
+          params(id)
+        );
+      const getJournal = (token: string, id: string) =>
+        routes.journal.GET(
+          factoryApiRequest(token, `${baseUrl}/${id}/journal?limit=100`),
+          params(id)
+        );
+
+      const createA = await postConfig(ownerToken, 'profile-create-a');
+      expect(createA.status).toBe(201);
+      const summaryA1 = (await createA.json()) as Summary;
+      const editA2 = await patchConfig(ownerToken, summaryA1.id, 'profile-edit-a2', {
+        expectedVersion: 1,
+        prompt: 'Published prompt v2',
+        skills: [
+          { name: 'beta-skill', text: 'Beta v2' },
+          { name: 'alpha-skill', text: 'Alpha v2' },
+        ],
+      });
+      expect(editA2.status).toBe(200);
+      const summaryA2 = (await editA2.json()) as Summary;
+
+      const createdProfileName = `Dedicated Factory ${randomUUID()}`;
+      const bindCreated = await bindProfile(ownerToken, summaryA1.id, 'bind-create-a', {
+        create: { name: createdProfileName },
+      });
+      expect(createdProfileName.length).toBeLessThanOrEqual(100);
+      expect(bindCreated.status).toBe(201);
+      const createdBinding = (await bindCreated.json()) as Binding;
+      expect(createdBinding).toMatchObject({
+        configurationId: summaryA1.id,
+        profile: { name: createdProfileName, created: true },
+        status: 'connected',
+      });
+      const createdProfileId = createdBinding.profile.id;
+      const [createdProfileRow] = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, createdProfileId));
+      expect(createdProfileRow).toMatchObject({
+        owned_by_user_id: owner.id,
+        owned_by_organization_id: null,
+        created_by_user_id: owner.id,
+        name: createdProfileName,
+        is_default: false,
+      });
+      await cloudDb
+        .update(agent_environment_profiles)
+        .set({ description: 'Keep created profile description' })
+        .where(eq(agent_environment_profiles.id, createdProfileId));
+      await cloudDb.insert(agent_environment_profile_instructions).values({
+        profile_id: createdProfileId,
+        name: 'user-rule',
+        content: 'User rule must stay',
+        enabled: true,
+      });
+      await cloudDb.insert(agent_environment_profile_skills).values({
+        profile_id: createdProfileId,
+        name: 'unrelated-skill',
+        description: 'Unrelated description',
+        source_type: 'custom',
+        raw_markdown: 'Unrelated skill must stay',
+        files: { 'notes.md': 'Keep companion file' },
+        enabled: true,
+      });
+
+      const connectedProfileName = `Connected Factory ${randomUUID()}`;
+      const [connectedProfileRow] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_user_id: owner.id,
+          created_by_user_id: owner.id,
+          name: connectedProfileName,
+          description: 'Keep connected profile description',
+          is_default: true,
+        })
+        .returning();
+      if (!connectedProfileRow) throw new Error('Expected connected profile');
+      await cloudDb.insert(agent_environment_profile_instructions).values({
+        profile_id: connectedProfileRow.id,
+        name: 'team-rule',
+        content: 'Team rule must stay',
+        enabled: true,
+      });
+      await cloudDb.insert(agent_environment_profile_skills).values({
+        profile_id: connectedProfileRow.id,
+        name: 'team-skill',
+        source_type: 'custom',
+        raw_markdown: 'Team skill must stay',
+        enabled: true,
+      });
+
+      const createB = await postConfig(ownerToken, 'profile-create-b');
+      const summaryB1 = (await createB.json()) as Summary;
+      const bindConnected = await bindProfile(ownerToken, summaryB1.id, 'bind-connect-b', {
+        connect: { profileId: connectedProfileRow.id },
+      });
+      expect(bindConnected.status).toBe(201);
+      const connectedBinding = (await bindConnected.json()) as Binding;
+      expect(connectedBinding).toMatchObject({
+        configurationId: summaryB1.id,
+        profile: { id: connectedProfileRow.id, name: connectedProfileName, created: false },
+        status: 'connected',
+      });
+
+      const publishConnected = await publishRevision(
+        ownerToken,
+        summaryB1.id,
+        'publish-b1',
+        summaryB1.currentRevisionId
+      );
+      expect(publishConnected.status).toBe(200);
+      const connectedPublication = (await publishConnected.json()) as Publication;
+      expect(connectedPublication).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: summaryB1.currentRevisionId,
+        issues: [],
+      });
+      const [connectedAfter] = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, connectedProfileRow.id));
+      expect(connectedAfter).toMatchObject({
+        name: connectedProfileName,
+        description: 'Keep connected profile description',
+        is_default: true,
+      });
+      const connectedInstructions = await cloudDb
+        .select()
+        .from(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.profile_id, connectedProfileRow.id))
+        .orderBy(asc(agent_environment_profile_instructions.name));
+      expect(connectedInstructions.map(row => [row.name, row.content])).toEqual([
+        [FACTORY_PROFILE_INSTRUCTION_NAME, FACTORY_STARTER_PROMPT],
+        ['team-rule', 'Team rule must stay'],
+      ]);
+      const connectedSkills = await cloudDb
+        .select()
+        .from(agent_environment_profile_skills)
+        .where(eq(agent_environment_profile_skills.profile_id, connectedProfileRow.id))
+        .orderBy(asc(agent_environment_profile_skills.name));
+      expect(connectedSkills.map(row => [row.name, row.raw_markdown])).toEqual([
+        ['team-skill', 'Team skill must stay'],
+      ]);
+
+      const alreadyBoundProfile = await bindProfile(ownerToken, summaryA1.id, 'bind-a-again', {
+        connect: { profileId: connectedProfileRow.id },
+      });
+      expect(alreadyBoundProfile.status).toBe(409);
+      await expect(alreadyBoundProfile.json()).resolves.toEqual({
+        error: 'configuration_already_bound',
+      });
+
+      const publishA2 = await publishRevision(
+        ownerToken,
+        summaryA1.id,
+        'publish-a2',
+        summaryA2.currentRevisionId
+      );
+      expect(publishA2.status).toBe(200);
+      const publicationA2 = (await publishA2.json()) as Publication;
+      expect(publicationA2).toMatchObject({
+        status: 'confirmed',
+        revisionId: summaryA2.currentRevisionId,
+        profileId: createdProfileId,
+        confirmedRevisionId: summaryA2.currentRevisionId,
+        issues: [],
+      });
+      const createdInstructionId = publicationA2.items.find(
+        item => item.kind === 'instruction'
+      )?.id;
+      const alphaV2Id = publicationA2.items.find(item => item.name === 'alpha-skill')?.id;
+      const betaV2Id = publicationA2.items.find(item => item.name === 'beta-skill')?.id;
+      expect(createdInstructionId).toBeDefined();
+      expect(alphaV2Id).toBeDefined();
+      expect(betaV2Id).toBeDefined();
+
+      const readCreatedProfile = async () => ({
+        profile: (
+          await cloudDb
+            .select()
+            .from(agent_environment_profiles)
+            .where(eq(agent_environment_profiles.id, createdProfileId))
+        )[0],
+        instructions: await cloudDb
+          .select()
+          .from(agent_environment_profile_instructions)
+          .where(eq(agent_environment_profile_instructions.profile_id, createdProfileId))
+          .orderBy(asc(agent_environment_profile_instructions.name)),
+        skills: await cloudDb
+          .select()
+          .from(agent_environment_profile_skills)
+          .where(eq(agent_environment_profile_skills.profile_id, createdProfileId))
+          .orderBy(asc(agent_environment_profile_skills.name)),
+      });
+      const afterA2 = await readCreatedProfile();
+      expect(afterA2.profile).toMatchObject({
+        name: createdProfileName,
+        description: 'Keep created profile description',
+        is_default: false,
+      });
+      expect(afterA2.instructions.map(row => [row.name, row.content, row.enabled])).toEqual([
+        [FACTORY_PROFILE_INSTRUCTION_NAME, 'Published prompt v2', true],
+        ['user-rule', 'User rule must stay', true],
+      ]);
+      expect(
+        afterA2.skills.map(row => [
+          row.name,
+          row.raw_markdown,
+          row.source_type,
+          row.enabled,
+          row.files,
+        ])
+      ).toEqual([
+        ['alpha-skill', 'Alpha v2', 'custom', true, {}],
+        ['beta-skill', 'Beta v2', 'custom', true, {}],
+        [
+          'unrelated-skill',
+          'Unrelated skill must stay',
+          'custom',
+          true,
+          { 'notes.md': 'Keep companion file' },
+        ],
+      ]);
+
+      const configARead = await getConfig(freshOwnerToken, summaryA1.id);
+      await expect(configARead.json()).resolves.toEqual(summaryA2);
+      const revisionA2Read = await getRevision(
+        freshOwnerToken,
+        summaryA1.id,
+        summaryA2.currentRevisionId
+      );
+      await expect(revisionA2Read.json()).resolves.toMatchObject({
+        id: summaryA2.currentRevisionId,
+        prompt: 'Published prompt v2',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha v2' },
+          { name: 'beta-skill', text: 'Beta v2' },
+        ],
+      });
+
+      const editA3 = await patchConfig(ownerToken, summaryA1.id, 'profile-edit-a3', {
+        expectedVersion: 2,
+        prompt: 'Published prompt v3',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha v3' },
+          { name: 'gamma-skill', text: 'Gamma v3' },
+        ],
+      });
+      const summaryA3 = (await editA3.json()) as Summary;
+      const publishA3 = await publishRevision(
+        ownerToken,
+        summaryA1.id,
+        'publish-a3',
+        summaryA3.currentRevisionId
+      );
+      expect(publishA3.status).toBe(200);
+      const publicationA3 = (await publishA3.json()) as Publication;
+      expect(publicationA3).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: summaryA3.currentRevisionId,
+        issues: [],
+      });
+      expect(publicationA3.items.find(item => item.kind === 'instruction')?.id).toBe(
+        createdInstructionId
+      );
+      expect(publicationA3.items.find(item => item.name === 'alpha-skill')?.id).toBe(alphaV2Id);
+      expect(publicationA3.items.find(item => item.name === 'beta-skill')).toBeUndefined();
+      expect(publicationA3.items.find(item => item.name === 'gamma-skill')?.id).toBeDefined();
+      const afterA3 = await readCreatedProfile();
+      expect(afterA3.profile).toMatchObject({
+        description: 'Keep created profile description',
+        is_default: false,
+      });
+      expect(afterA3.instructions.map(row => [row.name, row.content])).toEqual([
+        [FACTORY_PROFILE_INSTRUCTION_NAME, 'Published prompt v3'],
+        ['user-rule', 'User rule must stay'],
+      ]);
+      expect(afterA3.skills.map(row => [row.name, row.raw_markdown, row.files])).toEqual([
+        ['alpha-skill', 'Alpha v3', {}],
+        ['gamma-skill', 'Gamma v3', {}],
+        ['unrelated-skill', 'Unrelated skill must stay', { 'notes.md': 'Keep companion file' }],
+      ]);
+
+      const replayA3 = await publishRevision(
+        ownerToken,
+        summaryA1.id,
+        'publish-a3',
+        summaryA3.currentRevisionId
+      );
+      expect(replayA3.status).toBe(200);
+      await expect(replayA3.json()).resolves.toEqual(publicationA3);
+      const afterReplay = await readCreatedProfile();
+      expect(afterReplay).toEqual(afterA3);
+      const journalA3 = (await (await getJournal(freshOwnerToken, summaryA1.id)).json()) as {
+        entries: Array<{ action: string; outcome: string; revisionId: string }>;
+      };
+      expect(
+        journalA3.entries.filter(
+          entry =>
+            entry.action === 'publish_configuration_profile' &&
+            entry.outcome === 'confirmed' &&
+            entry.revisionId === summaryA3.currentRevisionId
+        )
+      ).toHaveLength(1);
+      expect(JSON.stringify(journalA3)).not.toContain('Published prompt');
+      expect(JSON.stringify(journalA3)).not.toContain('Gamma v3');
+
+      const editA4 = await patchConfig(ownerToken, summaryA1.id, 'profile-edit-a4', {
+        expectedVersion: 3,
+        prompt: 'Published prompt v4',
+        skills: [
+          { name: 'alpha-skill', text: 'Alpha v4' },
+          { name: 'delta-skill', text: 'Delta v4' },
+        ],
+      });
+      const summaryA4 = (await editA4.json()) as Summary;
+      await db
+        .update(configurationProfilePublications)
+        .set({ status: 'pending', revisionId: summaryA4.currentRevisionId, updatedAt: new Date() })
+        .where(eq(configurationProfilePublications.configurationId, summaryA1.id));
+      await cloudDb
+        .update(agent_environment_profile_instructions)
+        .set({ content: 'Published prompt v4' })
+        .where(
+          and(
+            eq(agent_environment_profile_instructions.profile_id, createdProfileId),
+            eq(agent_environment_profile_instructions.name, FACTORY_PROFILE_INSTRUCTION_NAME)
+          )
+        );
+      await cloudDb
+        .update(agent_environment_profile_skills)
+        .set({ raw_markdown: 'Alpha v4' })
+        .where(
+          and(
+            eq(agent_environment_profile_skills.profile_id, createdProfileId),
+            eq(agent_environment_profile_skills.name, 'alpha-skill')
+          )
+        );
+      const [deltaRow] = await cloudDb
+        .insert(agent_environment_profile_skills)
+        .values({
+          profile_id: createdProfileId,
+          name: 'delta-skill',
+          source_type: 'custom',
+          raw_markdown: 'Delta v4',
+          enabled: true,
+        })
+        .returning({ id: agent_environment_profile_skills.id });
+      if (!deltaRow) throw new Error('Expected partial skill row');
+      const reconcileA4 = await publishRevision(
+        ownerToken,
+        summaryA1.id,
+        'publish-a4-reconcile',
+        summaryA4.currentRevisionId
+      );
+      expect(reconcileA4.status).toBe(200);
+      const publicationA4 = (await reconcileA4.json()) as Publication;
+      expect(publicationA4).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: summaryA4.currentRevisionId,
+        issues: [],
+      });
+      expect(publicationA4.items.find(item => item.kind === 'instruction')?.id).toBe(
+        createdInstructionId
+      );
+      expect(publicationA4.items.find(item => item.name === 'alpha-skill')?.id).toBe(alphaV2Id);
+      expect(publicationA4.items.find(item => item.name === 'delta-skill')?.id).toBe(deltaRow.id);
+      expect(publicationA4.items.find(item => item.name === 'gamma-skill')).toBeUndefined();
+      const afterA4 = await readCreatedProfile();
+      expect(afterA4.instructions.map(row => [row.name, row.content])).toEqual([
+        [FACTORY_PROFILE_INSTRUCTION_NAME, 'Published prompt v4'],
+        ['user-rule', 'User rule must stay'],
+      ]);
+      expect(afterA4.skills.map(row => [row.name, row.raw_markdown, row.enabled])).toEqual([
+        ['alpha-skill', 'Alpha v4', true],
+        ['delta-skill', 'Delta v4', true],
+        ['unrelated-skill', 'Unrelated skill must stay', true],
+      ]);
+      const [publicationRow] = await db
+        .select()
+        .from(configurationProfilePublications)
+        .where(eq(configurationProfilePublications.configurationId, summaryA1.id));
+      expect(publicationRow).toMatchObject({
+        status: 'confirmed',
+        revisionId: summaryA4.currentRevisionId,
+        confirmedRevisionId: summaryA4.currentRevisionId,
+      });
+      const managedRows = await db
+        .select()
+        .from(configurationProfileManagedItems)
+        .where(eq(configurationProfileManagedItems.configurationId, summaryA1.id));
+      expect(managedRows.map(row => [row.kind, row.name]).sort()).toEqual([
+        ['instruction', FACTORY_PROFILE_INSTRUCTION_NAME],
+        ['skill', 'alpha-skill'],
+        ['skill', 'delta-skill'],
+      ]);
+      const journalA4 = (await (await getJournal(freshOwnerToken, summaryA1.id)).json()) as {
+        entries: Array<{ action: string; outcome: string; revisionId: string }>;
+      };
+      expect(
+        journalA4.entries.filter(
+          entry =>
+            entry.action === 'publish_configuration_profile' &&
+            entry.outcome === 'confirmed' &&
+            entry.revisionId === summaryA4.currentRevisionId
+        )
+      ).toHaveLength(1);
+      expect(
+        journalA4.entries.filter(
+          entry => entry.action === 'publish_configuration_profile' && entry.outcome === 'partial'
+        )
+      ).toEqual([]);
+      const configA4Read = await getConfig(freshOwnerToken, summaryA1.id);
+      await expect(configA4Read.json()).resolves.toEqual(summaryA4);
+      const foreignConfigB = await getConfig(otherToken, summaryB1.id);
+      expect(foreignConfigB.status).toBe(404);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('surfaces profile collisions, outside edits, deletions and partial sync, and refuses unauthorized targets', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const params = (configurationId: string) => ({
+        params: Promise.resolve({ configurationId }),
+      });
+      type Summary = { id: string; version: number; currentRevisionId: string };
+      type Binding = {
+        configurationId: string;
+        profile: { id: string; name: string; created: boolean };
+      };
+      type Publication = {
+        configurationId: string;
+        revisionId: string;
+        profileId: string;
+        status: 'confirmed' | 'partial';
+        items: Array<{ kind: 'instruction' | 'skill'; name: string; id: string }>;
+        confirmedRevisionId: string | null;
+        confirmedAt: string | null;
+        issues: Array<{ kind: string; name: string | null; reason: string }>;
+      };
+      const postConfig = (token: string, key: string) =>
+        routes.collection.POST(
+          factoryApiRequest(token, baseUrl, { method: 'POST', idempotencyKey: key })
+        );
+      const patchConfig = (token: string, id: string, key: string, body: unknown) =>
+        routes.item.PATCH(
+          factoryApiRequest(token, `${baseUrl}/${id}`, {
+            method: 'PATCH',
+            idempotencyKey: key,
+            body,
+          }),
+          params(id)
+        );
+      const bindProfile = (token: string, id: string, key: string, body: unknown) =>
+        routes.profile.POST(
+          factoryApiRequest(token, `${baseUrl}/${id}/profile`, {
+            method: 'POST',
+            idempotencyKey: key,
+            body,
+          }),
+          params(id)
+        );
+      const publishRevision = (token: string, id: string, key: string, revisionId: string) =>
+        routes.publish.POST(
+          factoryApiRequest(token, `${baseUrl}/${id}/publish`, {
+            method: 'POST',
+            idempotencyKey: key,
+            body: { revisionId },
+          }),
+          params(id)
+        );
+      const newConfig = async (token: string, key: string) => {
+        const response = await postConfig(token, key);
+        expect(response.status).toBe(201);
+        return (await response.json()) as Summary;
+      };
+      const editConfig = async (token: string, id: string, key: string, body: unknown) => {
+        const response = await patchConfig(token, id, key, body);
+        expect(response.status).toBe(200);
+        return (await response.json()) as Summary;
+      };
+
+      const collisionConfig = await newConfig(ownerToken, 'collision-config');
+      const collisionRevision = await editConfig(ownerToken, collisionConfig.id, 'collision-edit', {
+        expectedVersion: 1,
+        prompt: 'Collision prompt',
+        skills: [{ name: 'shared-skill', text: 'Collision skill' }],
+      });
+      const collisionProfileName = `Collision Profile ${randomUUID()}`;
+      const [collisionProfile] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_user_id: owner.id,
+          created_by_user_id: owner.id,
+          name: collisionProfileName,
+        })
+        .returning({ id: agent_environment_profiles.id });
+      if (!collisionProfile) throw new Error('Expected collision profile');
+      await cloudDb.insert(agent_environment_profile_instructions).values({
+        profile_id: collisionProfile.id,
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        content: 'Existing manual prompt',
+        enabled: true,
+      });
+      await cloudDb.insert(agent_environment_profile_skills).values({
+        profile_id: collisionProfile.id,
+        name: 'shared-skill',
+        source_type: 'custom',
+        raw_markdown: 'Existing manual skill',
+        enabled: true,
+      });
+      const bindCollision = await bindProfile(ownerToken, collisionConfig.id, 'collision-bind', {
+        connect: { profileId: collisionProfile.id },
+      });
+      expect(bindCollision.status).toBe(201);
+      const collisionPublish = await publishRevision(
+        ownerToken,
+        collisionConfig.id,
+        'collision-publish',
+        collisionRevision.currentRevisionId
+      );
+      expect(collisionPublish.status).toBe(409);
+      const collisionBody = (await collisionPublish.json()) as {
+        error: string;
+        conflicts: Array<{ kind: string; name: string; reason: string }>;
+      };
+      expect(collisionBody.error).toBe('name_collision');
+      expect(collisionBody.conflicts).toEqual(
+        expect.arrayContaining([
+          {
+            kind: 'instruction',
+            name: FACTORY_PROFILE_INSTRUCTION_NAME,
+            reason: 'existing_unmanaged',
+          },
+          { kind: 'skill', name: 'shared-skill', reason: 'existing_unmanaged' },
+        ])
+      );
+      const collisionProfileInstructions = await cloudDb
+        .select()
+        .from(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.profile_id, collisionProfile.id));
+      expect(collisionProfileInstructions).toHaveLength(1);
+      expect(collisionProfileInstructions[0]).toMatchObject({
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        content: 'Existing manual prompt',
+      });
+      const collisionProfileSkills = await cloudDb
+        .select()
+        .from(agent_environment_profile_skills)
+        .where(eq(agent_environment_profile_skills.profile_id, collisionProfile.id));
+      expect(collisionProfileSkills).toHaveLength(1);
+      expect(collisionProfileSkills[0]).toMatchObject({
+        name: 'shared-skill',
+        raw_markdown: 'Existing manual skill',
+      });
+      expect(
+        await db
+          .select()
+          .from(configurationProfilePublications)
+          .where(eq(configurationProfilePublications.configurationId, collisionConfig.id))
+      ).toEqual([]);
+
+      const duplicateNameConfig = await newConfig(ownerToken, 'duplicate-name-config');
+      const duplicateName = await bindProfile(
+        ownerToken,
+        duplicateNameConfig.id,
+        'duplicate-name-bind',
+        { create: { name: collisionProfileName } }
+      );
+      expect(duplicateName.status).toBe(409);
+      await expect(duplicateName.json()).resolves.toEqual({ error: 'profile_name_conflict' });
+
+      const managedConfig = await newConfig(ownerToken, 'managed-config');
+      const managedV2 = await editConfig(ownerToken, managedConfig.id, 'managed-edit-v2', {
+        expectedVersion: 1,
+        prompt: 'Managed prompt',
+        skills: [{ name: 'managed-skill', text: 'Managed v2' }],
+      });
+      const managedProfileName = `Managed Profile ${randomUUID()}`;
+      const managedBind = await bindProfile(ownerToken, managedConfig.id, 'managed-bind', {
+        create: { name: managedProfileName },
+      });
+      const managedBinding = (await managedBind.json()) as Binding;
+      const managedProfileId = managedBinding.profile.id;
+      const managedPublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-v2',
+        managedV2.currentRevisionId
+      );
+      expect(managedPublish.status).toBe(200);
+      const managedV2Publication = (await managedPublish.json()) as Publication;
+      expect(managedV2Publication.status).toBe('confirmed');
+      const managedSkillId = managedV2Publication.items.find(
+        item => item.name === 'managed-skill'
+      )?.id;
+      const managedInstructionId = managedV2Publication.items.find(
+        item => item.kind === 'instruction'
+      )?.id;
+      expect(managedSkillId).toBeDefined();
+      expect(managedInstructionId).toBeDefined();
+      if (!managedSkillId || !managedInstructionId) {
+        throw new Error('Expected managed identities');
+      }
+
+      await cloudDb
+        .update(agent_environment_profile_skills)
+        .set({ raw_markdown: 'Edited outside Factory' })
+        .where(eq(agent_environment_profile_skills.id, managedSkillId));
+      const outsidePublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-outside-edit',
+        managedV2.currentRevisionId
+      );
+      expect(outsidePublish.status).toBe(409);
+      await expect(outsidePublish.json()).resolves.toEqual({
+        error: 'outside_edit',
+        conflicts: [{ kind: 'skill', name: 'managed-skill', reason: 'modified' }],
+      });
+      const outsideSkillRows = await cloudDb
+        .select()
+        .from(agent_environment_profile_skills)
+        .where(eq(agent_environment_profile_skills.id, managedSkillId));
+      expect(outsideSkillRows[0]?.raw_markdown).toBe('Edited outside Factory');
+      const [managedPublicationAfterOutside] = await db
+        .select()
+        .from(configurationProfilePublications)
+        .where(eq(configurationProfilePublications.configurationId, managedConfig.id));
+      expect(managedPublicationAfterOutside).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: managedV2.currentRevisionId,
+      });
+
+      await cloudDb
+        .update(agent_environment_profile_skills)
+        .set({ raw_markdown: 'Managed v2' })
+        .where(eq(agent_environment_profile_skills.id, managedSkillId));
+      await cloudDb
+        .delete(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.id, managedInstructionId));
+      const missingPublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-missing-instruction',
+        managedV2.currentRevisionId
+      );
+      expect(missingPublish.status).toBe(409);
+      await expect(missingPublish.json()).resolves.toEqual({
+        error: 'outside_edit',
+        conflicts: [
+          { kind: 'instruction', name: FACTORY_PROFILE_INSTRUCTION_NAME, reason: 'missing' },
+        ],
+      });
+      const [reAddedInstruction] = await cloudDb
+        .insert(agent_environment_profile_instructions)
+        .values({
+          profile_id: managedProfileId,
+          name: FACTORY_PROFILE_INSTRUCTION_NAME,
+          content: 'Managed prompt',
+          enabled: true,
+        })
+        .returning({ id: agent_environment_profile_instructions.id });
+      if (!reAddedInstruction) throw new Error('Expected re-added instruction');
+      const recoveredInstructionPublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-readded-instruction',
+        managedV2.currentRevisionId
+      );
+      expect(recoveredInstructionPublish.status).toBe(200);
+      const recoveredInstructionPublication =
+        (await recoveredInstructionPublish.json()) as Publication;
+      expect(recoveredInstructionPublication).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: managedV2.currentRevisionId,
+      });
+      expect(
+        recoveredInstructionPublication.items.find(item => item.kind === 'instruction')?.id
+      ).toBe(reAddedInstruction.id);
+
+      await cloudDb
+        .delete(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, managedProfileId));
+      const deletedProfilePublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-deleted-profile',
+        managedV2.currentRevisionId
+      );
+      expect(deletedProfilePublish.status).toBe(409);
+      await expect(deletedProfilePublish.json()).resolves.toEqual({
+        error: 'profile_deleted',
+      });
+      const replacementName = `Replacement Profile ${randomUUID()}`;
+      const replaceBind = await bindProfile(
+        ownerToken,
+        managedConfig.id,
+        'managed-bind-replacement',
+        { create: { name: replacementName } }
+      );
+      expect(replaceBind.status).toBe(201);
+      const replacementBinding = (await replaceBind.json()) as Binding;
+      expect(replacementBinding.profile.id).not.toBe(managedProfileId);
+      expect(replacementBinding.profile.created).toBe(true);
+      expect(
+        await db
+          .select()
+          .from(configurationProfilePublications)
+          .where(eq(configurationProfilePublications.configurationId, managedConfig.id))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileManagedItems)
+          .where(eq(configurationProfileManagedItems.configurationId, managedConfig.id))
+      ).toEqual([]);
+      const replacementPublish = await publishRevision(
+        ownerToken,
+        managedConfig.id,
+        'managed-publish-replacement',
+        managedV2.currentRevisionId
+      );
+      expect(replacementPublish.status).toBe(200);
+      const replacementPublication = (await replacementPublish.json()) as Publication;
+      expect(replacementPublication).toMatchObject({
+        status: 'confirmed',
+        profileId: replacementBinding.profile.id,
+        confirmedRevisionId: managedV2.currentRevisionId,
+      });
+
+      const partialConfig = await newConfig(ownerToken, 'partial-config');
+      const partialV2 = await editConfig(ownerToken, partialConfig.id, 'partial-edit-v2', {
+        expectedVersion: 1,
+        prompt: 'Partial prompt v2',
+        skills: [{ name: 'partial-skill', text: 'Partial v2' }],
+      });
+      const partialBind = await bindProfile(ownerToken, partialConfig.id, 'partial-bind', {
+        create: { name: `Partial Profile ${randomUUID()}` },
+      });
+      const partialBinding = (await partialBind.json()) as Binding;
+      expect(partialBind.status).toBe(201);
+      const partialV2Publish = await publishRevision(
+        ownerToken,
+        partialConfig.id,
+        'partial-publish-v2',
+        partialV2.currentRevisionId
+      );
+      expect(partialV2Publish.status).toBe(200);
+      expect(((await partialV2Publish.json()) as Publication).status).toBe('confirmed');
+      const partialV3 = await editConfig(ownerToken, partialConfig.id, 'partial-edit-v3', {
+        expectedVersion: 2,
+        prompt: 'Partial prompt v3',
+        skills: [{ name: 'partial-skill', text: 'Partial v3' }],
+      });
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+      const failingProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async updateSkill() {
+          throw new Error('Simulated partial skill update failure');
+        },
+      };
+      const partialResult = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: failingProfileStore,
+        ownerId: owner.id,
+        configurationId: partialConfig.id,
+        idempotencyKey: 'partial-v3-simulated-failure',
+        revisionId: partialV3.currentRevisionId,
+      });
+      expect(partialResult.status).toBe('partial');
+      if (partialResult.status !== 'partial') throw new Error('Expected partial result');
+      expect(partialResult.response).toMatchObject({
+        status: 'partial',
+        revisionId: partialV3.currentRevisionId,
+        confirmedRevisionId: partialV2.currentRevisionId,
+      });
+      expect(partialResult.response.issues).toContainEqual({
+        kind: 'skill',
+        name: 'partial-skill',
+        reason: 'readback_mismatch',
+      });
+      const [partialPublicationRow] = await db
+        .select()
+        .from(configurationProfilePublications)
+        .where(eq(configurationProfilePublications.configurationId, partialConfig.id));
+      expect(partialPublicationRow).toMatchObject({
+        status: 'partial',
+        revisionId: partialV3.currentRevisionId,
+        confirmedRevisionId: partialV2.currentRevisionId,
+      });
+      const partialJournalRows = await db
+        .select()
+        .from(factoryJournal)
+        .where(
+          and(
+            eq(factoryJournal.configurationId, partialConfig.id),
+            eq(factoryJournal.action, 'publish_configuration_profile')
+          )
+        );
+      expect(partialJournalRows.map(row => row.outcome).sort()).toEqual(['confirmed', 'partial']);
+      const partialProfileRows = await cloudDb
+        .select()
+        .from(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.profile_id, partialBinding.profile.id));
+      expect(partialProfileRows[0]?.content).toBe('Partial prompt v3');
+      const partialSkillRows = await cloudDb
+        .select()
+        .from(agent_environment_profile_skills)
+        .where(
+          and(
+            eq(agent_environment_profile_skills.profile_id, partialBinding.profile.id),
+            eq(agent_environment_profile_skills.name, 'partial-skill')
+          )
+        );
+      expect(partialSkillRows[0]?.raw_markdown).toBe('Partial v2');
+
+      const partialRetry = await publishRevision(
+        ownerToken,
+        partialConfig.id,
+        'partial-v3-simulated-failure',
+        partialV3.currentRevisionId
+      );
+      expect(partialRetry.status).toBe(200);
+      const partialRetryBody = (await partialRetry.json()) as Publication;
+      expect(partialRetryBody).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: partialV3.currentRevisionId,
+        issues: [],
+      });
+      const retriedSkillRows = await cloudDb
+        .select()
+        .from(agent_environment_profile_skills)
+        .where(
+          and(
+            eq(agent_environment_profile_skills.profile_id, partialBinding.profile.id),
+            eq(agent_environment_profile_skills.name, 'partial-skill')
+          )
+        );
+      expect(retriedSkillRows).toHaveLength(1);
+      expect(retriedSkillRows[0]?.raw_markdown).toBe('Partial v3');
+      const retriedJournalRows = await db
+        .select()
+        .from(factoryJournal)
+        .where(
+          and(
+            eq(factoryJournal.configurationId, partialConfig.id),
+            eq(factoryJournal.action, 'publish_configuration_profile')
+          )
+        );
+      expect(retriedJournalRows.map(row => row.outcome).sort()).toEqual([
+        'confirmed',
+        'confirmed',
+        'partial',
+      ]);
+
+      const recoverConfig = await newConfig(ownerToken, 'recover-create-config');
+      const recoverName = `Recovered Profile ${randomUUID()}`;
+      const recoverProfileId = randomUUID();
+      await db.insert(configurationProfileBindings).values({
+        configurationId: recoverConfig.id,
+        ownerId: owner.id,
+        profileId: recoverProfileId,
+        status: 'pending_create',
+        pendingProfileName: recoverName,
+      });
+      await cloudDb.insert(agent_environment_profiles).values({
+        id: recoverProfileId,
+        owned_by_user_id: owner.id,
+        created_by_user_id: owner.id,
+        name: recoverName,
+      });
+      const recoverBind = await bindProfile(ownerToken, recoverConfig.id, 'recover-create-bind', {
+        create: { name: recoverName },
+      });
+      expect(recoverBind.status).toBe(201);
+      const recoveredBinding = (await recoverBind.json()) as Binding;
+      expect(recoveredBinding.profile).toEqual({
+        id: recoverProfileId,
+        name: recoverName,
+        created: true,
+      });
+      const recoveredProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, recoverName)
+          )
+        );
+      expect(recoveredProfiles).toHaveLength(1);
+      const recoverJournal = await db
+        .select()
+        .from(factoryJournal)
+        .where(
+          and(
+            eq(factoryJournal.configurationId, recoverConfig.id),
+            eq(factoryJournal.action, 'create_configuration_profile')
+          )
+        );
+      expect(recoverJournal).toHaveLength(1);
+      const recoverReplay = await bindProfile(ownerToken, recoverConfig.id, 'recover-create-bind', {
+        create: { name: recoverName },
+      });
+      expect(recoverReplay.status).toBe(200);
+      await expect(recoverReplay.json()).resolves.toEqual(recoveredBinding);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, recoverConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+
+      const refusalConfig = await newConfig(ownerToken, 'refusal-config');
+      const [foreignProfile] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_user_id: otherOwner.id,
+          created_by_user_id: otherOwner.id,
+          name: `Foreign Profile ${randomUUID()}`,
+        })
+        .returning({ id: agent_environment_profiles.id });
+      if (!foreignProfile) throw new Error('Expected foreign profile');
+      const foreignBind = await bindProfile(ownerToken, refusalConfig.id, 'foreign-profile-bind', {
+        connect: { profileId: foreignProfile.id },
+      });
+      expect(foreignBind.status).toBe(404);
+      await expect(foreignBind.json()).resolves.toEqual({ error: 'not_found' });
+
+      const [organization] = await cloudDb
+        .insert(organizations)
+        .values({
+          name: `Profile Org ${randomUUID()}`,
+          created_by_kilo_user_id: owner.id,
+          plan: 'enterprise',
+          require_seats: false,
+          settings: {},
+        })
+        .returning({ id: organizations.id });
+      if (!organization) throw new Error('Expected organization');
+      const [organizationProfile] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_organization_id: organization.id,
+          created_by_user_id: owner.id,
+          name: `Organization Profile ${randomUUID()}`,
+        })
+        .returning({ id: agent_environment_profiles.id });
+      if (!organizationProfile) throw new Error('Expected organization profile');
+      const organizationBind = await bindProfile(
+        ownerToken,
+        refusalConfig.id,
+        'organization-profile-bind',
+        { connect: { profileId: organizationProfile.id } }
+      );
+      expect(organizationBind.status).toBe(409);
+      await expect(organizationBind.json()).resolves.toEqual({
+        error: 'profile_not_personal',
+      });
+
+      const alreadyBoundConfig = await newConfig(ownerToken, 'already-bound-config');
+      const targetAlreadyBound = await bindProfile(
+        ownerToken,
+        alreadyBoundConfig.id,
+        'already-bound-target-bind',
+        { connect: { profileId: partialBinding.profile.id } }
+      );
+      expect(targetAlreadyBound.status).toBe(409);
+      await expect(targetAlreadyBound.json()).resolves.toEqual({
+        error: 'profile_already_bound',
+      });
+
+      const foreignActorBind = await bindProfile(
+        await createDeviceToken(otherOwner),
+        recoverConfig.id,
+        'foreign-actor-bind',
+        { connect: { profileId: recoverProfileId } }
+      );
+      expect(foreignActorBind.status).toBe(404);
+      await expect(foreignActorBind.json()).resolves.toEqual({ error: 'not_found' });
+
+      await cloudDb
+        .update(kilocode_users)
+        .set({ can_access_factory: false })
+        .where(eq(kilocode_users.id, owner.id));
+      const revokedBind = await bindProfile(ownerToken, recoverConfig.id, 'revoked-bind', {
+        connect: { profileId: recoverProfileId },
+      });
+      expect(revokedBind.status).toBe(404);
+      expect(await revokedBind.text()).toBe('');
+      const revokedPublish = await publishRevision(
+        ownerToken,
+        recoverConfig.id,
+        'revoked-publish',
+        recoverConfig.currentRevisionId
+      );
+      expect(revokedPublish.status).toBe(404);
+      expect(await revokedPublish.text()).toBe('');
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('re-plans publication claims after a concurrent confirmation instead of applying a stale snapshot', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const params = (configurationId: string) => ({
+        params: Promise.resolve({ configurationId }),
+      });
+      type Summary = { id: string; version: number; currentRevisionId: string };
+      const postConfig = async () => {
+        const response = await routes.collection.POST(
+          factoryApiRequest(ownerToken, baseUrl, {
+            method: 'POST',
+            idempotencyKey: 'stale-publication-config',
+          })
+        );
+        expect(response.status).toBe(201);
+        return (await response.json()) as Summary;
+      };
+      const config = await postConfig();
+      const editConfig = async (key: string, body: unknown) => {
+        const response = await routes.item.PATCH(
+          factoryApiRequest(ownerToken, `${baseUrl}/${config.id}`, {
+            method: 'PATCH',
+            idempotencyKey: key,
+            body,
+          }),
+          params(config.id)
+        );
+        expect(response.status).toBe(200);
+        return (await response.json()) as Summary;
+      };
+      const bindResponse = await routes.profile.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/profile`, {
+          method: 'POST',
+          idempotencyKey: 'stale-publication-bind',
+          body: { create: { name: `Stale Publication ${randomUUID()}` } },
+        }),
+        params(config.id)
+      );
+      expect(bindResponse.status).toBe(201);
+      const binding = (await bindResponse.json()) as { profile: { id: string } };
+
+      const confirmedRevision = await editConfig('stale-edit-confirmed', {
+        expectedVersion: 1,
+        prompt: 'Confirmed prompt',
+        skills: [{ name: 'skill-a', text: 'Skill A v1' }],
+      });
+      const confirmedPublish = await routes.publish.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/publish`, {
+          method: 'POST',
+          idempotencyKey: 'stale-publish-confirmed',
+          body: { revisionId: confirmedRevision.currentRevisionId },
+        }),
+        params(config.id)
+      );
+      expect(confirmedPublish.status).toBe(200);
+      expect(((await confirmedPublish.json()) as { status: string }).status).toBe('confirmed');
+
+      const concurrentRevision = await editConfig('stale-edit-concurrent', {
+        expectedVersion: 2,
+        prompt: 'Confirmed prompt',
+        skills: [
+          { name: 'skill-a', text: 'Skill A v1' },
+          { name: 'skill-b', text: 'Skill B added concurrently' },
+        ],
+      });
+      const delayedRevision = await editConfig('stale-edit-delayed', {
+        expectedVersion: 3,
+        prompt: 'Delayed prompt',
+        skills: [{ name: 'skill-a', text: 'Skill A v1' }],
+      });
+
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+      let releaseDelayed!: () => void;
+      const delayedReleased = new Promise<void>(resolve => {
+        releaseDelayed = resolve;
+      });
+      let captureDelayedSnapshot!: () => void;
+      const delayedSnapshotCaptured = new Promise<void>(resolve => {
+        captureDelayedSnapshot = resolve;
+      });
+      let delayedBlocked = false;
+      const delayedProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async listSkills(profileId) {
+          const result = await realProfileStore.listSkills(profileId);
+          if (!delayedBlocked) {
+            delayedBlocked = true;
+            captureDelayedSnapshot();
+            await delayedReleased;
+          }
+          return result;
+        },
+      };
+
+      const delayedPublish = publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: delayedProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'stale-publish-delayed',
+        revisionId: delayedRevision.currentRevisionId,
+      });
+      await delayedSnapshotCaptured;
+      let concurrentInstructionReads = 0;
+      const concurrentProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async listInstructions(profileId) {
+          concurrentInstructionReads += 1;
+          return realProfileStore.listInstructions(profileId);
+        },
+      };
+      const concurrentPublish = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: concurrentProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'stale-publish-concurrent',
+        revisionId: concurrentRevision.currentRevisionId,
+      });
+      expect(concurrentPublish.status).toBe('applied');
+      expect(concurrentInstructionReads).toBe(2);
+      releaseDelayed();
+      const delayedResult = await delayedPublish;
+      expect(delayedResult.status).toBe('applied');
+      if (delayedResult.status !== 'applied') throw new Error('Expected applied result');
+      expect(delayedResult.response).toMatchObject({
+        status: 'confirmed',
+        revisionId: delayedRevision.currentRevisionId,
+        confirmedRevisionId: delayedRevision.currentRevisionId,
+      });
+
+      const createdSkills = await cloudDb
+        .select({ name: agent_environment_profile_skills.name })
+        .from(agent_environment_profile_skills)
+        .where(eq(agent_environment_profile_skills.profile_id, binding.profile.id))
+        .orderBy(asc(agent_environment_profile_skills.name));
+      expect(createdSkills).toEqual([{ name: 'skill-a' }]);
+      const managedItems = await db
+        .select({
+          kind: configurationProfileManagedItems.kind,
+          name: configurationProfileManagedItems.name,
+        })
+        .from(configurationProfileManagedItems)
+        .where(eq(configurationProfileManagedItems.configurationId, config.id));
+      expect(managedItems.map(row => [row.kind, row.name]).sort()).toEqual([
+        ['instruction', FACTORY_PROFILE_INSTRUCTION_NAME],
+        ['skill', 'skill-a'],
+      ]);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('drops an unverified created instruction identity on partial publish so retry can recreate it', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const configResponse = await routes.collection.POST(
+        factoryApiRequest(ownerToken, baseUrl, {
+          method: 'POST',
+          idempotencyKey: 'unverified-config',
+        })
+      );
+      const config = (await configResponse.json()) as {
+        id: string;
+        currentRevisionId: string;
+      };
+      const bindResponse = await routes.profile.POST(
+        factoryApiRequest(ownerToken, `${baseUrl}/${config.id}/profile`, {
+          method: 'POST',
+          idempotencyKey: 'unverified-bind',
+          body: { create: { name: `Unverified Instruction ${randomUUID()}` } },
+        }),
+        { params: Promise.resolve({ configurationId: config.id }) }
+      );
+      expect(bindResponse.status).toBe(201);
+      const binding = (await bindResponse.json()) as { profile: { id: string } };
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+      let returnedBogusId = false;
+      const unverifiedProfileStore: FactoryProfileStore = {
+        ...realProfileStore,
+        async createInstruction(profileId, instruction) {
+          if (!returnedBogusId) {
+            returnedBogusId = true;
+            return { id: randomUUID() };
+          }
+          return realProfileStore.createInstruction(profileId, instruction);
+        },
+      };
+      const firstAttempt = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: unverifiedProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'unverified-publish',
+        revisionId: config.currentRevisionId,
+      });
+      expect(firstAttempt.status).toBe('partial');
+      if (firstAttempt.status !== 'partial') throw new Error('Expected partial result');
+      expect(firstAttempt.response.issues).toContainEqual({
+        kind: 'instruction',
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        reason: 'missing_after_sync',
+      });
+      expect(firstAttempt.response.items.find(item => item.kind === 'instruction')).toBeUndefined();
+      expect(
+        await db
+          .select()
+          .from(configurationProfileManagedItems)
+          .where(eq(configurationProfileManagedItems.configurationId, config.id))
+      ).toEqual([]);
+
+      const retry = await publishFactoryConfigurationProfile({
+        db,
+        store,
+        profileStore: realProfileStore,
+        ownerId: owner.id,
+        configurationId: config.id,
+        idempotencyKey: 'unverified-publish',
+        revisionId: config.currentRevisionId,
+      });
+      expect(retry.status).toBe('applied');
+      if (retry.status !== 'applied') throw new Error('Expected applied retry');
+      expect(retry.response).toMatchObject({
+        status: 'confirmed',
+        confirmedRevisionId: config.currentRevisionId,
+        issues: [],
+      });
+      expect(retry.response.items.find(item => item.kind === 'instruction')?.id).toBeDefined();
+      const instructions = await cloudDb
+        .select({ name: agent_environment_profile_instructions.name })
+        .from(agent_environment_profile_instructions)
+        .where(eq(agent_environment_profile_instructions.profile_id, binding.profile.id));
+      expect(instructions).toEqual([{ name: FACTORY_PROFILE_INSTRUCTION_NAME }]);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('replays concurrent duplicate profile creates and rejects stale binding replacement races', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const routes = await loadFactoryRoutes();
+      const baseUrl = 'https://app.kilo.ai/api/factory/configurations';
+      const createConfig = async (key: string) => {
+        const response = await routes.collection.POST(
+          factoryApiRequest(ownerToken, baseUrl, { method: 'POST', idempotencyKey: key })
+        );
+        expect(response.status).toBe(201);
+        return (await response.json()) as { id: string; currentRevisionId: string };
+      };
+      const realProfileStore = createCloudProfileStore({
+        db: cloudDb,
+        ownerId: owner.id,
+        encryption: '',
+      });
+
+      const duplicateConfig = await createConfig('duplicate-create-config');
+      const duplicateName = `Duplicate Create ${randomUUID()}`;
+      let duplicateArrivals = 0;
+      let releaseDuplicate!: () => void;
+      const duplicateGate = new Promise<void>(resolve => {
+        releaseDuplicate = resolve;
+      });
+      const duplicateStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async findPersonalProfileByName(name) {
+          const result = await realProfileStore.findPersonalProfileByName(name);
+          duplicateArrivals += 1;
+          if (duplicateArrivals === 2) releaseDuplicate();
+          await duplicateGate;
+          return result;
+        },
+      });
+      const duplicateResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: duplicateStore(),
+          ownerId: owner.id,
+          configurationId: duplicateConfig.id,
+          idempotencyKey: 'duplicate-create-key',
+          choice: { create: { name: duplicateName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: duplicateStore(),
+          ownerId: owner.id,
+          configurationId: duplicateConfig.id,
+          idempotencyKey: 'duplicate-create-key',
+          choice: { create: { name: duplicateName } },
+        }),
+      ]);
+      expect(duplicateResults.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+      const duplicateResponses = duplicateResults.map(result => {
+        if (result.status === 'error') throw new Error(`Unexpected ${result.error}`);
+        return result.response;
+      });
+      expect(duplicateResponses[0]).toEqual(duplicateResponses[1]);
+      const duplicateProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, duplicateName)
+          )
+        );
+      expect(duplicateProfiles).toHaveLength(1);
+      expect(duplicateProfiles[0]?.id).toBe(duplicateResponses[0]?.profile.id);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileBindings)
+          .where(eq(configurationProfileBindings.configurationId, duplicateConfig.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, duplicateConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+
+      const distinctConfig = await createConfig('distinct-duplicate-config');
+      const distinctName = `Distinct Duplicate ${randomUUID()}`;
+      let distinctArrivals = 0;
+      let releaseDistinct!: () => void;
+      const distinctGate = new Promise<void>(resolve => {
+        releaseDistinct = resolve;
+      });
+      const distinctStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async findPersonalProfileByName(name) {
+          const result = await realProfileStore.findPersonalProfileByName(name);
+          distinctArrivals += 1;
+          if (distinctArrivals === 2) releaseDistinct();
+          await distinctGate;
+          return result;
+        },
+      });
+      const distinctResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: distinctStore(),
+          ownerId: owner.id,
+          configurationId: distinctConfig.id,
+          idempotencyKey: 'distinct-create-key-a',
+          choice: { create: { name: distinctName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: distinctStore(),
+          ownerId: owner.id,
+          configurationId: distinctConfig.id,
+          idempotencyKey: 'distinct-create-key-b',
+          choice: { create: { name: distinctName } },
+        }),
+      ]);
+      const distinctWinners = distinctResults.filter(
+        result => result.status === 'applied' || result.status === 'replayed'
+      );
+      const distinctErrors = distinctResults.filter(result => result.status === 'error');
+      expect(distinctWinners).toHaveLength(1);
+      expect(distinctErrors).toEqual([{ status: 'error', error: 'configuration_already_bound' }]);
+      const distinctWinner = distinctWinners[0];
+      if (!distinctWinner || distinctWinner.status === 'error') {
+        throw new Error('Expected distinct winner');
+      }
+      const distinctProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, distinctName)
+          )
+        );
+      expect(distinctProfiles).toHaveLength(1);
+      expect(distinctProfiles[0]?.id).toBe(distinctWinner.response.profile.id);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileBindings)
+          .where(eq(configurationProfileBindings.configurationId, distinctConfig.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, distinctConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+
+      const staleConfig = await createConfig('stale-replace-config');
+      const oldProfileId = randomUUID();
+      const oldInstructionId = randomUUID();
+      await db.insert(configurationProfileBindings).values({
+        configurationId: staleConfig.id,
+        ownerId: owner.id,
+        profileId: oldProfileId,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      await db.insert(configurationProfileManagedItems).values({
+        configurationId: staleConfig.id,
+        kind: 'instruction',
+        name: FACTORY_PROFILE_INSTRUCTION_NAME,
+        cloudId: oldInstructionId,
+      });
+      await db.insert(configurationProfilePublications).values({
+        configurationId: staleConfig.id,
+        ownerId: owner.id,
+        revisionId: staleConfig.currentRevisionId,
+        status: 'confirmed',
+        confirmedRevisionId: staleConfig.currentRevisionId,
+        confirmedAt: new Date(),
+      });
+      const staleNameA = `Stale Replacement A ${randomUUID()}`;
+      const staleNameB = `Stale Replacement B ${randomUUID()}`;
+      let staleArrivals = 0;
+      let releaseStale!: () => void;
+      const staleGate = new Promise<void>(resolve => {
+        releaseStale = resolve;
+      });
+      const staleStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async lookupPersonalProfile(profileId) {
+          const result = await realProfileStore.lookupPersonalProfile(profileId);
+          if (profileId === oldProfileId) {
+            staleArrivals += 1;
+            if (staleArrivals === 2) releaseStale();
+            await staleGate;
+          }
+          return result;
+        },
+      });
+      const staleResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleStore(),
+          ownerId: owner.id,
+          configurationId: staleConfig.id,
+          idempotencyKey: 'stale-replace-a',
+          choice: { create: { name: staleNameA } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleStore(),
+          ownerId: owner.id,
+          configurationId: staleConfig.id,
+          idempotencyKey: 'stale-replace-b',
+          choice: { create: { name: staleNameB } },
+        }),
+      ]);
+      const staleApplied = staleResults.filter(
+        result => result.status === 'applied' || result.status === 'replayed'
+      );
+      const staleErrors = staleResults.filter(result => result.status === 'error');
+      expect(staleApplied).toHaveLength(1);
+      expect(staleErrors).toEqual([{ status: 'error', error: 'configuration_already_bound' }]);
+      const winner = staleApplied[0];
+      if (!winner || winner.status === 'error') throw new Error('Expected winner');
+      const [staleBinding] = await db
+        .select()
+        .from(configurationProfileBindings)
+        .where(eq(configurationProfileBindings.configurationId, staleConfig.id));
+      expect(staleBinding).toMatchObject({
+        profileId: winner.response.profile.id,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      expect(
+        await db
+          .select()
+          .from(configurationProfilePublications)
+          .where(eq(configurationProfilePublications.configurationId, staleConfig.id))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(configurationProfileManagedItems)
+          .where(eq(configurationProfileManagedItems.configurationId, staleConfig.id))
+      ).toEqual([]);
+      const winnerName = winner.response.profile.name;
+      const winnerProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, winnerName)
+          )
+        );
+      expect(winnerProfiles).toHaveLength(1);
+      const staleSameConfig = await createConfig('stale-same-key-config');
+      const staleSameOldProfileId = randomUUID();
+      await db.insert(configurationProfileBindings).values({
+        configurationId: staleSameConfig.id,
+        ownerId: owner.id,
+        profileId: staleSameOldProfileId,
+        status: 'connected',
+        pendingProfileName: null,
+      });
+      const staleSameName = `Stale Same Key ${randomUUID()}`;
+      let staleSameArrivals = 0;
+      let releaseStaleSame!: () => void;
+      const staleSameGate = new Promise<void>(resolve => {
+        releaseStaleSame = resolve;
+      });
+      const staleSameStore = (): FactoryProfileStore => ({
+        ...realProfileStore,
+        async lookupPersonalProfile(profileId) {
+          const result = await realProfileStore.lookupPersonalProfile(profileId);
+          if (profileId === staleSameOldProfileId) {
+            staleSameArrivals += 1;
+            if (staleSameArrivals === 2) releaseStaleSame();
+            await staleSameGate;
+          }
+          return result;
+        },
+      });
+      const staleSameResults = await Promise.all([
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleSameStore(),
+          ownerId: owner.id,
+          configurationId: staleSameConfig.id,
+          idempotencyKey: 'stale-same-key',
+          choice: { create: { name: staleSameName } },
+        }),
+        bindFactoryConfigurationProfile({
+          db,
+          store: staleSameStore(),
+          ownerId: owner.id,
+          configurationId: staleSameConfig.id,
+          idempotencyKey: 'stale-same-key',
+          choice: { create: { name: staleSameName } },
+        }),
+      ]);
+      expect(staleSameResults.map(result => result.status).sort()).toEqual(['applied', 'replayed']);
+      const staleSameResponses = staleSameResults.map(result => {
+        if (result.status === 'error') throw new Error(`Unexpected ${result.error}`);
+        return result.response;
+      });
+      expect(staleSameResponses[0]).toEqual(staleSameResponses[1]);
+      const staleSameProfiles = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(
+          and(
+            eq(agent_environment_profiles.owned_by_user_id, owner.id),
+            eq(agent_environment_profiles.name, staleSameName)
+          )
+        );
+      expect(staleSameProfiles).toHaveLength(1);
+      expect(staleSameProfiles[0]?.id).toBe(staleSameResponses[0]?.profile.id);
+      expect(
+        await db
+          .select()
+          .from(factoryJournal)
+          .where(
+            and(
+              eq(factoryJournal.configurationId, staleSameConfig.id),
+              eq(factoryJournal.action, 'create_configuration_profile')
+            )
+          )
+      ).toHaveLength(1);
+    } finally {
+      env.restore();
+    }
+  });
+
   it('drives prompt-only direct-unit and branching tasks through authenticated routes with real PostgreSQL and private Blob staging', async () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
@@ -2590,6 +4376,64 @@ describe('Factory storage with real PostgreSQL', () => {
           { checklist_item_id: 'c1', label_content_id: labelContentId },
         ]);
 
+        const profileId = randomUUID();
+        const cloudInstructionId = randomUUID();
+        const cloudSkillId = randomUUID();
+        await client!.query(
+          `insert into factory.configuration_profile_bindings
+             (configuration_id, owner_id, profile_id, status, pending_profile_name)
+           values ($1, 'grant-owner', $2, 'pending_create', 'Grant Profile')`,
+          [configurationId, profileId]
+        );
+        await client!.query(
+          `update factory.configuration_profile_bindings
+             set status = 'connected', pending_profile_name = null, updated_at = now()
+           where configuration_id = $1`,
+          [configurationId]
+        );
+        await client!.query(
+          `insert into factory.configuration_profile_managed_items
+             (configuration_id, kind, name, cloud_id)
+           values ($1, 'instruction', 'factory-prompt', $2), ($1, 'skill', 'planning', $3)`,
+          [configurationId, cloudInstructionId, cloudSkillId]
+        );
+        await client!.query(
+          `insert into factory.configuration_profile_publications
+             (configuration_id, owner_id, revision_id, status, confirmed_revision_id, confirmed_at)
+           values ($1, 'grant-owner', $2, 'confirmed', $2, now())`,
+          [configurationId, revisionId]
+        );
+        await client!.query(
+          `update factory.configuration_profile_publications
+             set status = 'partial', last_attempt_at = now(), updated_at = now()
+           where configuration_id = $1`,
+          [configurationId]
+        );
+        await client!.query(
+          `update factory.configuration_profile_publications
+             set status = 'confirmed', revision_id = $2, confirmed_revision_id = $2,
+                 confirmed_at = now(), updated_at = now()
+           where configuration_id = $1`,
+          [configurationId, revisionId]
+        );
+        const profileBindings = await client!.query(
+          `select profile_id, status from factory.configuration_profile_bindings where configuration_id = $1`,
+          [configurationId]
+        );
+        expect(profileBindings.rows).toEqual([{ profile_id: profileId, status: 'connected' }]);
+        await client!.query(
+          'delete from factory.configuration_profile_managed_items where configuration_id = $1',
+          [configurationId]
+        );
+        await client!.query(
+          'delete from factory.configuration_profile_publications where configuration_id = $1',
+          [configurationId]
+        );
+        await client!.query(
+          'delete from factory.configuration_profile_bindings where configuration_id = $1',
+          [configurationId]
+        );
+
         await expect(client!.query('select * from factory.access_grants')).rejects.toThrow(
           /permission denied/
         );
@@ -2660,6 +4504,30 @@ describe('Factory storage with real PostgreSQL', () => {
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query('delete from factory.configuration_revision_skills')
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.configuration_profile_bindings set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('update factory.configuration_profile_bindings set profile_id = $1', [
+            randomUUID(),
+          ])
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('update factory.configuration_profile_managed_items set cloud_id = $1', [
+            randomUUID(),
+          ])
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query(
+            "update factory.configuration_profile_publications set owner_id = 'changed'"
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query(
+            'update factory.configuration_profile_publications set configuration_id = $1',
+            [randomUUID()]
+          )
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query("update factory.tasks set owner_id = 'changed'")

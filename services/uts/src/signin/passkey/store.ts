@@ -102,6 +102,7 @@ export async function liveBrowserSession(
       id: b.id,
       accountId: b.accountId,
       authTime: b.authTime,
+      provenAuthTime: b.provenAuthTime,
       amr: b.amr,
       email: accounts.primaryEmail,
       importedAt: accounts.importedAt,
@@ -109,6 +110,7 @@ export async function liveBrowserSession(
       ssoOrganizationId: b.ssoOrganizationId,
       selectedSsoActivation: b.selectedSsoActivation,
       recent: sql<boolean>`${b.authTime} > now() - ${recentSignInInterval} and ${b.authTime} <= now()`,
+      provenRecent: sql<boolean>`(${b.provenAuthTime} > now() - ${recentSignInInterval} and ${b.provenAuthTime} <= now()) is true`,
       refresh: sessionRefresh,
       hasHandle: sql<boolean>`${b.handleHash} is not null`,
     })

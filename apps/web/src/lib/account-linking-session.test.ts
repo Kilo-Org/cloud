@@ -31,7 +31,6 @@ import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { LEGACY_RAW_SECRET_MAX_IAT } from '@/lib/auth/purpose-jwt-secret';
 import {
   createAccountLinkingSession,
   getAccountLinkingSession,
@@ -232,14 +231,8 @@ describe('account linking session', () => {
     });
   });
 
-  it('accepts a pre-rollout session signed with the shared secret and issued by the cutoff', async () => {
-    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT);
-
-    await expect(getAccountLinkingSession()).resolves.toMatchObject({ existingUserId: 'user-1' });
-  });
-
-  it('refuses a shared-secret session without a key id issued after the rollout cutoff', async () => {
-    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT + 1);
+  it('refuses a shared-secret session without a key id', async () => {
+    storeLegacyToken(validClaims(), Math.floor(Date.now() / 1000));
 
     await expect(getAccountLinkingSession()).resolves.toBeNull();
   });

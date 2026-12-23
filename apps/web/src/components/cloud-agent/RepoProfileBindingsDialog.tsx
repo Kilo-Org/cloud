@@ -97,27 +97,29 @@ export function RepoProfileBindingsDialog({
 
   const profiles = organizationId ? combinedProfiles?.orgProfiles : personalProfiles;
 
-  const { data: githubRepoData, isLoading: isLoadingGitHubRepos } = useQuery(
-    organizationId
+  const { data: githubRepoData, isLoading: isLoadingGitHubRepos } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    enabled: open,
+  });
 
-  const { data: gitlabRepoData, isLoading: isLoadingGitLabRepos } = useQuery(
-    organizationId
+  const { data: gitlabRepoData, isLoading: isLoadingGitLabRepos } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    enabled: open,
+  });
 
   const isLoadingRepos = isLoadingGitHubRepos || isLoadingGitLabRepos;
 

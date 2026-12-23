@@ -109,7 +109,7 @@ type TestBindings = {
   };
   CONNECTION_TICKET_DO: {
     get: ReturnType<typeof vi.fn>;
-    newUniqueId: ReturnType<typeof vi.fn>;
+    idFromName: ReturnType<typeof vi.fn>;
   };
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
@@ -134,7 +134,7 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
     },
     CONNECTION_TICKET_DO: {
       get: vi.fn(),
-      newUniqueId: vi.fn(),
+      idFromName: vi.fn(),
     },
     DIRECT_INGEST_MAX_BYTES: '4194304',
     STS: testSts({
@@ -6308,7 +6308,7 @@ describe('api routes', () => {
     const ticketStub = { mint };
     const env = makeTestEnv();
     const objectId = 'a'.repeat(64);
-    env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => objectId });
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => objectId });
     env.CONNECTION_TICKET_DO.get.mockReturnValue(ticketStub);
 
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
@@ -6353,7 +6353,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
-      expect(env.CONNECTION_TICKET_DO.newUniqueId).not.toHaveBeenCalled();
+      expect(env.CONNECTION_TICKET_DO.idFromName).not.toHaveBeenCalled();
       expect(env.CONNECTION_TICKET_DO.get).not.toHaveBeenCalled();
     }
   );
@@ -6366,7 +6366,7 @@ describe('api routes', () => {
       .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
       .mockRejectedValue(reset);
     const env = makeTestEnv();
-    env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -6378,7 +6378,7 @@ describe('api routes', () => {
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
       expect(mint).toHaveBeenCalledTimes(1);
-      expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+      expect(env.CONNECTION_TICKET_DO.idFromName).toHaveBeenCalledTimes(1);
       expect(mint.mock.calls[0]?.[1]).toEqual({ mintId: expect.any(String), attempt: 1 });
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -6404,7 +6404,7 @@ describe('api routes', () => {
           return new Promise((_, reject) => setTimeout(() => reject(reset), 2_500));
         });
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();
@@ -6449,7 +6449,7 @@ describe('api routes', () => {
           return new Promise<void>(resolve => setTimeout(resolve, 2_500));
         });
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'd'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
       vi.useFakeTimers();
@@ -6497,7 +6497,7 @@ describe('api routes', () => {
         });
       }
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'c'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();

@@ -296,8 +296,7 @@ describe('detectNewRefusalReason', () => {
       row({
         actorId,
         status: 403,
-        event: 'sign_in_settled',
-        reason: 'new',
+        code: 'token_revoked_v3',
         timestampMs: T0 + i * 2 * 60 * 60 * 1000,
       })
     );

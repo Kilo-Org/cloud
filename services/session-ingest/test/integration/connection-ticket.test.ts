@@ -1,8 +1,11 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { app } from '../../src/app';
 import {
+  CONNECTION_TICKET_SHARD_COUNT,
+  connectionTicketShardName,
   createConnectionTicket,
+  parseConnectionTicket,
   resolveConnectionTicket,
   signConnectionTicket,
 } from '../../src/dos/connection-ticket';
@@ -44,7 +47,7 @@ function upgrade(query: string, requestEnv: Env = ticketEnv) {
 function countingNamespace() {
   const calls = { idFromString: 0, get: 0 };
   const namespace = {
-    newUniqueId: () => env.CONNECTION_TICKET_DO.newUniqueId(),
+    idFromName: (name: string) => env.CONNECTION_TICKET_DO.idFromName(name),
     idFromString: (id: string) => {
       calls.idFromString++;
       return env.CONNECTION_TICKET_DO.idFromString(id);
@@ -54,9 +57,14 @@ function countingNamespace() {
       return env.CONNECTION_TICKET_DO.get(id, options);
     },
   } as unknown as Env['CONNECTION_TICKET_DO'];
-  const ticketEnvWithNamespace = Object.assign(Object.create(ticketEnv), {
-    CONNECTION_TICKET_DO: namespace,
-  }) as Env;
+  const ticketEnvWithNamespace = Object.create(ticketEnv) as Env;
+  // Own property, not assignment: assigning through the inherited env proxy mutates the test env.
+  Object.defineProperty(ticketEnvWithNamespace, 'CONNECTION_TICKET_DO', {
+    value: namespace,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
   return { namespace, calls, ticketEnvWithNamespace };
 }
 
@@ -83,7 +91,7 @@ function invalidExitAnswer(socket: WebSocket, id: string) {
 }
 
 describe('connection ticket integration', () => {
-  it('consumes a unique-id ticket exactly once', async () => {
+  it('consumes a shard ticket exactly once', async () => {
     const ticket = await mintTicket('usr_ticket_once');
 
     expect(ticket).toMatch(/^[0-9a-f]{64}_[0-9a-f]+_[0-9a-f]{64}\.[0-9a-f-]{36}$/);
@@ -240,7 +248,41 @@ describe('connection ticket integration', () => {
     const [prefix] = ticket.split('.');
 
     await expect(consumeTicket(`${prefix}.${crypto.randomUUID()}`)).resolves.toBeNull();
+    await expect(consumeTicket(ticket)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_ticket_forged',
+    });
     await expect(consumeTicket(ticket)).resolves.toBeNull();
+  });
+
+  it('redeems two tickets minted on the same object independently', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const { secret: firstSecret, getStub } = await createConnectionTicket(
+      env.CONNECTION_TICKET_DO,
+      TEST_SECRET,
+      expiresAt
+    );
+    const stub = getStub();
+    const secondSecret = crypto.randomUUID();
+    await stub.mint({ tenant: 'account', userId: 'usr_shard_one', expiresAt, secret: firstSecret });
+    await stub.mint({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+      expiresAt,
+      secret: secondSecret,
+    });
+
+    expect(await stub.consume(crypto.randomUUID())).toBeNull();
+    expect(await stub.consume(firstSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_one',
+    });
+    expect(await stub.consume(secondSecret)).toEqual({
+      tenant: 'account',
+      userId: 'usr_shard_two',
+    });
+    expect(await stub.consume(firstSecret)).toBeNull();
+    expect(await stub.consume(secondSecret)).toBeNull();
   });
 
   it('rejects a forged MAC and an unsigned ticket without touching the Durable Object', async () => {
@@ -290,5 +332,82 @@ describe('connection ticket integration', () => {
   it('rejects a legacy UUID ticket and an id from no namespace', async () => {
     await expect(consumeTicket(crypto.randomUUID())).resolves.toBeNull();
     await expect(consumeTicket(`${'0'.repeat(64)}.${crypto.randomUUID()}`)).resolves.toBeNull();
+  });
+
+  it('routes many tickets across the warm named shards and redeems each once', async () => {
+    const tickets: string[] = [];
+    for (let index = 0; index < 20; index++) {
+      tickets.push(await mintTicket(`usr_shard_${index}`));
+    }
+    const objectIds = tickets.map(ticket => {
+      const parsed = parseConnectionTicket(ticket);
+      if (!parsed) throw new Error(`Unparseable ticket: ${ticket}`);
+      return parsed.objectId;
+    });
+    const distinct = new Set(objectIds);
+    const shardIds = new Set(
+      Array.from({ length: CONNECTION_TICKET_SHARD_COUNT }, (_, index) =>
+        env.CONNECTION_TICKET_DO.idFromName(connectionTicketShardName(index)).toString()
+      )
+    );
+    expect(distinct.size).toBeLessThanOrEqual(CONNECTION_TICKET_SHARD_COUNT);
+    expect(distinct.size).toBeGreaterThan(1);
+    expect(objectIds.length).toBeGreaterThan(distinct.size);
+    for (const objectId of objectIds) expect(shardIds.has(objectId)).toBe(true);
+
+    const redeemed = await Promise.all(
+      tickets.map((ticket, index) => consumeTicket(ticket).then(result => ({ index, result })))
+    );
+    for (const { index, result } of redeemed) {
+      expect(result).toEqual({ tenant: 'account', userId: `usr_shard_${index}` });
+    }
+    await expect(Promise.all(tickets.map(ticket => consumeTicket(ticket)))).resolves.toEqual(
+      tickets.map(() => null)
+    );
+  });
+
+  it('keeps a drained warm shard marked and usable across alarm', async () => {
+    const shardId = env.CONNECTION_TICKET_DO.idFromName(connectionTicketShardName(0));
+    const stub = env.CONNECTION_TICKET_DO.get(shardId);
+    const expiresAt = Date.now() + 60_000;
+    const prefix = await signConnectionTicket(TEST_SECRET, shardId.toString(), expiresAt);
+    const secret = crypto.randomUUID();
+    const ticket = `${prefix}.${secret}`;
+    const secretHash = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))
+    );
+    const secretHex = Array.from(secretHash, byte => byte.toString(16).padStart(2, '0')).join('');
+    const ticketKey = `ticket:${secretHex}`;
+    await stub.mint({ tenant: 'account', userId: 'usr_warm_shard', expiresAt, secret });
+    await expect(consumeTicket(ticket)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_warm_shard',
+    });
+    await expect(consumeTicket(ticket)).resolves.toBeNull();
+
+    const afterDrain = await runInDurableObject(stub, async (_instance, state) => [
+      ...(await state.storage.list()).keys(),
+    ]);
+    expect(afterDrain).toContain('_shard');
+    expect(afterDrain).not.toContain(ticketKey);
+    await runInDurableObject(stub, async (instance, state) => {
+      await instance.alarm();
+      const keys = [...(await state.storage.list()).keys()];
+      expect(keys).toContain('_shard');
+      expect(keys).not.toContain(ticketKey);
+    });
+
+    const secondSecret = crypto.randomUUID();
+    const secondTicket = `${prefix}.${secondSecret}`;
+    await stub.mint({
+      tenant: 'account',
+      userId: 'usr_warm_shard_again',
+      expiresAt,
+      secret: secondSecret,
+    });
+    await expect(consumeTicket(secondTicket)).resolves.toEqual({
+      tenant: 'account',
+      userId: 'usr_warm_shard_again',
+    });
   });
 });

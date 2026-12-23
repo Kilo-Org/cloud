@@ -99,6 +99,7 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { prepareReviewPayload } from './prepare-review-payload';
 import { GitLabReviewCredentialRejectedError } from '../errors';
 
@@ -352,6 +353,59 @@ describe('prepareReviewPayload', () => {
     await db.delete(organizations).where(eq(organizations.id, testOrganizationId));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, otherUser.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  it('rejects preparation when the derivation value cannot be read for a council review', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { review_type: 'council' }))
+      .returning();
+    const councilAgentConfig = {
+      ...baseAgentConfig,
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory' as const,
+        specialists: [
+          {
+            id: 'security',
+            role: 'security',
+            name: 'Security',
+            enabled: true,
+            required: false,
+            lens: 'security',
+          },
+          {
+            id: 'performance',
+            role: 'performance',
+            name: 'Performance',
+            enabled: true,
+            required: false,
+            lens: 'performance',
+          },
+        ],
+      },
+    };
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const unavailable = Object.assign(new Error('synthetic secret outage'), {
+      name: 'SecretUnavailableError',
+    });
+    installServerSecretRead(async (name, fallback) => {
+      if (name === 'CALLBACK_TOKEN_SECRET') throw unavailable;
+      return fallback;
+    });
+    try {
+      await expect(
+        prepareReviewPayload({
+          reviewId: review.id,
+          owner: { type: 'user', id: testUser.id, userId: testUser.id },
+          agentConfig: { config: councilAgentConfig },
+          platform: 'github',
+        })
+      ).rejects.toBe(unavailable);
+      expect(mockGenerateReviewPrompt).toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
   });
 
   it('captures explicit runtime rejection diagnostics alongside the review ID', async () => {

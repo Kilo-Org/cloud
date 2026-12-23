@@ -14,6 +14,7 @@ import type {
   PlatformIntegration,
 } from '@kilocode/db/schema';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   CALLBACK_DELIVERY_ATTEMPT_HEADER,
   CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
@@ -5264,6 +5265,38 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const call = mockUpdateCheckRun.mock.calls.at(-1) as any[] | undefined;
       return call?.[4]?.conclusion as string | undefined;
     };
+
+    it('returns 503 without persisting a result when the derivation value is unavailable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      let callbackSecretReads = 0;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        callbackSecretReads += 1;
+        if (callbackSecretReads === 1) return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
 
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never

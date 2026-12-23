@@ -1024,8 +1024,11 @@ export async function prepareReviewPayload(
       // models. Override the prompt and attach runtimeAgents on whichever sessionInput
       // variant was built above. The manifest nonce binds the coordinator's final marker to
       // this specific review run so a marker injected by untrusted PR content is rejected.
-      const callbackTokenSecret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '');
-      const manifestNonce = deriveCouncilManifestNonce(reviewId, callbackTokenSecret || null);
+      const callbackTokenSecret = await readServerSecret('CALLBACK_TOKEN_SECRET');
+      if (!callbackTokenSecret) {
+        throw new Error('CALLBACK_TOKEN_SECRET is not configured');
+      }
+      const manifestNonce = deriveCouncilManifestNonce(reviewId, callbackTokenSecret);
       sessionInput.prompt = buildCouncilOrchestratorPrompt({
         basePrompt: prompt,
         specialists: councilMembers,

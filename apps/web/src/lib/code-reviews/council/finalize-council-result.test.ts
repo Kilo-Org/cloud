@@ -290,6 +290,14 @@ describe('buildCouncilResult', () => {
   });
 });
 
+describe('deriveCouncilManifestNonce', () => {
+  it('requires a configured value before deriving the run marker', () => {
+    expect(() => deriveCouncilManifestNonce('review-1', '')).toThrow(
+      'CALLBACK_TOKEN_SECRET is not configured'
+    );
+  });
+});
+
 describe('computeCouncilResultForReview — automated (webhook) council config source', () => {
   // Webhook council reviews carry no manual_config; the council config comes from the org config.
   const reviewId = 'review-council-1';

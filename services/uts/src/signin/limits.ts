@@ -128,9 +128,15 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_step_up_page: 'passkey_step_up_page',
 };
 
-/** The token-exchange refusal window of one writer; a null address shares the `unknown` bucket. */
-function tokenExchangeWindowKey(address: string | null): string {
-  return `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
+/** The window key of one writer and allowance; a null address shares the `unknown` bucket. */
+function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite): string {
+  const writer =
+    (action === 'client_metadata_fetch' || action === 'client_registration') &&
+    address !== null &&
+    !address.includes(':')
+      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
+      : anonymousWriter(address);
+  return `${WINDOW_OF[action]}:${writer ?? 'unknown'}`;
 }
 
 /** One writer's reserved slot, bound to the exact window object it was charged to. */
@@ -159,7 +165,7 @@ export function reserveTokenExchangeRefusal(
 ): TokenExchangeReservation {
   const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
   if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
-  const key = tokenExchangeWindowKey(address);
+  const key = anonymousWriteWindowKey(address, 'token_exchange');
   const window = windows.get(key);
   // The synchronous charge above just created or incremented this window, so it stands.
   if (window === undefined) throw new Error('token-exchange window missing after reservation');
@@ -189,15 +195,8 @@ export function anonymousWriteRetryAfter(
   action: AnonymousWrite,
   now = Date.now()
 ): number | null {
-  const allowance = WINDOW_OF[action];
-  const writer =
-    (action === 'client_metadata_fetch' || action === 'client_registration') &&
-    address !== null &&
-    !address.includes(':')
-      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
-      : (anonymousWriter(address) ?? 'unknown');
-  const key = `${allowance}:${writer}`;
-  const retryAfter = windowRetryAfter(windows, ALLOWANCES[allowance], key, now);
+  const key = anonymousWriteWindowKey(address, action);
+  const retryAfter = windowRetryAfter(windows, ALLOWANCES[WINDOW_OF[action]], key, now);
   if (retryAfter === null) return null;
   console.log(
     JSON.stringify({ event: 'auth_action', action, outcome: 'rate_limited', stored: false })

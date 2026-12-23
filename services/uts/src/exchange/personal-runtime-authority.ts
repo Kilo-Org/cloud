@@ -1,4 +1,4 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import { isRuntimeDelegationScopePair } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
@@ -80,8 +80,10 @@ export async function grantAuthority(
       // and pinned on runtime_delegations.scope; rechecked on lease renewal and rotation.
       scopeHeld:
         grant.scopeHeld &&
-        input.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
-        input.subjectScope === 'kilo-api:cloud-agent.sessions.write',
+        isRuntimeDelegationScopePair({
+          subjectScope: input.subjectScope,
+          targetScope: input.scope,
+        }),
     }
   );
 }

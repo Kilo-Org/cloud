@@ -4,6 +4,7 @@ import {
   type WorkGrantExchangeRule,
   utsExchangeRules,
   utsScopeEntry,
+  utsWorkGrantActorForScope,
   webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
@@ -34,17 +35,6 @@ export type AutomationAuthorities = {
   sessionSso: OrgAuthority | null;
 };
 
-const actors = {
-  'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
-  'cloud-agent-next:review-session.start': 'kilo-code-review-worker',
-  'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
-} satisfies Record<
-  Exclude<AutomationRuntimeSource['scope'], 'cloud-agent-next:review-session.resume'>,
-  string
->;
-
 const accounts = alias(accountRows, 'runtime_authorizer');
 const grant = alias(workflowGrants, 'runtime_grant');
 const principal = alias(accountRows, 'runtime_principal');
@@ -56,7 +46,8 @@ export async function automationRuntimePurpose(
   authorities: AutomationAuthorities
 ) {
   if (source.scope === 'cloud-agent-next:review-session.resume') return null;
-  const actor = actors[source.scope];
+  const actor = utsWorkGrantActorForScope(source.scope);
+  if (actor === null) return null;
   const rule = utsExchangeRules(actor).find(
     (entry): entry is WorkGrantExchangeRule =>
       entry.source !== 'access_token' && entry.targetScope === source.scope

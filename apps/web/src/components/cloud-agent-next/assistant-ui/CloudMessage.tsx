@@ -44,7 +44,7 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
   if (!first) return null;
   const parts = presentation.parts.map(part => part.source);
   const isUser = first.info.role === 'user';
-  const text = isUser ? getUserTextContent(parts) : getAssistantTextContent(parts);
+  const userText = isUser ? getUserTextContent(parts) : '';
   const compaction = parts.find(isCompactionPart);
   const compactionSummary = parts.find(isCompactionSummaryPart);
   const error = first.info.role === 'assistant' ? first.info.error : undefined;
@@ -52,11 +52,11 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
   const interrupted = error != null && isAssistantInterruptError(error);
   const errorMessage = error != null && !interrupted ? getAssistantErrorMessage(error) : undefined;
   const statusClass = interrupted ? 'text-muted-foreground' : 'text-destructive';
-  const review = isUser ? parseWorktreeReviewMessage(text) : null;
-  const callback = isUser ? parseChildSessionCallbackPrompt(text) : null;
+  const review = isUser ? parseWorktreeReviewMessage(userText) : null;
+  const callback = isUser ? parseChildSessionCallbackPrompt(userText) : null;
   const isUnconfirmed = 'synthetic' in first.info && first.info.synthetic === true;
   const continuation = isUser && !isUnconfirmed ? parseRuntimeContinuation(parts) : null;
-  const userCopyText = callback ? (callback.result ?? callback.errorMessage) : text;
+  const userCopyText = callback ? (callback.result ?? callback.errorMessage) : userText;
   const files = parts.filter(isFilePart);
   const imageCount = files.filter(part => part.mime.startsWith('image/')).length;
   const badge = getDeliveryBadge(presentation.deliveryState, { sending: presentation.isSending });
@@ -143,9 +143,9 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                 ) : continuation ? (
                   <RuntimeContinuationCard continuation={continuation} />
                 ) : (
-                  text && (
+                  userText && (
                     <p className="overflow-wrap-anywhere text-sm leading-relaxed wrap-break-word whitespace-pre-wrap">
-                      <TextWithLinks text={text} />
+                      <TextWithLinks text={userText} />
                     </p>
                   )
                 )}
@@ -185,7 +185,7 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                     presentation.isStreaming && 'invisible'
                   )}
                 >
-                  <CopyMessageButton getText={() => text} />
+                  <CopyMessageButton getText={() => getAssistantTextContent(parts)} />
                   <TimeAgo
                     timestamp={presentation.displayTimestamp}
                     className="text-muted-foreground/70 text-xs"

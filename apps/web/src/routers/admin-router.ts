@@ -95,6 +95,7 @@ import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
 import { adminCustomLlmRouter } from '@/routers/admin/custom-llm-router';
 import { adminGatewayConfigRouter } from '@/routers/admin/gateway-config-router';
+import { adminUsageBackfillRouter } from '@/routers/admin/usage-backfill-router';
 import { adminEnkryptCallsRouter } from '@/routers/admin/enkrypt-calls-router';
 import { adminAutoFreeConfigRouter } from '@/routers/admin/auto-free-config-router';
 import { adminGatewayModelListsRouter } from '@/routers/admin/gateway-model-lists-router';
@@ -124,7 +125,6 @@ import {
 } from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
-import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
 import { adminModelEvalIngestRouter } from '@/routers/admin-model-eval-ingest-router';
 import { adminUserDataExportsRouter } from '@/routers/admin/user-data-exports-router';
 import { adminSupportAccessRouter } from '@/routers/admin/admin-support-access-router';
@@ -3661,6 +3661,7 @@ export const adminRouter = createTRPCRouter({
   extendClawTrial: extendClawTrialRouter,
   customLlm: adminCustomLlmRouter,
   gatewayConfig: adminGatewayConfigRouter,
+  usageBackfill: adminUsageBackfillRouter,
   autoFreeConfig: adminAutoFreeConfigRouter,
   gatewayModelLists: adminGatewayModelListsRouter,
   enkryptCalls: adminEnkryptCallsRouter,
@@ -3685,7 +3686,6 @@ export const adminRouter = createTRPCRouter({
   // Backing router renamed to `adminShellSecurityContentRouter` as part of
   // the shell-security rebrand; the key/symbol asymmetry is intentional.
   securityAdvisorContent: adminShellSecurityContentRouter,
-  modelTraffic: adminModelTrafficRouter,
   modelEvalIngest: adminModelEvalIngestRouter,
   userDataExports: adminUserDataExportsRouter,
   userDeletionQueue: adminUserDeletionQueueRouter,

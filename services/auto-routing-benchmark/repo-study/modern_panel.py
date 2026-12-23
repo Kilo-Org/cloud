@@ -23,7 +23,7 @@ from unittest.mock import patch as mock_patch
 import study
 
 HERE = Path(__file__).resolve().parent
-PUBLIC_FIELDS = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")
+PUBLIC_FIELDS = study.PUBLIC_FIELDS
 HIDDEN_FIELDS = ("patch", "test_patch", "hints_text", "interface", "FAIL_TO_PASS", "PASS_TO_PASS")
 SOLVER_FIELDS = ("problem_statement",)
 POOL_PROVENANCE = {"author": "FreshPanelResearch source research, narrowed by ModernPanelOwner before inference", "unit": "exact canonical repository", "same_owner_policy": "Distinct repositories remain distinct families; shared-maintainer/style correlation is a limitation, not grounds for post-freeze regrouping", "unused_license_join_pins": "v1 config records an optional full-dataset join; this implementation does not execute it or claim it verifies any license"}
@@ -265,7 +265,7 @@ def prepare(out, prior_path):
         return panel
     rows = list(load_dataset(cfg["dataset"], split=cfg["dataset_split"], revision=cfg["dataset_revision"]))
     selected, families, licenses, rejected = select_panel(rows, cfg, prior)
-    panel = {"schema": cfg["schema"], "config_sha256": study.digest(cfg), "dataset": cfg["dataset"], "dataset_revision": cfg["dataset_revision"], "dataset_source_url": source_url(cfg), "dataset_license": "CC-BY-4.0", "harness_revision": cfg["harness_revision"], "selection": {"seed": cfg["seed"], "algorithm": "SHA256 canonical JSON [seed,kind,value]; family eligibility then first two task hashes; independent family split hash", "prior_panel_sha256": study.digest(prior_manifest), "prior_instances": sorted(row["instance_id"] for row in prior), "prior_families": sorted({canonical_repo(row["repo"]) for row in prior}), "eligible_source_rows_sha256": study.digest(rows), "families": families, "rejected_families": rejected, "outcomes_used": False}, "limitations": cfg["limitations"], "tasks": [{**{key: row[key] for key in PUBLIC_FIELDS}, "family": row["family"], "split": row["split"], "fixture_sha256": study.digest(row), "license_sha256": study.digest(next(item for item in licenses if item["instance_id"] == row["instance_id"]))} for row in selected]}
+    panel = {"schema": cfg["schema"], "config_sha256": study.digest(cfg), "dataset": cfg["dataset"], "dataset_revision": cfg["dataset_revision"], "dataset_source_url": source_url(cfg), "dataset_license": "CC-BY-4.0", "harness_revision": cfg["harness_revision"], "selection": {"seed": cfg["seed"], "algorithm": "SHA256 canonical JSON [seed,kind,value]; family eligibility then first two task hashes; independent family split hash", "prior_panel_sha256": study.digest(prior_manifest), "prior_instances": sorted(row["instance_id"] for row in prior), "prior_families": sorted({canonical_repo(row["repo"]) for row in prior}), "eligible_source_rows_sha256": study.digest(rows), "families": families, "rejected_families": rejected, "outcomes_used": False}, "limitations": cfg["limitations"], "tasks": [{**study.public_task_fields(row), "family": row["family"], "split": row["split"], "fixture_sha256": study.digest(row), "license_sha256": study.digest(next(item for item in licenses if item["instance_id"] == row["instance_id"]))} for row in selected]}
     panel["selection"]["implementation_hashes"] = implementation_hashes()
     panel["selection"]["pool_provenance"] = POOL_PROVENANCE
     if out.exists() and any(out.iterdir()):

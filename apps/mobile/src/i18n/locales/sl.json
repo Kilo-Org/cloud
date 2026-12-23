@@ -3662,7 +3662,7 @@
         "dataCollection": {
           "allowed": "Dovoljeno",
           "denied": "Prepovedano",
-          "followSetting": "Sledi nastavitvi razširitve"
+          "followSetting": "Privzeto za Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

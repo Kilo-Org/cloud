@@ -1229,4 +1229,56 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
       isServiceFeeOnlyRefundedCharge({ charge: feeCharge, chargedFeeMinor: 500, stripe })
     ).resolves.toBe(false);
   });
+
+  test('does not throw ServiceFeeObservationNotReadyError for an unsettled pre_activation assessment', async () => {
+    const store = createMemoryRefundStore();
+    await store.insert({
+      assessmentKey: 'invoice:in_pre_act_unsettled',
+      version: '2026-11-01-v1',
+      flow: 'personal_kilo_pass',
+      outcome: 'pre_activation',
+      currency: 'usd',
+      kiloUserId: 'user_1',
+      organizationId: null,
+      stripeCustomerId: 'cus_1',
+      stripeCheckoutSessionId: null,
+      stripeInvoiceId: 'in_pre_act_unsettled',
+      stripePaymentIntentId: null,
+      stripeChargeId: null,
+      stripeFeePriceId: null,
+      stripeCheckoutFeeLineItemId: null,
+      stripeInvoiceFeeItemId: null,
+      stripeInvoiceFeeLineItemId: null,
+      eligibilityCreatedAt: '2026-12-22T00:00:00.000Z',
+      eligibleSubtotalMinor: 4900,
+      expectedFeeMinor: 0,
+      chargedFeeMinor: 0,
+      grossPaidMinor: 0,
+      settledProductMinor: 0,
+      settledAt: null,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 0,
+      disputedFeeMinor: 0,
+      exemptionId: null,
+      failureCode: null,
+      metadata: {},
+      createdAt: '2026-12-22T00:00:00.000Z',
+      updatedAt: '2026-12-22T00:00:00.000Z',
+    });
+
+    const result = await observeServiceFeeChargeRefunded({
+      store,
+      charge: {
+        id: 'ch_pre_act_unsettled',
+        amount: 4900,
+        amount_refunded: 100,
+        invoice: 'in_pre_act_unsettled',
+      },
+    });
+
+    expect(result.status).toBe('ignored');
+    expect(result.refundedGrossMinor).toBe(100);
+    expect(result.assessment?.refundedGrossMinor).toBe(100);
+  });
 });

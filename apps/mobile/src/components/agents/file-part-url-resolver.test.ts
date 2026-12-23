@@ -40,6 +40,8 @@ import {
   useResolvedFilePartUrl,
 } from './file-part-url-resolver';
 
+const R2_URL = 'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com';
+
 function attachmentUrl(uuid: string, filename: string): string {
   return `file:///tmp/attachments/agent-1/user-1/${uuid}/${filename}`;
 }
@@ -68,7 +70,7 @@ function cacheRenewableEntry(
     filename: attachment.filename,
   });
   overwriteFilePartCacheEntry(partId, {
-    url: configure.url ?? 'https://r2.example/signed',
+    url: configure.url ?? `${R2_URL}/signed`,
     mime: 'image/png',
     filename: attachment.filename,
     ...(configure.urlExpiresAt !== undefined ? { urlExpiresAt: configure.urlExpiresAt } : {}),
@@ -164,7 +166,7 @@ beforeEach(() => {
   __resetFilePartUrlResolverForTests();
   getAttachmentDownloadUrlMutate.mockReset();
   getAttachmentDownloadUrlMutate.mockResolvedValue({
-    signedUrl: 'https://r2.example/signed',
+    signedUrl: `${R2_URL}/signed`,
     key: 'k',
     expiresAt: '2099-01-01T00:00:00Z',
   });
@@ -210,10 +212,10 @@ describe('useResolvedFilePartUrl sweeper', () => {
     cacheRenewableEntry(
       'part-1',
       { uuid, filename: 'a.png' },
-      { url: 'https://r2.example/old', urlExpiresAt: expiresAt }
+      { url: `${R2_URL}/old`, urlExpiresAt: expiresAt }
     );
     getAttachmentDownloadUrlMutate.mockResolvedValue({
-      signedUrl: 'https://r2.example/fresh',
+      signedUrl: `${R2_URL}/fresh`,
       key: 'k',
       expiresAt: '2040-01-01T00:00:00Z',
     });
@@ -230,7 +232,7 @@ describe('useResolvedFilePartUrl sweeper', () => {
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
     await flushMicrotasks();
 
-    expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/fresh');
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/fresh`);
     expect(getFilePartCacheEntry('part-1')?.urlExpiresAt).toBe(Date.parse('2040-01-01T00:00:00Z'));
   });
 
@@ -242,7 +244,7 @@ describe('useResolvedFilePartUrl sweeper', () => {
     cacheRenewableEntry(
       'part-1',
       { uuid, filename: 'a.png' },
-      { url: 'https://r2.example/old', urlExpiresAt: Date.parse('2099-01-01T00:00:00Z') }
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.parse('2099-01-01T00:00:00Z') }
     );
 
     await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
@@ -275,13 +277,13 @@ describe('useResolvedFilePartUrl sweeper', () => {
     cacheRenewableEntry(
       'part-1',
       { uuid: badUuid, filename: 'a.png' },
-      { url: 'https://r2.example/bad', urlExpiresAt: Number.NaN }
+      { url: `${R2_URL}/bad`, urlExpiresAt: Number.NaN }
     );
     const farDue = Date.now() + 900_000;
     cacheRenewableEntry(
       'part-2',
       { uuid: farUuid, filename: 'b.png' },
-      { url: 'https://r2.example/far', urlExpiresAt: farDue }
+      { url: `${R2_URL}/far`, urlExpiresAt: farDue }
     );
     await mountProbe(makeFilePart('part-1', badUuid, 'a.png'));
     await mountProbe(makeFilePart('part-2', farUuid, 'b.png'));
@@ -329,7 +331,7 @@ describe('useResolvedFilePartUrl sweeper', () => {
       'part-1',
       { uuid, filename: 'a.png' },
       {
-        url: 'https://r2.example/old',
+        url: `${R2_URL}/old`,
         urlExpiresAt: Date.now() + 130_000,
       }
     );
@@ -337,11 +339,11 @@ describe('useResolvedFilePartUrl sweeper', () => {
     getAttachmentDownloadUrlMutate.mockReturnValue(new Promise<never>(() => undefined));
 
     const renderer = await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|false');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|false`);
 
     advance(30_000);
 
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|true');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|true`);
   });
 
   it('clears renewing after a failed renew and keeps the last URL ready', async () => {
@@ -350,33 +352,33 @@ describe('useResolvedFilePartUrl sweeper', () => {
       'part-1',
       { uuid, filename: 'a.png' },
       {
-        url: 'https://r2.example/old',
+        url: `${R2_URL}/old`,
         urlExpiresAt: Date.now() + 130_000,
       }
     );
     getAttachmentDownloadUrlMutate.mockRejectedValueOnce(new Error('presign failed'));
 
     const renderer = await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|false');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|false`);
 
     advance(30_000);
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|true');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|true`);
 
     await flushMicrotasks();
 
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|false');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|false`);
   });
 });
 
 describe('useResolvedFilePartUrl renew-on-read', () => {
   it('renews on read when urlExpiresAt is missing, keeping the last URL', async () => {
     const uuid = '11111111-1111-4111-8111-111111111111';
-    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: 'https://r2.example/old' });
+    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: `${R2_URL}/old` });
 
     const renderer = await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
 
     // The renew completes on read; the probe never dropped to resolving.
-    expect(textOf(renderer)).toBe('ready|https://r2.example/signed|false');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/signed|false`);
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
     expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledWith({
       messageUuid: uuid,
@@ -387,17 +389,17 @@ describe('useResolvedFilePartUrl renew-on-read', () => {
 
   it('keeps ready status and the last URL while a read-path renew is in flight', async () => {
     const uuid = '11111111-1111-4111-8111-111111111111';
-    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: 'https://r2.example/old' });
+    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: `${R2_URL}/old` });
     getAttachmentDownloadUrlMutate.mockReturnValue(new Promise<never>(() => undefined));
 
     const renderer = await mountProbe(makeFilePart('part-1', uuid, 'a.png'));
 
-    expect(textOf(renderer)).toBe('ready|https://r2.example/old|true');
+    expect(textOf(renderer)).toBe(`ready|${R2_URL}/old|true`);
   });
 
   it('parses the server expiresAt ISO into the cached urlExpiresAt', async () => {
     getAttachmentDownloadUrlMutate.mockResolvedValue({
-      signedUrl: 'https://r2.example/fresh',
+      signedUrl: `${R2_URL}/fresh`,
       key: 'k',
       expiresAt: '2040-01-01T12:34:56Z',
     });
@@ -415,25 +417,79 @@ describe('useResolvedFilePartUrl renew-on-read', () => {
   });
 });
 
+describe('presign URL validation', () => {
+  const uuid = '11111111-1111-4111-8111-111111111111';
+
+  it('marks the entry failed when the presigned URL is not an allowed R2 URL', async () => {
+    getAttachmentDownloadUrlMutate.mockResolvedValue({
+      signedUrl: 'https://evil.example/signed',
+      key: 'k',
+      expiresAt: '2099-01-01T00:00:00Z',
+    });
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheFilePart(part.id, part);
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('error||false');
+    expect(getFilePartCacheEntry('part-1')?.resolveFailed).toBe(true);
+    expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
+  });
+
+  it('clears renewing and keeps the last good URL when a renew returns an untrusted URL', async () => {
+    const r2Url = `${R2_URL}/old`;
+    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: r2Url });
+    getAttachmentDownloadUrlMutate.mockResolvedValue({
+      signedUrl: 'http://127.0.0.1/signed',
+      key: 'k',
+      expiresAt: '2099-01-01T00:00:00Z',
+    });
+
+    await expect(refreshFilePartUrl('part-1')).resolves.toBe(false);
+
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(r2Url);
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
+    expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('resolveFailed');
+  });
+
+  it('marks the entry failed when the presigned URL is a data URL', async () => {
+    getAttachmentDownloadUrlMutate.mockResolvedValue({
+      signedUrl: 'data:image/png;base64,QUJD',
+      key: 'k',
+      expiresAt: '2099-01-01T00:00:00Z',
+    });
+    const part = makeFilePart('part-1', uuid, 'a.png');
+    cacheFilePart(part.id, part);
+
+    const renderer = await mountProbe(part);
+    await flushMicrotasks();
+
+    expect(textOf(renderer)).toBe('error||false');
+    expect(getFilePartCacheEntry('part-1')?.resolveFailed).toBe(true);
+    expect(getFilePartCacheEntry('part-1')?.url).toBeUndefined();
+  });
+});
+
 describe('refreshFilePartUrl', () => {
   it('marks renewing, stores a parsed expiry on success, and clears on failure', async () => {
     const uuid = '11111111-1111-4111-8111-111111111111';
-    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: 'https://r2.example/old' });
+    cacheRenewableEntry('part-1', { uuid, filename: 'a.png' }, { url: `${R2_URL}/old` });
 
     getAttachmentDownloadUrlMutate.mockResolvedValue({
-      signedUrl: 'https://r2.example/new',
+      signedUrl: `${R2_URL}/new`,
       key: 'k',
       expiresAt: '2041-02-03T04:05:06Z',
     });
     await expect(refreshFilePartUrl('part-1')).resolves.toBe(true);
-    expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/new');
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/new`);
     expect(getFilePartCacheEntry('part-1')?.urlExpiresAt).toBe(Date.parse('2041-02-03T04:05:06Z'));
     expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
 
     getAttachmentDownloadUrlMutate.mockRejectedValueOnce(new Error('presign failed'));
     await expect(refreshFilePartUrl('part-1')).resolves.toBe(false);
     expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
-    expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/new');
+    expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/new`);
   });
 
   it('shares one in-flight set with the sweep so a retry presign is not duplicated', async () => {
@@ -441,14 +497,14 @@ describe('refreshFilePartUrl', () => {
     cacheRenewableEntry(
       'part-1',
       { uuid, filename: 'a.png' },
-      { url: 'https://r2.example/old', urlExpiresAt: Date.now() - 1000 }
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() - 1000 }
     );
     // Mount an unrelated, non-due part so the shared sweeper starts without
     // touching part-1.
     cacheRenewableEntry(
       'part-2',
       { uuid: '22222222-2222-4222-8222-222222222222', filename: 'b.png' },
-      { url: 'https://r2.example/old2', urlExpiresAt: Date.now() + 900_000 }
+      { url: `${R2_URL}/old2`, urlExpiresAt: Date.now() + 900_000 }
     );
     await mountProbe(makeFilePart('part-2', '22222222-2222-4222-8222-222222222222', 'b.png'));
 
@@ -474,14 +530,14 @@ describe('refreshFilePartUrl', () => {
     cacheRenewableEntry(
       'part-1',
       { uuid: uuid1, filename: 'a.png' },
-      { url: 'https://r2.example/old', urlExpiresAt: Date.now() - 1000 }
+      { url: `${R2_URL}/old`, urlExpiresAt: Date.now() - 1000 }
     );
     // Mount an unrelated, non-due part so the shared sweeper starts without
     // touching part-1 on the read path.
     cacheRenewableEntry(
       'part-2',
       { uuid: '22222222-2222-4222-8222-222222222222', filename: 'b.png' },
-      { url: 'https://r2.example/old2', urlExpiresAt: Date.now() + 900_000 }
+      { url: `${R2_URL}/old2`, urlExpiresAt: Date.now() + 900_000 }
     );
     await mountProbe(makeFilePart('part-2', '22222222-2222-4222-8222-222222222222', 'b.png'));
 
@@ -528,7 +584,7 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
         expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(1);
 
         clearFilePartCache();
-        settlePresign(stale, outcome, 'https://r2.example/stale');
+        settlePresign(stale, outcome, `${R2_URL}/stale`);
         await flushMicrotasks();
 
         expect(getFilePartCacheEntry('part-1')).toBeUndefined();
@@ -539,7 +595,7 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
         await flushMicrotasks();
 
         expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
-        expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/signed');
+        expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/signed`);
         expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('resolveFailed');
         expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
         if (next.refresh) {
@@ -563,7 +619,7 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
         expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
         const pendingEntry = getFilePartCacheEntry('part-1');
 
-        settlePresign(stale, outcome, 'https://r2.example/stale');
+        settlePresign(stale, outcome, `${R2_URL}/stale`);
         await flushMicrotasks();
 
         expect(getFilePartCacheEntry('part-1')).toBe(pendingEntry);
@@ -573,10 +629,10 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
         await expect(refreshFilePartUrl('part-1')).resolves.toBe(false);
         expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
 
-        settlePresign(fresh, 'success', 'https://r2.example/fresh');
+        settlePresign(fresh, 'success', `${R2_URL}/fresh`);
         await flushMicrotasks();
 
-        expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/fresh');
+        expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/fresh`);
         expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('resolveFailed');
         expect(getFilePartCacheEntry('part-1')).not.toHaveProperty('renewing');
         if (next.refresh) {
@@ -598,12 +654,12 @@ describe.each(['initial', 'renew-on-read', 'sweep', 'refresh'] as const)(
         clearFilePartCache();
         const next = await startPendingPresign(path);
         expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
-        settlePresign(fresh, 'success', 'https://r2.example/fresh');
+        settlePresign(fresh, 'success', `${R2_URL}/fresh`);
         await flushMicrotasks();
         const currentEntry = getFilePartCacheEntry('part-1');
-        expect(currentEntry?.url).toBe('https://r2.example/fresh');
+        expect(currentEntry?.url).toBe(`${R2_URL}/fresh`);
 
-        settlePresign(stale, outcome, 'https://r2.example/stale');
+        settlePresign(stale, outcome, `${R2_URL}/stale`);
         await flushMicrotasks();
 
         expect(getFilePartCacheEntry('part-1')).toBe(currentEntry);
@@ -635,7 +691,7 @@ describe('refreshFilePartUrl across an authentication epoch change', () => {
       const next = refreshFilePartUrl('part-1');
       expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
       const pendingEntry = getFilePartCacheEntry('part-1');
-      settlePresign(stale, outcome, 'https://r2.example/stale');
+      settlePresign(stale, outcome, `${R2_URL}/stale`);
       await flushMicrotasks();
 
       expect(getFilePartCacheEntry('part-1')).toBe(pendingEntry);
@@ -643,9 +699,9 @@ describe('refreshFilePartUrl across an authentication epoch change', () => {
       await expect(refreshFilePartUrl('part-1')).resolves.toBe(false);
       expect(getAttachmentDownloadUrlMutate).toHaveBeenCalledTimes(2);
 
-      settlePresign(fresh, 'success', 'https://r2.example/fresh');
+      settlePresign(fresh, 'success', `${R2_URL}/fresh`);
       await expect(next).resolves.toBe(true);
-      expect(getFilePartCacheEntry('part-1')?.url).toBe('https://r2.example/fresh');
+      expect(getFilePartCacheEntry('part-1')?.url).toBe(`${R2_URL}/fresh`);
     }
   );
 });

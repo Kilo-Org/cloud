@@ -36,21 +36,8 @@ import internalReadProxyCliContract from '../packages/sts-contracts/src/internal
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-// Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
-export const SUPPORTED_SERVICES = [
-  'db',
-  'axiom',
-  'sentry',
-  'r2',
-  'analytics-engine',
-  'billing',
-  'posthog',
-  'pylon',
-  'perf-profile',
-];
-export const TOKEN_PATTERN = new RegExp(
-  `^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
-);
+export const SUPPORTED_SERVICES = [...internalReadProxyCliContract.services];
+export const TOKEN_PATTERN = new RegExp(internalReadProxyCliContract.tokenPattern);
 
 export function validateService(service) {
   if (!SUPPORTED_SERVICES.includes(service)) {

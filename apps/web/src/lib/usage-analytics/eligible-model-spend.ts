@@ -7,10 +7,10 @@ import {
   isVirtualAutoModelId,
 } from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { usageModelSql } from '@/lib/reported-model-sql';
 import {
   loadDailyDays,
   planRollupSegments,
-  USAGE_DIMENSIONS,
   usageSourceSql,
   type HourWindow,
 } from '@/lib/usage-analytics/query';
@@ -82,19 +82,22 @@ export async function readEligibleModelSpend(window: HourWindow): Promise<ModelS
           WHERE c.usage_model = ${AUTO_ROUTING_CLASSIFIER_MODEL} AND c.usage_model_id = u.model_id
         )`,
       ]);
-      // Spend is grouped by model id first, so the model lookup only touches grouped rows.
+      // Group by the ID pair first; merge equivalent served names before ranking spend.
       const result = await tx.execute<{ model: string; spend: string }>(sql`
         WITH agg AS (
-          SELECT ${USAGE_DIMENSIONS.model.idSql('rollup')} AS model_id,
+          SELECT u.requested_model_id, u.model_id,
             SUM(u.cost_microdollars) AS spend
           FROM ${source.from}
           LEFT JOIN usage_provider p ON p.usage_provider_id = u.provider_id
           WHERE p.usage_provider IS DISTINCT FROM ${PRIVATE_CUSTOM_PROVIDER}
-          GROUP BY 1
+          GROUP BY 1, 2
         )
-        SELECT m.usage_model AS model, agg.spend::text AS spend
+        SELECT ${usageModelSql(sql`r.usage_model`, sql`m.usage_model`)} AS model, SUM(agg.spend)::text AS spend
         FROM agg
-        JOIN usage_model m ON m.usage_model_id = agg.model_id
+        LEFT JOIN usage_model m ON m.usage_model_id = agg.model_id
+        LEFT JOIN usage_model r ON r.usage_model_id = agg.requested_model_id
+        WHERE m.usage_model IS NOT NULL OR r.usage_model IS NOT NULL
+        GROUP BY 1
       `);
       return result.rows;
     }

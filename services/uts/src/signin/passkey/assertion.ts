@@ -8,7 +8,7 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
-import { sessionCookieValue } from '../session';
+import { type ReplacedSession, sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
 import { stepUpRefusesPasskey } from './hardware';
 import type { StaffStepUpPurpose } from './step-up-purpose';
@@ -212,7 +212,8 @@ export type PasskeySignInResult =
  * Signs in with a discoverable passkey assertion: the stored passkey (or the Web's copy, through
  * the lazy import), the assertion check, then the one completing statement. `sessionTokenHash` is
  * the new session's credential; the caller returns it to its own client (a cookie, or a native
- * sign-in that keeps it server-side to read the session).
+ * sign-in that keeps it server-side to read the session); `replacedSessionTokenHash` names the
+ * session whose cookie it overwrites.
  *
  * Each database lease is bounded to its own statement, and the request's held connection is
  * released before outbound resolver calls so a slow Web response never pins a pooled connection or
@@ -224,7 +225,7 @@ export async function signInWithPasskeyAssertion(
   deps: SignInDeps,
   network: Parameters<SignInStore['completeSignIn']>[0]['network'],
   sessionTokenHash: Uint8Array,
-  options: { native?: boolean } = {}
+  options: ReplacedSession & { native?: boolean } = {}
 ): Promise<PasskeySignInResult> {
   // iOS reports the platform origin of its passkey assertion as `https://<rpId>`, the app's
   // associated domain; a browser page never does, so only the native flow admits it.
@@ -243,6 +244,11 @@ export async function signInWithPasskeyAssertion(
     challengeHash: challenge.hash,
     credentialId: Buffer.from(response.rawId, 'base64url'),
     sessionTokenHash: null,
+  };
+  const { replacedSessionTokenHash } = options;
+  const session = {
+    sessionTokenHash,
+    ...(replacedSessionTokenHash === undefined ? {} : { replacedSessionTokenHash }),
   };
   const run = async (): Promise<PasskeySignInResult> => {
     const local = await deps.signIn(store => store.readAssertion(assertion));
@@ -328,7 +334,7 @@ export async function signInWithPasskeyAssertion(
           result,
           deps,
           challenge,
-          sessionTokenHash,
+          session,
           network
         );
       });
@@ -339,7 +345,7 @@ export async function signInWithPasskeyAssertion(
       };
     }
     return await deps.signIn(store =>
-      completePasskeySignIn(store, local, result, deps, challenge, sessionTokenHash, network)
+      completePasskeySignIn(store, local, result, deps, challenge, session, network)
     );
   };
   return deps.withStoreScope === undefined ? run() : deps.withStoreScope(run);
@@ -351,7 +357,7 @@ async function completePasskeySignIn(
   result: { newCount: bigint; backedUp: boolean },
   deps: SignInDeps,
   challenge: ResponseChallenge,
-  sessionTokenHash: Uint8Array,
+  session: ReplacedSession & { sessionTokenHash: Uint8Array },
   network: Parameters<SignInStore['completeSignIn']>[0]['network']
 ): Promise<PasskeySignInResult> {
   const signedIn = await store.completeSignIn({
@@ -361,7 +367,7 @@ async function completePasskeySignIn(
     newCount: result.newCount,
     backedUp: result.backedUp,
     environment: deps.config.environment,
-    sessionTokenHash,
+    ...session,
     network,
   });
   if (signedIn.outcome === 'sso_required') {

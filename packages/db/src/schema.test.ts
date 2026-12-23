@@ -489,8 +489,7 @@ describe('microdollar_usage_v2', () => {
       ['parent_session_id', 'parent_session_numeric_id'],
     ]);
     const omitted = new Set(['cache_discount', 'routing_candidates', 'routing_candidate_count']);
-    // Old deployments can still write the UUID during the rolling release.
-    const expected = new Map<string, string>([['organization_id', 'uuid']]);
+    const expected = new Map<string, string>();
     const actual = new Map<string, string>();
     for (const { table_name, column_name, data_type } of columns.rows) {
       if (table_name === 'microdollar_usage_v2') {

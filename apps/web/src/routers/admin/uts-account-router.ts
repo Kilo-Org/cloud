@@ -5,35 +5,22 @@ import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor
 import { setAdminAuditTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import {
-  isUtsAccountCanary,
-  loadUtsAccountSnapshot,
-} from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { utsAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 
 const accountInput = z.strictObject({ userId: z.string().min(1).max(200) });
 
 // The base guard binds operation step-up to the requested account before this role check.
-const canaryProcedure = adminProcedure.use(async ({ ctx, next }) => {
+const superadminUtsAccountProcedure = adminProcedure.use(async ({ ctx, next }) => {
   assertPrivilegedPermission('superadmin', ctx.user);
   return next();
 });
 
-function requireCanary(userId: string): void {
-  if (!isUtsAccountCanary(userId)) {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message: 'UTS account canary is not enabled for this user.',
-    });
-  }
-}
-
 export const adminUtsAccountRouter = createTRPCRouter({
-  importAccount: canaryProcedure
+  importAccount: superadminUtsAccountProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.import' } })
     .input(accountInput)
     .mutation(async ({ input }) => {
-      requireCanary(input.userId);
       setAdminAuditTarget({ type: 'user', id: input.userId });
       const source = await loadUtsAccountSnapshot(input.userId).catch(() => null);
       if (source === null) {
@@ -78,7 +65,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
           });
       }
     }),
-  checkAccount: canaryProcedure
+  checkAccount: superadminUtsAccountProcedure
     .meta({
       adminAudit: {
         kind: 'exempt',
@@ -88,7 +75,6 @@ export const adminUtsAccountRouter = createTRPCRouter({
     })
     .input(accountInput)
     .mutation(async ({ input }) => {
-      requireCanary(input.userId);
       const result = await utsAccountOperator.checkAccount(input.userId);
       if (result === null) {
         throw new TRPCError({
@@ -98,7 +84,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
       }
       return result;
     }),
-  retireUtsOnlyAccount: canaryProcedure
+  retireUtsOnlyAccount: superadminUtsAccountProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.retire' } })
     .input(accountInput)
     .mutation(async ({ ctx, input }) => {

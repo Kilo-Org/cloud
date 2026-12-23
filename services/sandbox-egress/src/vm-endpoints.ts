@@ -196,10 +196,13 @@ export function createVmEndpointServer(input: {
     commitBytes: Uint8Array<ArrayBuffer>,
     signal: AbortSignal
   ): Promise<Response>;
-  /** Telemetry hook invoked during expand rollout when /launch or /stopped arrives from port >= 1024. */
+  /** Predicate deciding whether a TCP source port is privileged (1..1023); injectable for unprivileged test runners. */
+  isPrivilegedPort?: (port: number | undefined) => boolean;
+  /** Telemetry hook invoked when /launch or /stopped is rejected due to an unprivileged source port (>= 1024). */
   onUnprivilegedPort?: (event: UnprivilegedVmEndpointEvent) => void;
 }) {
   const now = input.now ?? (() => performance.now());
+  const isPrivilegedPort = input.isPrivilegedPort ?? isPrivilegedSourcePort;
   const onUnprivilegedPort =
     input.onUnprivilegedPort ??
     (({ path, grant }) => {
@@ -222,6 +225,11 @@ export function createVmEndpointServer(input: {
   const caRate = createRateLimiter(CA_RATE_CAPACITY, CA_RATE_REFILL_MS, now);
   const launchRate = createRateLimiter(LAUNCH_RATE_CAPACITY, LAUNCH_RATE_REFILL_MS, now);
   const stoppedRate = createRateLimiter(STOPPED_RATE_CAPACITY, STOPPED_RATE_REFILL_MS, now);
+  const unprivilegedPortLogRate = createRateLimiter(
+    STOPPED_RATE_CAPACITY,
+    STOPPED_RATE_REFILL_MS,
+    now
+  );
   const gitSignRate = createRateLimiter(GIT_SIGN_RATE_CAPACITY, GIT_SIGN_RATE_REFILL_MS, now);
 
   /** One per-source key for both IPv4 and IPv4-mapped IPv6 forms of the same address. */
@@ -252,16 +260,17 @@ export function createVmEndpointServer(input: {
     if (!grant) return new Response(null, { status: 403 });
     if (path === '/launch' && request.method === 'GET') {
       const source = sourceKey(request);
+      if (!isPrivilegedPort(request.socket.remotePort)) {
+        if (unprivilegedPortLogRate.take(source) === null) {
+          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        }
+        return new Response(null, { status: 403 });
+      }
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
         const retryAfter = launchRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
         return await input.launch(grant, signal);
       } finally {
         release();
@@ -271,16 +280,17 @@ export function createVmEndpointServer(input: {
       (request.headers['content-length'] ?? '0') === '0' && !request.headers['transfer-encoding'];
     if (path === '/stopped' && request.method === 'POST' && bodyless) {
       const source = sourceKey(request);
+      if (!isPrivilegedPort(request.socket.remotePort)) {
+        if (unprivilegedPortLogRate.take(source) === null) {
+          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
+        }
+        return new Response(null, { status: 403 });
+      }
       const release = vmInFlight.take(source);
       if (release === null) return tooManyRequests(1);
       try {
         const retryAfter = stoppedRate.take(source);
         if (retryAfter !== null) return tooManyRequests(retryAfter);
-        // ponytail: reject unprivileged source ports (>= 1024) with 403 once every live
-        // and resumable EC2 sandbox Host AMI has rolled over to launch-document.mjs.
-        if (!isPrivilegedSourcePort(request.socket.remotePort)) {
-          onUnprivilegedPort({ path, grant, remotePort: request.socket.remotePort });
-        }
         await input.stopped(grant, signal);
         return new Response(null, { status: 204 });
       } finally {

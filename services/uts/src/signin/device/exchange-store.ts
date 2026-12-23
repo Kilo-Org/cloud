@@ -367,6 +367,7 @@ export async function exchangeDeviceCode(
       selectedSsoOrganization: code.selectedSsoOrganization,
       selectedSsoActivation: code.selectedSsoActivation,
       authTime: code.authTime,
+      provenAuthTime: code.provenAuthTime,
       amr: code.amr,
       grantId: code.grantId,
       jkt: code.dpopJkt,
@@ -557,10 +558,12 @@ export async function exchangeDeviceCode(
   } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
-        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)})
+        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)},
+        ${col(s.provenAuthTime)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid}) returning ${s.id}
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid},
+        ${stored.provenAuthTime}) returning ${s.id}
     `);
   const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
   const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
@@ -774,6 +777,12 @@ async function exchangeThirdPartyDeviceCode(
     }
   }
   if (orgId !== null) {
+    // Resolve the organization's requirement first so an unavailable authority fails retryably
+    // instead of being masked as a mismatch by the connection check.
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
@@ -785,17 +794,15 @@ async function exchangeThirdPartyDeviceCode(
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
-    const requirement = selectedOrgSsoRequirement(authority);
     if (
-      requirement === 'not_member' ||
-      (requirement === 'required' &&
-        (family.browserSessionId === null ||
-          !(await browserSessionSatisfiesOrgSsoById(
-            tx,
-            authority,
-            family.browserSessionId,
-            accountId
-          ))))
+      requirement === 'required' &&
+      (family.browserSessionId === null ||
+        !(await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          accountId
+        )))
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }

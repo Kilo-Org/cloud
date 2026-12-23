@@ -41,9 +41,8 @@ dynamic:
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
-    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
-    # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay,
+    # the manual single-Worker dispatch, and the pinned-version path (o11y inherits its Pipelines
+    # bindings via scripts/ci/inherit-secret-bindings.mjs). sts, uts, uts-feed, audit-relay,
     # internal-read-proxy and cloud-agent-next deploy through their own workflows and policies (ci-deploy-sts.yaml,
     # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
     # ci-deploy-internal-read-proxy.yaml, ci-deploy-cloud-agent-next.yaml) so
@@ -76,6 +75,7 @@ dynamic:
       - web-health-check
       - notifications
       - nteract-pages-outputs
+      - o11y
       - pages-dev
       - security-auto-analysis
       - session-ingest
@@ -111,6 +111,7 @@ dynamic:
       models-health-check: '4154bc6c9b014dbca6d75be9df574849'
       notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
       nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
+      o11y: 'fa9a63ef34fa44b0b1864607e03bcb56'
       pages-dev: '7ea4c926712940f7b876f0696958075e'
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'
@@ -122,6 +123,10 @@ dynamic:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
+    permissionGroupsByScript:
+      o11y:
+        - '28f4b596e7d643029c524985477ae49a' # Workers Routes Write
+        - 'c8fed203ed3043cba015a93ad1616f1f' # Zone Read
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
       kilo-ops: ['ops.kiloapps.io/*']

@@ -5,18 +5,21 @@ import {
   downloadRemoteFile,
   getSafeCacheFilename,
   getShareFailureKind,
+  SHARE_DOWNLOAD_MAX_BYTES,
   shareLocalFile,
   shareMaterializedRemoteFile,
   shareRemoteFile,
   ShareRemoteFileError,
 } from '@/lib/share-remote-file';
 import { utf8ByteLength } from '@/lib/utf8-utils';
+import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 type FileRecord = {
   uri: string;
   exists: boolean;
   bytes: number[];
   deleted: boolean;
+  aborted: boolean;
 };
 
 const fileSystem = vi.hoisted(() => {
@@ -28,7 +31,7 @@ const fileSystem = vi.hoisted(() => {
     if (existing !== undefined) {
       return existing;
     }
-    const created: FileRecord = { uri, exists: false, bytes: [], deleted: false };
+    const created: FileRecord = { uri, exists: false, bytes: [], deleted: false, aborted: false };
     records.set(uri, created);
     return created;
   }
@@ -52,6 +55,7 @@ const fileSystem = vi.hoisted(() => {
         record.exists = true;
         record.bytes = [];
         record.deleted = false;
+        record.aborted = false;
       }),
       writableStream: () =>
         new WritableStream<Uint8Array>({
@@ -62,6 +66,9 @@ const fileSystem = vi.hoisted(() => {
             for (const byte of chunk) {
               record.bytes.push(byte);
             }
+          },
+          abort() {
+            record.aborted = true;
           },
         }),
       move: (destination: { uri: string }) => {
@@ -446,6 +453,173 @@ describe('downloadRemoteFile', () => {
     expect(expoFetchMock).not.toHaveBeenCalled();
     expect(survivingAttempts()).toEqual([]);
   });
+
+  it('rejects a Content-Length above the default cap and releases the body', async () => {
+    const cancel = vi.fn();
+    expoFetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-length': String(SHARE_DOWNLOAD_MAX_BYTES + 1),
+      }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toMatchObject({ reason: 'download-too-large' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingAttempts()).toEqual([]);
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('aborts streaming once cumulative bytes exceed the cap before writing the chunk', async () => {
+    let cancelled = false;
+    expoFetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.enqueue(new Uint8Array([4, 5, 6]));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    });
+
+    const failure = await transferFailure(downloadRemoteFile({ ...downloadInput(), maxBytes: 4 }));
+
+    expect(failure).toMatchObject({ reason: 'download-too-large' });
+    expect(cancelled).toBe(true);
+    expect(
+      [...fileSystem.records.values()].some(
+        record => record.uri.includes('.part-') && record.aborted
+      )
+    ).toBe(true);
+    expect(survivingAttempts()).toEqual([]);
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('allows an uncapped transfer when maxBytes is null', async () => {
+    expoFetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-length': String(SHARE_DOWNLOAD_MAX_BYTES + 1),
+      }),
+      body: new Blob([new Uint8Array([1, 2, 3])]).stream(),
+    });
+
+    const result = await downloadRemoteFile({ ...downloadInput(), maxBytes: null });
+
+    expect(fileSystem.recordFor(result.uri).bytes).toEqual([1, 2, 3]);
+  });
+
+  it('rejects a disallowed initial URL before creating files or fetching', async () => {
+    const isAllowedUrl = vi.fn(() => false);
+
+    const failure = await transferFailure(downloadRemoteFile({ ...downloadInput(), isAllowedUrl }));
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(isAllowedUrl).toHaveBeenCalledWith('https://example.com/a.pdf');
+    expect(expoFetchMock).not.toHaveBeenCalled();
+    expect(survivingAttempts()).toEqual([]);
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('blocks a redirect to a disallowed origin and cancels the redirect body', async () => {
+    const r2Url =
+      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/a.pdf';
+    const cancel = vi.fn();
+    expoFetchMock.mockResolvedValue({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://outside.example/steal' }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(
+      downloadRemoteFile({
+        ...downloadInput(),
+        url: r2Url,
+        isAllowedUrl: isAllowedArtifactUrl,
+      })
+    );
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(getShareFailureKind(failure)).toBe('file-unavailable');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(expoFetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = expoFetchMock.mock.calls[0] as [string, { redirect?: string }];
+    expect(init.redirect).toBe('manual');
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('follows an allowed R2 redirect chain and rejects excessive hops', async () => {
+    const r2Url =
+      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/a.pdf';
+    const redirect = {
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: '/attachments/b.pdf' }),
+      body: new Blob([]).stream(),
+    };
+    expoFetchMock
+      .mockResolvedValueOnce(redirect)
+      .mockResolvedValueOnce(okResponse(new Uint8Array([7, 8])));
+
+    const result = await downloadRemoteFile({
+      ...downloadInput(),
+      url: r2Url,
+      isAllowedUrl: isAllowedArtifactUrl,
+    });
+
+    expect(expoFetchMock).toHaveBeenCalledTimes(2);
+    const [secondUrl] = expoFetchMock.mock.calls[1] as [string];
+    expect(secondUrl).toBe(
+      'https://abcdef0123456789abcdef0123456789.r2.cloudflarestorage.com/attachments/b.pdf'
+    );
+    expect(fileSystem.recordFor(result.uri).bytes).toEqual([7, 8]);
+
+    fileSystem.reset();
+    expoFetchMock.mockReset();
+    expoFetchMock.mockResolvedValue(redirect);
+    const blocked = await transferFailure(
+      downloadRemoteFile({
+        ...downloadInput(),
+        url: r2Url,
+        isAllowedUrl: isAllowedArtifactUrl,
+      })
+    );
+    expect(blocked).toMatchObject({ reason: 'download-url-blocked' });
+    expect(expoFetchMock).toHaveBeenCalledTimes(6);
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('resolves redirects through a caller-supplied allowlist instead of the R2 allowlist', async () => {
+    const isAllowedUrl = (url: string) => url.startsWith('https://downloads.example/');
+    expoFetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'https://downloads.example/b.pdf' }),
+        body: new Blob([]).stream(),
+      })
+      .mockResolvedValueOnce(okResponse(new Uint8Array([7, 8])));
+
+    const result = await downloadRemoteFile({
+      ...downloadInput(),
+      url: 'https://downloads.example/a.pdf',
+      isAllowedUrl,
+    });
+
+    expect(expoFetchMock).toHaveBeenCalledTimes(2);
+    const [secondUrl] = expoFetchMock.mock.calls[1] as [string];
+    expect(secondUrl).toBe('https://downloads.example/b.pdf');
+    expect(fileSystem.recordFor(result.uri).bytes).toEqual([7, 8]);
+  });
 });
 
 describe('shareRemoteFile', () => {
@@ -538,6 +712,16 @@ describe('shareRemoteFile', () => {
     expect(survivingRecords()).toEqual([]);
   });
 
+  it('rejects an over-cap transfer without opening the share sheet', async () => {
+    expoFetchMock.mockResolvedValue(okResponse(new Uint8Array([1, 2, 3, 4, 5])));
+
+    const failure = await transferFailure(shareRemoteFile({ ...shareInput(), maxBytes: 4 }));
+
+    expect(failure).toMatchObject({ reason: 'download-too-large' });
+    expect(expoSharingMock.shareAsync).not.toHaveBeenCalled();
+    expect(survivingRecords()).toEqual([]);
+  });
+
   it('bounds the share filename and keeps the extension', async () => {
     expoFetchMock.mockResolvedValue(okResponse(new Uint8Array([1])));
 
@@ -582,6 +766,12 @@ describe('getShareFailureKind', () => {
   it('reports a transport, deadline, or local failure as retry', () => {
     for (const reason of ['download-timeout', 'download-network', 'download-failed'] as const) {
       expect(getShareFailureKind(new ShareRemoteFileError(reason))).toBe('retry');
+    }
+  });
+
+  it('reports a too-large or URL-blocked transfer as file-unavailable', () => {
+    for (const reason of ['download-too-large', 'download-url-blocked'] as const) {
+      expect(getShareFailureKind(new ShareRemoteFileError(reason))).toBe('file-unavailable');
     }
   });
 

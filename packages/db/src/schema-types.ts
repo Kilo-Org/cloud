@@ -1246,6 +1246,7 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'byok_only_providers.set',
@@ -2532,6 +2533,12 @@ export type CodingPlanInventoryCredentialEnvelope = BYOKApiKeyEnvelope;
  */
 export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
   key_id: string;
+  /**
+   * Set by a terminal refresh failure: the key id of the credential whose refresh
+   * OpenAI rejected. A concurrent successful refresh of that same credential may
+   * supersede this failure, because the token was rotated rather than dead.
+   */
+  terminal_failure_for_key_id?: string;
 };
 
 /**
@@ -2591,16 +2598,10 @@ export type PlatformRepository<TId extends number | string = number> = {
 export const REVIEW_MEMORY_PLATFORMS = ['github'] as const;
 export type ReviewMemoryPlatform = (typeof REVIEW_MEMORY_PLATFORMS)[number];
 
-export const REVIEW_MEMORY_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'rejected',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-  'superseded',
-] as const;
-export type ReviewMemoryProposalStatus = (typeof REVIEW_MEMORY_PROPOSAL_STATUSES)[number];
+export {
+  REVIEW_MEMORY_PROPOSAL_STATUSES,
+  type ReviewMemoryProposalStatus,
+} from '@kilocode/app-shared/code-review';
 
 export type ReviewMemoryEvidenceItem = { excerpt: string; prNumber: number | null };
 
@@ -3360,18 +3361,17 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
-  // Provider cards use `prompt` for both token and duration rates. Keep the unit,
-  // not the duplicate (potentially discounted) prices in the display metadata.
+  // Provider cards list charges here that `prompt` and `completion` omit, such as per-image prices,
+  // and the unit of `prompt` when it is not a token. `price` includes `discount`.
   display_pricing: z
     .array(
-      z.discriminatedUnion('kind', [
-        z.object({ kind: z.literal('token') }),
-        z.object({
-          kind: z.literal('unit'),
-          unitLabel: z.enum(['/hour', '/second']),
-          displayMultiplier: z.literal(1),
-        }),
-      ])
+      z.object({
+        kind: z.string(),
+        sku_label: z.string().optional(),
+        unitLabel: z.string().optional(),
+        displayMultiplier: z.number().optional(),
+        price: z.string().optional(),
+      })
     )
     .optional()
     .catch(undefined),

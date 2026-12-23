@@ -15,6 +15,13 @@ import {
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
+  isProtectedDataAvailable,
+  ProtectedDataUnavailableError,
+  setProtectedDataAvailable,
+} from '@/lib/protected-data';
+import {
+  clearActiveMobileGrant,
+  ensureMobileGrantRestored,
   mobileAccessToken,
   type MobileUtsSession,
   mobileUtsTicket,
@@ -27,6 +34,8 @@ import {
 
 const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
+  writeStoredValue: vi.fn<(key: string, value: string) => Promise<void>>(),
+  deleteStoredValue: vi.fn<(key: string) => Promise<void>>(),
   requestUtsTokens: vi.fn(),
   requestUtsTicket: vi.fn(),
   revokeMobileGrant: vi.fn(),
@@ -38,21 +47,19 @@ vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 vi.mock('expo-crypto', () => ({}));
 vi.mock('./secure-store-value', () => ({
-  writeStoredValue: vi.fn(async (key: string, value: string) => {
-    await Promise.resolve();
-    deps.store.set(key, value);
-  }),
-  deleteStoredValue: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    deps.store.delete(key);
-  }),
+  writeStoredValue: deps.writeStoredValue,
+  deleteStoredValue: deps.deleteStoredValue,
 }));
-vi.mock('./secure-store-read', () => ({
-  readStoredValueWithRetry: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return deps.store.get(key) ?? null;
-  }),
-}));
+vi.mock('./secure-store-read', async () => {
+  const { assertProtectedDataAvailable } = await import('@/lib/protected-data');
+  return {
+    readStoredValueWithRetry: vi.fn(async (key: string) => {
+      assertProtectedDataAvailable();
+      await Promise.resolve();
+      return deps.store.get(key) ?? null;
+    }),
+  };
+});
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
   requestUtsTokens: deps.requestUtsTokens,
@@ -186,7 +193,17 @@ beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
   bumpAuthEpoch();
   setSignOutActive(false);
+  setProtectedDataAvailable(true);
+  clearActiveMobileGrant();
   deps.store.clear();
+  deps.writeStoredValue.mockReset().mockImplementation(async (storageKey, value) => {
+    await Promise.resolve();
+    deps.store.set(storageKey, value);
+  });
+  deps.deleteStoredValue.mockReset().mockImplementation(async storageKey => {
+    await Promise.resolve();
+    deps.store.delete(storageKey);
+  });
   deps.requestUtsTokens.mockReset();
   deps.requestUtsTicket.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
@@ -517,6 +534,406 @@ describe('mobile UTS grant ownership', () => {
     remove();
   });
 
+  it('drops the cached grant and gates reads when protected data locks', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    await persistMobileGrant(session, new AbortController().signal);
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 600_000,
+    });
+    publishMobileGrant(session, epoch);
+    expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe('cached-profile');
+
+    setProtectedDataAvailable(false);
+    try {
+      expect(isProtectedDataAvailable()).toBe(false);
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toBeInstanceOf(
+        ProtectedDataUnavailableError
+      );
+      expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    // The lock really dropped the in-memory owner: the next read restores from the stored grant.
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a restore that began before protected data locked', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const exchangeStarted = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => {
+      exchangeStarted.resolve(undefined);
+      return response.promise;
+    });
+
+    const restoring = ensureMobileGrantRestored();
+    await exchangeStarted.promise;
+    setProtectedDataAvailable(false);
+    try {
+      expect(isProtectedDataAvailable()).toBe(false);
+      // Even after the device unlocks again, the restore that began before the lock cannot
+      // repopulate the grant: the lock moved the clear generation.
+      setProtectedDataAvailable(true);
+      response.resolve(issued(MOBILE_STARTUP_SCOPES));
+      await expect(restoring).resolves.toBe(false);
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    // The fenced session was never cached; the next read restores fresh after unlock.
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    await expect(ensureMobileGrantRestored()).resolves.toBe(true);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts a fresh headless restore after a lock instead of joining the stale exchange', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    const staleStarted = Promise.withResolvers<undefined>();
+    const staleResponse = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => {
+      staleStarted.resolve(undefined);
+      return staleResponse.promise;
+    });
+    const stale = ensureMobileGrantRestored();
+    await staleStarted.promise;
+
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    const freshResponse = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens.mockImplementationOnce(() => freshResponse.promise);
+    const fresh = ensureMobileGrantRestored();
+    expect(fresh).not.toBe(stale);
+
+    staleResponse.resolve(issued(MOBILE_STARTUP_SCOPES));
+    await expect(stale).resolves.toBe(false);
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+    });
+    // The stale restore settling did not clear the fresh promise another caller can join.
+    expect(ensureMobileGrantRestored()).toBe(fresh);
+
+    freshResponse.resolve(issued(MOBILE_STARTUP_SCOPES));
+    await expect(fresh).resolves.toBe(true);
+  });
+
+  it('does not publish a renewal that locked during grant-id backfill', async () => {
+    const epoch = currentAuthEpoch();
+    const adopting = { ...newSession(), subject: { userId: subject.userId, grantId: '' } };
+    await persistMobileGrant(adopting, new AbortController().signal);
+    publishMobileGrant(adopting, epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    deps.writeStoredValue.mockImplementationOnce(() => {
+      setProtectedDataAvailable(false);
+      return Promise.reject(new ProtectedDataUnavailableError());
+    });
+
+    try {
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toBeInstanceOf(
+        ProtectedDataUnavailableError
+      );
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+    expect(adopting.subject.grantId).toBe('');
+    expect(adopting.tokens.size).toBe(0);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to publish tokens while protected data is unavailable', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 60_000,
+    });
+    setProtectedDataAvailable(false);
+    try {
+      publishMobileGrant(session, epoch);
+      await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toBeInstanceOf(
+        ProtectedDataUnavailableError
+      );
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    // The refused publish never exposed the cached token after unlock either.
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('stages and revokes the active in-memory grant when retiring without a stored record', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    session.tokens.set(PROFILE_SCOPE, {
+      value: 'cached-profile',
+      expiresAt: Date.now() + 600_000,
+    });
+    publishMobileGrant(session, epoch);
+    expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe('cached-profile');
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('keeps a durable revoking record when the held grant cannot be revoked offline', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    await retireMobileGrant();
+
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('revokes a held grant when the stored record is unreadable', async () => {
+    const epoch = currentAuthEpoch();
+    deps.store.set(grantKey, '{not-json');
+    publishMobileGrant(newSession(), epoch);
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('still revokes and drops a held grant when staging the revoking record fails', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockRejectedValueOnce(new ProtectedDataUnavailableError());
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    expect(deps.store.has(grantKey)).toBe(false);
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('keeps a durable revoking record when staging fails and revocation is offline', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockRejectedValueOnce(new ProtectedDataUnavailableError());
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    await retireMobileGrant();
+
+    expect(deps.writeStoredValue).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+      kind: 'revoking',
+      refreshToken,
+    });
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+  });
+
+  it('defers staging the revoking record until protected data is available again', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockImplementationOnce(() => {
+      setProtectedDataAvailable(false);
+      return Promise.reject(new ProtectedDataUnavailableError());
+    });
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+
+      // A locked keychain rejects every write, so the retry must wait for unlock instead of
+      // dropping the only copy of the refresh token.
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(2);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('re-arms deferred staging when the unlock write locks again', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      })
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      });
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(deps.writeStoredValue).toHaveBeenCalledTimes(2);
+      });
+      expect(deps.store.has(grantKey)).toBe(false);
+
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(3);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('retries a transient staging failure after unlock instead of dropping the obligation', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue
+      .mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      })
+      .mockRejectedValueOnce(new Error('transient write failure'));
+    deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+    try {
+      await retireMobileGrant();
+      setProtectedDataAvailable(true);
+      await vi.waitFor(() => {
+        expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+          kind: 'revoking',
+          refreshToken,
+        });
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(3);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('keeps retrying deferred staging while unlocked after the backoff is spent', async () => {
+    vi.useFakeTimers();
+    try {
+      const epoch = currentAuthEpoch();
+      publishMobileGrant(newSession(), epoch);
+      deps.writeStoredValue.mockImplementationOnce(() => {
+        setProtectedDataAvailable(false);
+        return Promise.reject(new ProtectedDataUnavailableError());
+      });
+      for (let failure = 0; failure < 6; failure += 1) {
+        deps.writeStoredValue.mockRejectedValueOnce(new Error('store busy'));
+      }
+      deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+      await retireMobileGrant();
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(1);
+      setProtectedDataAvailable(true);
+
+      // Every earlier retry fails; the obligation must still be staged without waiting for a
+      // lock/unlock transition that may never come.
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+        kind: 'revoking',
+        refreshToken,
+      });
+    } finally {
+      vi.useRealTimers();
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('skips a deferred revoking record once a newer sign-in owns the store', async () => {
+    vi.useFakeTimers();
+    try {
+      const epoch = currentAuthEpoch();
+      publishMobileGrant(newSession(), epoch);
+      deps.writeStoredValue.mockRejectedValue(new Error('store busy'));
+      deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
+
+      await retireMobileGrant();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const newerToken = `kilo_rt_${'B'.repeat(65)}`;
+      const newerSession = { ...newSession(), refreshToken: newerToken };
+      deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key, refreshToken: newerToken }));
+      publishMobileGrant(newerSession, epoch);
+      deps.writeStoredValue.mockImplementation(async (storageKey, value) => {
+        await Promise.resolve();
+        deps.store.set(storageKey, value);
+      });
+      const writesBefore = deps.writeStoredValue.mock.calls.length;
+
+      // The old obligation must not overwrite the newer sign-in on its next retry or a
+      // subsequent unlock.
+      setProtectedDataAvailable(false);
+      setProtectedDataAvailable(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(JSON.parse(deps.store.get(grantKey) ?? '')).toStrictEqual({
+        kind: 'grant',
+        key,
+        refreshToken: newerToken,
+      });
+      expect(deps.writeStoredValue).toHaveBeenCalledTimes(writesBefore);
+    } finally {
+      vi.useRealTimers();
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('removes a malformed stored record when staging fails and revocation succeeds', async () => {
+    const epoch = currentAuthEpoch();
+    deps.store.set(grantKey, '{not-json');
+    publishMobileGrant(newSession(), epoch);
+    deps.writeStoredValue.mockRejectedValueOnce(new Error('transient write failure'));
+
+    await retireMobileGrant();
+
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(refreshToken);
+    await vi.waitFor(() => {
+      expect(deps.store.has(grantKey)).toBe(false);
+    });
+  });
+
   it('durably retires a refused grant from a headless renewal with no refusal handler mounted', async () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     deps.store.set('active-user-id', subject.userId);
@@ -815,6 +1232,38 @@ describe('mobileUtsTicket', () => {
       code: 'resource_not_available',
     });
     expect(deps.requestUtsTicket).not.toHaveBeenCalled();
+  });
+
+  it('reports a locked keychain as ProtectedDataUnavailableError instead of forbidding tickets', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    setProtectedDataAvailable(false);
+    try {
+      await expect(mobileUtsTicket({ ...terminal, epoch })).rejects.toBeInstanceOf(
+        ProtectedDataUnavailableError
+      );
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+    expect(deps.requestUtsTicket).not.toHaveBeenCalled();
+  });
+
+  it('reports a lock during ticket minting as ProtectedDataUnavailableError', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    const started = Promise.withResolvers<undefined>();
+    const response = Promise.withResolvers<unknown>();
+    deps.requestUtsTicket.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return response.promise;
+    });
+    const pending = mobileUtsTicket({ ...terminal, epoch });
+    await started.promise;
+    setProtectedDataAvailable(false);
+    setProtectedDataAvailable(true);
+    response.resolve(terminalTicket);
+
+    await expect(pending).rejects.toBeInstanceOf(ProtectedDataUnavailableError);
   });
 
   it('rejects a ticket the issuer minted for another audience or purpose', async () => {

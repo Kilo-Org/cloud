@@ -807,8 +807,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`, `session-sync:summaries.read`; `notifications`: `notifications:internal.call` |  | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` |  | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` |  | production only (`environmentGrants`) |
-| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` |  | production only (`environmentGrants`) |
-| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), the bot work-grant pair `uts:token-exchange` and `uts:work-grant.revoke`, `uts:grants.live.read`, `uts:workflow-token.mint` |  | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:byoc.aws-setup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read`, `cloud-agent-next:org-pending-interactions.forward` |  | production only (`environmentGrants`) |
+| `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151), the bot work-grant pair `uts:token-exchange` and `uts:work-grant.revoke`, `uts:grants.live.read`, `uts:selected-organization-grants.current`, `uts:workflow-token.mint` |  | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` | none | production |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | production |
 | `ai-gateway` |  | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | production only |
@@ -1743,6 +1743,8 @@ Rules the loader enforces (`src/policy/schema.ts`):
   maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
   `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
   `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
+  Until retired, `app/api/cron/microdollar-usage-backfill` also builds and repairs leaf indexes
+  with `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY`.
   `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
   the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
   or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses

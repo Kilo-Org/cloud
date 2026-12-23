@@ -28,7 +28,13 @@ import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
 import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
-import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
+import {
+  V1Failure,
+  authenticationUnavailable,
+  forbidden,
+  unauthorized,
+  type V1ErrorOptions,
+} from './errors.js';
 import { verifyFactoryGrant, type FactoryGrant } from './factory-workflow.js';
 import {
   FACTORY_WORKFLOW_ROUTES,
@@ -243,6 +249,11 @@ function v1FailureFromRefusal(
   decision: Extract<UtsAuthDecision, { kind: 'refused' }>
 ): V1Failure {
   logRefusal(routeId, decision.reason);
+  const wwwAuthenticate = decision.response.headers.get('www-authenticate');
+  const refusalOptions = (options: V1ErrorOptions = {}): V1ErrorOptions => ({
+    ...options,
+    ...(wwwAuthenticate === null ? {} : { wwwAuthenticate }),
+  });
   if (decision.status === 400 && decision.code === 'invalid_organization') {
     return new V1Failure(400, 'invalid_organization', 'The organization id is not canonical');
   }
@@ -268,29 +279,64 @@ function v1FailureFromRefusal(
   }
   if (decision.status === 403) {
     if (decision.code === 'org_mismatch') {
-      return forbidden('org_mismatch', 'The token is bound to another organization');
+      return new V1Failure(
+        403,
+        'org_mismatch',
+        'The token is bound to another organization',
+        refusalOptions()
+      );
     }
     if (decision.code === 'sso_required') {
-      return forbidden('sso_required', 'The organization requires interactive SSO');
+      return new V1Failure(
+        403,
+        'sso_required',
+        'The organization requires interactive SSO',
+        refusalOptions()
+      );
     }
     if (decision.code === 'organization_not_admitted') {
-      return forbidden('organization_not_admitted', 'The token cannot act for this organization');
+      return new V1Failure(
+        403,
+        'organization_not_admitted',
+        'The token cannot act for this organization',
+        refusalOptions()
+      );
     }
-    return forbidden('insufficient_scope', 'The credential does not permit this route');
+    return new V1Failure(
+      403,
+      'insufficient_scope',
+      'The credential does not permit this route',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'bot_key_not_supported') {
-    return unauthorized('Organization bot keys are not accepted by the sandbox API');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'Organization bot keys are not accepted by the sandbox API',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'legacy_token_refused') {
-    return unauthorized('Only UTS access tokens and personal access tokens are accepted');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'Only UTS access tokens and personal access tokens are accepted',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'pat_client_address_missing') {
-    return unauthorized('The request has no client address');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'The request has no client address',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'malformed_authorization') {
-    return unauthorized('The credential is malformed');
+    return new V1Failure(401, 'unauthorized', 'The credential is malformed', refusalOptions());
   }
-  return unauthorized('Invalid or expired token');
+  return new V1Failure(401, 'unauthorized', 'Invalid or expired token', refusalOptions());
 }
 
 async function workerTokenFor(

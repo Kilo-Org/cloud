@@ -977,19 +977,18 @@ describe('Worker GitHub auth-invalid sync', () => {
     const gitTokenService = createGitTokenService();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    let executeCount = 0;
     const mutableDb = db as unknown as {
-      execute: () => Promise<{ rows: unknown[] }>;
+      execute: (query: unknown) => Promise<{ rows: unknown[] }>;
       insert: () => {
         values: (values: Record<string, unknown>) => unknown;
       };
     };
 
-    mutableDb.execute = async () => {
-      executeCount++;
-      if (executeCount === 1)
+    mutableDb.execute = async query => {
+      const text = sqlToText(query);
+      if (text.includes('legacyPresent'))
         return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
-      if (executeCount === 2) {
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
           rows: [
             {
@@ -1145,9 +1144,8 @@ describe('Worker GitHub auth-invalid sync', () => {
     const gitTokenService = createGitTokenService();
     const auditRows: Array<Record<string, unknown>> = [];
     const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    let executeCount = 0;
     const mutableDb = db as unknown as {
-      execute: () => Promise<{ rows: unknown[] }>;
+      execute: (query: unknown) => Promise<{ rows: unknown[] }>;
       insert: () => {
         values: (values: Record<string, unknown>) => {
           onConflictDoNothing: () => { returning: () => Promise<Array<{ id: string }>> };
@@ -1156,11 +1154,11 @@ describe('Worker GitHub auth-invalid sync', () => {
       };
     };
 
-    mutableDb.execute = async () => {
-      executeCount++;
-      if (executeCount === 1)
+    mutableDb.execute = async query => {
+      const text = sqlToText(query);
+      if (text.includes('legacyPresent'))
         return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
-      if (executeCount === 2) {
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
           rows: [
             {
@@ -1242,9 +1240,8 @@ describe('Worker GitHub auth-invalid sync', () => {
     const gitTokenService = createGitTokenService();
     const auditRows: Array<Record<string, unknown>> = [];
     const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    let executeCount = 0;
     const mutableDb = db as unknown as {
-      execute: () => Promise<{ rows: unknown[] }>;
+      execute: (query: unknown) => Promise<{ rows: unknown[] }>;
       insert: () => {
         values: (values: Record<string, unknown>) => {
           onConflictDoNothing: () => { returning: () => Promise<Array<{ id: string }>> };
@@ -1253,11 +1250,11 @@ describe('Worker GitHub auth-invalid sync', () => {
       };
     };
 
-    mutableDb.execute = async () => {
-      executeCount++;
-      if (executeCount === 1)
+    mutableDb.execute = async query => {
+      const text = sqlToText(query);
+      if (text.includes('legacyPresent'))
         return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
-      if (executeCount === 2) {
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
           rows: [
             {

@@ -19,10 +19,10 @@ vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/accessible-status', () => ({
-  AccessibleStatus: ({ message }: { message: string | null }) =>
+  AccessibleStatus: ({ message, tone }: { message: string | null; tone?: string }) =>
     message === null
       ? null
-      : createElement('AccessibleStatus', { message }, createElement('Text', null, message)),
+      : createElement('AccessibleStatus', { message, tone }, createElement('Text', null, message)),
 }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
@@ -216,6 +216,14 @@ describe('CodingPlansListView', () => {
       i18n.t('codingPlans.attentionPendingCancellation', { date: cancellingDate })
     );
     expect(rendered).toContain(i18n.t('codingPlans.attentionPastDue', { date: graceDate }));
+    expect(
+      renderer.root
+        .findAllByType('AccessibleStatus')
+        .map(node => [node.props.message, node.props.tone])
+    ).toEqual([
+      [i18n.t('codingPlans.attentionPastDue', { date: graceDate }), 'error'],
+      [i18n.t('codingPlans.attentionPendingCancellation', { date: cancellingDate }), 'warn'],
+    ]);
 
     const scroll = renderer.root.findByType('TabScreenScrollView');
     const refresh = scroll.props.refreshControl as {

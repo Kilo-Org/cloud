@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "La oggolaaday",
           "denied": "La diiday",
-          "followSetting": "Raacaya dejinta dhejiska"
+          "followSetting": "Caadiga Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

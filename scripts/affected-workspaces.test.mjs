@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -88,12 +91,30 @@ test('a Worker config change in any workspace selects the STS and UTS repository
     ['services/agent/wrapper/wrangler.toml', ['services/agent', 'services/agent/wrapper']],
   ]) {
     const result = run([file]);
-    assert.ok(result.dirs.includes('services/sts'), file);
-    assert.ok(result.dirs.includes('services/uts'), file);
+    assert.ok(!result.dirs.includes('services/sts'), file);
+    assert.ok(!result.dirs.includes('services/uts'), file);
+    assert.ok(result.test_only_dirs.includes('services/sts'), file);
+    assert.ok(result.test_only_dirs.includes('services/uts'), file);
+    assert.ok(
+      result.test_only_files.includes('services/sts/test/repo/worker-configs.test.ts'),
+      file
+    );
+    assert.ok(
+      result.test_only_files.includes('services/uts/test/repo/worker-configs.test.ts'),
+      file
+    );
     assert.deepEqual(result.deploy_dirs, expectedDeploy, file);
   }
-  // Editing STS's own wrangler config or policy still deploys STS (and not UTS).
-  assert.deepEqual(run(['services/sts/wrangler.jsonc']).deploy_dirs, ['services/sts']);
+  // Direct edits to STS or UTS deploy and run every shard of their own Worker,
+  // while the other Worker runs only its repository suite.
+  const stsConfig = run(['services/sts/wrangler.jsonc']);
+  assert.deepEqual(stsConfig.dirs, ['services/sts']);
+  assert.deepEqual(stsConfig.test_only_dirs, ['services/uts']);
+  assert.deepEqual(stsConfig.deploy_dirs, ['services/sts']);
+  const utsConfig = run(['services/uts/wrangler.jsonc']);
+  assert.deepEqual(utsConfig.dirs, ['services/uts']);
+  assert.deepEqual(utsConfig.test_only_dirs, ['services/sts']);
+  assert.deepEqual(utsConfig.deploy_dirs, ['services/uts']);
   assert.deepEqual(run(['services/sts/policy/o11y.yaml']).deploy_dirs, ['services/sts']);
   assert.deepEqual(run(['services/o11y/src/index.ts']).dirs, ['services/o11y']);
 });
@@ -910,7 +931,7 @@ const graphReferences = [
     'apps/web/src/lib/auth/webauthn-related-origins',
     false,
   ],
-  ['services/cloud-agent-next/vitest.config.ts', 'apps/web/src', true],
+  ['services/cloud-agent-next/vitest.config.ts', 'apps/web/src/lib/bounded-service-fetch', true],
   [
     'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts',
     'apps/web/src/lib/active-sessions-list',
@@ -943,8 +964,23 @@ const graphClosures = {
   'apps/web/src/lib/auth/webauthn-related-origins': closure([
     'apps/web/src/lib/auth/webauthn-related-origins.ts',
   ]),
+  'apps/web/src/lib/bounded-service-fetch': closure(
+    ['apps/web/src/lib/bounded-service-fetch.ts'],
+    ['packages/web-shared']
+  ),
   'apps/web/src/lib/active-sessions-list': closure(
-    ['apps/web/src/lib/active-sessions-list.ts'],
+    [
+      'apps/web/src/lib/active-sessions-list.ts',
+      'apps/web/src/lib/active-sessions-read-error.ts',
+      'apps/web/src/lib/bounded-service-fetch.ts',
+      'apps/web/src/lib/session-associated-pr.ts',
+      'apps/web/src/lib/session-ingest-web-request.ts',
+      'apps/web/src/lib/auth/kilo-token-signing.ts',
+      'apps/web/src/lib/cloud-agent/session-sync-summaries.ts',
+      'apps/web/src/lib/cloud-agent/hosted-session-rows.ts',
+      'apps/web/src/lib/cloud-agent/worktree-session-manifest.ts',
+      'apps/web/src/lib/web-config.server.ts',
+    ],
     ['packages/db']
   ),
 };
@@ -1009,6 +1045,81 @@ test('a cloud-agent-next shared change reaches web and trpc readers', () => {
     assert.ok(result.dirs.includes(dir), dir);
   }
   assert.deepEqual(result.deploy_dirs, ['apps/web', 'packages/trpc', 'services/cloud-agent-next']);
+});
+
+test('an unrelated web edit does not reach cloud-agent-next while its active-session query does', () => {
+  const page = graphSelect(['apps/web/src/app/page.tsx']);
+  assert.deepEqual(page.dirs, ['apps/web']);
+  assert.deepEqual(page.deploy_dirs, ['apps/web']);
+  assert.ok(!page.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!page.test_only_dirs.includes('services/cloud-agent-next'));
+
+  for (const file of [
+    'apps/web/src/lib/active-sessions-list.ts',
+    'apps/web/src/lib/bounded-service-fetch.ts',
+    'apps/web/src/lib/session-associated-pr.ts',
+  ]) {
+    const result = graphSelect([file]);
+    assert.ok(result.dirs.includes('services/cloud-agent-next'), file);
+    assert.ok(!result.deploy_dirs.includes('services/cloud-agent-next'), file);
+  }
+});
+
+test('a vitest alias closure resolves tsconfig path aliases across web files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-aliases-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n');
+  write('apps/web/src/app/page.ts', 'export const page = 1;\n');
+  write(
+    'apps/web/src/lib/active.ts',
+    "import { helper } from '@/lib/helper';\nexport const active = helper;\n"
+  );
+  write('apps/web/src/lib/helper.ts', 'export const helper = 1;\n');
+  write(
+    'services/svc/package.json',
+    '{"name":"svc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'services/svc/vitest.config.ts',
+    "export const active = '../../apps/web/src/lib/active.ts';\n"
+  );
+  write(
+    'services/svc/src/active.test.ts',
+    "vi.mock('../../../apps/web/node_modules/server-only/index.js', () => ({}));\n" +
+      "const active = await import('../../../apps/web/src/lib/active');\n"
+  );
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const base = git('rev-parse', 'HEAD').trim();
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  write('apps/web/src/app/page.ts', 'export const page = 2;\n');
+  commit('unrelated page edit');
+  const page = select(base);
+  assert.deepEqual(page.dirs, ['apps/web']);
+  assert.deepEqual(page.test_only_dirs, []);
+  assert.ok(!page.dirs.includes('services/svc'));
+
+  const pageBase = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/lib/helper.ts', 'export const helper = 2;\n');
+  commit('helper edit');
+  const helper = select(pageBase);
+  assert.deepEqual(helper.dirs, ['apps/web', 'services/svc']);
+  assert.deepEqual(helper.deploy_dirs, ['apps/web']);
 });
 
 test('an unrelated cloud-agent-next file does not reach its shared readers', () => {

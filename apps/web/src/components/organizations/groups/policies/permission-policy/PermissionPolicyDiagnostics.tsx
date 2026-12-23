@@ -1,12 +1,17 @@
 import { useDeferredValue, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Layers, Monitor, Search, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { FileText, Layers, Monitor, Search, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { clientConfigurationFields, organizationLockField } from './named-policy-ui';
+import {
+  clientConfigurationFields,
+  namedPolicyKindLabels,
+  organizationLockField,
+  type NamedPolicyKind,
+} from './named-policy-ui';
 
 const executionOsOptions = [
   { value: 'all', label: 'All OS' },
@@ -38,6 +43,24 @@ function PolicySection({
       </h3>
       {children}
     </section>
+  );
+}
+
+type PolicySource = { id: string; name: string; kind: NamedPolicyKind };
+
+function PolicySourceList({ label, policies }: { label: string; policies: PolicySource[] }) {
+  return (
+    <ul aria-label={label} className="grid gap-1.5">
+      {policies.map(policy => (
+        <li
+          key={policy.id}
+          className="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2"
+        >
+          <span className="type-label min-w-0 font-medium break-words">{policy.name}</span>
+          <Badge variant="outline">{namedPolicyKindLabels[policy.kind]}</Badge>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -157,6 +180,10 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
     enabled: Boolean(selectedMember),
   });
   const inspection = diagnostics.data;
+  const selectedExecutionOsLabel =
+    executionOsOptions.find(option => option.value === os)?.label ?? 'All OS';
+  const defaultPolicies = inspection?.sources.defaultPolicies ?? [];
+  const groupSources = inspection?.sources.groups ?? [];
   const clientConfiguration = inspection?.response.managed
     ? inspection.response.policy.client_configuration
     : undefined;
@@ -173,8 +200,10 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-5">
       <p className="type-body text-muted-foreground">
-        Inspect the Cloud policies that apply to a direct member. The execution OS affects agent
-        permissions. Local restrictions are not shown and can still be stricter.
+        Inspect the Cloud-resolved policy input to Core for a direct member. This is not a final
+        runtime command decision: Cloud does not evaluate commands or predict what Core will allow.
+        Local, MDM, sandbox and hard-agent restrictions are not represented here and can still ask
+        or deny.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="grid min-w-0 gap-1.5">
@@ -238,12 +267,51 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
           </p>
         ) : (
           <>
+            <PolicySection title="Policy sources" icon={FileText}>
+              <p className="type-label text-muted-foreground">
+                Organization-default and group policies that Cloud resolved for this member. This is
+                the Cloud-resolved input to Core, not a final runtime command decision; local, MDM,
+                sandbox and hard-agent restrictions are not represented and may be stricter.
+              </p>
+              {defaultPolicies.length === 0 && groupSources.length === 0 ? (
+                <p className="type-label text-muted-foreground">
+                  No organization-default or group policies apply to this member.
+                </p>
+              ) : (
+                <div className="grid gap-3">
+                  {defaultPolicies.length > 0 && (
+                    <div className="grid gap-1.5">
+                      <h4 className="type-label font-medium">Organization defaults</h4>
+                      <PolicySourceList
+                        label="Organization default policy sources"
+                        policies={defaultPolicies}
+                      />
+                    </div>
+                  )}
+                  {groupSources.map(group => (
+                    <div key={group.groupId} className="grid gap-1.5">
+                      <h4 className="type-label font-medium break-words">
+                        Group: {group.groupName}
+                      </h4>
+                      <PolicySourceList
+                        label={`Group policy sources for ${group.groupName}`}
+                        policies={group.policies}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </PolicySection>
             <PolicySection title="Agent permissions" icon={ShieldCheck}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="type-label text-muted-foreground">
-                  The strictest rule across the applicable layers wins.
+                  The strictest rule across the applicable layers wins. These are anonymous layers
+                  resolved by Cloud for Core.
                 </p>
-                <Badge variant="outline">Revision {inspection.response.revision}</Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline">Execution OS: {selectedExecutionOsLabel}</Badge>
+                  <Badge variant="outline">Revision {inspection.response.revision}</Badge>
+                </div>
               </div>
               <pre
                 tabIndex={0}

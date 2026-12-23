@@ -22,7 +22,7 @@ function reportPrefetchError(error: unknown) {
 export default async function CreditsPage() {
   await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/credits');
 
-  // Seed the balance, history, and policy queries so the loaded credits screen
+  // Seed the balance, history, grant history, and policy queries so the loaded credits screen
   // paints on first render instead of flashing the loading skeleton. A failed
   // or slow prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -36,6 +36,7 @@ export default async function CreditsPage() {
       const results = await Promise.allSettled([
         queryClient.query(trpc.user.getCreditBlocks.queryOptions({})),
         queryClient.query(trpc.user.getCreditPurchaseHistory.queryOptions({ cursor: 0 })),
+        queryClient.query(trpc.user.getCreditGrantHistory.queryOptions({})),
         queryClient.query(trpc.user.getPaidCreditPolicy.queryOptions()),
       ]);
       for (const result of results) {

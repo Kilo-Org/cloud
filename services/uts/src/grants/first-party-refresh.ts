@@ -48,7 +48,7 @@ import type {
 const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
 /**
- * The narrow scopes `kilo-cli` can mint silently for a non-SSO organization using its primary
+ * The narrow scopes `kilo-cli` can mint silently for an organization using its primary
  * account-scoped DPoP refresh grant:
  * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
  *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
@@ -57,8 +57,9 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  *   (no RFC 6749 §6 scope widening).
  * - `session-sync:grants.exchange` and `kilo-api:cloud-agent.sessions.read`: admitted only
  *   when the primary grant already holds the requested scope (no RFC 6749 §6 scope widening).
- * Enterprise SSO-enforced organizations always return `interaction_required` so strict
- * single-connection WorkOS proof is never bypassed.
+ * Enterprise SSO-enforced organizations require the primary grant to carry `'sso'` AMR and the
+ * organization's exact live single-connection WorkOS proof; grants without matching proof return
+ * `interaction_required` so strict single-connection WorkOS proof is never bypassed.
  */
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
@@ -301,7 +302,19 @@ export async function refreshFirstParty(
     if (cli.kind === 'not_member') return { outcome: 'org_denied' };
     // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
     // would make `kilo-cli` discard its healthy personal refresh grant.
-    if (cli.kind === 'invalid_sso' || cli.kind === 'required') {
+    if (cli.kind === 'invalid_sso') {
+      return { outcome: 'interaction_required' };
+    }
+    // An SSO-enforced organization requires strict single-connection WorkOS proof. A personal
+    // grant minted through that exact connection already carries it (stamped from the approving
+    // browser session and re-checked for liveness above); non-SSO grants or proofs for another
+    // organization continue to answer `interaction_required`.
+    if (
+      cli.kind === 'required' &&
+      (!grant.amr.includes('sso') ||
+        grant.selectedSsoConnection !== cli.connection ||
+        grant.selectedSsoOrganization !== cli.organization)
+    ) {
       return { outcome: 'interaction_required' };
     }
     if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };

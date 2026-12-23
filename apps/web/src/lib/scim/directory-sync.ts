@@ -49,7 +49,7 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { and, eq, inArray, isNotNull, isNull, ne, or, type SQL } from 'drizzle-orm';
 
@@ -68,13 +68,19 @@ import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupDestroyedOrganizationInstances,
   cleanupRemovedMemberInstances,
   closeMemberCloudAgentOrgStreams,
   inheritedOrganizationMembershipRemovals,
+  inheritedParentAccessUserIds,
   invalidateMemberSessionAccess,
+  invalidateOrganizationSessionAccessForUsers,
+  MEMBER_SESSION_INVALIDATION_BUDGET_MS,
   organizationMembershipRemoval,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
+  softDeleteOrganizationKiloClawInstances,
+  type DestroyedOrganizationInstance,
   type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
@@ -1760,6 +1766,55 @@ async function assertPrimaryMailboxAvailable(
   }
 }
 
+type DirectoryMembershipGroup = {
+  id: string;
+  parent: string | null;
+  directoryId: string | null;
+};
+
+/**
+ * The live directory-bound sub-organization for a group, after verifying that
+ * any parent it names is the live, unparented owner of its directory.
+ *
+ * A sub-organization can be reparented by an administrator while keeping its
+ * directory binding. Trusting `parent_organization_id` alone would let one
+ * tenant's directory events write to the unrelated organization that now holds
+ * the child, so a mismatched parent is a terminal conflict instead.
+ */
+async function findDirectoryGroupForMembership(
+  directoryGroupId: string
+): Promise<DirectoryMembershipGroup | null> {
+  const [group] = await db
+    .select({
+      id: organizations.id,
+      parent: organizations.parent_organization_id,
+      directoryId: organizations.directory_id,
+    })
+    .from(organizations)
+    .where(and(eq(organizations.directory_group_id, directoryGroupId), liveOrganization))
+    .limit(1);
+  if (!group) return null;
+
+  if (group.parent !== null) {
+    const [parent] =
+      group.directoryId === null
+        ? []
+        : await db
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(and(eq(organizations.id, group.parent), directoryOwner(group.directoryId)))
+            .limit(1);
+    if (!parent) {
+      throw new DirectorySyncConflictError(
+        'sub_organization_bound_to_other_directory',
+        `Organization ${group.id} is parented to an organization that does not own its directory`
+      );
+    }
+  }
+
+  return group;
+}
+
 /**
  * Add a directory user to the sub-organization its group maps to, and to that
  * sub-organization's parent.
@@ -1775,13 +1830,7 @@ async function assertPrimaryMailboxAvailable(
 export async function addDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipResult> {
-  const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
-    .limit(1);
-
-  const group = groupRows.at(0);
+  const group = await findDirectoryGroupForMembership(input.directoryGroupId);
   if (!group) {
     throw new DirectorySyncConflictError(
       'sub_organization_not_found',
@@ -1869,13 +1918,7 @@ export async function addDirectoryMembership(
 export async function removeDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipRemovalResult> {
-  const groupRows = await db
-    .select({ id: organizations.id, parent: organizations.parent_organization_id })
-    .from(organizations)
-    .where(and(eq(organizations.directory_group_id, input.directoryGroupId), liveOrganization))
-    .limit(1);
-
-  const group = groupRows.at(0);
+  const group = await findDirectoryGroupForMembership(input.directoryGroupId);
   if (!group) {
     return {
       organizationId: null,
@@ -1912,10 +1955,14 @@ export async function removeDirectoryMembership(
   let revokedParentMembership = false;
   try {
     ({ rowCount } = await removeUserFromOrganization(group.id, user.id));
-    revokedParentMembership =
-      group.parent === null
-        ? false
-        : await revokeParentWhenLastGroupLeft(group.parent, user.id, [group.id]);
+    if (group.parent !== null && group.directoryId !== null) {
+      revokedParentMembership = await revokeParentWhenLastGroupLeft(
+        group.parent,
+        group.directoryId,
+        user.id,
+        [group.id]
+      );
+    }
   } catch (error) {
     if (error instanceof OrganizationMembershipRemovalLimitError) {
       throw membershipRemovalLimitConflict();
@@ -1947,6 +1994,7 @@ export async function removeDirectoryMembership(
  */
 async function revokeParentWhenLastGroupLeft(
   parentOrganizationId: string,
+  directoryId: string,
   kiloUserId: string,
   excludeChildOrganizationIds: readonly string[]
 ): Promise<boolean> {
@@ -1960,6 +2008,7 @@ async function revokeParentWhenLastGroupLeft(
     .where(
       and(
         eq(organizations.parent_organization_id, parentOrganizationId),
+        eq(organizations.directory_id, directoryId),
         isNotNull(organizations.directory_group_id),
         liveOrganization,
         eq(organization_memberships.kilo_user_id, kiloUserId)
@@ -2045,7 +2094,7 @@ export async function revokeAllDirectoryMemberships(
   }
 
   // Select group memberships from the event's directory. A group's parent is a
-  // candidate through that relationship even when its own directory ID differs.
+  // candidate only while it is the live unparented owner of this directory.
   const readMemberships = (executor: typeof db | DrizzleTransaction) =>
     executor
       .select({
@@ -2094,10 +2143,31 @@ export async function revokeAllDirectoryMemberships(
     }
     const groups = new Set<string>();
     const candidateParents = new Set<string>();
+    const groupParentIds = [
+      ...new Set(
+        current
+          .filter(row => row.directoryGroupId !== null && row.parent !== null)
+          .map(row => row.parent as string)
+      ),
+    ];
+    const owningGroupParentIds = new Set(
+      groupParentIds.length === 0
+        ? []
+        : (
+            await tx
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(
+                and(inArray(organizations.id, groupParentIds), directoryOwner(input.directoryId))
+              )
+          ).map(row => row.id)
+    );
     for (const row of current) {
       if (row.directoryGroupId !== null) {
         groups.add(row.id);
-        if (row.parent !== null) candidateParents.add(row.parent);
+        if (row.parent !== null && owningGroupParentIds.has(row.parent)) {
+          candidateParents.add(row.parent);
+        }
       }
       if (row.parent === null) candidateParents.add(row.id);
     }
@@ -2325,7 +2395,12 @@ async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
   const retiringOrganizationIds: string[] = [];
+  const retiredOrganizationUserIds: { organizationId: string; userIds: string[] }[] = [];
+  let destroyedInstances: DestroyedOrganizationInstance[] = [];
   const result = await withWebAuthorityWriter(async tx => {
+    retiringOrganizationIds.length = 0;
+    retiredOrganizationUserIds.length = 0;
+    destroyedInstances = [];
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -2426,14 +2501,32 @@ async function retireDirectoryOrganization(
       if (organization.adoptedAt !== null) {
         await releaseBindings(organization.id, false);
       } else {
-        await markOrganizationAsDeleted(organization.id, tx);
+        const userIds = await markOrganizationAsDeleted(organization.id, tx);
+        retiredOrganizationUserIds.push({ organizationId: organization.id, userIds });
       }
     }
     if (root.adoptedAt !== null) {
       await releaseBindings(root.id, true);
     } else {
-      await markOrganizationAsDeleted(root.id, tx);
+      const userIds = await markOrganizationAsDeleted(root.id, tx);
+      retiredOrganizationUserIds.push({ organizationId: root.id, userIds });
     }
+
+    const inheritedUserIdsByOrganization = await inheritedParentAccessUserIds(
+      tx,
+      retiredOrganizationUserIds.map(organization => organization.organizationId)
+    );
+    for (const retired of retiredOrganizationUserIds) {
+      const inherited = inheritedUserIdsByOrganization.get(retired.organizationId);
+      if (inherited && inherited.length > 0) {
+        retired.userIds = [...new Set([...retired.userIds, ...inherited])];
+      }
+    }
+
+    destroyedInstances = await softDeleteOrganizationKiloClawInstances(
+      tx,
+      retiredOrganizationUserIds.map(organization => organization.organizationId)
+    );
 
     if (stranded.length > 0) {
       // Left live on purpose, and invisible otherwise.
@@ -2448,12 +2541,37 @@ async function retireDirectoryOrganization(
     return { id: owner.id, deleted: true };
   });
   if (result?.deleted) {
+    const retiredOrganizationIds = retiredOrganizationUserIds.map(
+      organization => organization.organizationId
+    );
+    await runAfterResponse(async () => {
+      const invalidateSessions = (async () => {
+        const deadline = Date.now() + MEMBER_SESSION_INVALIDATION_BUDGET_MS;
+        for (const { organizationId, userIds } of retiredOrganizationUserIds) {
+          await invalidateOrganizationSessionAccessForUsers(organizationId, userIds, {
+            budgetMs: Math.max(0, deadline - Date.now()),
+          });
+        }
+      })();
+      await Promise.all([
+        invalidateSessions,
+        cleanupDestroyedOrganizationInstances(retiredOrganizationIds, destroyedInstances),
+      ]);
+    });
     for (const organizationId of retiringOrganizationIds) {
       invalidateOrganizationEntitlementCache(organizationId);
-      await disconnectLeavingFamilyReviewLinks({
-        organizationId,
-        previousRootOrganizationId: result.id,
-      });
+      try {
+        await disconnectLeavingFamilyReviewLinks({
+          organizationId,
+          previousRootOrganizationId: result.id,
+        });
+      } catch (error) {
+        errorExceptInTest('[scim] Failed to disconnect leaving family review links', {
+          organizationId,
+          directoryId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
   return result;
@@ -2498,15 +2616,51 @@ export async function deleteDirectorySubOrganization(
     return { id: target.id, deleted: true };
   }
 
-  const [row] = await db
-    .select({ parent_organization_id: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, target.id))
-    .limit(1);
-  await markOrganizationAsDeleted(target.id);
-  await disconnectLeavingFamilyReviewLinks({
-    organizationId: target.id,
-    previousRootOrganizationId: row?.parent_organization_id ?? target.id,
+  let affectedUserIds: string[] = [];
+  let destroyedInstances: DestroyedOrganizationInstance[] = [];
+  let parentOrganizationId: string | null = null;
+  const retired = await withWebAuthorityWriter(async tx => {
+    const [locked] = await tx
+      .select({
+        id: organizations.id,
+        parentId: organizations.parent_organization_id,
+      })
+      .from(organizations)
+      .where(and(eq(organizations.id, target.id), liveOrganization))
+      .limit(1)
+      .for('update');
+    if (!locked) return false;
+    parentOrganizationId = locked.parentId;
+    affectedUserIds = await markOrganizationAsDeleted(target.id, tx);
+    const inheritedUserIds =
+      (await inheritedParentAccessUserIds(tx, [target.id])).get(target.id) ?? [];
+    if (inheritedUserIds.length > 0) {
+      affectedUserIds = [...new Set([...affectedUserIds, ...inheritedUserIds])];
+    }
+    destroyedInstances = await softDeleteOrganizationKiloClawInstances(tx, [target.id]);
+    return true;
   });
+  if (!retired) {
+    return { id: '', deleted: false };
+  }
+  invalidateOrganizationEntitlementCache(target.id);
+  await runAfterResponse(async () => {
+    await Promise.all([
+      invalidateOrganizationSessionAccessForUsers(target.id, affectedUserIds),
+      cleanupDestroyedOrganizationInstances([target.id], destroyedInstances),
+    ]);
+  });
+  try {
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: target.id,
+      previousRootOrganizationId: parentOrganizationId ?? target.id,
+    });
+  } catch (error) {
+    errorExceptInTest('[scim] Failed to disconnect leaving family review links', {
+      organizationId: target.id,
+      directoryGroupId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   return { id: target.id, deleted: true };
 }

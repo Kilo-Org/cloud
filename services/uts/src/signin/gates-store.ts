@@ -40,7 +40,8 @@ type GateSession = {
   id: string;
   accountId: string;
   amr: typeof deviceSessions.$inferSelect.amr;
-  recent: boolean;
+  /** The user proved who they are within the window; a silent provider sign-in does not count. */
+  provenRecent: boolean;
 };
 
 export async function tierBChecks(
@@ -72,7 +73,7 @@ export async function tierBChecks(
     browserSessionId === null
       ? await tx
           .select({
-            recent: sql<boolean>`${d.authTime} > ${recent} and ${d.authTime} <= ${now}`,
+            recent: sql<boolean>`${d.provenAuthTime} > ${recent} and ${d.provenAuthTime} <= ${now}`,
             step: hasStepUp,
           })
           .from(d)
@@ -85,7 +86,7 @@ export async function tierBChecks(
           )
       : await tx
           .select({
-            recent: sql<boolean>`${b.tokenHash} is not null and ${b.authTime} > ${recent} and ${b.authTime} <= ${now}`,
+            recent: sql<boolean>`${b.tokenHash} is not null and ${b.provenAuthTime} > ${recent} and ${b.provenAuthTime} <= ${now}`,
             step: hasStepUp,
           })
           .from(b)
@@ -185,7 +186,7 @@ async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Pr
     select ${hasPasskey} as has_passkey, ${hasSso} as has_sso, ${cooled ? sql`${newKey} or ${newMethod}` : sql`false`} as method_added
   `);
   if (
-    !session.recent ||
+    !session.provenRecent ||
     (checks.has_passkey
       ? !session.amr.includes('passkey')
       : checks.has_sso && !session.amr.includes('sso'))

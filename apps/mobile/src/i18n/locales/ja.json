@@ -3457,7 +3457,7 @@
         "dataCollection": {
           "allowed": "許可",
           "denied": "拒否",
-          "followSetting": "拡張機能の設定に従う"
+          "followSetting": "Kilo のデフォルト"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

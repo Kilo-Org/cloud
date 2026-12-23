@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "ਮਨਜ਼ੂਰ",
           "denied": "ਅਸਵੀਕਾਰ",
-          "followSetting": "ਐਕਸਟੈਂਸ਼ਨ ਸੈਟਿੰਗ ਦੀ ਪਾਲਣਾ ਕਰਦਾ ਹੈ"
+          "followSetting": "Kilo ਦਾ ਡਿਫੌਲਟ"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

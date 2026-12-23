@@ -16,7 +16,7 @@ export const PosthogFlagIdSchema = z
   .max(internalReadProxyCliContract.bounds.posthog.maxFlagId);
 
 export const PosthogFlagsListRequestSchema = z.strictObject({
-  active: z.enum(['true', 'false', 'STALE']).optional(),
+  active: z.enum(internalReadProxyCliContract.posthogActiveValues).optional(),
   search: z
     .string()
     .min(1)

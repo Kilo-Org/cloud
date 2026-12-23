@@ -157,6 +157,31 @@ describe('callback tokens', () => {
     resetInternalAuthObservation();
   });
 
+  it('logs callback_token_v1_verified only when a legacy v1 token is accepted', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const v2Token = await deriveCallbackToken(BASE_PARAMS);
+    await expect(verifyCallbackToken({ ...BASE_PARAMS, token: v2Token })).resolves.toBe(true);
+    expect(info).not.toHaveBeenCalled();
+
+    const v1Token = createHmac('sha256', SECRET)
+      .update('callback:v1:security-analysis-callback:9:finding-1')
+      .digest('hex');
+    await expect(
+      verifyCallbackToken({ ...BASE_PARAMS, token: v1Token, observation: { receiver: 'web' } })
+    ).resolves.toBe(true);
+    expect(info.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'callback_token_v1_verified', scope: BASE_PARAMS.scope, receiver: 'web' },
+    ]);
+    info.mockImplementation(() => {
+      throw new Error('log sink unavailable');
+    });
+    await expect(
+      verifyCallbackToken({ ...BASE_PARAMS, token: v1Token, observation: { receiver: 'web' } })
+    ).resolves.toBe(true);
+    info.mockRestore();
+    resetInternalAuthObservation();
+  });
+
   it.each([undefined, null, '', 'not-hex', 'a'.repeat(63), 'b'.repeat(64)])(
     'rejects absent, malformed, truncated, or wrong token %s',
     async token => {

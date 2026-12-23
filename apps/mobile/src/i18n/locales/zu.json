@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Kuvunyelwe",
           "denied": "Kunqatshiwe",
-          "followSetting": "Kulandela isilungiselelo sesandiso"
+          "followSetting": "Okuzenzakalelayo kwe-Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

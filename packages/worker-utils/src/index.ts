@@ -393,3 +393,11 @@ export {
   extractLastAssistantText,
 } from '@kilocode/session-ingest-contracts';
 export type { SessionSnapshot, SessionMessage } from '@kilocode/session-ingest-contracts';
+
+export {
+  FEATURE_HEADER,
+  FEATURE_VALUES,
+  isServerSideProductFeature,
+  validateFeatureHeader,
+} from '@kilocode/app-shared/platforms';
+export type { FeatureValue } from '@kilocode/app-shared/platforms';

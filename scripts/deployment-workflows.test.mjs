@@ -924,7 +924,6 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
     stage,
     workflow('cloud-agent-runtime-publish'),
     workflow('kilo-mcp-release'),
-    workflow('deploy-o11y'),
     workflow('deploy-sts'),
     workflow('deploy-uts'),
     workflow('deploy-uts-feed'),
@@ -954,20 +953,20 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
-test('change-detection gates keep full history and blobs lazy', () => {
+test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // The deployment gates diff a candidate against a base the run does not own,
   // so they need every commit and keep the mirror off to stay within budget: a
   // shallow clone makes `git merge-base --is-ancestor` unresolvable there, which
   // for the deploy gate leaves target_sha empty and silently stops every
-  // deployment. The CI change detectors are read-only and use the mirror, which
-  // serves their history locally. Every gate leaves blobs lazy because its diffs
-  // compare trees only.
+  // deployment. The CI change detectors are read-only, use the mirror, and
+  // fetch a missing base commit lazily from a shallow blobless checkout. Every
+  // gate leaves blobs lazy because its diffs compare trees only.
   const kiloAppCi = workflow('kilo-app-ci');
   for (const [workflow, job, expectedDepth, expectedCheckout, mirrorFree] of [
     [gate, 'check', 0, blacksmithCheckout, true],
     [workers, 'detect-changes', 0, blacksmithCheckout, true],
     [ci, 'changes', 2, mirrorCheckout, false],
-    [extensionCi, 'changes', 0, mirrorCheckout, false],
+    [extensionCi, 'changes', 2, mirrorCheckout, false],
     [kiloAppCi, 'mobile-changes', 2, mirrorCheckout, false],
   ]) {
     const name = `${workflow.name} ${job}`;
@@ -2935,7 +2934,10 @@ test('the ordered and dedicated production paths take their workers out of the p
   assert.deepEqual(filter(['services/cloud-agent-next', 'services/scim-sync']), [
     'services/scim-sync',
   ]);
-  assert.deepEqual(filter(['services/o11y', 'services/scim-sync']), ['services/scim-sync']);
+  assert.deepEqual(filter(['services/o11y', 'services/scim-sync']), [
+    'services/o11y',
+    'services/scim-sync',
+  ]);
   assert.deepEqual(
     filter(['services/session-sync', 'services/cloud-agent-next'], 'false', 'true'),
     [],
@@ -4481,7 +4483,6 @@ const DEDICATED_DEPLOY_CALLS = [
   'deploy-internal-read-proxy-sts',
   'deploy-cloud-agent-next-sts',
   'deploy-cloud-agent-after-dependencies-sts',
-  'deploy-o11y-sts',
 ];
 const WORKER_DEPLOY_JOBS = ['deploy-manual-sts', 'deploy-changed-sts', ...ORDERED_WORKER_DEPLOYS];
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;
@@ -5050,93 +5051,7 @@ function deployableWorkers() {
     });
 }
 
-test('o11y deploys from its own workflow and STS identity outside the shared matrix', () => {
-  const detect = workers.jobs['detect-changes'];
-  assert.equal(detect.outputs['deploy-o11y'], '${{ steps.set-matrix.outputs.deploy-o11y }}');
-  assert.equal(workers.on.workflow_call.inputs.deploy_o11y.default, '');
-  assert.equal(
-    workers.on.workflow_call.outputs['deploy-o11y'].value,
-    '${{ jobs.detect-changes.outputs.deploy-o11y }}'
-  );
-  assert.equal(
-    production.jobs['deploy-workers'].with.deploy_o11y,
-    '${{ needs.detect-workers.outputs.deploy-o11y }}'
-  );
-  // The manually selected o11y folder skips the shared manual job and runs the dedicated one.
-  assert.match(workers.jobs['deploy-manual-sts'].if, /inputs\.worker != 'services\/o11y'/);
-
-  const job = workers.jobs['deploy-o11y-sts'];
-  assert.equal(job.needs, 'deploy-sts-first-sts');
-  assert.equal(job.uses, './.github/workflows/deploy-o11y.yml');
-  assert.deepEqual(job.permissions, {
-    contents: 'read',
-    actions: 'read',
-    'id-token': 'write',
-  });
-  assert.deepEqual(job.with, {
-    target_environment: '${{ inputs.target_environment }}',
-    source_sha: '${{ inputs.source_sha || github.sha }}',
-    manual: "${{ inputs.worker == 'services/o11y' }}",
-  });
-  const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
-  assert.equal(runs({ deploy_o11y: 'true' }), true);
-  assert.equal(runs({ worker: 'services/o11y' }), true);
-  assert.equal(runs({}), false);
-  assert.equal(runs({ deploy_o11y: 'false' }), false);
-  assert.equal(
-    evaluateExpression(job.if, {
-      ...satisfiedConditions,
-      inputs: { ...satisfiedConditions.inputs, deploy_o11y: 'true', deploy_sts_first: 'true' },
-      needs: { 'deploy-sts-first-sts': { result: 'failure' } },
-      vars: {},
-    }),
-    false,
-    'a failed STS deploy blocks the o11y deploy'
-  );
-
-  const definition = workflow('deploy-o11y');
-  const deploy = definition.jobs.deploy;
-  assert.equal(deploy.environment, '${{ inputs.target_environment }}');
-  assert.deepEqual(deploy.permissions, {
-    contents: 'read',
-    actions: 'read',
-    'id-token': 'write',
-  });
-  // A manual o11y dispatch always deploys, as deploy-workers.yml's manual job does.
-  assert.equal(definition.on.workflow_call.inputs.manual.type, 'boolean');
-  assert.equal(definition.on.workflow_call.inputs.manual.default, false);
-  const mint = deploy.steps.findIndex(step => step.id === 'sts');
-  assert.ok(mint >= 0, 'the o11y job mints its own token');
-  assert.equal(deploy.steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint');
-  // No STS_DEPLOY_SCRIPT: the dedicated policy maps no script tag, so the token is account-wide.
-  assert.equal(deploy.steps[mint].env.STS_DEPLOY_SCRIPT, undefined);
-  assert.equal(deploy.steps[mint].env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
-  const bundle = deploy.steps.find(step => step.id === 'bundle');
-  assert.ok(bundle, 'the o11y job compares the bundle first');
-  assert.equal(bundle.env?.DEPLOY_MANUAL, '${{ inputs.manual }}');
-  assert.match(bundle.run, /--manual "\$DEPLOY_MANUAL"/);
-  const deployIndex = deploy.steps.findIndex(step =>
-    step.uses?.startsWith('cloudflare/wrangler-action@')
-  );
-  assert.ok(deployIndex > mint, 'the deploy runs after the mint');
-  assert.equal(deploy.steps[deployIndex].with.workingDirectory, '${{ env.WORKER }}');
-  assert.equal(
-    deploy.steps[deployIndex].with.command,
-    "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
-  );
-  assert.equal(deploy.steps[deployIndex + 1].if, "steps.deploy.outcome == 'failure'");
-  const revoke = deploy.steps.at(-1);
-  assert.equal(revoke.name, 'Revoke the deploy token');
-  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
-  assert.equal(revoke.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
-
-  // A pin runs in the same workflow, never through deploy-workers.yml's shared identity.
-  const pin = pinnedWorker.jobs['deploy-o11y'];
-  assert.equal(pin.uses, './.github/workflows/deploy-o11y.yml');
-  assert.deepEqual(pin.with, {
-    pinned_version_id: '${{ inputs.version_id }}',
-    pinned_reason: '${{ inputs.reason }}',
-  });
+test('dedicated Workers pin in their own workflows while o11y pins through deploy-workers.yml', () => {
   for (const worker of [
     'o11y',
     'latency-ingest',
@@ -5151,18 +5066,29 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
       ...satisfiedConditions,
       inputs: { ...satisfiedConditions.inputs, worker },
     };
-    const generic =
-      worker !== 'o11y' &&
-      ![
-        'sts',
-        'uts',
-        'uts-feed',
-        'audit-relay',
-        'internal-read-proxy',
-        'cloud-agent-next',
-      ].includes(worker);
+    const generic = ![
+      'sts',
+      'uts',
+      'uts-feed',
+      'audit-relay',
+      'internal-read-proxy',
+      'cloud-agent-next',
+    ].includes(worker);
     assert.equal(evaluateExpression(pinnedWorker.jobs.deploy.if, context), generic, worker);
-    assert.equal(evaluateExpression(pin.if, context), worker === 'o11y', worker);
+    assert.equal(
+      evaluateExpression(workers.jobs['deploy-pinned-version'].if, {
+        ...satisfiedConditions,
+        github: {
+          ...satisfiedConditions.github,
+          event_name: 'workflow_dispatch',
+          workflow_ref:
+            'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+        },
+        inputs: { ...satisfiedConditions.inputs, pinned_worker: worker },
+      }),
+      generic,
+      `deploy-pinned-version for ${worker}`
+    );
   }
   // The dedicated Workers pin in their own workflows, under their own STS policies.
   for (const [id, file, name] of [
@@ -5212,7 +5138,6 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   const read = file =>
     load(readFileSync(new URL(`../services/sts/policy/${file}`, import.meta.url), 'utf8'));
   const cloud = read('ci-deploy-cloud.yaml');
-  const o11y = read('ci-deploy-o11y.yaml');
   const dedicated = [
     {
       policy: read('ci-deploy-sts.yaml'),
@@ -5252,24 +5177,12 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
     },
   ];
   const [cloudGrant] = cloud.dynamic;
-  const [o11yGrant] = o11y.dynamic;
-  // o11y keeps the account-wide Workers Scripts Write group in its own policy and identity, so
-  // the shared deploy policy never lists it; sts, uts, uts-feed, audit-relay,
-  // internal-read-proxy and cloud-agent-next scope theirs to one script
-  // tag each, so no shared deploy job can mint them either.
-  assert.deepEqual(o11yGrant.intendedScripts, ['o11y']);
-  assert.equal(o11yGrant.scriptTags, undefined);
   const grants = dedicated.map(({ policy }) => policy.dynamic[0]);
   assert.deepEqual(
-    [
-      ...cloudGrant.intendedScripts,
-      ...o11yGrant.intendedScripts,
-      ...grants.flatMap(grant => grant.intendedScripts),
-    ].sort(),
+    [...cloudGrant.intendedScripts, ...grants.flatMap(grant => grant.intendedScripts)].sort(),
     [...names].sort()
   );
   for (const worker of [
-    'o11y',
     'sts',
     'uts',
     'uts-feed',
@@ -5287,16 +5200,11 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   assert.deepEqual(cloud.identity.jobWorkflowRefs, [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
   ]);
-  // The account-wide token is bound to o11y's own workflow, not to any other deploy job.
-  assert.deepEqual(o11y.identity.jobWorkflowRefs, [
-    'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
-  ]);
   const callers = [
     'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
   ].sort();
-  assert.deepEqual([...o11y.identity.callerWorkflowRefs].sort(), callers);
 
   // Each dedicated policy binds one workflow, one Worker and that Worker's exact script tag.
   for (const [index, { policy, name, workflow: file, tag }] of dedicated.entries()) {
@@ -5304,7 +5212,7 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
     assert.deepEqual(policy.identity.jobWorkflowRefs, [
       `Kilo-Org/cloud/.github/workflows/${file}@refs/heads/main`,
     ]);
-    assert.deepEqual(policy.identity.callerWorkflowRefs, o11y.identity.callerWorkflowRefs);
+    assert.deepEqual([...policy.identity.callerWorkflowRefs].sort(), callers);
     assert.deepEqual(grant.intendedScripts, [name]);
     assert.deepEqual(grant.scriptTags, { [name]: tag });
     // Workers Scripts Write stays declared so the mint replaces it with the per-Worker group.

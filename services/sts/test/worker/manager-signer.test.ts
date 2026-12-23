@@ -18,6 +18,7 @@ import {
   adoptLegacyManagerKey,
   advanceManagerKeyRing,
   currentManagerKey,
+  managerKeyRingDueAt,
   publishedManagerJwks,
   type GeneratedManagerKey,
   type ManagerKeyRing,
@@ -351,5 +352,165 @@ describe('manager key-ring rotation', () => {
     expect(await storedAlarm(warm)).toBe(
       t0 + 2 * MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS
     );
+  });
+
+  it('floors late-wakeup next activation at a full publish-ahead window', async () => {
+    const t0 = 1_750_000_000_000;
+    const legacy = await gen();
+    const ring = adoptLegacyManagerKey(legacy, t0);
+    // Wake after both the nominal publish-ahead and nominal 30-day rotation dates.
+    const lateNow = t0 + MANAGER_KEY_CURRENT_MS + 3 * 24 * 60 * 60 * 1000;
+    const generate = vi.fn(gen);
+
+    const late = await advanceManagerKeyRing(ring, lateNow, generate);
+    expect(late.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(currentManagerKey(late.ring).kid).toBe(legacy.kid);
+    const next = late.ring.keys.find(key => key.state === 'next');
+    expect(next).toBeDefined();
+    if (next === undefined) throw new Error('expected a late-wakeup next key');
+    const expectedActivation = lateNow + MANAGER_KEY_PUBLISH_AHEAD_MS;
+    expect(next.activatesAt).toBe(expectedActivation);
+    expect(next.activatesAt).toBeGreaterThan(
+      currentManagerKey(late.ring).activatesAt + MANAGER_KEY_CURRENT_MS
+    );
+    expect(managerKeyRingDueAt(late.ring)).toBe(expectedActivation);
+    expect(publishedManagerJwks(late.ring).keys.map(key => key.kid)).toEqual([
+      legacy.kid,
+      next.kid,
+    ]);
+
+    // The current key stays active for the full publish-ahead window before activation.
+    const beforeActivation = await advanceManagerKeyRing(
+      late.ring,
+      expectedActivation - 1,
+      generate
+    );
+    expect(beforeActivation.changed).toBe(false);
+    expect(beforeActivation.ring).toEqual(late.ring);
+    expect(currentManagerKey(beforeActivation.ring).kid).toBe(legacy.kid);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(managerKeyRingDueAt(beforeActivation.ring)).toBe(expectedActivation);
+  });
+
+  it('transitions only at the exact due timestamp across publish, activation, and grace pruning', async () => {
+    const t0 = 1_750_000_000_000;
+    const legacy = await gen();
+    const ring = adoptLegacyManagerKey(legacy, t0);
+    const generate = vi.fn(gen);
+    const publishAt = t0 + MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS;
+    const rotateAt = t0 + MANAGER_KEY_CURRENT_MS;
+
+    expect(managerKeyRingDueAt(ring)).toBe(publishAt);
+    const beforePublish = await advanceManagerKeyRing(ring, publishAt - 1, generate);
+    expect(beforePublish.changed).toBe(false);
+    expect(beforePublish.ring).toEqual(ring);
+    expect(generate).not.toHaveBeenCalled();
+    expect(managerKeyRingDueAt(beforePublish.ring)).toBe(publishAt);
+
+    const atPublish = await advanceManagerKeyRing(ring, publishAt, generate);
+    expect(atPublish.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+    const next = atPublish.ring.keys.find(key => key.state === 'next');
+    expect(next?.activatesAt).toBe(rotateAt);
+    expect(managerKeyRingDueAt(atPublish.ring)).toBe(rotateAt);
+
+    const beforeActivation = await advanceManagerKeyRing(atPublish.ring, rotateAt - 1, generate);
+    expect(beforeActivation.changed).toBe(false);
+    expect(beforeActivation.ring).toEqual(atPublish.ring);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(managerKeyRingDueAt(beforeActivation.ring)).toBe(rotateAt);
+
+    const atActivation = await advanceManagerKeyRing(atPublish.ring, rotateAt, generate);
+    expect(atActivation.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(currentManagerKey(atActivation.ring).kid).toBe(next?.kid);
+    expect(atActivation.ring.keys.find(key => key.kid === legacy.kid)).toMatchObject({
+      state: 'retired',
+      privateJwk: null,
+      retiredAt: rotateAt,
+    });
+    const graceEndsAt = rotateAt + MANAGER_KEY_RETIRED_GRACE_MS;
+    expect(managerKeyRingDueAt(atActivation.ring)).toBe(graceEndsAt);
+
+    const beforeGrace = await advanceManagerKeyRing(atActivation.ring, graceEndsAt - 1, generate);
+    expect(beforeGrace.changed).toBe(false);
+    expect(beforeGrace.ring).toEqual(atActivation.ring);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(managerKeyRingDueAt(beforeGrace.ring)).toBe(graceEndsAt);
+
+    const atGrace = await advanceManagerKeyRing(atActivation.ring, graceEndsAt, generate);
+    expect(atGrace.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(atGrace.ring.keys.map(key => key.kid)).toEqual([next?.kid]);
+    expect(managerKeyRingDueAt(atGrace.ring)).toBe(
+      t0 + 2 * MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS
+    );
+  });
+
+  it('is idempotent at the same timestamp after every transition', async () => {
+    const t0 = 1_750_000_000_000;
+    const generate = vi.fn(gen);
+    const empty: ManagerKeyRing = { keys: [] };
+
+    // Bootstrap.
+    const bootstrap = await advanceManagerKeyRing(empty, t0, generate);
+    expect(bootstrap.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
+    const bootstrapAgain = await advanceManagerKeyRing(bootstrap.ring, t0, generate);
+    expect(bootstrapAgain.changed).toBe(false);
+    expect(bootstrapAgain.ring).toEqual(bootstrap.ring);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(managerKeyRingDueAt(bootstrapAgain.ring)).toBe(
+      t0 + MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS
+    );
+
+    // Publish-ahead.
+    const publishAt = t0 + MANAGER_KEY_CURRENT_MS - MANAGER_KEY_PUBLISH_AHEAD_MS;
+    const published = await advanceManagerKeyRing(bootstrap.ring, publishAt, generate);
+    expect(published.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(2);
+    const publishedAgain = await advanceManagerKeyRing(published.ring, publishAt, generate);
+    expect(publishedAgain.changed).toBe(false);
+    expect(publishedAgain.ring).toEqual(published.ring);
+    expect(generate).toHaveBeenCalledTimes(2);
+
+    // Activation.
+    const rotateAt = t0 + MANAGER_KEY_CURRENT_MS;
+    const activated = await advanceManagerKeyRing(published.ring, rotateAt, generate);
+    expect(activated.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(2);
+    const activatedAgain = await advanceManagerKeyRing(activated.ring, rotateAt, generate);
+    expect(activatedAgain.changed).toBe(false);
+    expect(activatedAgain.ring).toEqual(activated.ring);
+    expect(generate).toHaveBeenCalledTimes(2);
+
+    // Retired-key grace pruning.
+    const graceEndsAt = rotateAt + MANAGER_KEY_RETIRED_GRACE_MS;
+    const pruned = await advanceManagerKeyRing(activated.ring, graceEndsAt, generate);
+    expect(pruned.changed).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(pruned.ring.keys).toHaveLength(1);
+    const prunedAgain = await advanceManagerKeyRing(pruned.ring, graceEndsAt, generate);
+    expect(prunedAgain.changed).toBe(false);
+    expect(prunedAgain.ring).toEqual(pruned.ring);
+    expect(generate).toHaveBeenCalledTimes(2);
+
+    // Late-wakeup publication.
+    const legacy = await gen();
+    const lateRing = adoptLegacyManagerKey(legacy, t0);
+    const lateNow = t0 + MANAGER_KEY_CURRENT_MS + 3 * 24 * 60 * 60 * 1000;
+    const lateGenerate = vi.fn(gen);
+    const latePublished = await advanceManagerKeyRing(lateRing, lateNow, lateGenerate);
+    expect(latePublished.changed).toBe(true);
+    expect(lateGenerate).toHaveBeenCalledTimes(1);
+    const latePublishedAgain = await advanceManagerKeyRing(
+      latePublished.ring,
+      lateNow,
+      lateGenerate
+    );
+    expect(latePublishedAgain.changed).toBe(false);
+    expect(latePublishedAgain.ring).toEqual(latePublished.ring);
+    expect(lateGenerate).toHaveBeenCalledTimes(1);
   });
 });

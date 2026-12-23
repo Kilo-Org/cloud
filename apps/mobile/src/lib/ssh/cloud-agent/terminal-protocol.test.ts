@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { ProtectedDataUnavailableError } from '@/lib/protected-data';
 
 import {
   classifyTerminalClose,
@@ -170,6 +171,13 @@ describe('classifyTerminalFailure', () => {
       });
     }
   );
+
+  it('retries a locked keychain instead of closing the terminal as forbidden', () => {
+    expect(classifyTerminalFailure(new ProtectedDataUnavailableError())).toEqual({
+      kind: 'retry',
+      waitingForWorkspace: false,
+    });
+  });
 });
 
 describe('classifyTerminalClose', () => {

@@ -403,6 +403,49 @@ describe('device codes', () => {
     ).toBe(CHECK_VIOLATION);
   });
 
+  it('accept NULL and canonical resources and bounded authorization details', async () => {
+    await insertDeviceCode('pending', { resources: null, authorization_details: null });
+    await insertDeviceCode('pending', {
+      resources: '{gateway,kilo-chat}',
+      authorization_details: '[{"type":"payment"}]',
+    });
+  });
+
+  it.each([
+    ['empty', '{}'],
+    ['unsorted', '{kilo-chat,gateway}'],
+    ['duplicated', '{gateway,gateway}'],
+    ['containing NULL', '{gateway,NULL}'],
+    ['containing an empty string', '{""}'],
+    ['with an element over 255 characters', `{${'a'.repeat(256)}}`],
+    [
+      'with more than 16 elements',
+      `{${Array.from({ length: 17 }, (_, i) => `r${String(i).padStart(2, '0')}`).join(',')}}`,
+    ],
+    ['starting at index 0', '[0:1]={gateway,kilo-chat}'],
+    ['starting at index 2', '[2:3]={gateway,kilo-chat}'],
+    ['multi-dimensional', '{{gateway,models},{chat,write}}'],
+  ])('reject a resources array that is %s', async (_name, resources) => {
+    expect(await sqlStateOf(() => insertDeviceCode('pending', { resources }))).toBe(
+      CHECK_VIOLATION
+    );
+  });
+
+  it.each([
+    ['object', '{}'],
+    ['string', '"value"'],
+    ['number', '42'],
+    ['boolean', 'true'],
+    ['JSON null', 'null'],
+    ['array over 4096 octets', `["${'a'.repeat(4096)}"]`],
+  ])('reject authorization_details that is a %s', async (_name, authorizationDetails) => {
+    expect(
+      await sqlStateOf(() =>
+        insertDeviceCode('pending', { authorization_details: authorizationDetails })
+      )
+    ).toBe(CHECK_VIOLATION);
+  });
+
   it('keeps a selected-organization proof to an approved organization code', async () => {
     const orgId = crypto.randomUUID();
     const proof = {

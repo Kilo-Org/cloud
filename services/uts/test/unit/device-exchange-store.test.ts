@@ -300,6 +300,7 @@ type LockedState = Partial<InitialState> & {
   selectedSsoOrganization?: string | null;
   selectedSsoActivation?: string | null;
   authTime?: string | null;
+  provenAuthTime?: string | null;
   amr?: string[] | null;
   grantId?: string | null;
 };
@@ -330,6 +331,7 @@ function lockedRows(row: LockedState = {}) {
       row.selectedSsoOrganization ?? null,
       row.selectedSsoActivation ?? null,
       row.authTime ?? '2026-01-01T00:00:00.000Z',
+      row.provenAuthTime ?? null,
       row.amr ?? ['pwd'],
       row.grantId ?? null,
       state.jkt,
@@ -1016,6 +1018,99 @@ describe('device code exchange store', () => {
     await expect(
       exchangeDeviceCode(db, input, authority, undefined, { kind: 'absent' })
     ).resolves.toEqual({ outcome: 'grant_limit', feedEntries: [] });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(
+      queries.some(query =>
+        query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"')
+      )
+    ).toBe(false);
+  });
+
+  it('retries an org-bound third-party exchange when organization authority is unavailable and session SSO is absent', async () => {
+    const orgId = '00000000-0000-0000-0000-000000000000';
+    const authority: OrgAuthorityAnswer = { kind: 'unavailable' };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_live',
+            'workos_org_1',
+            'org_sso_1',
+            null,
+            null,
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, authority, undefined, { kind: 'absent' })
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(queries.some(isDeviceUpdate)).toBe(false);
+    expect(
+      queries.some(query =>
+        query.text.toLowerCase().includes('insert into "uts"."third_party_refresh_tokens"')
+      )
+    ).toBe(false);
+  });
+
+  it('rejects cross-organization optional SSO provenance when the originating connection is disabled', async () => {
+    const orgId = '00000000-0000-0000-0000-000000000000';
+    const authority: OrgAuthorityAnswer = {
+      kind: 'member',
+      organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: {
+        kind: 'ok',
+        appOrganizationId: orgId,
+        orgName: 'Org',
+        workosOrganizationId: 'workos_org_1',
+        workosConnectionIds: ['conn_live'],
+        workosConnectionId: 'conn_live',
+        verifiedDomains: [],
+        enforcement: 'optional',
+      },
+    };
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query)) return pollRows({ status: 'approved', accountId: 'acct-1' });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({ status: 'approved', accountId: 'acct-1' });
+      if (isIssuanceLimit(query)) return [{ allowed: true }];
+      if (isThirdPartyFamilyLock(query))
+        return [
+          [
+            'acct-1',
+            orgId,
+            ['kilo-mcp:catalog.read'],
+            '2026-01-01T00:00:00.000Z',
+            ['device_grant'],
+            null,
+            'conn_other_disabled',
+            'workos_org_other',
+            'org_sso_1',
+            null,
+            null,
+            'activation_1',
+          ],
+        ];
+      if (isSubjectUnrevokedSelect(query)) return [['acct-1']];
+      return undefined;
+    });
+    await expect(
+      exchangeDeviceCode(db, input, authority, undefined, { kind: 'absent' })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
     expect(queries.some(isDeviceUpdate)).toBe(false);
     expect(
       queries.some(query =>

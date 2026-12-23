@@ -3526,7 +3526,7 @@
         "dataCollection": {
           "allowed": "Kua whakaaetia",
           "denied": "Kua whakakorengia",
-          "followSetting": "E whai ana i te tautuhinga o te toronga"
+          "followSetting": "Te taunoa o Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",

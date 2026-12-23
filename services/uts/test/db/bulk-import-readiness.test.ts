@@ -92,7 +92,6 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       bulkRequested,
       bulk: configured,
       serviceTokens,
-      canary: { environment: 'production', appUserId: null },
       subjects,
       importSubjects: accountImportDeps(env, context, config, undefined),
     });

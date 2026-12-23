@@ -184,6 +184,53 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
     });
   });
 
+  describe('the credential-failure event', () => {
+    function credentialFailureEvents(warn: { mock: { calls: unknown[][] } }) {
+      return warn.mock.calls
+        .map(([line]) => line)
+        .filter(
+          (line): line is string =>
+            typeof line === 'string' && line.includes('gateway_byok_credential_failed')
+        )
+        .map(line => JSON.parse(line) as Record<string, unknown>);
+    }
+
+    it('fires when a configured key cannot be decrypted and fallback is off', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+
+        await expect(resolveEmbeddingOrUnreadable()).resolves.toEqual(unreadable);
+
+        expect(credentialFailureEvents(warn)).toEqual([
+          {
+            event: 'gateway_byok_credential_failed',
+            route: 'byok-key',
+            reason: 'unreadable-credential',
+          },
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('stays silent when the key serves, and when the owner allows Kilo credits', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        storeKeys(key('openrouter'));
+        await resolveEmbedding();
+
+        storeKeys(key('openrouter')).mockResolvedValue(unreadable);
+        const route = await resolveEmbedding({ kiloCreditsFallback: true });
+        expect(route).toEqual({ provider: OPENROUTER, userByok: null });
+
+        expect(credentialFailureEvents(warn)).toEqual([]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
   describe('the owner’s Vercel AI Gateway key', () => {
     it('serves a model Vercel lists with the endpoint’s model type', async () => {
       storeKeys(key('vercel-ai-gateway'));

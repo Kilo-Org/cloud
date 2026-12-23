@@ -29,6 +29,20 @@
       "when": 1797901121983,
       "tag": "0003_configuration_current_revision_fk",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797959949596,
+      "tag": "0004_profile_workflows_factory_api",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797975196344,
+      "tag": "0005_configuration_profile_publication_factory_api",
+      "breakpoints": true
     }
   ]
 }

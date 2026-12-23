@@ -119,6 +119,8 @@ fix. State both effects in the change's verification.
 
 ## Security Baseline
 
+- **Infisical is the sole source of truth for all secrets.** Store every production and shared secret in Infisical Cloud EU (project `kilo`) and deliver it through STS (`services/sts/policy/<workload>.yaml`) or an Infisical Secret Sync (`/sync/cf-<worker>-prod`). Never provision secrets directly with `wrangler secret put`, `vercel env add`, or manual dashboard edits.
+- **This repository is the sole source of truth for all non-secret environment variables.** Declare non-secret configuration in `config/env/` (`targets.yaml`, `vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`), validated by `@kilocode/env-config` (`.github/workflows/validate-env-vars.yml`) and reconciled to remote platforms by `.github/workflows/reconcile-env-vars.yml` (with Worker `wrangler.jsonc` `vars` kept in parity with `config/env/workers.yaml`). Never set non-secret env vars ad hoc in dashboards or CLIs.
 - Never log tokens, credentials, API keys, authentication headers, cookies, or webhook secrets. Use `redactSensitiveHeaders` when headers must be retained or logged. Do not enable `sendDefaultPii` or `attachRpcInput` in Sentry.
 
 ## External OAuth Documentation

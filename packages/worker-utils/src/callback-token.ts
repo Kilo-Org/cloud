@@ -87,8 +87,22 @@ export async function verifyCallbackToken(params: VerifyCallbackTokenParams): Pr
     return false;
   }
 
-  const expectedToken = await mint(params.token.startsWith('v2.') ? 'v2' : 'v1', params);
+  const version: Version = params.token.startsWith('v2.') ? 'v2' : 'v1';
+  const expectedToken = await mint(version, params);
   if (!equalLengthStringsMatch(expectedToken, params.token)) return false;
+  if (version === 'v1') {
+    try {
+      console.info(
+        JSON.stringify({
+          event: 'callback_token_v1_verified',
+          scope: params.scope,
+          ...(params.observation === undefined ? {} : { receiver: params.observation.receiver }),
+        })
+      );
+    } catch {
+      // Telemetry is non-authoritative and must never turn a valid token into a refusal.
+    }
+  }
   if (params.observation !== undefined) {
     observeInternalAuth(
       params.observation.receiver,

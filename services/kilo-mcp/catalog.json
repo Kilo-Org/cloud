@@ -6000,6 +6000,9 @@
         "api_key": {
           "type": "string",
           "minLength": 1
+        },
+        "serve_catalog_models": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -6012,9 +6015,10 @@
       "create",
       "organizationid",
       "provider_id",
-      "api_key"
+      "api_key",
+      "serve_catalog_models"
     ],
-    "searchBlob": "byok.create Add a new bring-your-own-key (BYOK) API key for an AI provider, either for the current user or for an organization. Stores the key securely so the user's own provider credentials are used for inference. byok create organizationid provider_id api_key organizationId provider_id api_key"
+    "searchBlob": "byok.create Add a new bring-your-own-key (BYOK) API key for an AI provider, either for the current user or for an organization. Stores the key securely so the user's own provider credentials are used for inference. byok create organizationid provider_id api_key serve_catalog_models organizationId provider_id api_key serve_catalog_models"
   },
   "byok.createPrivateProvider": {
     "path": "byok.createPrivateProvider",
@@ -8400,6 +8404,104 @@
       "modelid"
     ],
     "searchBlob": "byok.testApiKey Test whether a stored BYOK provider API key works by sending a sample inference request. Returns success status and a message describing the test result. byok testapikey organizationid id modelid organizationId id modelId"
+  },
+  "byok.testUnsavedApiKey": {
+    "path": "byok.testUnsavedApiKey",
+    "kind": "mutation",
+    "summary": "Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider. Nothing is stored. Works for the current user or for an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "provider_id": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "anthropic",
+                        "azure",
+                        "bedrock",
+                        "cohere",
+                        "deepseek",
+                        "fireworks",
+                        "google",
+                        "openai",
+                        "minimax",
+                        "mistral",
+                        "moonshotai",
+                        "nebius",
+                        "novita",
+                        "vertex",
+                        "xai",
+                        "xiaomi",
+                        "zai"
+                      ]
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "alibaba-token-plan",
+                        "byteplus-coding",
+                        "chutes-byok",
+                        "edenai",
+                        "kimi-coding",
+                        "inceptron-byok",
+                        "morph-byok",
+                        "neuralwatt",
+                        "nvidia-byok",
+                        "ollama-cloud",
+                        "opencode-go",
+                        "orcarouter",
+                        "synthetic",
+                        "xiaomi-token-plan-ams",
+                        "xiaomi-token-plan-sgp",
+                        "zai-coding"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "vercel-ai-gateway",
+                    "openrouter"
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^private-[a-z0-9]{10}$"
+            }
+          ]
+        },
+        "api_key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "provider_id",
+        "api_key"
+      ]
+    },
+    "tags": [
+      "byok",
+      "testunsavedapikey",
+      "organizationid",
+      "provider_id",
+      "api_key"
+    ],
+    "searchBlob": "byok.testUnsavedApiKey Test a bring-your-own-key (BYOK) credential for an AI provider before saving it, by sending a small request to the provider. Nothing is stored. Works for the current user or for an organization. byok testunsavedapikey organizationid provider_id api_key organizationId provider_id api_key"
   },
   "byok.update": {
     "path": "byok.update",

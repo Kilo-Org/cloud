@@ -299,6 +299,18 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale:
       'Owner-scoped personal Factory configuration journal API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
+  '/api/factory/configurations/[configurationId]/profile': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory profile binding API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/configurations/[configurationId]/publish': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory profile publication API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/factory/configurations/[configurationId]/revisions/[revisionId]': {
     status: 'excluded',
     reason: 'sensitive_native_only',

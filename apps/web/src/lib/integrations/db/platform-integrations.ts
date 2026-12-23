@@ -93,14 +93,20 @@ function ownerIntegrationScope(
 function installationLookupConditions(
   platform: string,
   installationId: string,
-  githubAppType?: GitHubAppType
+  githubAppType?: GitHubAppType,
+  options?: { includeEligibleRolelessOrganizationWorkflow?: boolean }
 ) {
   const conditions = [
     eq(platform_integrations.platform, platform),
     eq(platform_integrations.platform_installation_id, installationId),
   ];
-  if (platform === PLATFORM.GITHUB)
-    conditions.push(eq(platform_integrations.github_connection_role, 'workflow'));
+  if (platform === PLATFORM.GITHUB) {
+    conditions.push(
+      options?.includeEligibleRolelessOrganizationWorkflow
+        ? sql`(${platform_integrations.github_connection_role} = 'workflow' OR ${organizationWorkflowGitHubConnectionSql()})`
+        : eq(platform_integrations.github_connection_role, 'workflow')
+    );
+  }
   if (githubAppType) conditions.push(effectiveAppTypeCondition(githubAppType));
   return conditions;
 }
@@ -108,14 +114,15 @@ function installationLookupConditions(
 export async function findIntegrationByInstallationId(
   platform: string,
   installationId: string | undefined,
-  githubAppType?: GitHubAppType
+  githubAppType?: GitHubAppType,
+  options?: { includeEligibleRolelessOrganizationWorkflow?: boolean }
 ) {
   if (!installationId) return null;
 
   const integrations = await db
     .select()
     .from(platform_integrations)
-    .where(and(...installationLookupConditions(platform, installationId, githubAppType)))
+    .where(and(...installationLookupConditions(platform, installationId, githubAppType, options)))
     .limit(platform === PLATFORM.GITHUB ? 2 : 1);
 
   return integrations.length === 1 ? integrations[0] : null;

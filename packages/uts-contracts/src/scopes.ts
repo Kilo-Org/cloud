@@ -1,3 +1,4 @@
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   AI_ATTRIBUTION_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE as STS_READ_PROXY_AUDIENCE,
@@ -602,7 +603,7 @@ function bitbucketCodeReviewScope(): UtsScopeEntry {
   return firstPartyScope('git-token-service', [BFF], {
     requiresSession: false,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
-    orgRoles: ['owner', 'admin', 'billing_manager'],
+    orgRoles: ORGANIZATION_BILLING_ROLES,
   });
 }
 

@@ -470,3 +470,193 @@ describe('linkedin import continuity', () => {
     expect(await statusOf('linkedin', 'linkedin-web', 'public_oidc_subject')).toBe('invalid');
   });
 });
+
+describe('mixed bundled and inline continuity settings', () => {
+  const bundledSettings = (() => {
+    const evidence = JSON.parse(
+      readFileSync(
+        new URL('../../import-continuity-evidence.json', import.meta.url).pathname,
+        'utf8'
+      )
+    ) as unknown;
+    const settings = continuitySettingsFromEvidence(evidence);
+    if (settings === null) throw new Error('fixture evidence must be valid');
+    return settings;
+  })();
+
+  const signInVars = {
+    SIGNIN_OPENAI_CLIENT_ID: bundledSettings.attestations.openai!.uts.clientId,
+    SIGNIN_ANACONDA_CLIENT_ID: bundledSettings.attestations.anaconda!.uts.clientId,
+    SIGNIN_APPLE_CLIENT_ID: bundledSettings.attestations.apple!.uts.clientId,
+    SIGNIN_APPLE_TEAM_ID: bundledSettings.attestations.apple!.uts.teamId!,
+    SIGNIN_APPLE_KEY_ID: 'fixture-key',
+    SIGNIN_LINKEDIN_CLIENT_ID: bundledSettings.attestations.linkedin!.uts.clientId,
+  };
+
+  const signInSecrets = {
+    SIGNIN_OPENAI_CLIENT_SECRET: 'secret',
+    SIGNIN_ANACONDA_CLIENT_SECRET: 'secret',
+    SIGNIN_APPLE_PRIVATE_KEY: 'fixture-key',
+    SIGNIN_LINKEDIN_CLIENT_SECRET: 'secret',
+  };
+
+  function mixedContinuity(settings: {
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
+  }) {
+    return importContinuityFor({ ...signInVars, ...settings }, config, async () => ({
+      status: 'read',
+      values: signInSecrets,
+    }));
+  }
+
+  function claimRequest(
+    provider: ImportContinuityProvider,
+    continuity: ImportContinuityAttestation
+  ): AccountImportRequest {
+    return {
+      app_user_id: 'fixture-user',
+      primary_email: 'owner@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider,
+          provider_subject: 'fixture-subject',
+          verified_email: 'owner@example.com',
+          workos_connection_id: null,
+          linked_at: '2026-01-01T00:00:00.000Z',
+          continuity,
+        },
+      ],
+      sso_authority: null,
+      passkeys: [],
+      source_version: 1,
+    } as AccountImportRequest;
+  }
+
+  it('reads and admits bundled attestations with inline versions', async () => {
+    const versions = {
+      openai: bundledSettings.versions.openai!,
+      apple: bundledSettings.versions.apple!,
+      anaconda: bundledSettings.versions.anaconda!,
+      linkedin: bundledSettings.versions.linkedin!,
+      anthropic: `sha256:${'b'.repeat(64)}`,
+    };
+    const continuity = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: ` ${BUNDLED_PRODUCTION_CONTINUITY_SELECTOR}\n`,
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versions),
+    });
+    const read = await continuity.read();
+
+    for (const provider of ['openai', 'apple', 'anaconda', 'linkedin'] as const) {
+      expect(read[provider]?.status).toBe('attested');
+    }
+    expect(read.anthropic?.status).toBe('mismatch');
+    expect(read.gitlab?.status).toBe('unattested');
+
+    for (const provider of ['openai', 'apple', 'anaconda', 'linkedin'] as const) {
+      const status = read[provider];
+      if (status?.status !== 'attested') throw new Error('expected attested provider');
+      expect(await continuity.admits(claimRequest(provider, status.pair))).toBe('admitted');
+      expect(
+        await continuity.admits(
+          claimRequest(provider, { ...status.pair, evidence: 'altered-evidence' })
+        )
+      ).toBe('refused');
+    }
+    expect(
+      await continuity.admits(claimRequest('anthropic', bundledSettings.attestations.anthropic!))
+    ).toBe('refused');
+
+    const { apple: _omittedApple, ...versionsWithoutApple } = versions;
+    const omittedBundled = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify(versionsWithoutApple),
+    });
+    const readOmitted = await omittedBundled.read();
+    expect(readOmitted.apple?.status).toBe('invalid');
+    expect(
+      await omittedBundled.admits(claimRequest('apple', bundledSettings.attestations.apple!))
+    ).toBe('refused');
+  });
+
+  it('reads and admits inline attestations with bundled versions', async () => {
+    const pair = bundledSettings.attestations.openai!;
+    const continuity = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: pair }),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: `\t${BUNDLED_PRODUCTION_CONTINUITY_SELECTOR} `,
+    });
+    const read = await continuity.read();
+
+    expect(read.openai?.status).toBe('attested');
+    expect(read.anaconda?.status).toBe('unattested');
+    const status = read.openai;
+    if (status?.status !== 'attested') throw new Error('expected attested provider');
+    expect(await continuity.admits(claimRequest('openai', status.pair))).toBe('admitted');
+    expect(
+      await continuity.admits(
+        claimRequest('openai', {
+          ...status.pair,
+          uts: { ...status.pair.uts, clientId: 'altered-client' },
+        })
+      )
+    ).toBe('refused');
+
+    const mismatch = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({
+        openai: { ...pair, utsRegistrationVersion: VERSION },
+      }),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+    });
+    expect((await mismatch.read()).openai?.status).toBe('mismatch');
+    expect(
+      await mismatch.admits(claimRequest('openai', { ...pair, utsRegistrationVersion: VERSION }))
+    ).toBe('refused');
+
+    const omitted = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: null }),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+    });
+    expect((await omitted.read()).openai?.status).toBe('unattested');
+
+    const gitlabPair: ImportContinuityAttestation = {
+      sourceEnvironment: 'production',
+      basis: 'gitlab_rest_id_equals_oidc_sub',
+      legacy: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-web', teamId: null },
+      uts: { issuer: 'https://gitlab.com', clientId: 'fixture-gitlab-uts', teamId: null },
+      utsRegistrationVersion: VERSION,
+      evidence: 'fixture-gitlab',
+    };
+    const missingVersion = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ gitlab: gitlabPair }),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+    });
+    expect((await missingVersion.read()).gitlab?.status).toBe('invalid');
+    expect(await missingVersion.admits(claimRequest('gitlab', gitlabPair))).toBe('refused');
+  });
+
+  it('fails closed when bundled settings are mixed with malformed inline JSON', async () => {
+    const bundledAttestations = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: 'not json',
+    });
+    const readBundledAttestations = await bundledAttestations.read();
+    expect(readBundledAttestations.openai?.status).toBe('invalid');
+    expect(readBundledAttestations.gitlab?.status).toBe('unattested');
+    expect(
+      await bundledAttestations.admits(claimRequest('openai', bundledSettings.attestations.openai!))
+    ).toBe('refused');
+
+    const bundledVersions = mixedContinuity({
+      UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: 'not-an-attestation' }),
+      UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+    });
+    const readBundledVersions = await bundledVersions.read();
+    for (const provider of ['openai', 'apple', 'anaconda', 'linkedin', 'gitlab'] as const) {
+      expect(readBundledVersions[provider]?.status).toBe('invalid');
+    }
+    expect(
+      await bundledVersions.admits(claimRequest('openai', bundledSettings.attestations.openai!))
+    ).toBe('refused');
+  });
+});

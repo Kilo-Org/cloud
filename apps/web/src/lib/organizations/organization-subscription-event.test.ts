@@ -1,5 +1,10 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  getOrganizationSeatUsage,
+  handleSubscriptionEvent,
+  lockOrganizationInvites,
+} from '@/lib/organizations/organization-seats';
 import type { User, Organization } from '@kilocode/db/schema';
 import {
   organization_seats_purchases,
@@ -23,6 +28,7 @@ import {
   addUserToOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
+import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 if (STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID?.trim() === '') {
   throw new Error(
@@ -679,7 +685,7 @@ describe('Organization seat count tracking', () => {
     expect(updatedOrg.seat_count).toBe(15);
   });
 
-  test('should not downgrade seats until next billing cycle (more recent starts_at)', async () => {
+  test('should immediately downgrade seats within the same billing period', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 
     const firstSubscription = createMockSubscription({
@@ -744,7 +750,7 @@ describe('Organization seat count tracking', () => {
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
-    expect(updatedOrg.seat_count).toBe(20);
+    expect(updatedOrg.seat_count).toBe(8);
 
     const nextBillingCycleSubscription = createMockSubscription({
       metadata: {
@@ -776,6 +782,63 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(8);
+  });
+
+  test('should enforce invite seat capacity immediately after a same-period downgrade', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const periodEnd = baseTime + 2592000;
+
+    const subscriptionAt = (seats: number, idempotencyKey: string) =>
+      handleSubscriptionEvent(
+        createMockSubscription({
+          metadata: {
+            type: 'organization_seats',
+            kiloUserId: testUser.id,
+            organizationId: testOrganization.id,
+            seats: seats.toString(),
+            planType: 'teams',
+          },
+          items: {
+            object: 'list',
+            data: [
+              {
+                ...createMockSubscription().items.data[0],
+                quantity: seats,
+                current_period_start: baseTime,
+                current_period_end: periodEnd,
+              },
+            ],
+            has_more: false,
+            url: '/v1/subscription_items',
+          },
+        }),
+        idempotencyKey
+      );
+
+    await subscriptionAt(5, 'test-capacity-5-seats');
+    await subscriptionAt(1, 'test-capacity-downgrade-1-seat');
+
+    const usageAfterDowngrade = await getOrganizationSeatUsage(testOrganization.id);
+    expect(usageAfterDowngrade).toEqual({ used: 1, total: 1 });
+
+    await expect(
+      db.transaction(async tx => {
+        await lockOrganizationInvites(tx, testOrganization.id);
+        await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
+      })
+    ).rejects.toThrow(ORGANIZATION_INVITE_SEAT_LIMIT_REACHED);
+
+    await subscriptionAt(2, 'test-capacity-upgrade-2-seats');
+
+    const usageAfterUpgrade = await getOrganizationSeatUsage(testOrganization.id);
+    expect(usageAfterUpgrade).toEqual({ used: 1, total: 2 });
+
+    await expect(
+      db.transaction(async tx => {
+        await lockOrganizationInvites(tx, testOrganization.id);
+        await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
+      })
+    ).resolves.toBeUndefined();
   });
 
   test('should handle multiple subscription events and use most recent starts_at', async () => {

@@ -258,6 +258,7 @@ export const STS_GITHUB_EGRESS_REST_SCOPES = [
   'web',
   'cloudflare-security-sync',
   'security-auto-analysis',
+  'factory',
 ].map(caller => stsScope(STS_GITHUB_EGRESS_REST_AUDIENCE, caller));
 export const STS_GITHUB_EGRESS_GIT_SCOPES = [
   'git-token-service',

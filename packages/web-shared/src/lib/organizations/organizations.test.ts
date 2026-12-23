@@ -11,8 +11,10 @@ import {
   organization_memberships,
   organization_membership_removals,
   organization_seats_purchases,
+  organization_service_accounts,
   organization_user_limits,
   kilocode_users,
+  uts_account_import_outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -43,8 +45,10 @@ import { getOrganizationGroupPolicyContext } from './organization-group-policy-c
 import type { OrganizationRole, OrganizationSettings } from './organization-types';
 import { bumpOrganizationGroupPolicyRevision } from './organization-groups';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
+import { serviceAccountUserId } from '@kilocode/uts-contracts';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+import { SERVICE_ACCOUNT_DELETED_REASON } from './service-account-lifecycle';
 
 // The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
 // stand-in that prepares every request.
@@ -200,6 +204,110 @@ describe('Organizations', () => {
         personal: true,
         [organization.id]: false,
       });
+    });
+
+    test('tears down organization service accounts in the same transaction', async () => {
+      const prevHold = process.env.UTS_WEB_AUTHORITY_HOLD;
+      const prevSessions = process.env.UTS_BROWSER_SESSIONS;
+      process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Deleted service accounts', owner.id);
+      const serviceAccountId = randomUUID();
+      const backingUser = await insertTestUser({
+        id: serviceAccountUserId(serviceAccountId),
+        is_bot: true,
+        api_token_pepper: 'old-pepper',
+      });
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: backingUser.id,
+        role: 'member',
+      });
+      await db.insert(organization_service_accounts).values({
+        id: serviceAccountId,
+        organization_id: organization.id,
+        kilo_user_id: backingUser.id,
+        name: 'Org teardown bot',
+        status: 'active',
+        created_by_user_id: owner.id,
+      });
+
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const [deletedOrganization] = await db
+          .select({ deleted_at: organizations.deleted_at })
+          .from(organizations)
+          .where(eq(organizations.id, organization.id));
+        expect(deletedOrganization?.deleted_at).not.toBeNull();
+
+        const [account] = await db
+          .select()
+          .from(organization_service_accounts)
+          .where(eq(organization_service_accounts.id, serviceAccountId));
+        expect(account?.deleted_at).not.toBeNull();
+        expect(account?.status).toBe('suspended');
+
+        const [user] = await db
+          .select()
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, backingUser.id));
+        expect(user?.blocked_at).not.toBeNull();
+        expect(user?.blocked_reason).toBe(SERVICE_ACCOUNT_DELETED_REASON);
+        expect(user?.api_token_pepper).not.toBe('old-pepper');
+
+        const memberships = await db
+          .select()
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organization.id),
+              eq(organization_memberships.kilo_user_id, backingUser.id)
+            )
+          );
+        expect(memberships).toEqual([]);
+
+        const events = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, backingUser.id));
+        expect(events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              kind: 'revoke',
+              body: expect.objectContaining({ reason: 'access_block' }),
+            }),
+            expect.objectContaining({
+              kind: 'membership-removed',
+              body: expect.objectContaining({ org_id: organization.id, change: 'removed' }),
+            }),
+          ])
+        );
+        expect(
+          await db
+            .select()
+            .from(uts_account_import_outbox)
+            .where(eq(uts_account_import_outbox.user_id, backingUser.id))
+        ).toEqual([]);
+      } finally {
+        if (prevHold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+        else process.env.UTS_WEB_AUTHORITY_HOLD = prevHold;
+        if (prevSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+        else process.env.UTS_BROWSER_SESSIONS = prevSessions;
+        await db
+          .delete(organization_service_accounts)
+          .where(eq(organization_service_accounts.id, serviceAccountId));
+        await db
+          .delete(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, backingUser.id));
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, backingUser.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, backingUser.id));
+      }
     });
   });
 

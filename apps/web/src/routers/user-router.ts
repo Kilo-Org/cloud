@@ -21,6 +21,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { PAID_CREDIT_EXPIRATION_EFFECTIVE_AT } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
+import { updateServiceAccountDisplayName } from '@kilocode/web-shared/lib/organizations/service-account-lifecycle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
@@ -2282,17 +2283,27 @@ export const userRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const updates: Partial<typeof kilocode_users.$inferInsert> = {};
       if (input.display_name !== undefined) {
-        updates.google_user_name = input.display_name;
         updates.display_name_edited_at = new Date().toISOString();
       }
       if (input.linkedin_url !== undefined) updates.linkedin_url = input.linkedin_url;
       if (input.github_url !== undefined) updates.github_url = input.github_url;
 
-      if (Object.keys(updates).length === 0) {
+      if (Object.keys(updates).length === 0 && input.display_name === undefined) {
         return successResult();
       }
 
-      await db.update(kilocode_users).set(updates).where(eq(kilocode_users.id, ctx.user.id));
+      await db.transaction(async tx => {
+        if (input.display_name !== undefined) {
+          const serviceAccount = await updateServiceAccountDisplayName(tx, {
+            kiloUserId: ctx.user.id,
+            name: input.display_name,
+          });
+          if (!serviceAccount) updates.google_user_name = input.display_name;
+        }
+        if (Object.keys(updates).length > 0) {
+          await tx.update(kilocode_users).set(updates).where(eq(kilocode_users.id, ctx.user.id));
+        }
+      });
 
       return successResult();
     }),

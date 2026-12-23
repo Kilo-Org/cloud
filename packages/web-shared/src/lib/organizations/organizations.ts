@@ -68,6 +68,7 @@ import {
 } from './organization-sso-policy';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
+import { teardownOrganizationServiceAccounts } from './service-account-lifecycle';
 import {
   classifyOrganizationEntitlement,
   getOrganizationTrialEndDate,
@@ -2112,6 +2113,8 @@ export async function markOrganizationAsDeleted(
       .select({ id: organization_memberships.kilo_user_id })
       .from(organization_memberships)
       .where(eq(organization_memberships.organization_id, organizationId));
+
+    await teardownOrganizationServiceAccounts(tx, organizationId);
 
     await tx
       .update(cli_sessions_v2)

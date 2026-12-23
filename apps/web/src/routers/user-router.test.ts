@@ -23,6 +23,7 @@ import {
   magic_link_tokens,
   microdollar_usage,
   organization_memberships,
+  organization_service_accounts,
   organization_sso_domains,
   organizations,
   passkey_credentials,
@@ -44,6 +45,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { createOrganizationServiceAccount } from '@/lib/service-accounts/service-account-service';
 import type { User } from '@kilocode/db/schema';
 import type Stripe from 'stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -349,6 +351,46 @@ describe('user router - updateProfile', () => {
     const result = await caller.user.updateProfile({});
 
     expect(result).toEqual({ success: true });
+  });
+
+  it('updates the canonical service-account name and backing user name together', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Service account profile rename',
+      owner.id,
+      0
+    );
+    const account = await createOrganizationServiceAccount({
+      organizationId: organization.id,
+      name: 'Original service account',
+      createdByUserId: owner.id,
+    });
+
+    try {
+      const caller = await createSessionCallerForUser(account.kilo_user_id);
+      await expect(
+        caller.user.updateProfile({ display_name: 'Self-service renamed bot' })
+      ).resolves.toEqual({ success: true });
+
+      const [stored] = await db
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, account.id));
+      const [user] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, account.kilo_user_id));
+      expect(stored?.name).toBe('Self-service renamed bot');
+      expect(user?.google_user_name).toBe('Self-service renamed bot');
+    } finally {
+      await db
+        .delete(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, account.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 });
 

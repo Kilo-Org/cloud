@@ -21,6 +21,7 @@ import {
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
   setOrganizationServiceAccountStatus,
+  updateOrganizationServiceAccount,
 } from './service-account-service';
 
 it('creates a service account with both email fields populated before backfill', async () => {
@@ -39,7 +40,37 @@ it('creates a service account with both email fields populated before backfill',
   expect(user).toMatchObject({
     normalized_email: serviceAccountEmail(account.id),
     email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
+    google_user_name: 'Test service account',
   });
+});
+
+it('keeps the canonical service-account name and backing user name in sync on update', async () => {
+  const owner = await insertTestUser();
+  const org = await createTestOrganization('Service account rename', owner.id, 0);
+  const account = await createOrganizationServiceAccount({
+    organizationId: org.id,
+    name: 'Original name',
+    createdByUserId: owner.id,
+  });
+
+  await updateOrganizationServiceAccount({
+    organizationId: org.id,
+    serviceAccountId: account.id,
+    name: '  Renamed bot  ',
+    description: 'Updated description',
+  });
+
+  const [stored] = await db
+    .select()
+    .from(organization_service_accounts)
+    .where(eq(organization_service_accounts.id, account.id));
+  const [user] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, account.kilo_user_id));
+  expect(stored?.name).toBe('Renamed bot');
+  expect(stored?.description).toBe('Updated description');
+  expect(user?.google_user_name).toBe(stored?.name);
 });
 
 describe('service-account-service identity helpers', () => {

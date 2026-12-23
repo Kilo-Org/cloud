@@ -10,6 +10,8 @@ import {
   config,
   connectivity,
   enabledConfig,
+  minSeverityExpectedOptions,
+  minSeverityGroups,
   pillGroups,
   platformError,
   recoveryStatuses,
@@ -23,6 +25,7 @@ import {
   trackInteraction,
 } from './automation-settings-screen.mounted.test-helpers';
 
+import { SECURITY_AUTOMATION_MIN_SEVERITIES } from '@kilocode/app-shared/security-agent';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -280,6 +283,26 @@ describe('AutomationSettingsScreen approval gate', () => {
 
     const names = [...includeNames, ...severityNames];
     expect(new Set(names).size).toBe(4);
+  });
+
+  it('maps minimum-severity options from the shared order and persists both selections', async () => {
+    config.data = enabledConfig({ autoAnalysisEnabled: true, autoRemediationEnabled: true });
+    renderScreen();
+    const groups = minSeverityGroups(i18n.t('securityAgent.automation.minimumSeverity'));
+    const expected = minSeverityExpectedOptions(SECURITY_AUTOMATION_MIN_SEVERITIES);
+    for (const group of groups) {
+      expect(group.options).toEqual(expected);
+    }
+    const [analysis, remediation] = groups;
+    act(() => {
+      analysis.onChange('critical');
+      remediation.onChange('medium');
+    });
+    await act(async () => {
+      await saveButton.onSave?.();
+    });
+    const saved = { autoAnalysisMinSeverity: 'critical', autoRemediationMinSeverity: 'medium' };
+    expect(save.mutateAsync).toHaveBeenCalledWith(expect.objectContaining(saved));
   });
 
   it('titles each section switch briefly with its description as muted copy', () => {

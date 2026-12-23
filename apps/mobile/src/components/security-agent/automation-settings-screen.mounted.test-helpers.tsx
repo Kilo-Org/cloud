@@ -7,8 +7,10 @@
 // The component the suite mocks is never imported here: the test file imports
 // it and drives it through the exported mock state.
 
+import type * as SecurityAgentShared from '@kilocode/app-shared/security-agent';
 import { vi } from 'vitest';
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
+import { i18n } from '@/i18n';
 
 type PreferenceRowProps = {
   title: string;
@@ -17,6 +19,17 @@ type PreferenceRowProps = {
   value: boolean;
   disabled: boolean;
   onValueChange: (value: boolean) => void;
+};
+
+type PillGroupOption = { value: string; label: string };
+
+type PillGroupProps = {
+  label: string;
+  accessibilityLabel?: string;
+  options: readonly PillGroupOption[];
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
 };
 
 const config = vi.hoisted(() => ({
@@ -54,7 +67,7 @@ const toggleRows = vi.hoisted(() => ({
   rows: [] as PreferenceRowProps[],
 }));
 const pillGroups = vi.hoisted(() => ({
-  groups: [] as { label: string; accessibilityLabel?: string }[],
+  groups: [] as PillGroupProps[],
 }));
 const saveButton = vi.hoisted(() => ({
   onSave: null as (() => Promise<void>) | null,
@@ -90,10 +103,13 @@ vi.mock('react-native', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: (message: string) => toastSuccess(message), error: vi.fn() },
 }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
-  getSettingsDirtyState: () => 'clean',
-  SECURITY_AUTOMATION_MIN_SEVERITIES: ['critical', 'high', 'medium', 'all'],
-}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentShared>();
+  return {
+    ...actual,
+    getSettingsDirtyState: () => 'clean',
+  };
+});
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useSecurityAgentCapability: () => capability,
   useSecurityAgentConfig: () => config,
@@ -117,7 +133,7 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => connectivity.committed,
 }));
 vi.mock('@/components/security-agent/settings-pill-group', () => ({
-  PillGroup: (props: { label: string; accessibilityLabel?: string }) => {
+  PillGroup: (props: PillGroupProps) => {
     pillGroups.groups.push(props);
     return null;
   },
@@ -177,6 +193,26 @@ function textContents(renderer: ReactTestRenderer): string[] {
 
 const APPROVAL_ROW_TITLE = 'Require approval before auto-remediation';
 
+const minSeverityLabelKeys = {
+  critical: 'securityAgent.automation.severityCriticalOnly',
+  high: 'securityAgent.automation.severityHighAndAbove',
+  medium: 'securityAgent.automation.severityMediumAndAbove',
+  all: 'securityAgent.automation.severityAll',
+} as const;
+
+function minSeverityExpectedOptions(values: readonly (keyof typeof minSeverityLabelKeys)[]) {
+  return values.map(value => ({ value, label: i18n.t(minSeverityLabelKeys[value]) }));
+}
+
+function minSeverityGroups(title: string): [PillGroupProps, PillGroupProps] {
+  const groups = pillGroups.groups.filter(group => group.label === title);
+  const [analysis, remediation] = groups;
+  if (groups.length !== 2 || !analysis || !remediation) {
+    throw new Error('expected two minimum-severity pickers');
+  }
+  return [analysis, remediation];
+}
+
 // The enabled draft the screen hydrates from, one object so a case names only
 // the fields its state is about.
 function enabledConfig(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -211,6 +247,8 @@ export {
   config,
   connectivity,
   enabledConfig,
+  minSeverityExpectedOptions,
+  minSeverityGroups,
   pillGroups,
   platformError,
   recoveryStatuses,

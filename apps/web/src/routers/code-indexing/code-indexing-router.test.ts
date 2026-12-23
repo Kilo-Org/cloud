@@ -102,6 +102,7 @@ async function manifestFiles(organizationId: string): Promise<string[]> {
 describe('code index delete authorization', () => {
   let owner: User;
   let member: User;
+  let orgAdmin: User;
   let admin: User;
   let organization: Organization;
   let otherOrganization: Organization;
@@ -116,6 +117,10 @@ describe('code index delete authorization', () => {
       id: randomUUID(),
       google_user_email: `code-index-member-${suffix}@example.com`,
     });
+    orgAdmin = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-org-admin-${suffix}@example.com`,
+    });
     admin = await insertTestUser({
       id: randomUUID(),
       google_user_email: `code-index-admin-${suffix}@example.com`,
@@ -125,6 +130,7 @@ describe('code index delete authorization', () => {
     organization = await createTestOrganization(`Code Index Org ${suffix}`, owner.id, 0);
     otherOrganization = await createTestOrganization(`Code Index Other ${suffix}`, owner.id, 0);
     await addUserToOrganization(organization.id, member.id, 'member');
+    await addUserToOrganization(organization.id, orgAdmin.id, 'admin');
   });
 
   function auditRows(actorId: string) {
@@ -143,7 +149,14 @@ describe('code index delete authorization', () => {
     milvusDeletes().length = 0;
     await db
       .delete(admin_action_audit_logs)
-      .where(inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, admin.id]));
+      .where(
+        inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, orgAdmin.id, admin.id])
+      );
+    await db
+      .delete(organization_audit_logs)
+      .where(
+        inArray(organization_audit_logs.organization_id, [organization.id, otherOrganization.id])
+      );
     await db
       .delete(code_indexing_manifest)
       .where(
@@ -175,6 +188,7 @@ describe('code index delete authorization', () => {
     { filePaths: ['src/old.ts'] },
     { gitBranch: 'main' },
     { gitBranch: 'main', filePaths: [] },
+    { gitBranch: '   ', filePaths: ['src/old.ts'] },
   ])('refuses a member bulk delete with filters %j', async filters => {
     await insertManifestRow({
       organizationId: organization.id,
@@ -195,7 +209,126 @@ describe('code index delete authorization', () => {
 
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toHaveLength(0);
   });
+
+  test('refuses a member delete whose filePaths exceed the member limit', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+    const filePaths = [
+      'src/old.ts',
+      ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+    ];
+
+    const caller = await createCallerForUser(member.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toHaveLength(0);
+  });
+
+  test('rejects filePaths beyond the hard delete cap', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const filePaths = Array.from({ length: 1001 }, (_, index) => `src/file-${index}.ts`);
+
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  test.each([
+    ['owner', () => owner],
+    ['organization admin', () => orgAdmin],
+  ])(
+    'lets an %s delete more than the member filePaths limit with an audit log',
+    async (_label, actor) => {
+      const actorUser = actor();
+      await insertManifestRow({
+        organizationId: organization.id,
+        kiloUserId: owner.id,
+        projectId: 'acme/large',
+        filePath: 'src/large.ts',
+        createdAt: OLD,
+      });
+      const filePaths = [
+        'src/large.ts',
+        ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+      ];
+
+      const caller = await createCallerForUser(actorUser.id);
+      await expect(
+        caller.codeIndexing.delete({
+          organizationId: organization.id,
+          projectId: 'acme/large',
+          gitBranch: 'main',
+          filePaths,
+        })
+      ).resolves.toEqual({ success: true, deletedFiles: 1 });
+
+      expect(await manifestFiles(organization.id)).toEqual([]);
+      await expect(
+        db
+          .select({
+            actorId: organization_audit_logs.actor_id,
+            details: organization_audit_logs.details,
+          })
+          .from(organization_audit_logs)
+          .where(
+            and(
+              eq(organization_audit_logs.organization_id, organization.id),
+              eq(organization_audit_logs.action, 'organization.code_index.delete')
+            )
+          )
+      ).resolves.toEqual([
+        {
+          actorId: actorUser.id,
+          details: {
+            id: 'codeIndex.deleteRequested',
+            projectId: 'acme/large',
+            gitBranch: 'main',
+          },
+        },
+      ]);
+    }
+  );
 
   test('lets an owner delete a whole project, auditing it and returning the actual row count', async () => {
     for (const [projectId, filePath] of [

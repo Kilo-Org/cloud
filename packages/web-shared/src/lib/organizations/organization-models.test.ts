@@ -717,6 +717,38 @@ describe('organization model producer publication', () => {
     expect(startedBeforeCatalog).toBe(true);
   });
 
+  it('starts the custom LLM and direct BYOK model loads while the catalog fetch is pending', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const catalog = Promise.withResolvers<typeof mockCatalog>();
+    getEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+
+    const response = resultFor();
+    for (
+      let i = 0;
+      i < 50 && (mockCustom.mock.calls.length === 0 || mockByok.mock.calls.length === 0);
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    const startedBeforeCatalog =
+      mockCustom.mock.calls.length === 1 && mockByok.mock.calls.length === 1;
+
+    catalog.resolve(mockCatalog);
+    const result = await response;
+
+    expect(startedBeforeCatalog).toBe(true);
+    expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], null);
+    expect(mockByok).toHaveBeenCalledWith([{ providerId: 'openai', serveCatalogModels: false }]);
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/private',
+      'kilo-internal/private',
+    ]);
+  });
+
   it('starts both connection eligibility reads while the catalog fetch is pending', async () => {
     const { getEnhancedOpenRouterModels } = jest.requireMock<{
       getEnhancedOpenRouterModels: jest.Mock;

@@ -40,6 +40,8 @@ export type RuntimeSkillInstallOptions = {
   pnpmCacheFd?: number;
   /** Unprivileged workload UID allowed to own a previously handed-over HOME. */
   trustedUid?: number;
+  /** Unprivileged workload owner for newly materialized profile files and directories. */
+  trustedOwner?: { uid: number; gid: number };
 };
 
 type CacheRootState = {

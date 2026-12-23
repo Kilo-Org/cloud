@@ -3,7 +3,13 @@ import type { IngestEvent } from '../../src/shared/protocol.js';
 import { FULL_COMMIT_HASH, immutableGit, readCommitObject } from './commit-objects.js';
 import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.js';
 import type { WrapperKiloClient } from './kilo-api.js';
-import { git, getCurrentBranch, logToFile as writeLog } from './utils.js';
+import {
+  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  createWorkloadSpawn,
+  separatesFromWrapper,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
+import { git, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
 import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
@@ -220,6 +226,10 @@ export type AutoCommitOptions = {
    */
   beforeCommit?: (signal: AbortSignal | undefined) => Promise<boolean>;
   env?: NodeJS.ProcessEnv;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
+  /** Optional git runner seam for unit tests. */
+  runGit?: typeof git;
   /** Env key names whose values must be redacted even when the name is not secret-like. */
   secretEnvKeys?: readonly string[];
 };
@@ -261,6 +271,56 @@ function emitCompleted(
 
 export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
+  const runGitImpl = opts.runGit ?? git;
+  const workload =
+    opts.workload !== undefined && separatesFromWrapper(opts.workload) ? opts.workload : undefined;
+  const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const gitPrefix = [
+    '--no-pager',
+    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
+  ];
+  const hardenedBaseEnv: NodeJS.ProcessEnv =
+    env !== undefined
+      ? {
+          ...env,
+          ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_SSH: undefined,
+          GIT_SSH_COMMAND: undefined,
+        }
+      : workload !== undefined
+        ? {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            HOME: workload.home,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+          }
+        : {
+            ...process.env,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_SSH: undefined,
+            GIT_SSH_COMMAND: undefined,
+          };
+  const runAutoGit = (args: string[], timeoutMs: number, extraEnv?: NodeJS.ProcessEnv) =>
+    runGitImpl([...gitPrefix, ...args], {
+      cwd: workspacePath,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: extraEnv === undefined ? hardenedBaseEnv : { ...hardenedBaseEnv, ...extraEnv },
+      inheritEnv: false,
+      timeoutMs,
+      signal,
+    });
+  const readCurrentBranch = async (): Promise<string> => {
+    const result = await runAutoGit(['branch', '--show-current'], GIT_LOCAL_TIMEOUT_MS);
+    if (result.exitCode !== 0 || result.terminationReason !== undefined) return '';
+    return result.stdout.trim();
+  };
   // The environment the wrapper pins for the runtime; personal signing is on
   // only when it carries the facade endpoint.
   const personalSigning = gitSigningEnvironmentActive(env ?? process.env);
@@ -284,13 +344,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   async function commit(args: string[]) {
     const action = `kilo-autocommit-${randomUUID()}`;
     try {
-      const result = await git(args, {
-        cwd: workspacePath,
-        env: { ...(env ?? process.env), GIT_REFLOG_ACTION: action },
-        inheritEnv: false,
-        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-        signal,
-      });
+      const result = await runAutoGit(args, GIT_LOCAL_TIMEOUT_MS, { GIT_REFLOG_ACTION: action });
       locallyCommitted ||= result.exitCode === 0;
       return result;
     } finally {
@@ -312,7 +366,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
           'HEAD',
           '--',
         ],
-        { timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS, maxOutputBytes: 256 }
+        {
+          timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
+          maxOutputBytes: 256,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
       );
       const hashes = result.stdoutBytes?.toString('utf8').trim().split('\n');
       if (
@@ -327,9 +386,15 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       locallyCommitted = true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return;
-      const metadata = await readCommitObject(workspacePath, evidence.commitHash, {
-        timeoutMs: remaining,
-      });
+      const metadata = await readCommitObject(
+        workspacePath,
+        evidence.commitHash,
+        {
+          timeoutMs: remaining,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
+      );
       evidence = {
         ...evidence,
         commitMessage: metadata.commitMessage,
@@ -363,9 +428,15 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   /** Replaces local evidence with the signed commit GitHub created. */
   async function adoptPublishedCommit(commitOid: string, message: string): Promise<void> {
     try {
-      const metadata = await readCommitObject(workspacePath, commitOid, {
-        timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
-      });
+      const metadata = await readCommitObject(
+        workspacePath,
+        commitOid,
+        {
+          timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
+      );
       evidence = {
         commitHash: commitOid,
         commitMessage: metadata.commitMessage,
@@ -383,17 +454,14 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
 
   async function resolvePushDestination(): Promise<PushDestination> {
     if (signal?.aborted) return { aborted: true };
-    const localOptions = {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    };
     let rawUrl: string;
     if (opts.remoteUrl !== undefined) {
       rawUrl = opts.remoteUrl.trim();
     } else {
-      const origin = await git(['config', '--get-all', 'remote.origin.url'], localOptions);
+      const origin = await runAutoGit(
+        ['config', '--get-all', 'remote.origin.url'],
+        GIT_LOCAL_TIMEOUT_MS
+      );
       if (origin.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
       if (origin.exitCode !== 0 || origin.terminationReason || origin.stdoutTruncated) {
         return { error: 'could not resolve the origin remote URL' };
@@ -411,9 +479,9 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     if (url === '' || url.startsWith('-') || hasUnsafeUrlCharacter(url)) {
       return { error: 'the origin remote URL is not valid' };
     }
-    const rewrites = await git(
+    const rewrites = await runAutoGit(
       ['config', '--null', '--get-regexp', '^(remote\\.|url\\..*\\.(push)?insteadof$)'],
-      localOptions
+      GIT_LOCAL_TIMEOUT_MS
     );
     if (rewrites.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
     if (
@@ -442,24 +510,18 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     setUpstream: boolean,
     pushedCommit: string
   ): Promise<void> {
-    const localOptions = {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    };
     try {
-      const update = await git(
+      const update = await runAutoGit(
         ['update-ref', `refs/remotes/origin/${targetBranch}`, pushedCommit],
-        localOptions
+        GIT_LOCAL_TIMEOUT_MS
       );
       if (update.exitCode !== 0 || update.terminationReason) {
         logToFile('auto-commit: could not update the origin tracking ref');
       }
       if (setUpstream) {
-        const upstream = await git(
+        const upstream = await runAutoGit(
           ['branch', `--set-upstream-to=origin/${targetBranch}`, '--', sourceBranch],
-          localOptions
+          GIT_LOCAL_TIMEOUT_MS
         );
         if (upstream.exitCode !== 0 || upstream.terminationReason) {
           logToFile('auto-commit: could not record the origin upstream');
@@ -476,6 +538,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       const executor = createWorktreeGitExecutor({
         directory: workspacePath,
         ...(env ? { env } : {}),
+        ...(workload === undefined ? {} : { workload }),
+        ...(opts.runGit === undefined ? {} : { runGit: opts.runGit }),
       });
       await executor.rememberPushedRemote(branch, remoteBranch);
       logToFile(`auto-commit: recorded last known remote for ${branch}`);
@@ -498,7 +562,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     signal?.throwIfAborted();
     // Check current branch (agent may have switched branches during execution)
-    const branch = await getCurrentBranch(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
+    const branch = await readCurrentBranch();
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');
@@ -551,12 +615,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
 
     // Check for uncommitted changes and the upstream target in one call: a
     // clean worktree skips without any additional Git subprocess.
-    const status = await git(['status', '--porcelain=v2', '--branch'], {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    });
+    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
     if (status.terminationReason === 'abort') {
       const msg = 'git status aborted';
       logToFile(`auto-commit: ${msg} (exit 124)`);
@@ -582,12 +641,10 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
 
     const resolveUpstreamBranch = async (): Promise<string | undefined> => {
-      const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], {
-        cwd: workspacePath,
-        ...(env ? { env, inheritEnv: false } : {}),
-        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-        signal,
-      });
+      const upstream = await runAutoGit(
+        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+        GIT_LOCAL_TIMEOUT_MS
+      );
       if (upstream.exitCode !== 0) return undefined;
       return upstream.stdout.trim() || undefined;
     };
@@ -677,12 +734,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
 
     // Stage all changes
     logToFile('auto-commit: staging changes');
-    const addResult = await git(['add', '-A'], {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    });
+    const addResult = await runAutoGit(['add', '-A'], GIT_LOCAL_TIMEOUT_MS);
     if (addResult.exitCode !== 0) {
       const msg = `git add failed: ${redact(addResult.stderr.trim())}`;
       logToFile(`auto-commit: ${msg}`);
@@ -731,7 +783,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     pushStatus = 'unknown';
     // Re-check the branch and its tracking target after the commit: a hook or
     // local git config may have changed them while the commit was being created.
-    const currentBranch = await getCurrentBranch(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
+    const currentBranch = await readCurrentBranch();
     if (!currentBranch || !isValidBranchName(currentBranch)) {
       const msg = 'Changes committed (push failed: current branch is no longer valid)';
       logToFile(`auto-commit: ${msg}`);
@@ -805,6 +857,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         branch,
         upstream: committedUpstreamName,
         ...(env === undefined ? {} : { env }),
+        ...(workload === undefined ? {} : { workload }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,
       });
@@ -838,12 +891,10 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     // push settings cannot redirect it or overwrite another branch.
     let sourceCommit = evidence?.commitHash;
     if (sourceCommit === undefined) {
-      const tip = await git(['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], {
-        cwd: workspacePath,
-        ...(env ? { env, inheritEnv: false } : {}),
-        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-        signal,
-      });
+      const tip = await runAutoGit(
+        ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`],
+        GIT_LOCAL_TIMEOUT_MS
+      );
       if (tip.terminationReason === 'abort' || signal?.aborted) {
         return completeLocalCommit('Changes committed (push not attempted)');
       }
@@ -860,12 +911,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     const pushArgs = pinnedPushArgs(destination.url, sourceCommit, pushTarget, !trackingUpstream);
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
-    const pushResult = await git(pushArgs, {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_PUSH_TIMEOUT_MS,
-      signal,
-    });
+    const pushResult = await runAutoGit(pushArgs, GIT_PUSH_TIMEOUT_MS);
     if (pushResult.exitCode !== 0) {
       // Push failure is non-fatal — changes are committed locally
       const sanitizedPushError = redact(pushResult.stderr.trim());

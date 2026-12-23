@@ -22,6 +22,8 @@ import {
 } from '../runtime-skills.js';
 import { writeRuntimeInstructions } from '../runtime-instructions.js';
 import {
+  chownTrustedEntryAt,
+  chownTrustedTreeAt,
   closePinnedDescriptor,
   copyTrustedDirectoryAt,
   ensureTrustedChildDirectory,
@@ -34,6 +36,7 @@ import {
   verifyTrustedHome,
   writeTrustedFileAt,
   type TrustedDirectoryPin,
+  type TrustedOwner,
 } from './sandbox-files.js';
 
 type RuntimeProfile = Pick<
@@ -263,6 +266,9 @@ export async function materializeRuntimeProfile(
         ...(installOptions.trustedUid === undefined
           ? {}
           : { trustedUid: installOptions.trustedUid }),
+        ...(installOptions.trustedOwner === undefined
+          ? {}
+          : { trustedOwner: installOptions.trustedOwner }),
       });
     });
   profileWrites.set(home, write);
@@ -321,7 +327,8 @@ function ensureTrustedSubdirectories(
   parentFd: number,
   parentPath: string,
   segments: readonly string[],
-  allowedUid?: number
+  allowedUid?: number,
+  owner?: TrustedOwner
 ): number | null {
   return walkTrustedSubdirectories(
     parentFd,
@@ -331,6 +338,7 @@ function ensureTrustedSubdirectories(
       ensureTrustedChildDirectory(currentFd, segment, {
         lexicalParent,
         ...(allowedUid === undefined ? {} : { allowedUid }),
+        ...(owner === undefined ? {} : { owner }),
       })
   );
 }
@@ -489,7 +497,8 @@ function restorePreviousSkills(
 function swapStagedSkills(
   homePin: TrustedDirectoryPin,
   staging: StagingPin,
-  allowedUid?: number
+  allowedUid?: number,
+  owner?: TrustedOwner
 ): void {
   const stagedKilocodeFd = openTrustedSubdirectory(staging.fd, staging.path, ['.kilocode']);
   if (stagedKilocodeFd === null) throw profilePathError('Missing staged skills directory');
@@ -502,6 +511,13 @@ function swapStagedSkills(
     });
     if (stagedSkillsFd === null) throw profilePathError('Missing staged skills directory');
     closePinnedDescriptor(stagedSkillsFd);
+    // Assign ownership inside the private staging directory before atomic rename into HOME.
+    if (owner !== undefined) {
+      chownTrustedTreeAt(stagedKilocodeFd, 'skills', owner, {
+        lexicalParent: path.join(staging.path, '.kilocode'),
+        allowedUid,
+      });
+    }
     renameTrustedEntryAt(stagedKilocodeFd, 'skills', homeKilocodeFd, 'skills');
   } finally {
     if (homeKilocodeFd !== null) closePinnedDescriptor(homeKilocodeFd);
@@ -519,7 +535,8 @@ async function stageRuntimeProfile(
   options?: RuntimeSkillInstallOptions
 ): Promise<void> {
   options?.signal?.throwIfAborted();
-  const allowedUid = options?.trustedUid;
+  const owner = options?.trustedOwner;
+  const allowedUid = owner?.uid ?? options?.trustedUid;
   const homePin = pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid });
   let stagingPath = '';
   let stagingFd: number | null = null;
@@ -573,7 +590,8 @@ async function stageRuntimeProfile(
       homePin.fd,
       homePin.path,
       ['.kilocode'],
-      allowedUid
+      allowedUid,
+      owner
     );
     if (kilocodeFd !== null) closePinnedDescriptor(kilocodeFd);
     assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
@@ -623,9 +641,9 @@ async function stageRuntimeProfile(
       }
       verifyStaging(homePin, staging, allowedUid);
       assertTrustedHomeSkillsIfPresent(homePin, allowedUid);
-      swapStagedSkills(homePin, staging, allowedUid);
+      swapStagedSkills(homePin, staging, allowedUid, owner);
       options?.signal?.throwIfAborted();
-      await commitRuntimeProfileConfig(hasConfig, homePin, staging, allowedUid);
+      await commitRuntimeProfileConfig(hasConfig, homePin, staging, allowedUid, owner);
     } catch (error) {
       try {
         verifyStaging(homePin, staging, allowedUid);
@@ -716,7 +734,8 @@ async function commitRuntimeProfileConfig(
   hasConfig: boolean,
   homePin: TrustedDirectoryPin,
   staging: StagingPin,
-  allowedUid?: number
+  allowedUid?: number,
+  owner?: TrustedOwner
 ): Promise<void> {
   verifyStaging(homePin, staging, allowedUid);
   const configPath = path.join(homePin.path, '.config', 'kilo');
@@ -744,7 +763,8 @@ async function commitRuntimeProfileConfig(
     homePin.fd,
     homePin.path,
     ['.config', 'kilo'],
-    allowedUid
+    allowedUid,
+    owner
   );
   if (homeConfigFd === null) throw profilePathError('Missing profile config directory');
   let stagedConfigFd: number | null = null;
@@ -770,6 +790,9 @@ async function commitRuntimeProfileConfig(
       'Refusing non-file staged profile config'
     );
     verifyStaging(homePin, staging, allowedUid);
+    if (owner !== undefined) {
+      chownTrustedEntryAt(stagedConfigFd, 'profile.json', owner);
+    }
     renameTrustedEntryAt(stagedConfigFd, 'profile.json', homeConfigFd, 'profile.json');
   } finally {
     if (stagedConfigFd !== null) closePinnedDescriptor(stagedConfigFd);

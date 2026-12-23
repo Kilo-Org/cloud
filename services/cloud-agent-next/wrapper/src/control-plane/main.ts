@@ -659,6 +659,7 @@ async function main(
     turn: {
       emit: frame => connection.send(frame),
       log: logToFile,
+      ...(sandboxWorkload === null ? {} : { workload: sandboxWorkload }),
       onDiagnostic: diagnostics.onDiagnostic,
       onNativeDiagnostic: projector,
       flushArtifacts: () => {

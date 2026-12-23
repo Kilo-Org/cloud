@@ -35,8 +35,9 @@ import {
 } from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
-import { getCurrentBranch } from '../utils.js';
+import { createWorktreeGitExecutor } from '../control/worktree-git-operations.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { isEnvironmentRoot, routeRoots, sameRoots, type RouteRoot } from './workspace-roots.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS, type CondenseResult } from '../condense-on-complete.js';
 import { childFromSessionCreated, eventKiloSessionId } from '../control/feed.js';
@@ -151,6 +152,8 @@ export type TurnManagerDeps = {
   scheduler?: TurnScheduler;
   materializeAttachments?: typeof materializeMessageAttachments;
   runAutoCommit?: typeof runAutoCommit;
+  /** Unprivileged workload identity for git operations such as auto-commit. */
+  workload?: WorkloadIdentity;
   /** The branch read reported with a completed turn; tests replace it. */
   readCurrentBranch?: (directory: string) => Promise<string>;
   runCondense?: (input: {
@@ -606,7 +609,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
     try {
       const branch = deps.readCurrentBranch
         ? await deps.readCurrentBranch(directory)
-        : await getCurrentBranch(directory, 5_000, undefined, runtime?.env);
+        : ((await createWorktreeGitExecutor({
+            directory,
+            ...(runtime?.env === undefined ? {} : { env: runtime.env }),
+            ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+          }).currentBranch()) ?? '');
       return branch.length === 0
         ? undefined
         : {
@@ -1668,6 +1675,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
           userMessageId: lastReceivedMessageId(turn),
           env: runtime.env,
+          ...(deps.workload === undefined ? {} : { workload: deps.workload }),
           ...(turn.route.secretEnvKeys === undefined
             ? {}
             : { secretEnvKeys: turn.route.secretEnvKeys }),

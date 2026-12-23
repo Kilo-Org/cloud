@@ -49,10 +49,16 @@ import {
 } from './runtime-activity.js';
 import type { readSessionSnapshot } from './session-snapshot.js';
 import type { ExecutionIdentity, ExecutionFailure, ExecutionRetry } from './session-supervisor.js';
-import { cloudAgentRulesFilePath, writeCloudAgentRulesFile } from '../cloud-agent-rules-file.js';
-import { gitCredentialRecordPath } from '../control/git-credentials.js';
+import { writeCloudAgentRulesFile } from '../cloud-agent-rules-file.js';
 import {
-  chownPathToWorkload,
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  ensureTrustedSymlinkAt,
+  pinTrustedHome,
+  writeTrustedFileAt,
+  type TrustedOwner,
+} from './sandbox-files.js';
+import {
   ensureWorkloadHome,
   handOverWorkspace,
   separatesFromWrapper,
@@ -356,14 +362,13 @@ export async function defaultSpawnKiloProcess(
           USER: workloadIdentity.user,
           LOGNAME: workloadIdentity.user,
         };
-  const env = backend.kind === 'kilo2' ? await prepareKilo2RuntimeEnvironment(baseEnv) : baseEnv;
-  if (workloadIdentity !== undefined && backend.kind === 'kilo2' && env.KILO2_CONFIG) {
-    await chownPathToWorkload(
-      workloadIdentity,
-      env.KILO2_CONFIG,
-      env.HOME || workloadIdentity.home
-    );
-  }
+  const env =
+    backend.kind === 'kilo2'
+      ? await prepareKilo2RuntimeEnvironment(
+          baseEnv,
+          workloadIdentity === undefined ? undefined : { workload: workloadIdentity }
+        )
+      : baseEnv;
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
   const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
@@ -701,6 +706,49 @@ async function defaultIsIdle(
  * rules before Kilo starts. Kilo reads both from disk, and a route with no git
  * and no setup commands never created the worktree directory itself.
  */
+function ensurePinnedDirectory(
+  target: string,
+  homePin: { fd: number; path: string } | undefined,
+  ownership: { allowedUid?: number; owner?: TrustedOwner }
+): { fd: number; path: string; ownsFd: boolean } {
+  const resolvedTarget = path.resolve(target);
+  if (homePin !== undefined) {
+    if (resolvedTarget === homePin.path) {
+      return { fd: homePin.fd, path: homePin.path, ownsFd: false };
+    }
+    if (resolvedTarget.startsWith(`${homePin.path}${path.sep}`)) {
+      const segments = path
+        .relative(homePin.path, resolvedTarget)
+        .split(path.sep)
+        .filter(segment => segment.length > 0);
+      let currentFd = homePin.fd;
+      let currentPath = homePin.path;
+      let ownsFd = false;
+      try {
+        for (const segment of segments) {
+          const nextFd = ensureTrustedChildDirectory(currentFd, segment, {
+            lexicalParent: currentPath,
+            ...ownership,
+          });
+          if (ownsFd) closePinnedDescriptor(currentFd);
+          currentFd = nextFd;
+          currentPath = path.join(currentPath, segment);
+          ownsFd = true;
+        }
+        return { fd: currentFd, path: currentPath, ownsFd };
+      } catch (error) {
+        if (ownsFd) closePinnedDescriptor(currentFd);
+        throw error;
+      }
+    }
+  }
+  const pin = pinTrustedHome(
+    resolvedTarget,
+    ownership.allowedUid === undefined ? {} : { allowedUid: ownership.allowedUid }
+  );
+  return { fd: pin.fd, path: pin.path, ownsFd: true };
+}
+
 export async function prepareKiloFilesystem(
   env: Record<string, string>,
   directory: string,
@@ -712,100 +760,122 @@ export async function prepareKiloFilesystem(
     workloadIdentity !== undefined && separatesFromWrapper(workloadIdentity)
       ? workloadIdentity
       : undefined;
+  const allowedUid = workload?.uid;
+  const owner =
+    workload !== undefined && process.getuid?.() === 0
+      ? { uid: workload.uid, gid: workload.gid }
+      : undefined;
+  const ownership = {
+    ...(allowedUid === undefined ? {} : { allowedUid }),
+    ...(owner === undefined ? {} : { owner }),
+  };
   const home = env.HOME !== undefined && env.HOME.length > 0 ? env.HOME : workload?.home;
-  let rulesFile: string | undefined;
-  if (home !== undefined && home.length > 0) {
-    await writeCloudAgentRulesFile(home, {
-      bashDefaultTimeoutMs: env.KILO_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS,
-      ...(sandboxProvider ? { sandboxProvider } : {}),
-      ...(artifacts ? { artifacts } : {}),
-    });
-    rulesFile = cloudAgentRulesFilePath(home);
-  }
-  const dataHome = env.XDG_DATA_HOME;
-  let authFile: string | undefined;
-  let ghStackLink: string | undefined;
-  if (dataHome !== undefined && dataHome.length > 0) {
-    const authDirectory = path.join(dataHome, runtimeHarness().dataDirectory);
-    await fsp.mkdir(authDirectory, { recursive: true, mode: 0o700 });
-    authFile = path.join(authDirectory, 'auth.json');
-    await fsp.writeFile(authFile, env.KILO_AUTH_CONTENT ?? '', {
-      mode: 0o600,
-    });
-    // `gh` looks for extensions under `$XDG_DATA_HOME/gh/extensions`, while the
-    // runtime HOME is per worktree and starts empty. Expose the image-baked
-    // gh-stack extension through that path. An existing link (or an upgrade the
-    // agent installed) is left untouched.
-    const extensionsDirectory = path.join(dataHome, 'gh', 'extensions');
-    await fsp.mkdir(extensionsDirectory, { recursive: true });
-    ghStackLink = path.join(extensionsDirectory, GH_STACK_EXTENSION_NAME);
-    try {
-      await fsp.lstat(ghStackLink);
-    } catch {
-      const ghStackSource = path.join(GH_STACK_EXTENSIONS_ROOT, GH_STACK_EXTENSION_NAME);
-      await fsp.symlink(ghStackSource, ghStackLink, 'dir');
+  const homePin =
+    home !== undefined && home.length > 0
+      ? pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid })
+      : undefined;
+  try {
+    if (homePin !== undefined) {
+      await writeCloudAgentRulesFile(
+        homePin.path,
+        {
+          bashDefaultTimeoutMs: env.KILO_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS,
+          ...(sandboxProvider ? { sandboxProvider } : {}),
+          ...(artifacts ? { artifacts } : {}),
+        },
+        ownership
+      );
     }
-  }
-  const runtimeDir = env.XDG_RUNTIME_DIR;
-  if (runtimeDir !== undefined && runtimeDir.length > 0) {
-    await fsp.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-  }
-  await fsp.mkdir(directory, { recursive: true });
-
-  if (workload !== undefined && process.getuid?.() === 0) {
-    const resolvedHome = home !== undefined && home.length > 0 ? path.resolve(home) : undefined;
-    const isUnderHome = (candidate: string): boolean => {
-      if (resolvedHome === undefined) return false;
-      const resolved = path.resolve(candidate);
-      return resolved === resolvedHome || resolved.startsWith(`${resolvedHome}${path.sep}`);
-    };
-    const xdgDirs = [
-      env.XDG_DATA_HOME,
-      env.XDG_CONFIG_HOME,
-      env.XDG_CACHE_HOME,
-      env.XDG_STATE_HOME,
-      env.XDG_RUNTIME_DIR,
-    ].filter((value): value is string => value !== undefined && value.length > 0);
-    for (const xdgDir of xdgDirs) {
-      await fsp.mkdir(xdgDir, { recursive: true, mode: 0o700 });
-    }
-    if (resolvedHome !== undefined) {
-      await fsp.mkdir(resolvedHome, { recursive: true, mode: 0o700 });
-      await handOverWorkspace(workload, resolvedHome);
-    }
-    for (const xdgDir of xdgDirs) {
-      if (isUnderHome(xdgDir)) {
-        await chownPathToWorkload(workload, xdgDir, resolvedHome);
-      } else {
-        await handOverWorkspace(workload, xdgDir);
+    const dataHome = env.XDG_DATA_HOME;
+    if (dataHome !== undefined && dataHome.length > 0) {
+      const dataHomePin = ensurePinnedDirectory(dataHome, homePin, ownership);
+      try {
+        const dataSubdir = runtimeHarness().dataDirectory;
+        const authDirFd = ensureTrustedChildDirectory(dataHomePin.fd, dataSubdir, {
+          lexicalParent: dataHomePin.path,
+          ...ownership,
+        });
+        try {
+          writeTrustedFileAt(authDirFd, 'auth.json', env.KILO_AUTH_CONTENT ?? '', {
+            createMode: 0o600,
+            lexicalParent: path.join(dataHomePin.path, dataSubdir),
+            ...ownership,
+          });
+        } finally {
+          closePinnedDescriptor(authDirFd);
+        }
+        // `gh` looks for extensions under `$XDG_DATA_HOME/gh/extensions`, while the
+        // runtime HOME is per worktree and starts empty. Expose the image-baked
+        // gh-stack extension through that path. An existing link (or an upgrade the
+        // agent installed) is left untouched.
+        const ghFd = ensureTrustedChildDirectory(dataHomePin.fd, 'gh', {
+          lexicalParent: dataHomePin.path,
+          ...ownership,
+        });
+        let extensionsFd: number | null = null;
+        try {
+          const ghPath = path.join(dataHomePin.path, 'gh');
+          extensionsFd = ensureTrustedChildDirectory(ghFd, 'extensions', {
+            lexicalParent: ghPath,
+            ...ownership,
+          });
+          const ghStackSource = path.join(GH_STACK_EXTENSIONS_ROOT, GH_STACK_EXTENSION_NAME);
+          ensureTrustedSymlinkAt(extensionsFd, GH_STACK_EXTENSION_NAME, ghStackSource, {
+            lexicalParent: path.join(ghPath, 'extensions'),
+            ...(owner === undefined ? {} : { owner }),
+          });
+        } finally {
+          if (extensionsFd !== null) closePinnedDescriptor(extensionsFd);
+          closePinnedDescriptor(ghFd);
+        }
+      } finally {
+        if (dataHomePin.ownsFd) closePinnedDescriptor(dataHomePin.fd);
       }
     }
-    if (rulesFile !== undefined) {
-      await chownPathToWorkload(workload, rulesFile, resolvedHome);
+    const extraXdgDirs = [
+      env.XDG_RUNTIME_DIR,
+      ...(owner === undefined ? [] : [env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME, env.XDG_STATE_HOME]),
+    ].filter((value): value is string => value !== undefined && value.length > 0);
+    for (const xdgDir of extraXdgDirs) {
+      const pin = ensurePinnedDirectory(xdgDir, homePin, ownership);
+      try {
+        if (owner !== undefined && pin.ownsFd && homePin === undefined) {
+          fs.fchownSync(pin.fd, owner.uid, owner.gid);
+        }
+      } finally {
+        if (pin.ownsFd) closePinnedDescriptor(pin.fd);
+      }
     }
-    if (authFile !== undefined) {
-      await chownPathToWorkload(
-        workload,
-        authFile,
-        isUnderHome(authFile) ? resolvedHome : dataHome
-      );
+    const dirStat = await fsp.lstat(directory).catch(() => null);
+    if (dirStat !== null && !dirStat.isDirectory()) {
+      throw Object.assign(new Error(`Refusing non-directory workspace ${directory}`), {
+        code: dirStat.isSymbolicLink() ? 'ELOOP' : 'ENOTDIR',
+      });
     }
-    if (ghStackLink !== undefined) {
-      await chownPathToWorkload(
-        workload,
-        ghStackLink,
-        isUnderHome(ghStackLink) ? resolvedHome : dataHome
-      );
+    await fsp.mkdir(directory, { recursive: true });
+
+    if (workload !== undefined && process.getuid?.() === 0) {
+      if (homePin !== undefined) {
+        await handOverWorkspace(workload, homePin.path);
+      }
+      for (const xdgDir of [
+        env.XDG_DATA_HOME,
+        env.XDG_CONFIG_HOME,
+        env.XDG_CACHE_HOME,
+        env.XDG_STATE_HOME,
+        env.XDG_RUNTIME_DIR,
+      ]) {
+        if (xdgDir === undefined || xdgDir.length === 0) continue;
+        const resolved = path.resolve(xdgDir);
+        const insideHome =
+          homePin !== undefined &&
+          (resolved === homePin.path || resolved.startsWith(`${homePin.path}${path.sep}`));
+        if (!insideHome) await handOverWorkspace(workload, resolved);
+      }
+      await handOverWorkspace(workload, directory);
     }
-    if (resolvedHome !== undefined) {
-      await chownPathToWorkload(workload, gitCredentialRecordPath(resolvedHome), resolvedHome);
-      await chownPathToWorkload(
-        workload,
-        path.join(resolvedHome, '.config', 'kilo', 'profile.json'),
-        resolvedHome
-      );
-    }
-    await handOverWorkspace(workload, directory);
+  } finally {
+    if (homePin !== undefined) closePinnedDescriptor(homePin.fd);
   }
 }
 

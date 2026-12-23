@@ -4,7 +4,13 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.js';
 import { git, type ExecResult, type ProcessOptions, type ProcessSpawn } from '../utils.js';
-import { pinWorkspaceDirectory } from './sandbox-files.js';
+import {
+  chownTrustedEntryAt,
+  closePinnedDescriptor,
+  openTrustedChildDirectory,
+  pinTrustedHome,
+  pinWorkspaceDirectory,
+} from './sandbox-files.js';
 
 /** The unprivileged identity every workload process runs under. */
 export type WorkloadIdentity = {
@@ -204,10 +210,9 @@ export async function runWorkloadGit(
 
 /**
  * Assigns ownership of `target` (without following symlinks) and each parent
- * directory up to and including `stopAt` to `identity` when running as root.
- * Unlike `handOverWorkspace`, this does not skip when the top-level directory
- * is already owned by `identity`, so files written by the wrapper during a
- * restart or credential refresh remain accessible to the workload.
+ * directory from `stopAt` down to `target` using descriptor-pinned `openat`
+ * (`O_DIRECTORY | O_NOFOLLOW`) + `fchown`/`fchownat(AT_SYMLINK_NOFOLLOW)` so no
+ * intermediate symlink can redirect a root `chown`.
  */
 export async function chownPathToWorkload(
   identity: WorkloadIdentity,
@@ -215,17 +220,44 @@ export async function chownPathToWorkload(
   stopAt?: string
 ): Promise<void> {
   if (process.getuid?.() !== 0 || !separatesFromWrapper(identity)) return;
-  const resolvedStop = stopAt === undefined ? undefined : path.resolve(stopAt);
-  let current = path.resolve(target);
-  for (;;) {
-    await fsp.lchown(current, identity.uid, identity.gid).catch(error => {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    });
-    if (resolvedStop === undefined || current === resolvedStop) break;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    if (!parent.startsWith(`${resolvedStop}${path.sep}`) && parent !== resolvedStop) break;
-    current = parent;
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt === undefined ? resolvedTarget : path.resolve(stopAt);
+  if (resolvedTarget !== resolvedStop && !resolvedTarget.startsWith(`${resolvedStop}${path.sep}`)) {
+    throw new Error(`Refusing chown outside root ${resolvedStop}`);
+  }
+  const owner = { uid: identity.uid, gid: identity.gid };
+  const stopPin = pinTrustedHome(resolvedStop, { allowedUid: identity.uid });
+  let currentFd = stopPin.fd;
+  let currentPath = stopPin.path;
+  try {
+    fs.fchownSync(currentFd, owner.uid, owner.gid);
+    const relative = path.relative(resolvedStop, resolvedTarget);
+    if (relative === '') return;
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        try {
+          chownTrustedEntryAt(currentFd, segment, owner);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        return;
+      }
+      const nextFd = openTrustedChildDirectory(currentFd, segment, {
+        lexicalParent: currentPath,
+        allowedUid: identity.uid,
+      });
+      if (nextFd === null) return;
+      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+      fs.fchownSync(currentFd, owner.uid, owner.gid);
+    }
+  } finally {
+    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+    closePinnedDescriptor(stopPin.fd);
   }
 }
 

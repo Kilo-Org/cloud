@@ -455,6 +455,65 @@ describe('prepareKiloFilesystem', () => {
     expect(spawnedIdentities).toEqual([workloadIdentity]);
     await runtime.shutdown();
   });
+
+  it('refuses symlinked rules, auth.json, and gh extensions paths instead of overwriting targets', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kilo-prepare-symlink-'));
+    try {
+      const victim = path.join(root, 'victim.txt');
+      await fsp.writeFile(victim, 'preserve-me');
+
+      // 1. Symlinked cloud-agent.md
+      const rulesHome = path.join(root, 'rules-home');
+      await fsp.mkdir(path.join(rulesHome, '.kilocode', 'rules'), { recursive: true });
+      await fsp.symlink(victim, path.join(rulesHome, '.kilocode', 'rules', 'cloud-agent.md'));
+      let rulesThrew = false;
+      try {
+        await prepareKiloFilesystem({ HOME: rulesHome }, path.join(root, 'wt-rules'));
+      } catch {
+        rulesThrew = true;
+      }
+      expect(rulesThrew).toBe(true);
+      expect(await fsp.readFile(victim, 'utf8')).toBe('preserve-me');
+
+      // 2. Symlinked auth.json
+      const authHome = path.join(root, 'auth-home');
+      const authData = path.join(authHome, '.local', 'share');
+      await fsp.mkdir(path.join(authData, 'kilo'), { recursive: true });
+      await fsp.symlink(victim, path.join(authData, 'kilo', 'auth.json'));
+      let authThrew = false;
+      try {
+        await prepareKiloFilesystem(
+          { HOME: authHome, XDG_DATA_HOME: authData, KILO_AUTH_CONTENT: '{"pwn":true}' },
+          path.join(root, 'wt-auth')
+        );
+      } catch {
+        authThrew = true;
+      }
+      expect(authThrew).toBe(true);
+      expect(await fsp.readFile(victim, 'utf8')).toBe('preserve-me');
+
+      // 3. Symlinked gh/extensions directory
+      const ghHome = path.join(root, 'gh-home');
+      const ghData = path.join(ghHome, '.local', 'share');
+      const outside = path.join(root, 'outside');
+      await fsp.mkdir(path.join(ghData, 'gh'), { recursive: true });
+      await fsp.mkdir(outside, { recursive: true });
+      await fsp.symlink(outside, path.join(ghData, 'gh', 'extensions'), 'dir');
+      let ghThrew = false;
+      try {
+        await prepareKiloFilesystem(
+          { HOME: ghHome, XDG_DATA_HOME: ghData },
+          path.join(root, 'wt-gh')
+        );
+      } catch {
+        ghThrew = true;
+      }
+      expect(ghThrew).toBe(true);
+      expect(await fsp.readdir(outside)).toEqual([]);
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Kilo startup lifecycle', () => {

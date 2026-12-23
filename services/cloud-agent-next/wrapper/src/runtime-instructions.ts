@@ -10,6 +10,7 @@ import {
   readTrustedFileAt,
   unlinkTrustedFileAt,
   writeTrustedFileAt,
+  type TrustedOwner,
 } from './control-plane/sandbox-files.js';
 import { logToFile } from './utils.js';
 
@@ -53,24 +54,29 @@ async function readProfileRuleFiles(
 export async function writeRuntimeInstructions(
   home: string,
   instructions: readonly RuntimeInstructionInput[] | undefined,
-  options: { replaceExisting?: boolean; trustedUid?: number } = {}
+  options: { replaceExisting?: boolean; trustedUid?: number; trustedOwner?: TrustedOwner } = {}
 ): Promise<void> {
   if (!instructions?.length && !options.replaceExisting) return;
-  const allowedUid = options.trustedUid;
-  const ownership = allowedUid === undefined ? {} : { allowedUid };
-  const homePin = pinTrustedHome(home, ownership);
+  const owner = options.trustedOwner;
+  const allowedUid = owner?.uid ?? options.trustedUid;
+  const readOwnership = allowedUid === undefined ? {} : { allowedUid };
+  const writeOwnership = {
+    ...readOwnership,
+    ...(owner === undefined ? {} : { owner }),
+  };
+  const homePin = pinTrustedHome(home, readOwnership);
   let kilocodeFd: number | null = null;
   let rulesFd: number | null = null;
   try {
     const kilocodePath = path.join(homePin.path, KILOCODE_DIR);
     kilocodeFd = ensureTrustedChildDirectory(homePin.fd, KILOCODE_DIR, {
       lexicalParent: homePin.path,
-      ...ownership,
+      ...writeOwnership,
     });
     const rulesDir = path.join(kilocodePath, RULES_DIR);
     rulesFd = ensureTrustedChildDirectory(kilocodeFd, RULES_DIR, {
       lexicalParent: kilocodePath,
-      ...ownership,
+      ...writeOwnership,
     });
     const previous = await readProfileRuleFiles(kilocodeFd, kilocodePath, allowedUid);
     const retained = new Set<string>();
@@ -84,7 +90,7 @@ export async function writeRuntimeInstructions(
       writeTrustedFileAt(rulesFd, filename, instruction.content, {
         createMode: 0o600,
         lexicalParent: rulesDir,
-        ...ownership,
+        ...writeOwnership,
       });
       retained.add(filename);
     }
@@ -97,7 +103,7 @@ export async function writeRuntimeInstructions(
           fd = openTrustedFileAt(rulesFd, filename, {
             mode: 'read',
             lexicalParent: rulesDir,
-            ...ownership,
+            ...readOwnership,
           });
         } catch (error) {
           const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -120,7 +126,7 @@ export async function writeRuntimeInstructions(
       JSON.stringify(
         options.replaceExisting ? [...retained] : [...new Set([...previous, ...retained])]
       ),
-      { createMode: 0o600, lexicalParent: kilocodePath, ...ownership }
+      { createMode: 0o600, lexicalParent: kilocodePath, ...writeOwnership }
     );
   } finally {
     if (rulesFd !== null) closePinnedDescriptor(rulesFd);

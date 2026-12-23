@@ -6,14 +6,21 @@ function countryCode(value: string) {
   return Object.hasOwn(COUNTRY_NAMES, code) ? code : value;
 }
 
-export function sortedCountries(countries: readonly string[]) {
+function sortedCountries(countries: readonly string[]) {
   return [...new Set(countries.map(countryCode))].sort((a, b) =>
     getCountryDisplayName(a).localeCompare(getCountryDisplayName(b))
   );
 }
 
-export function providerLocations({ headquarters, datacenters }: ProviderRow) {
-  return [...(headquarters ? [headquarters] : []), ...(datacenters ?? [])].map(countryCode);
+export function headquartersOptions(rows: ReadonlyArray<Pick<ProviderRow, 'headquarters'>>) {
+  return sortedCountries(rows.flatMap(row => row.headquarters || []));
+}
+
+export function matchesHeadquarters(
+  { headquarters }: Pick<ProviderRow, 'headquarters'>,
+  selected: readonly string[]
+) {
+  return selected.length === 0 || (!!headquarters && selected.includes(countryCode(headquarters)));
 }
 
 export function ProviderCountry({ code }: { code: string }) {

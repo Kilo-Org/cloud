@@ -16,8 +16,8 @@ import {
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import {
-  providerLocations,
-  sortedCountries,
+  headquartersOptions,
+  matchesHeadquarters,
 } from '@/components/organizations/providers-and-models/ProviderCountry';
 import { compareModelRows } from '@/components/organizations/providers-and-models/modelOrder';
 import {
@@ -94,7 +94,7 @@ export function ModelAccessPolicyEditor({
   const [providerSearch, setProviderSearch] = useState('');
   const [selectedProvidersOnly, setSelectedProvidersOnly] = useState(false);
   const [providerFilters, setProviderFilters] = useState(NO_POLICY_FILTERS);
-  const [locations, setLocations] = useState<string[]>([]);
+  const [headquarters, setHeadquarters] = useState<string[]>([]);
 
   const selectedModels = useMemo(() => new Set(modelIds.map(normalizeModelId)), [modelIds]);
   const selectedProviders = useMemo(
@@ -168,8 +168,8 @@ export function ModelAccessPolicyEditor({
   const unlistedModelCount = selectedModels.size - listedModels.size;
   const unlistedProviderCount = selectedProviders.size - listedProviders.size;
 
-  const locationOptions = useMemo(
-    () => sortedCountries(providerRows.flatMap(providerLocations)),
+  const providerHeadquartersOptions = useMemo(
+    () => headquartersOptions(providerRows),
     [providerRows]
   );
 
@@ -182,6 +182,7 @@ export function ModelAccessPolicyEditor({
           {
             trains: row.trains,
             retainsPrompts: row.retainsPrompts,
+            inferenceRegions: undefined,
             requirements: byokRules && {
               openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
               byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
@@ -192,8 +193,7 @@ export function ModelAccessPolicyEditor({
         )
       )
         return false;
-      if (locations.length > 0 && !providerLocations(row).some(code => locations.includes(code)))
-        return false;
+      if (!matchesHeadquarters(row, headquarters)) return false;
       return (
         !search ||
         row.providerDisplayName.toLowerCase().includes(search) ||
@@ -202,7 +202,7 @@ export function ModelAccessPolicyEditor({
     });
   }, [
     byokRules,
-    locations,
+    headquarters,
     providerFilters,
     providerRows,
     providerSearch,
@@ -321,15 +321,15 @@ export function ModelAccessPolicyEditor({
               search={providerSearch}
               enabledOnly={selectedProvidersOnly}
               filters={providerFilters}
-              providerLocationsFilter={locations}
-              providerLocationOptions={locationOptions}
+              providerHeadquartersFilter={headquarters}
+              providerHeadquartersOptions={providerHeadquartersOptions}
               filteredProviderRows={filteredProviders}
               enabledProviderSlugs={listedProviders}
               enabledModelCountByProviderSlug={selectedModelCountByProvider}
               onSearchChange={setProviderSearch}
               onEnabledOnlyChange={setSelectedProvidersOnly}
               onFiltersChange={setProviderFilters}
-              onProviderLocationsFilterChange={setLocations}
+              onProviderHeadquartersFilterChange={setHeadquarters}
               onToggleProviderEnabled={(providerSlug, selected) =>
                 setProviderSlugs(current =>
                   selected

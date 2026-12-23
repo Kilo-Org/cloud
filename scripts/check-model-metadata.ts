@@ -78,12 +78,17 @@ async function checkDirectTestModels(modelsDev: ModelsDevCatalog): Promise<strin
       const model = UserByokTestModels[providerId];
       const publicList = PUBLIC_MODEL_LISTS[providerId];
       const modelsDevId = MODELS_DEV_IDS[providerId];
+      if (!publicList && !modelsDevId) {
+        return [`${providerId}: no public model list, check ${model} by hand`];
+      }
       try {
+        const modelsDevEntry = modelsDevId ? modelsDev[modelsDevId] : undefined;
+        if (!publicList && !modelsDevEntry) {
+          return [`${providerId}: models.dev has no ${modelsDevId} entry, update MODELS_DEV_IDS`];
+        }
         const listed = publicList
           ? await fetchModelIds(publicList)
-          : new Set(Object.keys((modelsDevId && modelsDev[modelsDevId]?.models) || {}));
-        if (listed.size === 0)
-          return [`${providerId}: no public model list, check ${model} by hand`];
+          : new Set(Object.keys(modelsDevEntry?.models ?? {}));
         return listed.has(model) ? [] : [`${providerId}: ${model} is not listed`];
       } catch (error) {
         return [`${providerId}: could not check ${model} (${String(error)})`];

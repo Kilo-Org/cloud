@@ -83,6 +83,7 @@ describe('platformIntegrationsRouter', () => {
         platform: PLATFORM.GITHUB,
         installed: false,
         installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration is suspended',
       },
       {
         platform: PLATFORM.DOLTHUB,
@@ -170,10 +171,15 @@ describe('platformIntegrationsRouter', () => {
     const selection = selectSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
     expect(selection).toBeDefined();
     expect(Object.keys(selection ?? {}).sort()).toEqual([
+      'auth_invalid_at',
+      'github_connection_role',
+      'github_disconnected_at',
       'integration_status',
       'integration_type',
       'platform',
       'platform_account_login',
+      'platform_installation_id',
+      'suspended_at',
     ]);
     expect(result).toEqual([
       {
@@ -181,6 +187,75 @@ describe('platformIntegrationsRouter', () => {
         installed: true,
         installation: { teamName: 'Kilo Team' },
       },
+      {
+        platform: PLATFORM.GITHUB,
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
+      },
+    ]);
+  });
+
+  test('reports reauthorization-required GitHub connections as not installed', async () => {
+    await insertPlatformIntegration({
+      userId: ownerUser.id,
+      platform: PLATFORM.GITHUB,
+      platformAccountLogin: 'kilocode',
+      status: INTEGRATION_STATUS.ACTIVE,
+      authInvalidAt: '2026-06-25 18:00:00+00',
+    });
+
+    const caller = await createCallerForUser(ownerUser.id);
+    const result = await caller.platformIntegrations.listSetupStatus();
+
+    expect(result).toEqual([
+      {
+        platform: PLATFORM.GITHUB,
+        installed: false,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration requires reauthorization',
+      },
+    ]);
+  });
+
+  test('reports locally disconnected GitHub connections as not installed', async () => {
+    await insertPlatformIntegration({
+      userId: ownerUser.id,
+      platform: PLATFORM.GITHUB,
+      platformAccountLogin: 'kilocode',
+      status: INTEGRATION_STATUS.ACTIVE,
+      suspendedAt: '2026-09-04T00:00:00.000Z',
+      githubDisconnectedAt: '2026-09-04T00:00:00.000Z',
+    });
+
+    const caller = await createCallerForUser(ownerUser.id);
+    const result = await caller.platformIntegrations.listSetupStatus();
+
+    expect(result).toEqual([
+      {
+        platform: PLATFORM.GITHUB,
+        installed: false,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration is disconnected',
+      },
+    ]);
+  });
+
+  test('keeps roleless organization GitHub connections as installed workflow connections', async () => {
+    await insertPlatformIntegration({
+      organizationId: organization.id,
+      platform: PLATFORM.GITHUB,
+      platformAccountLogin: 'kilocode',
+      status: INTEGRATION_STATUS.ACTIVE,
+      githubConnectionRole: null,
+      platformInstallationId: '12345',
+    });
+
+    const caller = await createCallerForUser(memberUser.id);
+    const result = await caller.platformIntegrations.listSetupStatus({
+      organizationId: organization.id,
+    });
+
+    expect(result).toEqual([
       {
         platform: PLATFORM.GITHUB,
         installed: true,
@@ -205,6 +280,11 @@ async function insertPlatformIntegration({
   platformAccountLogin,
   status,
   integrationType = 'app',
+  githubConnectionRole,
+  platformInstallationId,
+  suspendedAt = null,
+  authInvalidAt = null,
+  githubDisconnectedAt = null,
 }: {
   userId?: string;
   organizationId?: string;
@@ -212,16 +292,33 @@ async function insertPlatformIntegration({
   platformAccountLogin: string;
   status: string;
   integrationType?: string;
+  githubConnectionRole?: 'workflow' | 'agent_only' | null;
+  platformInstallationId?: string | null;
+  suspendedAt?: string | null;
+  authInvalidAt?: string | null;
+  githubDisconnectedAt?: string | null;
 }) {
   await db.insert(platform_integrations).values({
     owned_by_user_id: userId ?? null,
     owned_by_organization_id: organizationId ?? null,
     platform,
     integration_type: integrationType,
-    platform_installation_id: `${platform}-${crypto.randomUUID()}`,
+    platform_installation_id:
+      platformInstallationId === undefined
+        ? `${platform}-${crypto.randomUUID()}`
+        : platformInstallationId,
     platform_account_login: platformAccountLogin,
     repository_access: 'all',
     integration_status: status,
+    suspended_at: suspendedAt,
+    auth_invalid_at: authInvalidAt,
+    ...(platform === PLATFORM.GITHUB
+      ? {
+          github_disconnected_at: githubDisconnectedAt,
+          github_connection_role:
+            githubConnectionRole === undefined ? 'workflow' : githubConnectionRole,
+        }
+      : {}),
     metadata: { access_token: 'secret-token' },
   });
 }

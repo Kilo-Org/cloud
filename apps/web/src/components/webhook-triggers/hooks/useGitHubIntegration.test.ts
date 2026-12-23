@@ -53,8 +53,13 @@ function renderHook(organizationId?: string) {
   return result;
 }
 
-function githubStatus(installed: boolean): PlatformIntegrationSetupStatus {
-  return { platform: 'github', installed, installation: null };
+function githubStatus(installed: boolean, errorMessage?: string): PlatformIntegrationSetupStatus {
+  return {
+    platform: 'github',
+    installed,
+    installation: null,
+    ...(errorMessage === undefined ? {} : { errorMessage }),
+  };
 }
 
 describe('useGitHubIntegration', () => {
@@ -86,8 +91,30 @@ describe('useGitHubIntegration', () => {
     expect(result).toEqual({
       isLoading: false,
       isIntegrationMissing: true,
-      errorMessage: undefined,
+      errorMessage: 'No GitHub integration found for this organization',
     });
+  });
+
+  it('forwards the setup status reason when a GitHub connection is unavailable', () => {
+    useQuery.mockReturnValue({
+      isLoading: false,
+      data: [githubStatus(false, 'GitHub integration requires reauthorization')],
+    });
+
+    expect(renderHook().errorMessage).toBe('GitHub integration requires reauthorization');
+  });
+
+  it('reports the context-specific missing message when GitHub has no setup status', () => {
+    useQuery.mockReturnValue({
+      isLoading: false,
+      data: [{ platform: 'slack', installed: true, installation: null }],
+    });
+    expect(renderHook().errorMessage).toBe('No GitHub integration found for this user');
+
+    const organizationId = '00000000-0000-0000-0000-000000000000';
+    expect(renderHook(organizationId).errorMessage).toBe(
+      'No GitHub integration found for this organization'
+    );
   });
 
   it('is not missing while loading or when the query has no data', () => {
@@ -111,7 +138,11 @@ describe('useGitHubIntegration', () => {
       isLoading: false,
       data: [{ platform: 'slack', installed: true, installation: null }],
     });
-    expect(renderHook().isIntegrationMissing).toBe(true);
+    expect(renderHook()).toEqual({
+      isLoading: false,
+      isIntegrationMissing: true,
+      errorMessage: 'No GitHub integration found for this user',
+    });
 
     useQuery.mockReturnValue({ isLoading: false, data: [githubStatus(false)] });
     expect(renderHook().isIntegrationMissing).toBe(true);

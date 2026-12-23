@@ -17,10 +17,16 @@ export function useGitHubIntegration(organizationId?: string) {
   const githubStatus = query.data?.find(status => status.platform === 'github');
   const isIntegrationMissing =
     !query.isLoading && query.data !== undefined && !githubStatus?.installed;
+  const missingMessage = organizationId
+    ? 'No GitHub integration found for this organization'
+    : 'No GitHub integration found for this user';
+  const errorMessage = isIntegrationMissing
+    ? (githubStatus?.errorMessage ?? missingMessage)
+    : undefined;
 
   return {
     isLoading: query.isLoading,
     isIntegrationMissing,
-    errorMessage: undefined as string | undefined,
+    errorMessage,
   };
 }

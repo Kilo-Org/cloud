@@ -1233,9 +1233,15 @@ export async function getIntegrationSetupStatusRowsForOwner(owner: Owner) {
       integration_type: platform_integrations.integration_type,
       integration_status: platform_integrations.integration_status,
       platform_account_login: platform_integrations.platform_account_login,
+      suspended_at: platform_integrations.suspended_at,
+      auth_invalid_at: platform_integrations.auth_invalid_at,
+      github_disconnected_at: platform_integrations.github_disconnected_at,
+      github_connection_role: platform_integrations.github_connection_role,
+      platform_installation_id: platform_integrations.platform_installation_id,
     })
     .from(platform_integrations)
-    .where(ownershipCondition);
+    .where(ownershipCondition)
+    .orderBy(asc(platform_integrations.created_at), asc(platform_integrations.id));
 }
 
 /**

@@ -1,0 +1,152 @@
+import { describe, expect, it } from '@jest/globals';
+import type { PlatformIntegrationSetupStatusSource } from './platform-integration-setup-status';
+import { summarizePlatformIntegrationsForSetupStatus } from './platform-integration-setup-status';
+
+function githubRow(
+  overrides: Partial<PlatformIntegrationSetupStatusSource> = {}
+): PlatformIntegrationSetupStatusSource {
+  return {
+    platform: 'github',
+    integration_status: 'active',
+    platform_account_login: 'kilocode',
+    integration_type: 'app',
+    platform_installation_id: '12345',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
+    github_connection_role: 'workflow',
+    ...overrides,
+  };
+}
+
+describe('summarizePlatformIntegrationsForSetupStatus', () => {
+  it('treats only healthy, configured workflow GitHub rows as installed', () => {
+    expect(summarizePlatformIntegrationsForSetupStatus([githubRow()], 'user')).toEqual([
+      {
+        platform: 'github',
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
+      },
+    ]);
+    expect(summarizePlatformIntegrationsForSetupStatus([githubRow()], 'org')).toEqual([
+      {
+        platform: 'github',
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
+      },
+    ]);
+  });
+
+  it('reports why an active GitHub workflow connection is unavailable', () => {
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [githubRow({ auth_invalid_at: '2026-06-25 18:00:00+00' })],
+        'user'
+      )
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: false,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration requires reauthorization',
+      },
+    ]);
+
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [
+          githubRow({
+            suspended_at: '2026-09-04T00:00:00.000Z',
+            github_disconnected_at: '2026-09-04T00:00:00.000Z',
+          }),
+        ],
+        'org'
+      )
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: false,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration is disconnected',
+      },
+    ]);
+
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [
+          githubRow({
+            integration_status: 'active',
+            platform_installation_id: null,
+          }),
+        ],
+        'user'
+      )
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: false,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'GitHub integration is not properly configured',
+      },
+    ]);
+  });
+
+  it('ignores agent-only GitHub rows', () => {
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [githubRow({ github_connection_role: 'agent_only' })],
+        'org'
+      )
+    ).toEqual([]);
+  });
+
+  it('accepts legacy roleless organization GitHub rows but not personal ones', () => {
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [githubRow({ github_connection_role: null })],
+        'org'
+      )
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
+      },
+    ]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [githubRow({ github_connection_role: null })],
+        'user'
+      )
+    ).toEqual([]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [githubRow({ github_connection_role: null, platform_installation_id: 'legacy-id' })],
+        'org'
+      )
+    ).toEqual([]);
+  });
+
+  it('prefers a healthy workflow row over an unavailable sibling', () => {
+    expect(
+      summarizePlatformIntegrationsForSetupStatus(
+        [
+          githubRow({
+            platform_account_login: 'broken',
+            auth_invalid_at: '2026-06-25 18:00:00+00',
+          }),
+          githubRow({
+            platform_account_login: 'working',
+          }),
+        ],
+        'org'
+      )
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: true,
+        installation: { accountLogin: 'working' },
+      },
+    ]);
+  });
+});

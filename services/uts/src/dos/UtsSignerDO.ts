@@ -66,6 +66,9 @@ import { signerOfObjectId, storedSignerCheck } from './stubs';
  */
 const STATE_KEY = 'signer-state';
 
+/** How long a transiently unloaded signer waits before its alarm retries the cold-start load. */
+export const SIGNER_ALARM_RETRY_MS = 30_000;
+
 /** Design 7 allows 60 seconds of clock skew on `iat`. */
 const IAT_SKEW_SECONDS = 60;
 
@@ -179,13 +182,28 @@ type Loaded = { state: SignerState; signingKey: CryptoKey };
 /** Both key states of a signer: its token keys, and its `ES384` keys for OIDC opt-in clients. */
 type KeyRings = Loaded & { oidc: Loaded };
 
-/** Loading runs once per start, before any call; a refused object never creates keys. */
+/**
+ * Loading runs once per start, before any call; a refused object never creates keys. A transient
+ * storage error leaves the object unloaded so a later call or alarm retries the load, while a
+ * permanent refusal (a wrong object, a foreign stored state or corrupt persisted keys) latches.
+ */
 type Phase =
-  | { status: 'loading' }
+  | { status: 'unloaded' }
   | { status: 'refused'; reason: string }
   | ({ status: 'ready' } & KeyRings);
 
-type Settled = Exclude<Phase, { status: 'loading' }>;
+type Settled = Exclude<Phase, { status: 'unloaded' }>;
+
+/** A persisted signing key that cannot import is a permanent load failure, not a storage outage. */
+class LoadKeyError extends Error {
+  readonly reason: unknown;
+
+  constructor(reason: unknown) {
+    super(String(reason));
+    this.name = 'LoadKeyError';
+    this.reason = reason;
+  }
+}
 
 /** The stored states of both key rings; a step returns the same object for a ring it left alone. */
 type KeyStates = { token: SignerState; oidc: SignerState };
@@ -266,27 +284,24 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 export class UtsSignerDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #keys = new KeyLock();
-  #phase: Phase = { status: 'loading' };
+  #phase: Phase = { status: 'unloaded' };
   /** The alarm time this instance has confirmed in storage; null until it has. */
   #alarmAt: number | null = null;
   /** When this instance last confirmed its alarm in storage, as plain data. */
   #alarmConfirmedAt = 0;
+  /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
+  #loading = false;
+  #loadWaiters: Array<() => void> = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
-    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
-    // object refusing every call with `misconfigured`. The catch stays inside the block because
-    // workerd resets an object whose block callback rejects, and a reset object would only load
-    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
-    // which loads again.
+    // The catch inside #tryLoad stays inside this block because workerd resets an object whose
+    // block callback rejects, and a reset object would only load into the same failure. A
+    // transient storage failure leaves the object unloaded and answering `unavailable`, so the
+    // next call or alarm retries; a permanent refusal latches `misconfigured`.
     void ctx.blockConcurrencyWhile(async () => {
-      try {
-        await this.#load();
-      } catch (error) {
-        console.error(JSON.stringify({ event: 'uts.signer.load_failed', error: String(error) }));
-        this.#phase = { status: 'refused', reason: 'load failed' };
-      }
+      await this.#ensureLoaded();
     });
   }
 
@@ -296,7 +311,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * unavailable auth gate answers `unavailable`. A verified caller gets `null` and proceeds.
    */
   async #authorize(method: string, auth?: string): Promise<GateFailure | null> {
-    const phase = this.#settled();
+    const phase = this.#phase.status === 'unloaded' ? await this.#ensureLoaded() : this.#phase;
+    if (phase.status === 'unloaded') return { status: 'unavailable' };
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const gate = await verifyDoRpcAuth(
       this.env,
@@ -631,7 +647,14 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    if (this.#settled().status === 'refused') return;
+    const phase = this.#phase.status === 'unloaded' ? await this.#ensureLoaded() : this.#phase;
+    if (phase.status === 'unloaded') {
+      // A transient load failure must not drop the key-rotation alarm: arm a retry and let the
+      // runtime wake us again. A setAlarm failure rejects, so the runtime retries this delivery.
+      await this.ctx.storage.setAlarm(Date.now() + SIGNER_ALARM_RETRY_MS);
+      return;
+    }
+    if (phase.status === 'refused') return;
     await this.#keys.run(async () => {
       pruneSigningReceipts(this.ctx.storage, Date.now());
       // The alarm being delivered is no longer stored; schedule the next one under the lock.
@@ -685,8 +708,59 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /** The phase once loading is done; loading always finishes before a call runs. */
   #settled(): Settled {
-    if (this.#phase.status === 'loading') throw new Error('signer state is not loaded');
+    if (this.#phase.status === 'unloaded') throw new Error('signer state is not loaded');
     return this.#phase;
+  }
+
+  /**
+   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver, so
+   * no request awaits an I/O promise created in another request. A transient failure resolves the
+   * waiters with the phase still unloaded; the next wave retries instead of amplifying retries now.
+   */
+  async #ensureLoaded(): Promise<Phase> {
+    if (this.#phase.status !== 'unloaded') return this.#phase;
+    if (this.#loading) {
+      const waiter = Promise.withResolvers<void>();
+      this.#loadWaiters.push(waiter.resolve);
+      await waiter.promise;
+      return this.#phase;
+    }
+    this.#loading = true;
+    try {
+      await this.#tryLoad();
+    } finally {
+      this.#loading = false;
+      const waiters = this.#loadWaiters;
+      this.#loadWaiters = [];
+      for (const resolve of waiters) resolve();
+    }
+    return this.#phase;
+  }
+
+  /**
+   * One load attempt. A transient storage error leaves the object unloaded for the next call or
+   * alarm; permanent corrupt state and ownership refusals latch inside #load.
+   */
+  async #tryLoad(): Promise<void> {
+    try {
+      await this.#load();
+    } catch (error) {
+      if (error instanceof LoadKeyError) {
+        this.#loadFailed(error.reason);
+        return;
+      }
+      this.#logLoadFailure(error);
+    }
+  }
+
+  #logLoadFailure(error: unknown): void {
+    console.error(JSON.stringify({ event: 'uts.signer.load_failed', error: String(error) }));
+  }
+
+  /** Persisted state that cannot parse or whose token signing key cannot import is permanently refused. */
+  #loadFailed(error: unknown): void {
+    this.#logLoadFailure(error);
+    this.#phase = { status: 'refused', reason: 'load failed' };
   }
 
   /**
@@ -729,9 +803,17 @@ export class UtsSignerDO extends DurableObject<Env> {
     ]);
     const stored = values.get(STATE_KEY);
     if (stored !== undefined) {
-      const persisted = SignerStateSchema.parse(stored);
-      const forgotten = ForgottenKidsSchema.parse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
-      const state: SignerState = { ...persisted, forgotten };
+      const persisted = SignerStateSchema.safeParse(stored);
+      if (!persisted.success) {
+        this.#loadFailed(persisted.error);
+        return;
+      }
+      const forgottenStored = ForgottenKidsSchema.safeParse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
+      if (!forgottenStored.success) {
+        this.#loadFailed(forgottenStored.error);
+        return;
+      }
+      const state: SignerState = { ...persisted.data, forgotten: forgottenStored.data };
       const owner = storedSignerCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner.reason);
@@ -767,12 +849,19 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (token.state !== stored || oidc.state !== heldOidc) {
       await this.#commit(token.state, oidc.state);
     } else {
-      const [loaded, loadedOidc] = await Promise.all([
-        loadedOf(token.state, null),
-        loadedOf(oidc.state, null),
-      ]);
-      this.#phase = { status: 'ready', ...loaded, oidc: loadedOidc };
+      let loaded: Loaded;
+      let loadedOidc: Loaded;
+      try {
+        [loaded, loadedOidc] = await Promise.all([
+          loadedOf(token.state, null),
+          loadedOf(oidc.state, null),
+        ]);
+      } catch (error) {
+        this.#loadFailed(error);
+        return;
+      }
       await this.#scheduleAlarm(wakeAt(token.state, oidc.state), 'cached', alarm);
+      this.#phase = { status: 'ready', ...loaded, oidc: loadedOidc };
     }
     logEvents([...token.events, ...oidc.events]);
   }
@@ -841,10 +930,17 @@ export class UtsSignerDO extends DurableObject<Env> {
   /** Persist first, cache second: memory never holds a state storage does not. */
   async #commit(state: SignerState, oidcState: SignerState): Promise<void> {
     const held = this.#phase.status === 'ready' ? this.#phase : null;
-    const [loaded, oidc] = await Promise.all([
-      loadedOf(state, held),
-      loadedOf(oidcState, held?.oidc ?? null),
-    ]);
+    let loaded: Loaded;
+    let oidc: Loaded;
+    try {
+      [loaded, oidc] = await Promise.all([
+        loadedOf(state, held),
+        loadedOf(oidcState, held?.oidc ?? null),
+      ]);
+    } catch (error) {
+      if (held === null) throw new LoadKeyError(error);
+      throw error;
+    }
     const at = wakeAt(state, oidcState);
     await this.ctx.storage.transaction(async txn => {
       if (state !== held?.state) {

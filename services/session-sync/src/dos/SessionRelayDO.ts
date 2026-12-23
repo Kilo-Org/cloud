@@ -71,6 +71,7 @@ const encoder = new TextEncoder();
 const receiptMs = LIVE_LIMITS.mailboxMaxMs;
 const sequenceBlock = 1024;
 const watchRefreshMs = 75_000;
+const watchRefreshStorageKey = 'watchRefreshAt';
 const relayName = (tenant: Tenant, sessionID: string) =>
   JSON.stringify([tenant.type, tenant.id, sessionID]);
 
@@ -99,7 +100,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   private ceiling = 0;
   private purged = false;
   private alarmAt: number | null = null;
-  private watchRefreshAt = Date.now() + watchRefreshMs;
+  private watchRefreshAt: number | null = null;
   private watchSerial: Promise<void> = Promise.resolve();
   private watchQueueDepth = 0;
   private runnerRates = new Map<string, { window: number; count: number }>();
@@ -135,6 +136,7 @@ export class SessionRelayDO extends DurableObject<Env> {
         this.purged = state?.purged ?? false;
         this.replayFloor = this.seq;
         this.alarmAt = await ctx.storage.getAlarm();
+        this.watchRefreshAt = (await ctx.storage.get<number>(watchRefreshStorageKey)) ?? null;
         this.hydrateSockets();
       })
     );
@@ -227,6 +229,8 @@ export class SessionRelayDO extends DurableObject<Env> {
         });
         this.db.delete(relayWatches).where(eq(relayWatches.user_id, row.user_id)).run();
       }
+      this.watchRefreshAt = null;
+      await this.ctx.storage.delete(watchRefreshStorageKey);
       this.hasWatches = false;
     } finally {
       await this.schedule();
@@ -373,12 +377,13 @@ export class SessionRelayDO extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     this.alarmAt = null;
     this.sweep(true);
+    const now = Date.now();
     const users = new Map<string, Pick<LiveTicket, 'userID' | 'tenant' | 'sessionID'>>();
     for (const [ws, state] of this.sockets()) {
       if (
         state.ticket.role !== 'runner' &&
         !state.reauthNotified &&
-        state.ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs <= Date.now()
+        state.ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs <= now
       ) {
         state.reauthNotified = true;
         this.saveAttachment(ws, state);
@@ -389,7 +394,10 @@ export class SessionRelayDO extends DurableObject<Env> {
       if (!state.closed && state.ticket.role !== 'runner')
         users.set(state.ticket.userID, state.ticket);
     }
-    if (Date.now() >= this.watchRefreshAt) {
+    if (this.watchState() && (this.watchRefreshAt === null || now >= this.watchRefreshAt)) {
+      const nextWatchRefreshAt = now + watchRefreshMs;
+      await this.ctx.storage.put(watchRefreshStorageKey, nextWatchRefreshAt);
+      this.watchRefreshAt = nextWatchRefreshAt;
       for (const row of this.db.select().from(relayWatches).all()) {
         users.set(row.user_id, {
           tenant: tenantSchema.parse(row.tenant),
@@ -398,7 +406,6 @@ export class SessionRelayDO extends DurableObject<Env> {
         });
       }
       for (const ticket of users.values()) this.ctx.waitUntil(this.notifyWatch(ticket));
-      this.watchRefreshAt = Date.now() + watchRefreshMs;
     }
     this.refreshWatchState();
     await this.schedule();
@@ -734,6 +741,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       tenant: ticket.tenant,
       sessionID: ticket.sessionID,
     };
+    const hadWatches = this.watchState();
     syncPhase(
       this.env,
       'relayWatch',
@@ -750,11 +758,18 @@ export class SessionRelayDO extends DurableObject<Env> {
           .run(),
       subject.tenant.type
     );
+    let initialWatchRefreshAt: number | undefined;
+    if (!hadWatches && this.watchRefreshAt === null) {
+      initialWatchRefreshAt = Date.now() + watchRefreshMs;
+      this.watchRefreshAt = initialWatchRefreshAt;
+    }
     this.hasWatches = true;
     const queuedAt = metricsEnabled(this.env) ? performance.now() : 0;
     this.watchQueueDepth++;
     const task = this.watchSerial
       .then(async () => {
+        if (initialWatchRefreshAt !== undefined)
+          await this.ctx.storage.put(watchRefreshStorageKey, initialWatchRefreshAt);
         diagnostic(this.env, {
           operation: 'relayWatch',
           stage: 'watch_queue',
@@ -794,6 +809,11 @@ export class SessionRelayDO extends DurableObject<Env> {
             subject.tenant.type
           );
           this.hasWatches = undefined;
+          if (!this.watchState()) {
+            this.watchRefreshAt = null;
+            await this.ctx.storage.delete(watchRefreshStorageKey);
+          }
+          await this.schedule();
         }
       })
       .catch(error => {
@@ -1256,7 +1276,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (this.earliestViewerExpAt !== null) next = Math.min(next, this.earliestViewerExpAt);
     if (this.earliestReauthAt !== null)
       next = Math.min(next, Math.max(now + 1, this.earliestReauthAt));
-    if (this.watchState()) next = Math.min(next, this.watchRefreshAt);
+    if (this.watchState()) next = Math.min(next, this.watchRefreshAt ?? now);
     const commandAt = this.commandExpiryDeadline();
     if (commandAt !== null) next = Math.min(next, commandAt);
     const receiptAt = this.receiptExpiryDeadline();

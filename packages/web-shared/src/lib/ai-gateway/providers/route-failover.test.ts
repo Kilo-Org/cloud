@@ -1738,3 +1738,94 @@ describe('sendUpstreamWithFailover lazy request clones', () => {
     });
   });
 });
+
+describe('sendUpstreamWithFailover trace context', () => {
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const tracestate = 'congo=t61rcWkgMzE';
+  const traceContext = { traceparent, tracestate, traceId };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(performance, 'now').mockImplementation(() => 0);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function warningMetadata() {
+    return jest.mocked(console.warn).mock.calls.map(call => call[1]);
+  }
+
+  it('logs traceId on each failover warning and propagates trace context to every attempt', async () => {
+    mockedSendUpstreamAttempt
+      .mockResolvedValueOnce(failedAttempt(503))
+      .mockResolvedValueOnce(failedAttempt(502))
+      .mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover(
+      { ...input(route('primary-secret-key')), traceContext },
+      failoverTo(route('second-secret-key'), route('third-secret-key'))
+    );
+
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(3);
+    for (const [attemptInput] of mockedSendUpstreamAttempt.mock.calls) {
+      expect(attemptInput.traceContext).toEqual(traceContext);
+    }
+    expect(warningMetadata()).toHaveLength(2);
+    for (const metadata of warningMetadata()) {
+      expect(metadata).toMatchObject({ traceId });
+      expect(JSON.stringify(metadata)).not.toMatch(/traceparent|tracestate|secret-key/);
+    }
+  });
+
+  it('propagates trace context when there are no failover routes', async () => {
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover({ ...input(route('primary-key')), traceContext }, []);
+
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+    expect(mockedSendUpstreamAttempt.mock.calls[0]?.[0].traceContext).toEqual(traceContext);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs traceId with the error code for streamed admission refusals and retries with trace context', async () => {
+    mockedSendUpstreamAttempt
+      .mockResolvedValueOnce({
+        type: 'success',
+        response: new Response('', { status: 200 }),
+        streamErrorCode: 'rate_limit_exceeded',
+        toolsAvailable: [],
+        toolsUsed: [],
+      })
+      .mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover(
+      { ...input(route('primary-secret-key')), traceContext },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
+    expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].traceContext).toEqual(traceContext);
+    expect(warningMetadata()).toEqual([
+      expect.objectContaining({ errorCode: 'rate_limit_exceeded', traceId }),
+    ]);
+  });
+
+  it('omits traceId from failover warnings and leaves attempts without trace context when absent', async () => {
+    mockedSendUpstreamAttempt
+      .mockResolvedValueOnce(failedAttempt(503))
+      .mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover(input(route('primary-key')), failoverTo(route('failover-key')));
+
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
+    for (const [attemptInput] of mockedSendUpstreamAttempt.mock.calls) {
+      expect('traceContext' in attemptInput).toBe(false);
+    }
+    expect(warningMetadata()).toHaveLength(1);
+    expect(warningMetadata()[0]).not.toHaveProperty('traceId');
+  });
+});

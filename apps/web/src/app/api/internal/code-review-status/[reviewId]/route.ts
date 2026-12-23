@@ -1826,6 +1826,13 @@ export async function POST(
       getManualCodeReviewConfig(review) === null
         ? await resolveOrgCodeReviewAgentConfig(review)
         : null;
+    // Server-side key used to derive the run-scoped manifest nonce that the coordinator
+    // prompt embedded. Required when parsing the council manifest so a quoted/injected
+    // marker cannot satisfy the merge gate.
+    const councilCallbackTokenSecret =
+      status === 'completed' && review.review_type === 'council'
+        ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
+        : '';
 
     if (gitlabMissingSummaryApplied) {
       // The confirmed-missing path already failed the parent and the accepted
@@ -1851,6 +1858,7 @@ export async function POST(
         review,
         lastAssistantMessageText: rawPayload.lastAssistantMessageText,
         orgAgentConfig: councilOrgAgentConfig,
+        callbackTokenSecret: councilCallbackTokenSecret || null,
       });
       const completionResult = await finalizeCompletedCodeReviewWithAnalytics({
         codeReviewId: reviewId,
@@ -2416,6 +2424,7 @@ export async function POST(
         review,
         lastAssistantMessageText: rawPayload.lastAssistantMessageText,
         orgAgentConfig: councilOrgAgentConfig,
+        callbackTokenSecret: councilCallbackTokenSecret || null,
       });
     }
 

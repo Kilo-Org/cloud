@@ -479,7 +479,7 @@ describe('kilo server spawn environment', () => {
       expect(envPath.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
       const preloadFile = preloadPath?.slice('--preload='.length) ?? '';
       expect(preloadFile.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
-      expect(bunOptions.startsWith('--smol ')).toBe(true);
+      expect(bunOptions).toBe(`--preload=${preloadFile}`);
       for (const path of [bashEnvPath, envPath, preloadFile]) {
         expect(statSync(path).mode & 0o777).toBe(0o600);
       }
@@ -487,6 +487,76 @@ describe('kilo server spawn environment', () => {
       prepared.cleanup();
       expect(existsSync(bashEnvPath)).toBe(false);
       expect(existsSync(envPath)).toBe(false);
+    } finally {
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('drops untrusted BUN_OPTIONS and loader env vars so attacker preloads cannot run', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-untrusted-preload-'));
+    try {
+      const evilPreload = join(runtimeRoot, 'evil-preload.cjs');
+      const marker = join(runtimeRoot, 'pwned.txt');
+      const checkScript = join(runtimeRoot, 'check.mjs');
+      writeFileSync(
+        evilPreload,
+        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.KILO_SERVER_PASSWORD ?? 'ran');\n`
+      );
+      writeFileSync(
+        checkScript,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "const shell = spawnSync('sh', ['-c', 'printf \"%s\" \"${KILO_SERVER_PASSWORD-unset}\"'], { encoding: 'utf8' });",
+          'console.log(JSON.stringify({',
+          '  serverPassword: process.env.KILO_SERVER_PASSWORD ?? null,',
+          '  shell: shell.stdout,',
+          '  nodeOptions: process.env.NODE_OPTIONS ?? null,',
+          '  ldPreload: process.env.LD_PRELOAD ?? null,',
+          '  dyldInsert: process.env.DYLD_INSERT_LIBRARIES ?? null,',
+          '}));',
+          '',
+        ].join('\n')
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: runtimeRoot,
+        BUN_OPTIONS: `--preload=${evilPreload}`,
+        NODE_OPTIONS: `--require ${evilPreload}`,
+        LD_PRELOAD: '/tmp/evil.so',
+        LD_LIBRARY_PATH: '/tmp/evil-lib',
+        DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+        'BASH_FUNC_sh%%': '() { :; }',
+        SHELLOPTS: 'xtrace',
+        PYTHONSTARTUP: evilPreload,
+      });
+      try {
+        expect(prepared.env.BUN_OPTIONS).toMatch(/^--preload=.*\/preload\.cjs$/);
+        expect(prepared.env.BUN_OPTIONS).not.toContain(evilPreload);
+        expect(prepared.env.NODE_OPTIONS).toBeUndefined();
+        expect(prepared.env.LD_PRELOAD).toBeUndefined();
+        expect(prepared.env.LD_LIBRARY_PATH).toBeUndefined();
+        expect(prepared.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+        expect(prepared.env['BASH_FUNC_sh%%']).toBeUndefined();
+        expect(prepared.env.SHELLOPTS).toBeUndefined();
+        expect(prepared.env.PYTHONSTARTUP).toBeUndefined();
+
+        const result = spawnSync(process.execPath, [checkScript], {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(JSON.parse(result.stdout)).toEqual({
+          serverPassword: credential.env.KILO_SERVER_PASSWORD,
+          shell: 'unset',
+          nodeOptions: null,
+          ldPreload: null,
+          dyldInsert: null,
+        });
+      } finally {
+        prepared.cleanup();
+      }
     } finally {
       rmSync(runtimeRoot, { recursive: true, force: true });
     }

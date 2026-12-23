@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its
@@ -60,6 +61,26 @@ export type PrepareKiloServerSpawnEnvDeps = {
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
+
+/**
+ * Loader and shell-hook variables stripped before launching the privileged
+ * `kilo serve` process. `BUN_OPTIONS` is replaced wholesale with the wrapper's
+ * own credential-scrubbing preload.
+ */
+const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
+  BUN_OPTIONS: true,
+  NODE_OPTIONS: true,
+  PROMPT_COMMAND: true,
+  IFS: true,
+  CDPATH: true,
+  SHELLOPTS: true,
+  BASHOPTS: true,
+  ZDOTDIR: true,
+  PYTHONSTARTUP: true,
+  PERL5OPT: true,
+  RUBYOPT: true,
+};
+
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -357,7 +378,6 @@ export function prepareKiloServerSpawnEnv(
   const envPath = join(directory, 'env.sh');
   const preloadPath = join(directory, 'preload.cjs');
   const preloadOption = `--preload=${preloadPath}`;
-  const existingBunOptions = env.BUN_OPTIONS?.trim();
   try {
     const originals = { BASH_ENV: env.BASH_ENV ?? '', ENV: env.ENV ?? '' };
     writeFileSync(bashEnvPath, scrubScript('BASH_ENV', originals), { mode: 0o600 });
@@ -372,15 +392,21 @@ export function prepareKiloServerSpawnEnv(
     throw error;
   }
   let cleaned = false;
+  const sanitizedEnv: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (
+      !Object.hasOwn(KILO_SERVER_STRIPPED_ENV_VARS, name) &&
+      !EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      sanitizedEnv[name] = value;
+    }
+  }
   return {
     env: {
-      ...env,
+      ...sanitizedEnv,
       BASH_ENV: bashEnvPath,
       ENV: envPath,
-      BUN_OPTIONS:
-        existingBunOptions === undefined || existingBunOptions.length === 0
-          ? preloadOption
-          : `${existingBunOptions} ${preloadOption}`,
+      BUN_OPTIONS: preloadOption,
     },
     cleanup() {
       if (cleaned) return;

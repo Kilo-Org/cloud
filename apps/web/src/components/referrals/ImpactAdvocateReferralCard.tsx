@@ -1,15 +1,21 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle } from 'lucide-react';
 import React, { createElement, useEffect, useState } from 'react';
 
-import { IMPACT_ADVOCATE_TOKEN_URL } from './ImpactAdvocateReferralCard.utils';
+import { useUser } from '@/hooks/useUser';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import {
+  IMPACT_ADVOCATE_TOKEN_MAX_TTL_MS,
+  IMPACT_ADVOCATE_TOKEN_QUERY_KEY,
+  IMPACT_ADVOCATE_TOKEN_URL,
+  getImpactAdvocateTokenQueryKey,
+  getImpactAdvocateTokenStaleTimeMs,
+  type ImpactAdvocateWidgetToken,
+} from './ImpactAdvocateReferralCard.utils';
 
-type WidgetToken = {
-  token: string;
-  widgetId: string;
-};
+type WidgetToken = ImpactAdvocateWidgetToken;
 
 type WidgetState =
   | { status: 'loading' }
@@ -33,6 +39,8 @@ async function getWidgetToken(): Promise<WidgetToken> {
   const payload = (await response.json().catch(() => null)) as {
     token?: string;
     widgetId?: string;
+    expiresAt?: string;
+    expiresIn?: number;
     error?: string;
   } | null;
 
@@ -46,7 +54,14 @@ async function getWidgetToken(): Promise<WidgetToken> {
     throw new Error(payload?.error ?? 'Referral sharing is temporarily unavailable.');
   }
 
-  return { token: payload.token, widgetId: payload.widgetId };
+  return {
+    token: payload.token,
+    widgetId: payload.widgetId,
+    ...(typeof payload.expiresAt === 'string' ? { expiresAt: payload.expiresAt } : {}),
+    ...(typeof payload.expiresIn === 'number' && Number.isFinite(payload.expiresIn)
+      ? { expiresIn: payload.expiresIn }
+      : {}),
+  };
 }
 
 export function WidgetFallbackContent({ hasTimedOut }: { hasTimedOut: boolean }) {
@@ -110,10 +125,25 @@ export function WidgetContent({ state }: { state: WidgetState }) {
   }
 }
 
-export function ImpactAdvocateReferralWidget() {
+function AuthenticatedImpactAdvocateWidget({
+  userId,
+  userEmail,
+}: {
+  userId: string;
+  userEmail: string;
+}) {
   const tokenQuery = useQuery({
-    queryKey: ['impact-advocate-widget-token'],
+    queryKey: getImpactAdvocateTokenQueryKey(userId, userEmail),
     queryFn: getWidgetToken,
+    // Reuse the token until shortly before the server-issued expiry, with the JWT `exp` as a
+    // fallback. Unknown expiry fails closed to 0 so it is never over-cached. Measure from
+    // `dataUpdatedAt` because TanStack Query adds `staleTime` to it when checking staleness.
+    staleTime: query =>
+      getImpactAdvocateTokenStaleTimeMs(
+        query.state.data,
+        query.state.dataUpdatedAt > 0 ? query.state.dataUpdatedAt : Date.now()
+      ),
+    gcTime: IMPACT_ADVOCATE_TOKEN_MAX_TTL_MS,
     retry: false,
   });
 
@@ -146,4 +176,68 @@ export function ImpactAdvocateReferralWidget() {
       <WidgetContent state={state} />
     </div>
   );
+}
+
+export function ImpactAdvocateReferralWidget() {
+  const queryClient = useQueryClient();
+  const { data: user } = useUser();
+  const userId = typeof user?.id === 'string' && user.id.length > 0 ? user.id : null;
+  const userEmail =
+    typeof user?.google_user_email === 'string' && user.google_user_email.length > 0
+      ? user.google_user_email
+      : null;
+  const identityKey = userId !== null && userEmail !== null ? `${userId}\u0000${userEmail}` : null;
+  const [signedOutIdentity, setSignedOutIdentity] = useState<string | null>(null);
+
+  if (identityKey === null && signedOutIdentity !== null) {
+    setSignedOutIdentity(null);
+  }
+
+  const hasIdentity = identityKey !== null;
+  const identitySignedOut = hasIdentity && signedOutIdentity === identityKey;
+
+  // Keep at most one user's token cached. A new identity prunes previous users immediately;
+  // losing the identity (sign-out) removes every token entry.
+  useEffect(() => {
+    const cachedTokenQueries = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: [IMPACT_ADVOCATE_TOKEN_QUERY_KEY] });
+    for (const query of cachedTokenQueries) {
+      if (hasIdentity && query.queryKey[1] === userId && query.queryKey[2] === userEmail) {
+        continue;
+      }
+      void queryClient.cancelQueries({ queryKey: query.queryKey, exact: true });
+      queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+    }
+    if (!hasIdentity) {
+      delete window.impactToken;
+    }
+  }, [queryClient, hasIdentity, userId, userEmail]);
+
+  // A peer tab's confirmed sign-out reaches this tab as a storage notice. Drop the cached token
+  // and stop using it immediately, before the session provider re-validates the identity.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      if (identityKey !== null) {
+        setSignedOutIdentity(identityKey);
+      }
+      void queryClient.cancelQueries({ queryKey: [IMPACT_ADVOCATE_TOKEN_QUERY_KEY] });
+      queryClient.removeQueries({ queryKey: [IMPACT_ADVOCATE_TOKEN_QUERY_KEY] });
+      delete window.impactToken;
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [identityKey, queryClient]);
+
+  if (userId === null || userEmail === null || identitySignedOut) {
+    return (
+      <div className="w-full">
+        <WidgetContent state={{ status: 'loading' }} />
+      </div>
+    );
+  }
+
+  return <AuthenticatedImpactAdvocateWidget userId={userId} userEmail={userEmail} />;
 }

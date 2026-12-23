@@ -17,11 +17,12 @@ import { useProfileMutations, type ProfileKiloCommand } from '@/hooks/useCloudAg
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
+  BUILTIN_COMMAND_NAMES,
+  COMMAND_NAME_PATTERN,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
-} from '@kilocode/cloud-agent-profile';
-import { COMMAND_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
+} from '@kilocode/app-shared/agent-profile';
 
 type Props = {
   profileId: string;
@@ -226,11 +227,15 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   );
   const [saving, setSaving] = useState(false);
 
-  const nameValid = COMMAND_NAME_PATTERN.test(form.name);
+  const nameValid = COMMAND_NAME_PATTERN.test(form.name) && !BUILTIN_COMMAND_NAMES.has(form.name);
 
   const handleSave = async () => {
     if (!form.name.trim()) {
       toast.error('Command name is required');
+      return;
+    }
+    if (BUILTIN_COMMAND_NAMES.has(form.name)) {
+      toast.error('Name conflicts with a built-in command; choose a different name');
       return;
     }
     if (!nameValid) {

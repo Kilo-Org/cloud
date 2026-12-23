@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
@@ -6,6 +9,7 @@ import type { ServiceTokens } from '../src/types';
 import {
   DEFAULT_SETTINGS,
   VERCEL_EXCHANGE_URL,
+  getVercelRuntimeOidcToken,
   vercelExchange,
   vercelIdentity,
   type Exchange,
@@ -26,6 +30,7 @@ function nowSeconds(): number {
 const DEPLOYMENT = {
   owner: 'kilocode',
   iss: 'https://oidc.vercel.com/kilocode',
+  aud: 'https://vercel.com/kilocode',
   owner_id: 'team_T1',
   project_id: 'prj_P1',
   environment: 'production',
@@ -214,6 +219,223 @@ describe('vercelIdentity', () => {
     await expect(identity()).rejects.toThrow(
       'no Vercel token for the STS audience: the base token lacks a deployment claim'
     );
+  });
+});
+
+describe('runtime OIDC base token source (env/file only)', () => {
+  const REQ_CONTEXT_SYMBOL = Symbol.for('@vercel/request-context');
+
+  async function withRuntimeOidcState(
+    setup: {
+      envToken?: string;
+      tokenFile?: string;
+      requestHeaderToken?: string;
+    },
+    run: () => Promise<void>
+  ): Promise<void> {
+    const prevToken = process.env.VERCEL_OIDC_TOKEN;
+    const prevFile = process.env.VERCEL_OIDC_TOKEN_FILE;
+    const globalRecord = globalThis as typeof globalThis & {
+      [REQ_CONTEXT_SYMBOL]?: unknown;
+    };
+    const hadReqContext = REQ_CONTEXT_SYMBOL in globalRecord;
+    const prevReqContext = globalRecord[REQ_CONTEXT_SYMBOL];
+
+    if (setup.envToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+    else process.env.VERCEL_OIDC_TOKEN = setup.envToken;
+
+    if (setup.tokenFile === undefined) delete process.env.VERCEL_OIDC_TOKEN_FILE;
+    else process.env.VERCEL_OIDC_TOKEN_FILE = setup.tokenFile;
+
+    if (setup.requestHeaderToken === undefined) {
+      delete globalRecord[REQ_CONTEXT_SYMBOL];
+    } else {
+      const headerToken = setup.requestHeaderToken;
+      globalRecord[REQ_CONTEXT_SYMBOL] = {
+        get: () => ({ headers: { 'x-vercel-oidc-token': headerToken } }),
+      };
+    }
+
+    try {
+      await run();
+    } finally {
+      if (prevToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+      else process.env.VERCEL_OIDC_TOKEN = prevToken;
+
+      if (prevFile === undefined) delete process.env.VERCEL_OIDC_TOKEN_FILE;
+      else process.env.VERCEL_OIDC_TOKEN_FILE = prevFile;
+
+      if (hadReqContext) globalRecord[REQ_CONTEXT_SYMBOL] = prevReqContext;
+      else delete globalRecord[REQ_CONTEXT_SYMBOL];
+    }
+  }
+
+  it('ignores inbound x-vercel-oidc-token request-context headers and uses VERCEL_OIDC_TOKEN instead of selecting a victim cache entry', async () => {
+    const cache = memoryCache();
+    const exp = nowSeconds() + 7200;
+    const victimBase = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_VICTIM',
+      iat: nowSeconds(),
+      exp,
+    });
+    const ownBase = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_OWN',
+      iat: nowSeconds(),
+      exp,
+    });
+
+    // Seed the shared Runtime Cache with the victim deployment's exchanged STS token.
+    const victimIdentity = vercelIdentity({
+      stsAudience: STS,
+      cache,
+      getBaseToken: async () => victimBase,
+      exchange: exchangeLikeVercel().exchange,
+      settings: { jitterMs: 1, settleMs: 1 },
+    });
+    const victimExchanged = await victimIdentity();
+
+    await withRuntimeOidcState({ envToken: ownBase, requestHeaderToken: victimBase }, async () => {
+      const { exchange, calls } = exchangeLikeVercel();
+      // Default getBaseToken: must read process.env.VERCEL_OIDC_TOKEN, never request headers.
+      const identity = vercelIdentity({
+        stsAudience: STS,
+        cache,
+        exchange,
+        settings: { jitterMs: 1, settleMs: 1 },
+      });
+
+      // Probe must see dpl_OWN (cold), not dpl_VICTIM (warm in cache).
+      expect(await identity.isExchangedTokenHeld()).toBe(false);
+
+      const exchanged = await identity();
+      expect(exchanged).not.toBe(victimExchanged);
+      expect(calls).toEqual([STS]);
+      expect(
+        JSON.parse(Buffer.from(exchanged.split('.')[1] ?? '', 'base64url').toString('utf8'))
+      ).toMatchObject({
+        deployment_id: 'dpl_OWN',
+        aud: STS,
+      });
+    });
+  });
+
+  it('reads VERCEL_OIDC_TOKEN_FILE on each call and prefers it over VERCEL_OIDC_TOKEN and request headers', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'vercel-oidc-file-'));
+    const tokenFile = join(dir, 'oidc-token');
+    const exp = nowSeconds() + 7200;
+    const fileToken1 = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_FILE_1',
+      iat: nowSeconds(),
+      exp,
+    });
+    const fileToken2 = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_FILE_2',
+      iat: nowSeconds() + 10,
+      exp: exp + 10,
+    });
+    const envToken = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_ENV',
+      iat: nowSeconds(),
+      exp,
+    });
+    const headerToken = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_HEADER',
+      iat: nowSeconds(),
+      exp,
+    });
+
+    try {
+      await writeFile(tokenFile, `${fileToken1}\n`, 'utf8');
+      await withRuntimeOidcState(
+        { tokenFile, envToken, requestHeaderToken: headerToken },
+        async () => {
+          expect(await getVercelRuntimeOidcToken()).toBe(fileToken1);
+
+          const { exchange, calls } = exchangeLikeVercel();
+          const identity = vercelIdentity({
+            stsAudience: STS,
+            cache: memoryCache(),
+            exchange,
+            settings: { jitterMs: 1, settleMs: 1 },
+          });
+
+          const first = await identity();
+          expect(
+            JSON.parse(Buffer.from(first.split('.')[1] ?? '', 'base64url').toString('utf8'))
+          ).toMatchObject({ deployment_id: 'dpl_FILE_1', aud: STS });
+
+          // Rotating the file on disk must be picked up on the next call.
+          await writeFile(tokenFile, `  ${fileToken2}  \n`, 'utf8');
+          const second = await identity();
+          expect(
+            JSON.parse(Buffer.from(second.split('.')[1] ?? '', 'base64url').toString('utf8'))
+          ).toMatchObject({ deployment_id: 'dpl_FILE_2', aud: STS });
+          expect(calls).toEqual([STS, STS]);
+        }
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when VERCEL_OIDC_TOKEN_FILE is empty or unreadable instead of falling back', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'vercel-oidc-empty-'));
+    const emptyFile = join(dir, 'empty-token');
+    const missingFile = join(dir, 'missing-token');
+    const fallbackBase = unsignedJwt({
+      ...DEPLOYMENT,
+      iat: nowSeconds(),
+      exp: nowSeconds() + 7200,
+    });
+
+    try {
+      await writeFile(emptyFile, '   \n', 'utf8');
+      await withRuntimeOidcState(
+        { tokenFile: emptyFile, envToken: fallbackBase, requestHeaderToken: fallbackBase },
+        async () => {
+          await expect(getVercelRuntimeOidcToken()).rejects.toThrow(
+            'The Vercel OIDC token file is empty'
+          );
+        }
+      );
+
+      await withRuntimeOidcState(
+        { tokenFile: missingFile, envToken: fallbackBase, requestHeaderToken: fallbackBase },
+        async () => {
+          await expect(getVercelRuntimeOidcToken()).rejects.toThrow();
+        }
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when neither VERCEL_OIDC_TOKEN_FILE nor VERCEL_OIDC_TOKEN is set even with x-vercel-oidc-token header', async () => {
+    const headerBase = unsignedJwt({
+      ...DEPLOYMENT,
+      iat: nowSeconds(),
+      exp: nowSeconds() + 7200,
+    });
+
+    await withRuntimeOidcState({ requestHeaderToken: headerBase }, async () => {
+      const { exchange, calls } = exchangeLikeVercel();
+      const identity = vercelIdentity({
+        stsAudience: STS,
+        cache: memoryCache(),
+        exchange,
+        settings: { jitterMs: 1, settleMs: 1 },
+      });
+
+      await expect(identity()).rejects.toThrow('Vercel OIDC base token is unavailable');
+      expect(await identity.isExchangedTokenHeld()).toBe(false);
+      expect(calls).toEqual([]);
+    });
   });
 });
 

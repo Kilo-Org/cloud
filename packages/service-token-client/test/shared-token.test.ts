@@ -27,6 +27,7 @@ function unsignedJwt(claims: Record<string, unknown>): string {
 const DEPLOYMENT = {
   owner: 'kilocode',
   iss: 'https://oidc.vercel.com/kilocode',
+  aud: 'https://vercel.com/kilocode',
   owner_id: 'team_T1',
   project_id: 'prj_P1',
   environment: 'production',
@@ -392,6 +393,100 @@ describe('shared exchanged token (D10)', () => {
       detail: 'the base token lacks a deployment claim',
     });
     expect(calls.attempts).toBe(0);
+  });
+
+  it('fails closed on malformed compact JWS base tokens without touching cache or exchange', async () => {
+    const cacheGets = vi.fn(async () => null);
+    const cache: SharedCache = {
+      get: cacheGets,
+      set: async () => {},
+      delete: async () => {},
+    };
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1, claim: false } });
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const validHeader = encode({ alg: 'RS256', typ: 'JWT' });
+    const validPayload = encode({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 });
+
+    const malformed = [
+      '',
+      'not-a-jwt',
+      `${validHeader}.${validPayload}`,
+      `${validHeader}.${validPayload}.sig.extra`,
+      `.${validPayload}.signature`,
+      `${validHeader}.${validPayload}.`,
+      `not-json.${validPayload}.signature`,
+      `${encode(['not', 'an', 'object'])}.${validPayload}.signature`,
+      `${validHeader}.${encode(['not', 'an', 'object'])}.signature`,
+      `${validHeader}.${validPayload}.sig with spaces`,
+    ];
+
+    for (const bad of malformed) {
+      expect(await instance.get(bad, AUDIENCE, exchange)).toMatchObject({
+        status: 'failed',
+        detail: 'the base token lacks a deployment claim',
+        report: { cacheReads: 0, exchangeAttempts: 0 },
+      });
+      expect(await instance.peek(bad, AUDIENCE)).toBe(false);
+    }
+    expect(cacheGets).not.toHaveBeenCalled();
+    expect(calls.attempts).toBe(0);
+  });
+
+  it('fails closed on base tokens with wrong iss, aud, owner, act, or missing exp even when the deployment is cached', async () => {
+    const inner = fakeCache(0);
+    let cacheGets = 0;
+    const cache: SharedCache = {
+      get: async key => {
+        cacheGets += 1;
+        return await inner.get(key);
+      },
+      set: async (key, value, options) => await inner.set(key, value, options),
+      delete: async key => await inner.delete(key),
+    };
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1, claim: false } });
+
+    // Warm both instance memory and the shared Runtime Cache for this deployment.
+    const warmed = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(warmed.status).toBe('ok');
+    cacheGets = 0;
+    const warmedExchanges = calls.attempts;
+
+    const invalidIssuerOrAudience: Record<string, unknown>[] = [
+      { iss: undefined },
+      { iss: 'https://evil.example/kilocode' },
+      { iss: 'https://oidc.vercel.com/other' },
+      { iss: 'https://oidc.vercel.com' },
+      { owner: undefined },
+      { owner: 'kilocode/evil' },
+      { aud: undefined },
+      { aud: AUDIENCE },
+      { aud: 'https://vercel.com/other' },
+      { aud: ['https://vercel.com/kilocode'] },
+      { act: ACT },
+    ];
+
+    for (const override of invalidIssuerOrAudience) {
+      const bad = baseToken(override);
+      expect(await instance.get(bad, AUDIENCE, exchange)).toMatchObject({
+        status: 'failed',
+        detail: 'the base token is not a Vercel function token',
+        report: { cacheReads: 0, exchangeAttempts: 0 },
+      });
+      expect(await instance.peek(bad, AUDIENCE)).toBe(false);
+    }
+
+    const noExp = baseToken({ exp: undefined });
+    expect(await instance.get(noExp, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the base token has no exp',
+      report: { cacheReads: 0, exchangeAttempts: 0 },
+    });
+    expect(await instance.peek(noExp, AUDIENCE)).toBe(false);
+
+    expect(cacheGets).toBe(0);
+    expect(calls.attempts).toBe(warmedExchanges);
   });
 
   it('never stores nor serves a token without the team issuer or act STS requires', async () => {

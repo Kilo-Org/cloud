@@ -1743,8 +1743,6 @@ Rules the loader enforces (`src/policy/schema.ts`):
   maintenance issues `CREATE TABLE … PARTITION OF`, `CREATE INDEX`, `DETACH PARTITION` and
   `DROP TABLE` as the runtime login from `app/api/cron/usage-partition-maintenance`,
   `app/api/cron/cleanup-webhook-events`, and `withWebhookEventPartitions` on the webhook write path.
-  Until retired, `app/api/cron/microdollar-usage-backfill` also builds and repairs leaf indexes
-  with `CREATE INDEX CONCURRENTLY` and `DROP INDEX CONCURRENTLY`.
   `app/api/cron/analyze-partitioned-tables` filters on `pg_has_role(c.relowner, 'USAGE')`, so after
   the strip it silently skips every parent; PG 15 has no `MAINTAIN`, so it needs owner credentials
   or a migration-time `ANALYZE`. Those paths must move first; until they do, the script refuses

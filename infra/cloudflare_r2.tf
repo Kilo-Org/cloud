@@ -60,6 +60,74 @@ locals {
       name         = "webhook-events"
       jurisdiction = "default"
     }
+    all_user_projects = {
+      name         = "all-user-projects"
+      jurisdiction = "default"
+    }
+    app_builder_assets = {
+      name         = "app-builder-assets"
+      jurisdiction = "default"
+    }
+    app_builder_chat_images = {
+      name         = "app-builder-chat-images"
+      jurisdiction = "default"
+    }
+    app_builder_templates = {
+      name         = "app-builder-templates"
+      jurisdiction = "default"
+    }
+    cache = {
+      name         = "cache"
+      jurisdiction = "default"
+    }
+    factory_outputs = {
+      name         = "factory-outputs"
+      jurisdiction = "default"
+    }
+    hightouch_storage = {
+      name         = "hightouch-storage"
+      jurisdiction = "default"
+    }
+    kilo_bench_prod = {
+      name         = "kilo-bench-prod"
+      jurisdiction = "default"
+    }
+    kilo_context = {
+      name         = "kilo-context"
+      jurisdiction = "default"
+    }
+    kilo_context_workspace = {
+      name         = "kilo-context-workspace"
+      jurisdiction = "default"
+    }
+    kiloclaw_data = {
+      name         = "kiloclaw-data"
+      jurisdiction = "default"
+    }
+    kiloclaw_data_export = {
+      name         = "kiloclaw-data-export"
+      jurisdiction = "default"
+    }
+    nteract_pages_libraries = {
+      name         = "nteract-pages-libraries"
+      jurisdiction = "default"
+    }
+    o11y_data_export = {
+      name         = "o11y-data-export"
+      jurisdiction = "default"
+    }
+    stripe_pdfs = {
+      name         = "stripe-pdfs"
+      jurisdiction = "default"
+    }
+    supermassive_black_hole_raw = {
+      name         = "supermassive-black-hole-raw"
+      jurisdiction = "default"
+    }
+    support_bot_docs = {
+      name         = "support-bot-docs"
+      jurisdiction = "default"
+    }
   }
 }
 

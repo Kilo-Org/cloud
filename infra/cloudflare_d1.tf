@@ -16,6 +16,22 @@ locals {
       name = "pages-dev-usage"
       id   = "8691d489-5105-49f4-bbec-63ecbca319e9"
     }
+    factory = {
+      name = "factory"
+      id   = "0bd33dbb-88ce-4a67-8827-4bd47449da27"
+    }
+    zcorp_factory = {
+      name = "zcorp-factory"
+      id   = "9ab30fcf-6060-4629-b088-0aa38235ae7a"
+    }
+    kilo_bench_prod = {
+      name = "kilo-bench-prod"
+      id   = "58b26979-7e2f-45c7-b6af-ca104a0b287c"
+    }
+    abuse_rules_db = {
+      name = "abuse_rules_db"
+      id   = "2b0fde69-21b7-424e-aef8-726a527cd00c"
+    }
   }
 }
 

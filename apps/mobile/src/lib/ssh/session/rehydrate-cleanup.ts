@@ -43,14 +43,13 @@ export function closePreReadStale(
   for (const entry of live.values()) {
     const nativeSessionId = entry.nativeSessionId;
     if (
-      nativeSessionId === null ||
-      preRead.get(entry.id) !== nativeSessionId ||
-      alive?.has(nativeSessionId)
+      nativeSessionId !== null &&
+      preRead.get(entry.id) === nativeSessionId &&
+      alive?.has(nativeSessionId) !== true
     ) {
-      continue;
+      closeStale(entry.id);
+      closed += 1;
     }
-    closeStale(entry.id);
-    closed += 1;
   }
   return closed;
 }

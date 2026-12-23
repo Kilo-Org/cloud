@@ -13,6 +13,14 @@ import {
 } from 'jose';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import {
+  invalidateJwks,
+  loadProviderJwks,
+  normalizeJwksUrl,
+  peekJwks,
+  type JwkKey,
+  type JwksFetchOutcome,
+} from '../../jwks-cache';
 import { readBoundedText } from '../../request-body';
 import type { ClientCredentials, SsoConfig } from './config';
 import {
@@ -48,7 +56,6 @@ import type { ProviderIdentity } from './store';
 const CALL_TIMEOUT_MS = 10_000;
 /** A provider's token and identity answers are small documents, never held whole beyond this. */
 const PROVIDER_RESPONSE_MAX_BYTES = 64 * 1024;
-const KEY_SET_CACHE_MS = 10 * 60 * 1000;
 const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
@@ -397,48 +404,35 @@ export function normalizeEmail(value: string | null | undefined): string | null 
 
 type IdTokenAlgorithm = OidcSpec['idTokenAlgorithms'][number];
 
-type KeySetState = {
-  keySet: JWTVerifyGetKey | null;
-  expiresAt: number;
+type DerivedKeySet = {
+  generation: number;
   fetchedAt: number;
-  /** Attempt generation: a concurrent failure from an older generation charges no backoff. */
-  epoch: number;
-  /**
-   * Monotonic sequence assigned when a fetch starts, and the newest-started attempt whose outcome
-   * has been applied (or an invalidation barrier). A later-started success must win regardless of
-   * which fetch settles first.
-   */
-  attemptSeq: number;
-  latestAppliedSeq: number;
-  backoffUntil: number;
-  consecutiveFailures: number;
-  lastFailureReason: string | null;
-  refusedUntil: number;
-  lastRefusalReason: string | null;
+  keySet: JWTVerifyGetKey;
 };
 
-/** Plain isolate state: no promise is ever shared across requests. */
-const keySets = new Map<string, KeySetState>();
+/**
+ * Imported/algorithm-filtered views derived from canonical raw keys, keyed by normalized URL and
+ * algorithm allowlist and bound to the canonical entry's generation/fetchedAt so refresh or
+ * invalidation discards them.
+ */
+const derivedKeySets = new Map<string, DerivedKeySet>();
+const DERIVED_KEY_SET_MAX_ENTRIES = 256;
 
-function keySetState(jwksUri: string): KeySetState {
-  let state = keySets.get(jwksUri);
-  if (state === undefined) {
-    state = {
-      keySet: null,
-      expiresAt: 0,
-      fetchedAt: 0,
-      epoch: 0,
-      attemptSeq: 0,
-      latestAppliedSeq: 0,
-      backoffUntil: 0,
-      consecutiveFailures: 0,
-      lastFailureReason: null,
-      refusedUntil: 0,
-      lastRefusalReason: null,
-    };
-    keySets.set(jwksUri, state);
+function derivedKeySetKey(jwksUri: string, algorithms: readonly IdTokenAlgorithm[]): string {
+  return `${normalizeJwksUrl(jwksUri)}\u0000${[...algorithms].sort().join(',')}`;
+}
+
+function cacheDerivedKeySet(
+  key: string,
+  generation: number,
+  fetchedAt: number,
+  keySet: JWTVerifyGetKey
+): void {
+  if (!derivedKeySets.has(key) && derivedKeySets.size >= DERIVED_KEY_SET_MAX_ENTRIES) {
+    const oldest = derivedKeySets.keys().next().value;
+    if (oldest !== undefined) derivedKeySets.delete(oldest);
   }
-  return state;
+  derivedKeySets.set(key, { generation, fetchedAt, keySet });
 }
 
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
@@ -551,19 +545,12 @@ async function cancelResponseBody(response: Response): Promise<void> {
   }
 }
 
-type KeySetFetchResult =
-  | { ok: true; keySet: JWTVerifyGetKey }
-  | { ok: false; kind: 'retryable' | 'refused'; reason: string; retryAfterSeconds?: number };
-
 /**
  * Fetches a provider's JWKS once. Network failures, timeouts, oversized bodies, aborted streams,
  * malformed JSON, 429s, 5xxs and rate-limited 403s are retryable; redirects, other 4xx answers
- * and documents without a usable keys array of well-formed signing keys are refusals.
+ * and documents without a keys array are refusals.
  */
-async function fetchKeySet(
-  jwksUri: string,
-  algorithms: readonly IdTokenAlgorithm[]
-): Promise<KeySetFetchResult> {
+async function fetchKeySet(jwksUri: string): Promise<JwksFetchOutcome> {
   let response: Response;
   try {
     response = await fetchWithTimeout(
@@ -683,29 +670,7 @@ async function fetchKeySet(
   ) {
     return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
   }
-  const keys = await validateKeySet((body as { keys: unknown[] }).keys, algorithms);
-  if (keys === null) return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
-  try {
-    return { ok: true, keySet: createLocalJWKSet({ keys }) };
-  } catch {
-    return { ok: false, kind: 'refused', reason: 'jwks_invalid' };
-  }
-}
-
-/** Drops a cached key set whose material failed verification and bounds refetching. */
-function invalidateKeySet(jwksUri: string, reason: string): void {
-  const state = keySetState(jwksUri);
-  state.epoch += 1;
-  // Every fetch already in flight started before this invalidation and must not re-cache keys.
-  state.latestAppliedSeq = Math.max(state.latestAppliedSeq, state.attemptSeq);
-  state.keySet = null;
-  state.expiresAt = 0;
-  state.fetchedAt = 0;
-  state.backoffUntil = 0;
-  state.consecutiveFailures = 0;
-  state.lastFailureReason = null;
-  state.refusedUntil = Date.now() + KEY_SET_COOLDOWN_MS;
-  state.lastRefusalReason = reason;
+  return { ok: true, keys: (body as { keys: unknown[] }).keys as unknown as JwkKey[] };
 }
 
 async function keySetFor(
@@ -713,114 +678,49 @@ async function keySetFor(
   algorithms: readonly IdTokenAlgorithm[],
   forceRefresh = false
 ): Promise<JWTVerifyGetKey> {
-  const state = keySetState(jwksUri);
-  const now = Date.now();
-  if (state.keySet !== null && !forceRefresh && now < state.expiresAt) return state.keySet;
-  if (now < state.refusedUntil) {
-    throw new ProviderError('refused', state.lastRefusalReason ?? 'jwks_invalid');
-  }
-  if (now < state.backoffUntil) {
-    const remaining = Math.min(
-      MAX_RETRY_AFTER_SECONDS,
-      Math.max(1, Math.ceil((state.backoffUntil - now) / 1000))
-    );
-    throw new ProviderError('retryable', state.lastFailureReason ?? 'jwks_unreachable', remaining);
-  }
-  if (state.keySet !== null && forceRefresh && now - state.fetchedAt < KEY_SET_COOLDOWN_MS) {
-    return state.keySet;
-  }
-
-  const attemptEpoch = state.epoch;
-  state.attemptSeq += 1;
-  const attemptSeq = state.attemptSeq;
-  const result = await fetchKeySet(jwksUri, algorithms);
-  const finishedAt = Date.now();
-
-  if (!result.ok) {
-    if (result.kind === 'refused') {
-      // Deterministic refusals are negative-cached for the cooldown window so a cold or
-      // unknown-kid request cannot refetch on every attempt during an upstream misconfiguration.
-      if (state.epoch === attemptEpoch) {
-        state.epoch += 1;
-        state.latestAppliedSeq = Math.max(state.latestAppliedSeq, attemptSeq);
-        state.refusedUntil = finishedAt + KEY_SET_COOLDOWN_MS;
-        state.lastRefusalReason = result.reason;
-        state.backoffUntil = 0;
-        state.consecutiveFailures = 0;
-        state.lastFailureReason = null;
+  const derivedKey = derivedKeySetKey(jwksUri, algorithms);
+  const result = await loadProviderJwks<JWTVerifyGetKey>(jwksUri, {
+    forceRefresh,
+    fetch: url => fetchKeySet(url),
+    validate: async (keys, cached) => {
+      if (cached !== null) {
+        const existing = derivedKeySets.get(derivedKey);
+        if (
+          existing !== undefined &&
+          existing.generation === cached.generation &&
+          existing.fetchedAt === cached.fetchedAt
+        ) {
+          return existing.keySet;
+        }
       }
-      throw new ProviderError('refused', result.reason);
-    }
-    // Charge at most one failure per backoff wave: concurrent requests in this isolate may each
-    // fetch (no promise is shared), but only the first settled failure advances the counter and
-    // opens the backoff window.
-    if (state.epoch === attemptEpoch) {
-      state.epoch += 1;
-      state.latestAppliedSeq = Math.max(state.latestAppliedSeq, attemptSeq);
-      state.consecutiveFailures += 1;
-      const exponentialSeconds = Math.min(
-        MAX_RETRY_AFTER_SECONDS,
-        2 ** Math.min(state.consecutiveFailures - 1, 9)
-      );
-      const delaySeconds = Math.min(
-        MAX_RETRY_AFTER_SECONDS,
-        Math.max(1, exponentialSeconds, result.retryAfterSeconds ?? 0)
-      );
-      state.backoffUntil = finishedAt + delaySeconds * 1000;
-      state.lastFailureReason = result.reason;
-      state.refusedUntil = 0;
-      state.lastRefusalReason = null;
-      throw new ProviderError('retryable', result.reason, delaySeconds);
-    }
-    if (finishedAt < state.backoffUntil) {
-      const remaining = Math.min(
-        MAX_RETRY_AFTER_SECONDS,
-        Math.max(1, Math.ceil((state.backoffUntil - finishedAt) / 1000))
-      );
-      throw new ProviderError('retryable', state.lastFailureReason ?? result.reason, remaining);
-    }
-    if (finishedAt < state.refusedUntil) {
-      throw new ProviderError('refused', state.lastRefusalReason ?? 'jwks_invalid');
-    }
-    if (state.keySet !== null && finishedAt < state.expiresAt) return state.keySet;
-    const fallbackDelay = Math.min(
-      MAX_RETRY_AFTER_SECONDS,
-      Math.max(1, result.retryAfterSeconds ?? 1)
-    );
-    throw new ProviderError('retryable', result.reason, fallbackDelay);
+      const validated = await validateKeySet(keys, algorithms);
+      if (validated === null) return null;
+      let keySet: JWTVerifyGetKey;
+      try {
+        keySet = createLocalJWKSet({ keys: validated });
+      } catch {
+        return null;
+      }
+      if (cached !== null) {
+        cacheDerivedKeySet(derivedKey, cached.generation, cached.fetchedAt, keySet);
+      }
+      return keySet;
+    },
+  });
+  if (!result.ok) {
+    throw result.kind === 'refused'
+      ? new ProviderError('refused', result.reason)
+      : new ProviderError('retryable', result.reason, result.retryAfterSeconds);
   }
-
-  if (attemptSeq <= state.latestAppliedSeq) {
-    // A newer-started attempt or an invalidation settled first: keep its cached keys or refusal
-    // rather than letting this older completion overwrite newer state.
-    if (state.keySet !== null) return state.keySet;
-    if (finishedAt < state.refusedUntil) {
-      throw new ProviderError('refused', state.lastRefusalReason ?? 'jwks_invalid');
-    }
-    if (finishedAt < state.backoffUntil) {
-      const remaining = Math.min(
-        MAX_RETRY_AFTER_SECONDS,
-        Math.max(1, Math.ceil((state.backoffUntil - finishedAt) / 1000))
-      );
-      throw new ProviderError(
-        'retryable',
-        state.lastFailureReason ?? 'jwks_unreachable',
-        remaining
-      );
-    }
-    return result.keySet;
+  const existing = derivedKeySets.get(derivedKey);
+  if (
+    existing === undefined ||
+    existing.generation !== result.generation ||
+    existing.fetchedAt !== result.fetchedAt
+  ) {
+    cacheDerivedKeySet(derivedKey, result.generation, result.fetchedAt, result.view);
   }
-  state.epoch += 1;
-  state.latestAppliedSeq = attemptSeq;
-  state.keySet = result.keySet;
-  state.expiresAt = finishedAt + KEY_SET_CACHE_MS;
-  state.fetchedAt = finishedAt;
-  state.backoffUntil = 0;
-  state.consecutiveFailures = 0;
-  state.lastFailureReason = null;
-  state.refusedUntil = 0;
-  state.lastRefusalReason = null;
-  return result.keySet;
+  return result.view;
 }
 
 export const IdTokenClaimsSchema = z.looseObject({
@@ -898,19 +798,20 @@ export async function verifyIdToken(
   // jose validates the compact JWS and its algorithm allowlist before invoking this resolver, so
   // malformed tokens and disallowed algorithms are refused without an outbound JWKS fetch.
   const resolveKey: JWTVerifyGetKey = async (protectedHeader, token) => {
-    const state = keySetState(jwksUri);
+    const snapshot = peekJwks(jwksUri);
     // Record whether the key set was already cached before this call: a key missing from a
     // freshly fetched set is unknown to the provider, whereas a key missing from a cached set
     // during the refresh cooldown may have rotated in after the last fetch.
-    const cachedBefore = state.keySet !== null && Date.now() < state.expiresAt;
+    const cachedBefore = snapshot.keys !== null && Date.now() < snapshot.expiresAt;
     let keys = await keySetFor(jwksUri, spec.idTokenAlgorithms);
     try {
       return await keys(protectedHeader, token);
     } catch (error) {
       if (!(error instanceof errors.JWKSNoMatchingKey)) throw error;
       const now = Date.now();
-      if (state.keySet === null) throw error;
-      const elapsed = now - state.fetchedAt;
+      const current = peekJwks(jwksUri);
+      if (current.keys === null) throw error;
+      const elapsed = now - current.fetchedAt;
       if (elapsed < KEY_SET_COOLDOWN_MS) {
         if (cachedBefore) {
           const remaining = Math.min(
@@ -935,7 +836,7 @@ export async function verifyIdToken(
       throw new ProviderError('refused', `id_token_${error.code}`);
     // A non-JOSE failure during verification is key material WebCrypto could not use (a
     // TypeError or DOMException): refuse it and drop the cached set instead of reporting an outage.
-    invalidateKeySet(jwksUri, 'jwks_invalid');
+    invalidateJwks(jwksUri, 'jwks_invalid');
     throw new ProviderError('refused', 'jwks_invalid');
   }
   // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one

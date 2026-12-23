@@ -11,6 +11,12 @@ import {
 } from 'jose';
 import { z } from 'zod';
 import { IdentityStoreError } from '../../db/client';
+import {
+  clearCanonicalJwksCache,
+  loadBackchannelJwks,
+  type JwkKey,
+  type JwksFetchOutcome,
+} from '../../jwks-cache';
 import { readBoundedText, readMediaBody } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import type { FeedEntry } from '../../revocation/entries';
@@ -35,8 +41,6 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 64 * 1024;
 const MAX_JWKS_BYTES = 1024 * 1024;
 const JWKS_TIMEOUT_MS = 5_000;
-const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
-const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
 const USER_AGENT = 'kilo-uts';
 
@@ -127,21 +131,9 @@ const JwksResponseSchema = z.object({
   keys: z.array(z.record(z.string(), z.unknown())),
 });
 
-type CachedJwks = {
-  keys: readonly JWK[];
-  fetchedAt: number;
-};
-
-// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CachedJwks>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
-
-/** Clears the in-isolate JWKS cache; tests use it between independent runs. */
+/** Clears the canonical in-isolate JWKS cache; tests use it between independent runs. */
 export function clearBackchannelJwksCache(): void {
-  jwksCache.clear();
-  negativeCache.clear();
-  lastForceRefreshAt.clear();
+  clearCanonicalJwksCache();
 }
 
 function nonemptyString(value: unknown): value is string {
@@ -203,7 +195,7 @@ function selectValidRsaSigningKey(keys: readonly JWK[], kid: string): JWK | 'mis
 async function fetchJwksDocument(
   jwksUrl: string,
   fetcher: BackchannelLogoutFetcher
-): Promise<readonly JWK[]> {
+): Promise<JwksFetchOutcome> {
   let response: Response;
   try {
     response = await fetchWithTimeout(
@@ -224,71 +216,52 @@ async function fetchJwksDocument(
       JWKS_TIMEOUT_MS
     );
   } catch {
-    throw new JwksUnavailableError('jwks_fetch_failed');
+    return { ok: false, kind: 'retryable', reason: 'jwks_fetch_failed' };
   }
   if (response.status !== 200) {
     void response.body?.cancel().catch(() => undefined);
-    throw new JwksUnavailableError(`jwks_status_${response.status}`);
+    return {
+      ok: false,
+      kind: response.status === 429 || response.status >= 500 ? 'retryable' : 'refused',
+      reason: `jwks_status_${response.status}`,
+    };
   }
   let text: string | null;
   try {
     text = await readBoundedText(response.body, MAX_JWKS_BYTES);
   } catch {
-    throw new JwksUnavailableError('jwks_body_unreadable');
+    return { ok: false, kind: 'retryable', reason: 'jwks_body_unreadable' };
   }
-  if (text === null) throw new JwksUnavailableError('jwks_too_large');
+  if (text === null) return { ok: false, kind: 'retryable', reason: 'jwks_too_large' };
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(text);
   } catch {
-    throw new JwksUnavailableError('jwks_invalid_json');
+    // A truncated or malformed document is an upstream transfer failure, not a refusal.
+    return { ok: false, kind: 'retryable', reason: 'jwks_invalid_json' };
   }
   const parsed = JwksResponseSchema.safeParse(parsedJson);
-  if (!parsed.success) throw new JwksUnavailableError('jwks_invalid_shape');
-  return parsed.data.keys as JWK[];
+  if (!parsed.success) return { ok: false, kind: 'refused', reason: 'jwks_invalid_shape' };
+  return { ok: true, keys: parsed.data.keys as unknown as JwkKey[] };
 }
 
 /**
- * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL). Uses only
- * plain data in module state, applies a 30s negative cache on fetch failures to avoid outbound
- * fetch amplification, and tracks forced-refresh cooldowns separately from initial/TTL fetches so a
- * rotated key is never dropped as terminal `400`.
+ * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL). All key
+ * set, negative-cache, and forced-refresh cooldown state is owned by the canonical isolate cache.
  */
 export async function readConfiguredJwks(
   jwksUrl: string,
   forceRefresh: boolean,
   fetcher: BackchannelLogoutFetcher = fetch
 ): Promise<JwksLoadResult> {
-  const now = Date.now();
-  const cached = jwksCache.get(jwksUrl);
-  if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return { keys: cached.keys, refreshed: false };
-  }
-  // Before the cooldown: a failed forced refresh starts both, and it is an outage, not a refusal.
-  const negativeUntil = negativeCache.get(jwksUrl);
-  if (negativeUntil !== undefined && now < negativeUntil) {
-    throw new JwksUnavailableError('jwks_negative_cache');
-  }
-  if (forceRefresh) {
-    const lastForced = lastForceRefreshAt.get(jwksUrl);
-    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
-      return {
-        keys: cached?.keys ?? [],
-        refreshed: false,
-        retryAfterSeconds: Math.ceil((lastForced + JWKS_REFRESH_COOLDOWN_MS - now) / 1000),
-      };
-    }
-    lastForceRefreshAt.set(jwksUrl, now);
-  }
-  try {
-    const keys = await fetchJwksDocument(jwksUrl, fetcher);
-    negativeCache.delete(jwksUrl);
-    jwksCache.set(jwksUrl, { keys, fetchedAt: Date.now() });
-    return { keys, refreshed: true };
-  } catch (error) {
-    negativeCache.set(jwksUrl, Date.now() + JWKS_NEGATIVE_CACHE_TTL_MS);
-    throw error;
-  }
+  const result = await loadBackchannelJwks(jwksUrl, forceRefresh, url =>
+    fetchJwksDocument(url, fetcher)
+  );
+  if (!result.ok) throw new JwksUnavailableError(result.reason);
+  const keys = result.keys as unknown as readonly JWK[];
+  return result.retryAfterSeconds === undefined
+    ? { keys, refreshed: result.refreshed }
+    : { keys, refreshed: result.refreshed, retryAfterSeconds: result.retryAfterSeconds };
 }
 
 function normalizeJwksResult(

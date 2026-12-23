@@ -19,6 +19,14 @@ describe('apps/web/vercel.json schedules', () => {
     });
   });
 
+  it('schedules the cloud agent feedback retention cleanup', () => {
+    expect(vercelConfig.schedules['cleanup-cloud-agent-feedback']).toEqual({
+      schedule: '38 3 * * *',
+      path: '/api/cron/cleanup-cloud-agent-feedback',
+      requestMethod: 'GET',
+    });
+  });
+
   it('runs the realtime-close drainer every minute', () => {
     expect(vercelConfig.schedules['dispatch-device-session-realtime-closes']).toEqual({
       schedule: '* * * * *',

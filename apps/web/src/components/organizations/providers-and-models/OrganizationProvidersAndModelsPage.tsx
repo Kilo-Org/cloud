@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
+import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   useOrganizationWithMembers,
@@ -58,6 +59,7 @@ import { AdvancedPoliciesTab } from '@/components/organizations/providers-and-mo
 type Props = {
   organizationId: string;
   role: OrganizationRole;
+  initialOrganization?: Pick<Organization, 'plan' | 'settings'>;
 };
 
 function OrganizationAutoRouting({ organizationId }: { organizationId: string }) {
@@ -89,11 +91,16 @@ function compareRecommendedThenSourceIndex(
   return a.sourceIndex - b.sourceIndex;
 }
 
-export function OrganizationProvidersAndModelsPage({ organizationId, role }: Props) {
+export function OrganizationProvidersAndModelsPage({
+  organizationId,
+  role,
+  initialOrganization,
+}: Props) {
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  if (!organizationData) return null;
+  const organization = organizationData ?? initialOrganization;
+  if (!organization) return null;
 
-  const isEnterprise = organizationData.plan === 'enterprise';
+  const isEnterprise = organization.plan === 'enterprise';
   return (
     <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
@@ -103,10 +110,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           showBackButton={false}
         />
         {isEnterprise ? (
-          <EnterpriseModelAccess
-            organizationId={organizationId}
-            settings={organizationData.settings}
-          />
+          <EnterpriseModelAccess organizationId={organizationId} settings={organization.settings} />
         ) : (
           <OrganizationAutoRouting organizationId={organizationId} />
         )}
@@ -556,7 +560,7 @@ function EnterpriseModelAccess({
           )}
         </TabsContent>
 
-        <TabsContent value="auto-routing" forceMount className="mt-6 data-[state=inactive]:hidden">
+        <TabsContent value="auto-routing" className="mt-6">
           <OrganizationAutoRouting organizationId={organizationId} />
         </TabsContent>
 

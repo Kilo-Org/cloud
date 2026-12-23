@@ -44,6 +44,7 @@ export type GitLabCredentialFence = {
   integrationId: string;
   credentialId: string;
   credentialVersion: number;
+  actor?: GitLabCredentialActor;
   workflow?: { binding: GitLabForgeGrantBinding; ciphertext: string };
   /**
    * Set on an unenrolled STS fallback release: the final last-use update must still see no grant
@@ -291,6 +292,7 @@ export class GitLabCredentialService {
         integrationId: parent.integrationId,
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
+        actor,
         ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
         ...(workflowGrantId === undefined && options.unenrolledFallback === true
           ? {
@@ -375,6 +377,7 @@ export class GitLabCredentialService {
         integrationId: parent.integrationId,
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
+        actor,
       };
       const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
       if (usage !== 'ok') return { status: usage };
@@ -423,6 +426,7 @@ export class GitLabCredentialService {
       integrationId: parent.integrationId,
       credentialId: credential.id,
       credentialVersion: credential.credential_version,
+      actor,
     };
     const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
     if (usage !== 'ok') return { status: usage };

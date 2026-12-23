@@ -1,5 +1,6 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import {
+  kilocode_users,
   organization_memberships,
   organizations,
   platform_integrations,
@@ -13,6 +14,7 @@ import {
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import { and, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { availableAccountCondition } from './account-availability.js';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialCryptoEnv,
@@ -156,6 +158,8 @@ export function buildGitLabOAuthRefreshRowQuery(
       organizationId: organizations.id,
       organizationDeletedAt: organizations.deleted_at,
       membershipId: organization_memberships.id,
+      userBlockedAt: kilocode_users.blocked_at,
+      userBlockedReason: kilocode_users.blocked_reason,
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
       metadata: platform_integrations.metadata,
@@ -164,6 +168,10 @@ export function buildGitLabOAuthRefreshRowQuery(
     .innerJoin(
       platform_oauth_credentials,
       eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
+    )
+    .innerJoin(
+      kilocode_users,
+      and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
     )
     .leftJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
     .leftJoin(
@@ -220,6 +228,10 @@ export function buildLiveGitLabOAuthParentCondition(
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
         .innerJoin(
+          kilocode_users,
+          and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
+        )
+        .innerJoin(
           organizations,
           eq(organizations.id, platform_integrations.owned_by_organization_id)
         )
@@ -248,6 +260,10 @@ export function buildLiveGitLabOAuthParentCondition(
     db
       .select({ id: platform_integrations.id })
       .from(platform_integrations)
+      .innerJoin(
+        kilocode_users,
+        and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
+      )
       .where(
         and(
           ...baseConditions,
@@ -357,6 +373,8 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       loaded.integrationStatus !== 'active' ||
       loaded.suspendedAt !== null ||
       loaded.authInvalidAt !== null ||
+      loaded.userBlockedAt !== null ||
+      loaded.userBlockedReason !== null ||
       credential.id !== input.credential.id ||
       loaded.integrationId !== credential.platform_integration_id ||
       loaded.accountId !== credential.provider_subject_id ||

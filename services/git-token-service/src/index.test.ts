@@ -393,6 +393,7 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
     return {
       status: 'available',
       token: 'at-released-token',
+      userId: 'user-1',
       organizationId,
       integrationId,
       credentialId: '123e4567-e89b-12d3-a456-426614174055',

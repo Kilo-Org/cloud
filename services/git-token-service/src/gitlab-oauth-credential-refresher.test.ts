@@ -88,6 +88,8 @@ function loadedRow(
     organizationId?: string | null;
     organizationDeletedAt?: string | null;
     membershipId?: string | null;
+    userBlockedAt?: string | null;
+    userBlockedReason?: string | null;
   } = {}
 ) {
   const isOrg = input.owner.type === 'org';
@@ -120,6 +122,8 @@ function loadedRow(
     organizationDeletedAt: overrides.organizationDeletedAt ?? null,
     membershipId:
       overrides.membershipId !== undefined ? overrides.membershipId : isOrg ? 'membership-1' : null,
+    userBlockedAt: overrides.userBlockedAt ?? null,
+    userBlockedReason: overrides.userBlockedReason ?? null,
     accountId: '123',
     accountLogin: 'octocat',
     metadata: { gitlab_instance_url: 'https://gitlab.example.com', ...overrides.metadata },
@@ -306,6 +310,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
       organizationId: null,
       organizationDeletedAt: null,
       membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
@@ -345,6 +351,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
       organizationId: null,
       organizationDeletedAt: null,
       membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: {
@@ -439,6 +447,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
       organizationId: null,
       organizationDeletedAt: null,
       membershipId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
       accountId: '123',
       accountLogin: 'octocat',
       metadata: {
@@ -935,6 +945,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const orgLoadQuery = buildGitLabOAuthRefreshRowQuery(db, orgInput).toSQL();
     expect(orgLoadQuery.sql).toContain('left join "organizations"');
     expect(orgLoadQuery.sql).toContain('left join "organization_memberships"');
+    expect(orgLoadQuery.sql).toContain('inner join "kilocode_users"');
+    expect(orgLoadQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgLoadQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(orgLoadQuery.sql).toContain('"organizations"."id" is not null');
     expect(orgLoadQuery.sql).toContain('"organizations"."deleted_at" is null');
     expect(orgLoadQuery.sql).toContain('"organization_memberships"."id" is not null');
@@ -949,6 +962,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
       .where(buildLiveGitLabOAuthParentCondition(db, orgInput))
       .toSQL();
     expect(orgCommitUpdate.sql).toContain('exists (select');
+    expect(orgCommitUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(orgCommitUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgCommitUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(orgCommitUpdate.sql).toContain('inner join "organizations"');
     expect(orgCommitUpdate.sql).toContain('inner join "organization_memberships"');
     expect(orgCommitUpdate.sql).toContain('"organizations"."deleted_at" is null');
@@ -961,6 +977,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(personalLoadQuery.sql).toContain(
       '"platform_integrations"."owned_by_organization_id" is null'
     );
+    expect(personalLoadQuery.sql).toContain('inner join "kilocode_users"');
+    expect(personalLoadQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalLoadQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(personalLoadQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
     expect(personalLoadQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(personalLoadQuery.sql).not.toContain('"organizations"."id" is not null');
@@ -974,6 +993,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(personalCommitUpdate.sql).toContain(
       '"platform_integrations"."owned_by_organization_id" is null'
     );
+    expect(personalCommitUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(personalCommitUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalCommitUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(personalCommitUpdate.sql).toContain('"platform_integrations"."suspended_at" is null');
     expect(personalCommitUpdate.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
     expect(personalCommitUpdate.sql).not.toContain('"organizations"');
@@ -1012,6 +1034,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     ['removed member', { membershipId: null }],
     ['suspended integration', { suspendedAt: '2026-07-13T11:00:00.000Z' }],
     ['auth-invalid integration', { authInvalidAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_at)', { userBlockedAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_reason)', { userBlockedReason: 'abuse' }],
   ])('rejects %s on load without claiming a lease or calling GitLab', async (_label, overrides) => {
     const input = orgRefreshInput();
     const state = installDatabase([loadedRow(input, overrides)]);
@@ -1046,6 +1070,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     ['removed member', { membershipId: null }],
     ['suspended integration', { suspendedAt: '2026-07-13T11:00:00.000Z' }],
     ['auth-invalid integration', { authInvalidAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_at)', { userBlockedAt: '2026-07-13T11:00:00.000Z' }],
+    ['blocked user (blocked_reason)', { userBlockedReason: 'abuse' }],
   ])('rejects %s on commit without persisting refreshed tokens', async (_label, overrides) => {
     const input = orgRefreshInput();
     const live = loadedRow(input);

@@ -2,7 +2,11 @@ import { testSts } from './sts-test-fixture';
 import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import type * as DbClientModule from '@kilocode/db/client';
-import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
+import {
+  oauth_refresh_exchange_leases,
+  platform_integrations,
+  platform_oauth_credentials,
+} from '@kilocode/db/schema';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +19,8 @@ const database = vi.hoisted(() => ({
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
+  lastUsedDenied: false,
+  integrationUpdateDenied: false,
   leaseReleases: 0,
   leaseClaims: 0,
 }));
@@ -31,33 +37,33 @@ vi.mock('@kilocode/db/client', async importOriginal => {
         execute: async () => {
           database.locks += 1;
         },
-        select: () => ({
-          from: () => ({
-            where: () => ({}),
-            innerJoin: () => ({
-              where: () => ({}),
-            }),
-            leftJoin: () => ({
-              innerJoin: () => ({
-                where: () => ({
-                  limit: async () => {
-                    const row = database.rows ? database.rows.shift() : database.row;
-                    return row ? [row] : [];
-                  },
-                }),
-              }),
-            }),
-          }),
-        }),
-        update: () => ({
+        select: () => {
+          const query: Record<string, unknown> = {};
+          query.from = () => query;
+          query.innerJoin = () => query;
+          query.leftJoin = () => query;
+          query.where = () => query;
+          query.limit = async () => {
+            const row = database.rows ? database.rows.shift() : database.row;
+            return row ? [row] : [];
+          };
+          return query;
+        },
+        update: (table?: unknown) => ({
           set: (values: Record<string, unknown>) => {
             database.updates.push(values);
             const result = {
               returning: async () => {
-                if (!database.returnedCredential) return [];
-                const row = database.row as { credential?: Record<string, unknown> } | undefined;
-                if (row) row.credential = database.returnedCredential;
-                return [database.returnedCredential];
+                if (table === platform_integrations) {
+                  return database.integrationUpdateDenied ? [] : [{ id: 'integration-1' }];
+                }
+                if ('access_token_encrypted' in values) {
+                  if (!database.returnedCredential) return [];
+                  const row = database.row as { credential?: Record<string, unknown> } | undefined;
+                  if (row) row.credential = database.returnedCredential;
+                  return [database.returnedCredential];
+                }
+                return database.lastUsedDenied ? [] : [{ id: 'credential-1' }];
               },
               then: (resolve: (value: unknown[]) => unknown) => Promise.resolve([]).then(resolve),
             };
@@ -104,6 +110,7 @@ import {
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   BitbucketAuthorizationService,
   buildBitbucketAuthorizationQuery,
+  buildLiveBitbucketOAuthParentCondition,
 } from './bitbucket-authorization-service.js';
 
 const scheme = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
@@ -214,6 +221,7 @@ describe('BitbucketAuthorizationService', () => {
     expect(query.sql).toContain('"organization_memberships"');
     expect(query.sql).toContain('inner join "organizations"');
     expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
     expect(query.params).toContain('member-1');
     expect(query.params).toContain('123e4567-e89b-12d3-a456-426614174030');
   });
@@ -240,6 +248,48 @@ describe('BitbucketAuthorizationService', () => {
     expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" is null');
   });
 
+  it('fences Bitbucket OAuth updates against deleted orgs, removed members, blocked users, and inactive integrations', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const orgId = '123e4567-e89b-12d3-a456-426614174030';
+    const integrationId = '123e4567-e89b-12d3-a456-426614174031';
+
+    const orgUpdate = db
+      .update(platform_oauth_credentials)
+      .set({ last_used_at: '2026-07-13T12:00:00.000Z' })
+      .where(
+        buildLiveBitbucketOAuthParentCondition(db, { userId: 'member-1', orgId }, integrationId)
+      )
+      .toSQL();
+    expect(orgUpdate.sql).toContain('exists (select');
+    expect(orgUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(orgUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(orgUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(orgUpdate.sql).toContain('inner join "organizations"');
+    expect(orgUpdate.sql).toContain('"organizations"."deleted_at" is null');
+    expect(orgUpdate.sql).toContain('inner join "organization_memberships"');
+    expect(orgUpdate.sql).toContain('"platform_integrations"."owned_by_user_id" is null');
+    expect(orgUpdate.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(orgUpdate.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(orgUpdate.params).toContain(orgId);
+    expect(orgUpdate.params).toContain('member-1');
+
+    const personalUpdate = db
+      .update(platform_oauth_credentials)
+      .set({ last_used_at: '2026-07-13T12:00:00.000Z' })
+      .where(buildLiveBitbucketOAuthParentCondition(db, { userId: 'user-1' }, integrationId))
+      .toSQL();
+    expect(personalUpdate.sql).toContain('inner join "kilocode_users"');
+    expect(personalUpdate.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(personalUpdate.sql).toContain('"kilocode_users"."blocked_reason" is null');
+    expect(personalUpdate.sql).toContain(
+      '"platform_integrations"."owned_by_organization_id" is null'
+    );
+    expect(personalUpdate.sql).toContain('"platform_integrations"."suspended_at" is null');
+    expect(personalUpdate.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(personalUpdate.sql).not.toContain('"organizations"');
+    expect(personalUpdate.sql).not.toContain('"organization_memberships"');
+  });
+
   beforeEach(() => {
     database.row = activeRow();
     database.rows = undefined;
@@ -249,6 +299,8 @@ describe('BitbucketAuthorizationService', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.lastUsedDenied = false;
+    database.integrationUpdateDenied = false;
     vi.restoreAllMocks();
   });
 
@@ -287,6 +339,46 @@ describe('BitbucketAuthorizationService', () => {
     await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
       status: 'reconnect_required',
     });
+  });
+
+  it('refuses token release when the fenced last_used_at update matches zero rows', async () => {
+    database.rows = [activeRow(), undefined];
+    database.lastUsedDenied = true;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'not_connected',
+    });
+
+    database.rows = [activeRow(), activeRow()];
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+  });
+
+  it('refuses commitRefresh release when the fenced integration update matches zero rows', async () => {
+    const expiring = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
+    database.rows = [expiring, expiring, expiring, expiring, undefined];
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+    };
+    database.integrationUpdateDenied = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          access_token: 'next-access-token',
+          refresh_token: 'next-refresh-token',
+          token_type: 'bearer',
+          expires_in: 7200,
+          scope: 'account email pullrequest repository repository:write webhook',
+        })
+      )
+    );
+
+    await expect(
+      service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'not_connected' });
   });
 
   it('fails closed before using a nullable OAuth authorizer', async () => {

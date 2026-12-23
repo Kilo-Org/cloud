@@ -41,8 +41,12 @@ const mismatchedPublicKeyPem = generateKeyPairSync('rsa', { modulusLength: 2048 
   .publicKey.export({ type: 'spki', format: 'pem' })
   .toString();
 
-function fence(candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate) {
+function fence(
+  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+  userId = candidate.workflowGrantSubjectId ?? 'member-1'
+) {
   return {
+    userId,
     organizationId: candidate.organizationId,
     integrationId: candidate.integrationId,
     credentialId: candidate.credentialId,
@@ -221,6 +225,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(generationQuery.sql).toContain('inner join "platform_integrations"');
     expect(generationQuery.sql).toContain('inner join "organizations"');
     expect(generationQuery.sql).toContain('"organizations"."deleted_at" is null');
+    expect(generationQuery.sql).toContain('inner join "organization_memberships"');
+    expect(generationQuery.sql).toContain('inner join "kilocode_users"');
+    expect(generationQuery.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(generationQuery.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(generationQuery.sql).toContain('"platform_integrations"."integration_status" =');
     expect(generationQuery.sql).toContain('"platform_integrations"."suspended_at" is null');
     expect(generationQuery.sql).toContain('"platform_integrations"."auth_invalid_at" is null');
@@ -235,7 +243,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(generationQuery.sql).toContain('"platform_integration_id" =');
     expect(generationQuery.sql).toContain('"credential_version" =');
     expect(generationQuery.params).toEqual(
-      expect.arrayContaining([organizationId, integrationId, credentialId, 3])
+      expect.arrayContaining(['member-1', organizationId, integrationId, credentialId, 3])
     );
 
     const invalidationQuery = buildBitbucketWorkspaceAccessTokenInvalidationQuery(
@@ -294,6 +302,10 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain('exists (select');
     expect(query.sql).toContain('inner join "organizations"');
     expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('inner join "organization_memberships"');
+    expect(query.sql).toContain('inner join "kilocode_users"');
+    expect(query.sql).toContain('"kilocode_users"."blocked_at" is null');
+    expect(query.sql).toContain('"kilocode_users"."blocked_reason" is null');
     expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" =');
     expect(query.sql).toContain('"platform_integrations"."integration_status" =');
     expect(query.sql).toContain('"platform_integrations"."suspended_at" is null');
@@ -303,7 +315,14 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(query.sql).toContain('"last_used_at" is null');
     expect(query.sql).toContain('"last_used_at" <');
     expect(query.params).toEqual(
-      expect.arrayContaining([organizationId, integrationId, credentialId, 3, now.toISOString()])
+      expect.arrayContaining([
+        'member-1',
+        organizationId,
+        integrationId,
+        credentialId,
+        3,
+        now.toISOString(),
+      ])
     );
   });
 
@@ -357,6 +376,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).resolves.toEqual({
       status: 'available',
       token: 'ATCT-runtime-token',
+      userId: 'member-1',
       organizationId,
       integrationId,
       credentialId,
@@ -566,6 +586,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     ).resolves.toEqual({
       status: 'available',
       token: 'ATCT-runtime-token',
+      userId: 'member-1',
       organizationId,
       integrationId,
       credentialId,

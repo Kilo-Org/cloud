@@ -58,6 +58,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
 };
 
 export type BitbucketWorkspaceAccessTokenAuthorizationFence = {
+  userId: string;
   organizationId: string;
   integrationId: string;
   credentialId: string;
@@ -84,6 +85,7 @@ export type BitbucketWorkspaceAccessTokenAuthorizationStore = {
 export type BitbucketWorkspaceAccessTokenAuthorization = {
   status: 'available';
   token: string;
+  userId: string;
   organizationId: string;
   integrationId: string;
   credentialId: string;
@@ -135,9 +137,11 @@ function hasVisibleAsciiOnly(value: string): boolean {
 }
 
 function authorizationFence(
-  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate
+  candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+  userId: string
 ): BitbucketWorkspaceAccessTokenAuthorizationFence {
   return {
+    userId,
     organizationId: candidate.organizationId,
     integrationId: candidate.integrationId,
     credentialId: candidate.credentialId,
@@ -263,6 +267,20 @@ export function buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
       eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
     )
     .innerJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(
+          organization_memberships.organization_id,
+          platform_integrations.owned_by_organization_id
+        ),
+        eq(organization_memberships.kilo_user_id, fence.userId)
+      )
+    )
+    .innerJoin(
+      kilocode_users,
+      and(eq(kilocode_users.id, fence.userId), availableAccountCondition())
+    )
     .where(
       and(
         eq(platform_access_token_credentials.id, fence.credentialId),
@@ -297,6 +315,20 @@ export function buildBitbucketWorkspaceAccessTokenMarkUsedQuery(
       .innerJoin(
         organizations,
         eq(organizations.id, platform_integrations.owned_by_organization_id)
+      )
+      .innerJoin(
+        organization_memberships,
+        and(
+          eq(
+            organization_memberships.organization_id,
+            platform_integrations.owned_by_organization_id
+          ),
+          eq(organization_memberships.kilo_user_id, fence.userId)
+        )
+      )
+      .innerJoin(
+        kilocode_users,
+        and(eq(kilocode_users.id, fence.userId), availableAccountCondition())
       )
       .where(
         and(
@@ -546,6 +578,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       await this.invalidateWithStore(
         store,
         candidate,
+        input.userId,
         'encryption_unreadable',
         currentTime.toISOString()
       );
@@ -554,7 +587,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
 
     try {
       const current = await store.markUsed(
-        authorizationFence(candidate),
+        authorizationFence(candidate, input.userId),
         currentTime.toISOString(),
         workflow !== undefined
       );
@@ -565,6 +598,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     return {
       status: 'available',
       token: decrypted.token,
+      userId: input.userId,
       organizationId: candidate.organizationId,
       integrationId: candidate.integrationId,
       credentialId: candidate.credentialId,
@@ -584,6 +618,7 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     try {
       await store.invalidate(
         {
+          userId: authorization.userId,
           organizationId: authorization.organizationId,
           integrationId: authorization.integrationId,
           credentialId: authorization.credentialId,
@@ -703,11 +738,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   private async invalidateWithStore(
     store: BitbucketWorkspaceAccessTokenAuthorizationStore,
     candidate: BitbucketWorkspaceAccessTokenAuthorizationCandidate,
+    userId: string,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason,
     at: string
   ): Promise<void> {
     try {
-      await store.invalidate(authorizationFence(candidate), reason, at);
+      await store.invalidate(authorizationFence(candidate, userId), reason, at);
     } catch {
       return;
     }

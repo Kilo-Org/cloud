@@ -8737,5 +8737,42 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockHasPRCommentWithMarker).toHaveBeenCalledTimes(1);
       expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     });
+
+    it('shares one terminal owner lookup between thread resolution and dispatch', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          owned_by_organization_id: 'org-1',
+          owned_by_user_id: null,
+        })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({ owned_by_organization_id: 'org-1', owned_by_user_id: null })
+      );
+      const botUserStarted = Promise.withResolvers<void>();
+      const botUserRelease = Promise.withResolvers<string | null>();
+      mockGetBotUserId.mockImplementation(async () => {
+        botUserStarted.resolve();
+        return botUserRelease.promise;
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await botUserStarted.promise;
+        await flushImmediates();
+        // Thread resolution and terminal dispatch both resolve the owner while
+        // the first getBotUserId lookup is still pending; they share one call.
+        expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      } finally {
+        botUserRelease.resolve('bot-user-1');
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    });
   });
 });

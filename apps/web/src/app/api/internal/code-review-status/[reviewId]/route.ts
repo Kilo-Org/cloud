@@ -1571,17 +1571,16 @@ export async function POST(
     // row whose integration belongs to another owner resolves to null, so the completion still
     // records while no foreign credential is used.
     const reviewOwner = reviewOwnerScope(review);
-    let ownerScopedIntegrationResolution: IntegrationResolution | null = null;
-    const getOwnerScopedIntegrationResolution = async (): Promise<IntegrationResolution> => {
+    let ownerScopedIntegrationResolutionPromise: Promise<IntegrationResolution> | null = null;
+    const getOwnerScopedIntegrationResolution = (): Promise<IntegrationResolution> => {
       if (!shouldPublishToProvider || !reviewOwner) {
-        return { integration: null, unavailableReason: 'missing' };
+        return Promise.resolve({ integration: null, unavailableReason: 'missing' });
       }
-      if (ownerScopedIntegrationResolution) return ownerScopedIntegrationResolution;
-      ownerScopedIntegrationResolution = await resolveReviewProviderIntegrationState(
+      ownerScopedIntegrationResolutionPromise ??= resolveReviewProviderIntegrationState(
         review,
         reviewOwner
       );
-      return ownerScopedIntegrationResolution;
+      return ownerScopedIntegrationResolutionPromise;
     };
     const getOwnerScopedIntegration = async (): Promise<PlatformIntegration | null> =>
       (await getOwnerScopedIntegrationResolution()).integration;
@@ -2151,26 +2150,30 @@ export async function POST(
     );
 
     let terminalOwnerResolution: TerminalOwnerResolution | undefined;
+    let terminalOwnerResolutionPromise: Promise<TerminalOwnerResolution | undefined> | null = null;
     // Any owner lookup that fails for this callback makes every later lookup in
     // the same callback answer undefined instead of retrying the failing
     // dependency. The callers already handle a missing resolution, and the
     // callback must still reach the gate and check publication rather than throw
     // and be treated as a stale redelivery.
     let terminalOwnerResolutionUnavailable = false;
-    const getTerminalOwnerResolution = async () => {
-      if (terminalOwnerResolutionUnavailable) return undefined;
-      try {
-        terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
-      } catch (error) {
-        terminalOwnerResolutionUnavailable = true;
-        warnExceptInTest('[code-review-status] Terminal owner lookup failed', {
-          event: 'code_review.terminal_owner_lookup_failed',
-          reviewId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return undefined;
-      }
-      return terminalOwnerResolution;
+    const getTerminalOwnerResolution = (): Promise<TerminalOwnerResolution | undefined> => {
+      if (terminalOwnerResolutionUnavailable) return Promise.resolve(undefined);
+      terminalOwnerResolutionPromise ??= (async () => {
+        try {
+          terminalOwnerResolution = await resolveTerminalOwner(review, reviewId);
+        } catch (error) {
+          terminalOwnerResolutionUnavailable = true;
+          warnExceptInTest('[code-review-status] Terminal owner lookup failed', {
+            event: 'code_review.terminal_owner_lookup_failed',
+            reviewId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return undefined;
+        }
+        return terminalOwnerResolution;
+      })();
+      return terminalOwnerResolutionPromise;
     };
 
     if (shouldAutoRetryCodeReviewFailure(status, terminalReason, errorMessage)) {

@@ -13,7 +13,6 @@ import {
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { ProviderCountry } from './ProviderCountry';
 import { ProviderFilters } from './ProviderFilters';
-import { getProviderDescription } from './providerDescriptions';
 import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
 import {
@@ -195,7 +194,6 @@ export function ProvidersTab({
                     const enabledModelCount =
                       enabledModelCountByProviderSlug.get(row.providerSlug) ?? 0;
                     const unavailable = Boolean(row.unavailableReason);
-                    const description = getProviderDescription(row.providerSlug);
 
                     return (
                       <TableRow key={row.providerSlug}>
@@ -236,11 +234,6 @@ export function ProvidersTab({
                               }
                             />
                           </div>
-                          {description && (
-                            <p className="text-muted-foreground mt-1 text-xs whitespace-normal">
-                              {description}
-                            </p>
-                          )}
                           <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs @2xl:hidden">
                             <ProviderPolicyTags provider={row} />
                             {row.headquarters && <ProviderCountry code={row.headquarters} />}

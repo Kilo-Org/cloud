@@ -144,6 +144,31 @@ it('renders synced Vercel URLs without guessing asset names from the slug', asyn
   expect(logo('scx-ai', '/images/custom.svg')).toBe('https://openrouter.ai/images/custom.svg');
 });
 
+it.each([
+  ['stealth', 'Early-access models'],
+  ['virtual', 'Routers that pick a model and provider'],
+  ['openai', undefined],
+])('describes %s in provider details only when needed', (providerSlug, description) => {
+  const document = renderDialog(
+    createElement(ProviderDetailsDialog, {
+      ...dialogProps,
+      showGatewayAvailability: false,
+      infoProvider: {
+        providerSlug,
+        providerDisplayName: providerSlug,
+        modelCount: 0,
+        trains: false,
+        retainsPrompts: false,
+      },
+      infoProviderModels: [],
+      onSetModelsAllowed: jest.fn(),
+    })
+  );
+  const text = document.querySelector('p.text-sm')?.textContent;
+  if (description) expect(text).toContain(description);
+  else expect(text).toBeUndefined();
+});
+
 it('shows retention and OpenRouter requirements per provider in model details', () => {
   const document = renderDialog(
     createElement(ModelDetailsDialog, {

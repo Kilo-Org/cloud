@@ -5,6 +5,7 @@
  */
 const listHostedSessionSummaries = jest.fn();
 const getHostedSessionSummaries = jest.fn();
+const lookupHostedSessionSummary = jest.fn();
 const readAccessibleOrganizationIds = jest.fn();
 const readWorkspaceRegistryRows = jest.fn();
 const readWorkspacePullRequests = jest.fn();
@@ -15,6 +16,8 @@ jest.mock('./session-sync-summaries', () => ({
     listHostedSessionSummaries(...args),
   getHostedSessionSummaries: (...args: Parameters<typeof getHostedSessionSummaries>) =>
     getHostedSessionSummaries(...args),
+  lookupHostedSessionSummary: (...args: Parameters<typeof lookupHostedSessionSummary>) =>
+    lookupHostedSessionSummary(...args),
 }));
 
 jest.mock('./worktree-session-manifest', () => ({
@@ -30,7 +33,7 @@ jest.mock('./worktree-session-manifest', () => ({
     `${gitUrl ?? ''}\u0000${gitBranch ?? ''}`,
 }));
 
-import { readHostedSessionCandidates } from './hosted-session-rows';
+import { lookupHostedSessionTarget, readHostedSessionCandidates } from './hosted-session-rows';
 
 const USER_ID = 'user-1';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
@@ -191,5 +194,68 @@ describe('readHostedSessionCandidates', () => {
       failure: { reason: 'transport_error', status: null },
       candidates: [],
     });
+  });
+});
+
+describe('lookupHostedSessionTarget', () => {
+  it('resolves a personal session without any workspace, run, share, or legacy query', async () => {
+    lookupHostedSessionSummary.mockResolvedValueOnce({ ok: true, value: personalSummary });
+    const select = jest.fn();
+    const database = { select, selectDistinctOn: jest.fn() };
+
+    await expect(
+      lookupHostedSessionTarget(database as never, USER_ID, { sessionId: PERSONAL_SESSION })
+    ).resolves.toEqual({
+      ok: true,
+      target: { session_id: PERSONAL_SESSION, organization_id: null },
+    });
+    expect(lookupHostedSessionSummary).toHaveBeenCalledTimes(1);
+    expect(lookupHostedSessionSummary).toHaveBeenCalledWith(
+      { userId: USER_ID, organizationId: null },
+      { sessionId: PERSONAL_SESSION }
+    );
+    expect(readAccessibleOrganizationIds).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('resolves an organization session from its tenant index', async () => {
+    lookupHostedSessionSummary
+      .mockResolvedValueOnce({ ok: true, value: null })
+      .mockResolvedValueOnce({ ok: true, value: organizationSummary });
+    const database = { select: jest.fn(), selectDistinctOn: jest.fn() };
+
+    await expect(
+      lookupHostedSessionTarget(database as never, USER_ID, { sessionId: ORG_SESSION })
+    ).resolves.toEqual({
+      ok: true,
+      target: { session_id: ORG_SESSION, organization_id: ORGANIZATION_ID },
+    });
+    expect(readAccessibleOrganizationIds).toHaveBeenCalledWith(database, USER_ID);
+    expect(lookupHostedSessionSummary).toHaveBeenNthCalledWith(
+      2,
+      { userId: USER_ID, organizationId: ORGANIZATION_ID },
+      { sessionId: ORG_SESSION }
+    );
+    expect(database.select).not.toHaveBeenCalled();
+  });
+
+  it('returns a missing target when no tenant index has the session', async () => {
+    lookupHostedSessionSummary.mockResolvedValue({ ok: true, value: null });
+    const database = { select: jest.fn(), selectDistinctOn: jest.fn() };
+
+    await expect(
+      lookupHostedSessionTarget(database as never, USER_ID, { sessionId: ORG_SESSION })
+    ).resolves.toEqual({ ok: true, target: null });
+  });
+
+  it('reports a Session Sync failure instead of treating it as missing', async () => {
+    const failure = { reason: 'transport_error', status: null };
+    lookupHostedSessionSummary.mockResolvedValueOnce({ ok: false, failure });
+    const database = { select: jest.fn(), selectDistinctOn: jest.fn() };
+
+    await expect(
+      lookupHostedSessionTarget(database as never, USER_ID, { sessionId: PERSONAL_SESSION })
+    ).resolves.toEqual({ ok: false, failure });
+    expect(readAccessibleOrganizationIds).not.toHaveBeenCalled();
   });
 });

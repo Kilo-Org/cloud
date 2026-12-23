@@ -1,23 +1,24 @@
 'use client';
 
-import { useEffect } from 'react';
-import Link from 'next/link';
+import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import {
-  SESSION_RESUME_REFUSAL_HREF,
   sessionResumeHref,
   sessionResumeNeedsSignIn,
   sessionResumeRefusal,
+  sessionResumeShouldRetry,
   sessionResumeSignInPath,
-  type SessionResumeRefusal,
 } from '@/lib/cloud-agent/session-resume-target';
+import { ResumeRefusalPanel } from './ResumeRefusalPanel';
 
 type SessionResumeGateProps = {
   sessionId: string;
   anchorMessageId: string | null;
+  /** The server lookup already failed transiently; show the retry panel without a duplicate read. */
+  initialFailed?: boolean;
 };
 
 /**
@@ -26,10 +27,18 @@ type SessionResumeGateProps = {
  * in place; anything the account can see is redirected into the chat, which
  * restores the position from `?at=`.
  */
-export function SessionResumeGate({ sessionId, anchorMessageId }: SessionResumeGateProps) {
+export function SessionResumeGate({
+  sessionId,
+  anchorMessageId,
+  initialFailed = false,
+}: SessionResumeGateProps) {
   const router = useRouter();
   const trpc = useTRPC();
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
+  const sessionQuery = useQuery({
+    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
+    enabled: !initialFailed,
+    retry: sessionResumeShouldRetry,
+  });
 
   const targetHref = sessionQuery.data
     ? sessionResumeHref(sessionQuery.data, anchorMessageId)
@@ -68,21 +77,6 @@ export function SessionResumeGate({ sessionId, anchorMessageId }: SessionResumeG
 /** Same centred placeholder the chat page's route wrapper shows while it loads. */
 function ResumePlaceholder() {
   return <div className="flex h-full items-center justify-center">Loading...</div>;
-}
-
-/** Terminal denial: the link points at a session this account may not open. */
-function ResumeRefusalPanel({ refusal }: { refusal: SessionResumeRefusal }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-      <div className="space-y-1">
-        <h1 className="text-base font-medium">{refusal.heading}</h1>
-        <p className="text-muted-foreground text-sm">{refusal.message}</p>
-      </div>
-      <Button variant="secondary" size="sm" asChild>
-        <Link href={SESSION_RESUME_REFUSAL_HREF}>Back to sessions</Link>
-      </Button>
-    </div>
-  );
 }
 
 function ResumeRetryPanel({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {

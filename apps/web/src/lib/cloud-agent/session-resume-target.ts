@@ -77,6 +77,18 @@ export function sessionResumeNeedsSignIn(error: SessionResumeErrorLike): boolean
 }
 
 /**
+ * React Query retry predicate for the resume gate's lookup. A terminal denial
+ * or an expired sign-in cannot be fixed by asking again, so those perform zero
+ * retries; a transient failure retries at most once.
+ */
+export function sessionResumeShouldRetry(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 1) return false;
+  const errorLike = error as SessionResumeErrorLike;
+  if (sessionResumeNeedsSignIn(errorLike)) return false;
+  return sessionResumeRefusal(errorLike?.data?.code) === null;
+}
+
+/**
  * Chat URL that opens the session, preserving the recorded anchor when present.
  * Organization sessions land on their organization chat page.
  */

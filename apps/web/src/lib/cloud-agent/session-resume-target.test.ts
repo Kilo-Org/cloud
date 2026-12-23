@@ -5,6 +5,7 @@ import {
   sessionResumeHref,
   sessionResumeNeedsSignIn,
   sessionResumeRefusal,
+  sessionResumeShouldRetry,
   sessionResumeSignInPath,
   sessionScopeHref,
 } from '@/lib/cloud-agent/session-resume-target';
@@ -63,6 +64,25 @@ describe('sessionResumeNeedsSignIn', () => {
     expect(sessionResumeNeedsSignIn(null)).toBe(false);
     expect(sessionResumeNeedsSignIn(undefined)).toBe(false);
     expect(sessionResumeNeedsSignIn({})).toBe(false);
+  });
+});
+
+describe('sessionResumeShouldRetry', () => {
+  it('retries a transient failure at most once', () => {
+    const error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    expect(sessionResumeShouldRetry(0, error)).toBe(true);
+    expect(sessionResumeShouldRetry(1, error)).toBe(false);
+    expect(sessionResumeShouldRetry(2, error)).toBe(false);
+  });
+
+  it('performs zero retries on terminal denials', () => {
+    for (const code of ['NOT_FOUND', 'UNAUTHORIZED', 'FORBIDDEN']) {
+      expect(sessionResumeShouldRetry(0, { data: { code } })).toBe(false);
+    }
+  });
+
+  it('performs zero retries on an expired sign-in', () => {
+    expect(sessionResumeShouldRetry(0, { data: { authRequired: true } })).toBe(false);
   });
 });
 

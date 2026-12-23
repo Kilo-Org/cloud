@@ -375,5 +375,40 @@ export async function readHostedSessionRow(
   };
 }
 
+export type HostedSessionTarget = {
+  session_id: string;
+  organization_id: string | null;
+};
+
+/**
+ * The minimal tenant identity of one hosted session for the resume redirect: just the session id
+ * and owning organization, without the workspace, run, share, or legacy-row reads the full row
+ * shape needs. A missing summary is `ok: true, target: null`; a Session Sync failure is `ok: false`.
+ */
+export async function lookupHostedSessionTarget(
+  database: Database,
+  userId: string,
+  identity: { sessionId?: string; cloudAgentSessionId?: string }
+): Promise<
+  { ok: true; target: HostedSessionTarget | null } | { ok: false; failure: HostedSummaryFailure }
+> {
+  const toTarget = (summary: SessionSummary): HostedSessionTarget => ({
+    session_id: summary.sessionID,
+    organization_id: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+  });
+  const read = await lookupHostedSessionSummary({ userId, organizationId: null }, identity);
+  if (!read.ok) return { ok: false, failure: read.failure };
+  if (read.value !== null) return { ok: true, target: toTarget(read.value) };
+
+  for (const organizationId of await readAccessibleOrganizationIds(database, userId)) {
+    const organizationRead = await lookupHostedSessionSummary({ userId, organizationId }, identity);
+    if (!organizationRead.ok) return { ok: false, failure: organizationRead.failure };
+    if (organizationRead.value !== null) {
+      return { ok: true, target: toTarget(organizationRead.value) };
+    }
+  }
+  return { ok: true, target: null };
+}
+
 /** The manifest membership helper the access paths share. */
 export { findManifestWorkspaceForSession, findManifestWorkspaceForCloudAgentSession };

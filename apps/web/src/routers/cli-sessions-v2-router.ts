@@ -196,6 +196,7 @@ import {
   readWorkspaceRegistryRows,
 } from '@/lib/cloud-agent/worktree-session-manifest';
 import {
+  lookupHostedSessionTarget,
   readHostedSessionCandidates,
   readHostedSessionRow,
   type HostedSessionCandidate,
@@ -715,6 +716,71 @@ async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenan
   const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
   return session;
+}
+
+export type CliSessionResumeTarget = {
+  session_id: string;
+  organization_id: string | null;
+};
+
+/**
+ * Resolve the minimal destination of a universal session link with the same ownership,
+ * composite-PK owner preference, retired hosted-session fallback, and tenant authorization as
+ * `get`, without the latest-run subqueries or full hosted-row hydration the chat page needs.
+ */
+export async function resolveCliSessionResumeTarget(
+  ctx: CliSessionTenantContext,
+  sessionId: string
+): Promise<CliSessionResumeTarget> {
+  const sessions = await db
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      kilo_user_id: cli_sessions_v2.kilo_user_id,
+      organization_id: cli_sessions_v2.organization_id,
+    })
+    .from(cli_sessions_v2)
+    .where(eq(cli_sessions_v2.session_id, sessionId));
+
+  const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+  // A hosted session that Session Sync owns and the retired row no longer carries. Access is
+  // decided by the same tenant check as an owned row, and only a summary in the caller's own
+  // tenant index can resolve at all.
+  if (!session && hostedSummariesConfigured()) {
+    const hosted = await lookupHostedSessionTarget(db, ctx.user.id, { sessionId });
+    if (!hosted.ok) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session details took too long to load. Try again.',
+        cause: hosted.failure,
+      });
+    }
+    if (hosted.target !== null) {
+      await assertCliSessionTenant(ctx, hosted.target.organization_id);
+      return hosted.target;
+    }
+  }
+
+  if (!session) {
+    throw new TRPCError(
+      sessions.length > 0
+        ? {
+            code: 'UNAUTHORIZED',
+            message: 'You do not have access to this session',
+          }
+        : {
+            code: 'NOT_FOUND',
+            message: 'Session not found',
+          }
+    );
+  }
+
+  await assertCliSessionTenant(ctx, session.organization_id ?? null);
+
+  return {
+    session_id: session.session_id,
+    organization_id: session.organization_id ?? null,
+  };
 }
 
 type RuntimeSessionState = z.infer<typeof baseGetSessionNextOutputSchema> | null;

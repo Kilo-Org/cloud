@@ -501,7 +501,7 @@ export async function evaluateSignals(
         if (!isFailureStatus(row.status) || isNotFoundOrMethodNotAllowed(row.status)) continue;
         const surface = row.surface ?? 'api';
         evaluation.refusalSightings.push({
-          refusalKey: refusalIdentity(surface, refusalKey(row)),
+          refusalKey: refusalIdentity(surface, refusalKey(row), result.source),
           atMs,
         });
       }
@@ -549,14 +549,47 @@ export async function evaluateSignals(
         priorRefusalKeys.add(sighting.refusalKey);
       }
     }
+    // A chronic episode whose open was never dispatched stays active only while it is not a
+    // pre-existing steady-state refusal: a key first seen more than a refusal window before the
+    // episode opened was already in the 14d history (for example discovered by backfill), so it
+    // stays suppressed. A refusal first seen during the baseline stays active past its 60-minute
+    // window until the baseline completes and its one-shot open is delivered.
+    const refusalFirstSeenByKey = new Map<string, number>();
+    const rememberFirstSeen = (refusalKeyId: string, atMs: number) => {
+      const prior = refusalFirstSeenByKey.get(refusalKeyId);
+      if (prior === undefined || atMs < prior) refusalFirstSeenByKey.set(refusalKeyId, atMs);
+    };
+    for (const record of state.refusalKeys) {
+      rememberFirstSeen(record.refusalKey, record.firstSeenAtMs);
+    }
+    for (const sighting of evaluation.refusalSightings) {
+      if (sighting.fingerprint === undefined) {
+        rememberFirstSeen(sighting.refusalKey, sighting.atMs);
+      }
+    }
+    const refusalIdentityByFingerprint = new Map<string, string>();
+    for (const row of liveRows) {
+      const surface = row.surface ?? 'api';
+      const key = refusalKey(row);
+      refusalIdentityByFingerprint.set(
+        newRefusalFingerprint(surface, key, row.source),
+        refusalIdentity(surface, key, row.source)
+      );
+    }
     const activeFingerprints = new Set(
       state.episodes
-        .filter(
-          record =>
-            record.finding.detectorId === 'new_refusal_reason' &&
-            record.episode.state !== 'closed' &&
-            !(record.episode.state === 'chronic' && !record.dispatchedOpen)
-        )
+        .filter(record => {
+          if (record.finding.detectorId !== 'new_refusal_reason') return false;
+          if (record.episode.state === 'closed') return false;
+          if (record.episode.state !== 'chronic' || record.dispatchedOpen) return true;
+          const refusalKeyId = refusalIdentityByFingerprint.get(record.fingerprint);
+          const firstSeenAtMs =
+            refusalKeyId === undefined ? undefined : refusalFirstSeenByKey.get(refusalKeyId);
+          return (
+            firstSeenAtMs === undefined ||
+            firstSeenAtMs >= record.episode.openedAtMs - NEW_REFUSAL_WINDOW_MINUTES * MINUTE_MS
+          );
+        })
         .map(record => record.fingerprint)
     );
     addFindings(
@@ -572,9 +605,9 @@ export async function evaluateSignals(
       // The same surface default `evaluateNewRefusalReason` applies.
       const surface = row.surface ?? 'api';
       evaluation.refusalSightings.push({
-        refusalKey: refusalIdentity(surface, key),
+        refusalKey: refusalIdentity(surface, key, row.source),
         atMs: nowMs,
-        fingerprint: newRefusalFingerprint(surface, key),
+        fingerprint: newRefusalFingerprint(surface, key, row.source),
       });
     }
     evaluation.observedDetectors.add('new_refusal_reason');

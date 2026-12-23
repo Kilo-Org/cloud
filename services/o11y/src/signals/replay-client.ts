@@ -785,6 +785,7 @@ export function createReplaySignalState(): ReplaySignalState {
           episode: episode.episode,
           finding: episode.finding,
           dispatchedOpen: episode.dispatchedOpen,
+          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
         } satisfies StoredSignalEpisode);
         if (!valid.success) continue;
         episodes.set(episode.fingerprint, {
@@ -942,10 +943,9 @@ export async function runReplayTick(args: {
     Object.values(evaluation.sourceBaselines).some(
       baseline => baseline !== undefined && baseline.backfillFailures > 0
     );
+  const vercelBaselineComplete = isBaselineComplete(evaluation.baseline, args.nowMs);
   const baselineComplete =
-    isBaselineComplete(evaluation.baseline, args.nowMs) &&
-    evaluation.incompleteSources.size === 0 &&
-    !backfillUnhealthy;
+    vercelBaselineComplete && evaluation.incompleteSources.size === 0 && !backfillUnhealthy;
   const episodes = new Map<string, StoredSignalEpisode>(
     snapshot.episodes.map(({ fingerprint, ...episode }) => [fingerprint, episode])
   );
@@ -965,7 +965,9 @@ export async function runReplayTick(args: {
       findings: evaluation.findings,
       observedDetectors: evaluation.observedDetectors,
       baselineDetectors: new Set(
-        baselineComplete ? [] : DETECTORS.filter(detector => detector !== 'new_refusal_reason')
+        vercelBaselineComplete
+          ? []
+          : DETECTORS.filter(detector => detector !== 'new_refusal_reason')
       ),
       baselineSources: evaluation.incompleteSources,
       unavailableSources: evaluation.unavailableSources,

@@ -109,6 +109,7 @@ export const StoredSignalEpisodeSchema = z
     episode: EpisodeStateSchema,
     finding: SignalFindingSchema,
     dispatchedOpen: z.boolean(),
+    baselineSeeded: z.boolean().optional(),
   })
   .strict();
 export type StoredSignalEpisode = z.infer<typeof StoredSignalEpisodeSchema>;
@@ -353,6 +354,7 @@ export async function runSignalRunner(
     const prior = current(finding.fingerprint);
     const priorEpisode = prior?.episode ?? createClosedEpisode();
     const dispatchedOpen = prior?.dispatchedOpen ?? false;
+    const baselineSeeded = prior?.baselineSeeded === true;
     const baselineGated =
       input.baselineDetectors.has(finding.detectorId) ||
       (finding.source !== undefined && input.baselineSources?.has(finding.source) === true);
@@ -360,7 +362,12 @@ export async function runSignalRunner(
     if (baselineGated) {
       const episode = seedBaselineEpisode(priorEpisode, deps.nowMs);
       if (payloadFor(finding, episode) === null) continue;
-      summary.changed.set(finding.fingerprint, { episode, finding, dispatchedOpen });
+      summary.changed.set(finding.fingerprint, {
+        episode,
+        finding,
+        dispatchedOpen,
+        baselineSeeded: true,
+      });
       logJson(deps, {
         event: 'o11y.signal.baseline',
         fingerprint: finding.fingerprint,
@@ -385,11 +392,12 @@ export async function runSignalRunner(
     }
     if (
       config.dispatchMode === 'webhook' &&
-      chronicNotificationOwed(transition.state, dispatchedOpen)
+      chronicNotificationOwed(transition.state, dispatchedOpen, baselineSeeded)
     ) {
       // One-shot delivery for a chronic episode seeded while its baseline was
-      // collecting: 2xx marks it dispatched so later chronic ticks stay silent.
-      // Shadow mode never marks it dispatched, so switching to webhook still opens once.
+      // collecting: 2xx marks it dispatched and clears baselineSeeded so later
+      // chronic ticks stay silent. Shadow mode never marks it dispatched, so
+      // switching to webhook still opens once.
       const outcome = await deliver(finding, transition.state, 'chronic->chronic');
       if (outcome === 'dispatched') {
         summary.changed.set(finding.fingerprint, {
@@ -407,6 +415,7 @@ export async function runSignalRunner(
       episode: transition.state,
       finding,
       dispatchedOpen,
+      ...(baselineSeeded ? { baselineSeeded: true } : {}),
     });
   }
 
@@ -423,14 +432,20 @@ export async function runSignalRunner(
     const transition = transitionSignalEpisode(prior.episode, { kind: 'below', atMs: deps.nowMs });
     if (!transition.stateChanged) continue;
     const closes = transition.state.state === 'closed' && prior.episode.state !== 'closed';
+    const { baselineSeeded: priorBaselineSeeded, ...priorWithoutSeeded } = prior;
     if (!closes || !prior.dispatchedOpen) {
-      summary.changed.set(fingerprint, { ...prior, episode: transition.state });
+      // Resolving clears any baseline seed; still-active baseline episodes keep it.
+      summary.changed.set(fingerprint, {
+        ...priorWithoutSeeded,
+        episode: transition.state,
+        ...(!closes && priorBaselineSeeded === true ? { baselineSeeded: true } : {}),
+      });
       continue;
     }
     const outcome = await deliver(prior.finding, transition.state, transition.transition);
     if (outcome === 'dispatched') {
       summary.changed.set(fingerprint, {
-        ...prior,
+        ...priorWithoutSeeded,
         episode: transition.state,
         dispatchedOpen: false,
       });

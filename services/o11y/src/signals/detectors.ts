@@ -420,12 +420,21 @@ export type RefusalAggregate = RefusalKeyInput & {
 export const NEW_REFUSAL_FAILURE = 'refusal_reason_absent_prior_14d';
 
 /**
- * A refusal's identity: its key scoped to the surface it was refused on, as the new-refusal
- * fingerprint is. Prior history, merging and active-episode matching all use it, so one
- * surface's sightings never age another surface's refusal into the prior set.
+ * A refusal's identity: its key scoped to the surface it was refused on (and, for non-default
+ * sources, the source itself), as the new-refusal fingerprint is. Prior history, merging and
+ * active-episode matching all use it, so one surface's or source's sightings never age another's
+ * refusal into the prior set.
  */
-export function refusalIdentity(surface: Surface, key: string): string {
-  return `${surface}\u001f${key}`;
+export function refusalIdentity(surface: Surface, key: string, source?: RefusalSourceId): string {
+  const sourceScope = source !== undefined && source !== 'vercel' ? `${source}\u001f` : '';
+  return `${surface}\u001f${sourceScope}${key}`;
+}
+
+/** Source-scoped mechanism for extra sources; `vercel` keeps the legacy `new_refusal:<key>` form. */
+function newRefusalMechanism(source: RefusalSourceId | undefined, key: string): string {
+  return source !== undefined && source !== 'vercel'
+    ? `new_refusal:${source}:${key}`
+    : `new_refusal:${key}`;
 }
 
 /**
@@ -433,8 +442,12 @@ export function refusalIdentity(surface: Surface, key: string): string {
  * an active-refusal lookup and a withheld history sighting all share. It depends on nothing a
  * merge can reorder (no sample route, no evidence).
  */
-export function newRefusalFingerprint(surface: Surface, key: string): string {
-  const mechanism = boundMechanism(surface, `new_refusal:${key}`, NEW_REFUSAL_FAILURE);
+export function newRefusalFingerprint(
+  surface: Surface,
+  key: string,
+  source?: RefusalSourceId
+): string {
+  const mechanism = boundMechanism(surface, newRefusalMechanism(source, key), NEW_REFUSAL_FAILURE);
   return computeSignalFingerprint({ surface, mechanism, failure: NEW_REFUSAL_FAILURE });
 }
 
@@ -466,8 +479,7 @@ export function evaluateNewRefusalReason(
       aggregate =>
         isFailureStatus(aggregate.status) && !isNotFoundOrMethodNotAllowed(aggregate.status)
     ),
-    aggregate =>
-      `${aggregate.source ?? 'vercel'}\u001f${refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate))}`,
+    aggregate => refusalIdentity(surfaceOf(aggregate), refusalKey(aggregate), aggregate.source),
     (into, next) => ({
       ...into,
       failCount: into.failCount + next.failCount,
@@ -489,7 +501,7 @@ export function evaluateNewRefusalReason(
     const candidate = finding({
       detectorId: 'new_refusal_reason',
       surface,
-      mechanism: `new_refusal:${key}`,
+      mechanism: newRefusalMechanism(aggregate.source, key),
       failure: NEW_REFUSAL_FAILURE,
       route: aggregate.route,
       ...(aggregate.event === undefined ? {} : { event: aggregate.event }),
@@ -503,7 +515,7 @@ export function evaluateNewRefusalReason(
       },
     });
     if (
-      context.priorRefusalKeys.has(refusalIdentity(surface, key)) &&
+      context.priorRefusalKeys.has(refusalIdentity(surface, key, aggregate.source)) &&
       context.activeFingerprints?.has(candidate.fingerprint) !== true
     ) {
       continue;

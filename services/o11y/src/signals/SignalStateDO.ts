@@ -86,12 +86,18 @@ function isStale(stored: number | null, next: number): boolean {
 /** One stored row as a validated episode, or null for a corrupt or outdated row. */
 function parseEpisodeRow(row: typeof signalEpisodes.$inferSelect): StoredSignalEpisode | null {
   try {
-    const episode: unknown = JSON.parse(row.episode_json);
+    const stored: unknown = JSON.parse(row.episode_json);
     const finding: unknown = JSON.parse(row.finding_json);
+    // Rows written before `baselineSeeded` existed hold a bare EpisodeState; newer rows wrap it.
+    const wrapped =
+      typeof stored === 'object' && stored !== null && 'episode' in stored
+        ? (stored as { episode: unknown; baselineSeeded?: unknown })
+        : { episode: stored, baselineSeeded: false };
     const parsed = StoredSignalEpisodeSchema.safeParse({
-      episode,
+      episode: wrapped.episode,
       finding,
       dispatchedOpen: row.dispatched_open,
+      ...(wrapped.baselineSeeded === true ? { baselineSeeded: true } : {}),
     });
     return parsed.success ? parsed.data : null;
   } catch {
@@ -263,6 +269,7 @@ export class SignalStateDO extends DurableObject<Env> {
           episode: episode.episode,
           finding: episode.finding,
           dispatchedOpen: episode.dispatchedOpen,
+          ...(episode.baselineSeeded === true ? { baselineSeeded: true } : {}),
         });
         if (!valid.success) {
           console.warn(
@@ -275,7 +282,10 @@ export class SignalStateDO extends DurableObject<Env> {
         }
         const values = {
           state: episode.episode.state,
-          episode_json: JSON.stringify(episode.episode),
+          episode_json: JSON.stringify({
+            episode: episode.episode,
+            baselineSeeded: episode.baselineSeeded === true,
+          }),
           finding_json: JSON.stringify(episode.finding),
           dispatched_open: episode.dispatchedOpen,
           updated_at_ms: commit.nowMs,

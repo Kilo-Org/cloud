@@ -438,6 +438,38 @@ describe('replay tick', () => {
     expect(closed.payloads[0]?.fingerprint).toBe(open.payloads[0]?.fingerprint);
   });
 
+  it('emits zero_success when the vercel baseline is complete even if an extra source is incomplete', async () => {
+    const state = createReplaySignalState();
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 60 * DAY,
+      backfillFailures: 0,
+    };
+    state.commit({
+      nowMs: T0 - DAY,
+      baseline,
+      episodes: [],
+      servedSightings: [
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - 2 * DAY, ok: false },
+        { routeKey: routeAggregateKey(brokenRow), atMs: T0 - DAY, ok: true },
+      ],
+      refusalSightings: [],
+      deployments: [],
+    });
+    const tick = await runReplayTick({
+      client: tickClient([brokenRow]),
+      state,
+      nowMs: T0,
+    });
+    // The extra sources start collecting their own baselines now, widening baselineComplete.
+    expect(tick.baselineComplete).toBe(false);
+    expect(tick.payloads).toHaveLength(1);
+    expect(tick.payloads[0]).toMatchObject({
+      detectorId: 'zero_success',
+      episode: { state: 'open' },
+    });
+  });
+
   it('marks a tick with truncated reads incomplete and emits nothing for it', async () => {
     const transport: ReplayTransport = async () => ({
       columns: ['route', 'n'],

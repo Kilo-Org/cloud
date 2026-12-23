@@ -168,17 +168,22 @@ function allSourceRows(): Partial<Record<QueryKind, QueryRows>> {
 function priorIdentity(
   surface: RefusalAggregate['surface'],
   event: string,
-  reason: string
+  reason: string,
+  source?: RefusalSourceId
 ): string {
-  return refusalIdentity(surface ?? 'api', refusalKey({ route: '/x', status: 403, event, reason }));
+  return refusalIdentity(
+    surface ?? 'api',
+    refusalKey({ route: '/x', status: 403, event, reason }),
+    source
+  );
 }
 
 const ALL_SOURCE_PRIOR_KEYS = [
-  priorIdentity('worker', 'sts.token_exchange.refused', 'fresh sign-in required'),
-  priorIdentity('worker', 'uts.sign_in_resolve.denied', 'invalid nonce'),
-  priorIdentity('gateway', 'byok_billing_mismatch', 'fresh sign-in required'),
-  priorIdentity('worker', 'worker.http_error.o11y', 'http_502'),
-  priorIdentity('worker', 'uts.sign_in_resolve.refused', 'invalid nonce'),
+  priorIdentity('worker', 'sts.token_exchange.refused', 'fresh sign-in required', 'kilo_audit'),
+  priorIdentity('worker', 'uts.sign_in_resolve.denied', 'invalid nonce', 'kilo_audit'),
+  priorIdentity('gateway', 'byok_billing_mismatch', 'fresh sign-in required', 'vercel_events'),
+  priorIdentity('worker', 'worker.http_error.o11y', 'http_502', 'cloudflare_logpush'),
+  priorIdentity('worker', 'uts.sign_in_resolve.refused', 'invalid nonce', 'cloudflare_workers_uts'),
 ];
 
 function recordingFetch() {
@@ -267,28 +272,30 @@ describe('structured refusal sources', () => {
 
     const byMechanism = new Map(refusals.map(finding => [finding.mechanism, finding]));
     const sts = byMechanism.get(
-      'new_refusal:event:sts.token_exchange.refused|reason:fresh_sign-in_required'
+      'new_refusal:kilo_audit:event:sts.token_exchange.refused|reason:fresh_sign-in_required'
     );
     expect(sts).toMatchObject({ surface: 'worker', source: 'kilo_audit' });
     expect(sts?.evidence.failCount).toBe(2);
 
     const kiloUts = byMechanism.get(
-      'new_refusal:event:uts.sign_in_resolve.denied|reason:invalid_nonce'
+      'new_refusal:kilo_audit:event:uts.sign_in_resolve.denied|reason:invalid_nonce'
     );
     expect(kiloUts).toMatchObject({ surface: 'worker', source: 'kilo_audit' });
 
     const vercelEvent = byMechanism.get(
-      'new_refusal:event:byok_billing_mismatch|reason:fresh_sign-in_required'
+      'new_refusal:vercel_events:event:byok_billing_mismatch|reason:fresh_sign-in_required'
     );
     expect(vercelEvent).toMatchObject({ surface: 'gateway', source: 'vercel_events' });
 
-    const logpush = byMechanism.get('new_refusal:event:worker.http_error.o11y|reason:http_502');
+    const logpush = byMechanism.get(
+      'new_refusal:cloudflare_logpush:event:worker.http_error.o11y|reason:http_502'
+    );
     expect(logpush).toMatchObject({ surface: 'worker', source: 'cloudflare_logpush' });
     expect(logpush?.evidence.distinctActors).toBe(0);
     expect(logpush?.mechanism).not.toContain('reason:other');
 
     const workersUts = byMechanism.get(
-      'new_refusal:event:uts.sign_in_resolve.refused|reason:invalid_nonce'
+      'new_refusal:cloudflare_workers_uts:event:uts.sign_in_resolve.refused|reason:invalid_nonce'
     );
     expect(workersUts).toMatchObject({ surface: 'worker', source: 'cloudflare_workers_uts' });
 
@@ -357,7 +364,7 @@ describe('structured refusal sources', () => {
     ).toEqual([]);
   });
 
-  it('keeps the same refusal key from two sources separate', () => {
+  it('gives the same refusal key from two sources distinct fingerprints and independent episodes', async () => {
     const findings = evaluateNewRefusalReason(
       [
         {
@@ -391,6 +398,45 @@ describe('structured refusal sources', () => {
       'kilo_audit',
     ]);
     expect(findings.map(finding => finding.evidence.failCount).sort()).toEqual([2, 3]);
+    const kilo = findings.find(finding => finding.source === 'kilo_audit');
+    const workersUts = findings.find(finding => finding.source === 'cloudflare_workers_uts');
+    if (kilo === undefined || workersUts === undefined) throw new Error('expected both findings');
+    expect(kilo.fingerprint).not.toBe(workersUts.fingerprint);
+    expect(kilo.mechanism).toBe('new_refusal:kilo_audit:event:shared.refused|reason:missing');
+    expect(workersUts.mechanism).toBe(
+      'new_refusal:cloudflare_workers_uts:event:shared.refused|reason:missing'
+    );
+
+    const { requests, fetchImpl } = recordingFetch();
+    const opened = await runRunner({
+      findings,
+      episodes: new Map(),
+      fetchImpl,
+    });
+    expect(opened.summary.dispatched).toBe(2);
+    expect(requests.map(request => request.body.fingerprint).sort()).toEqual(
+      [kilo.fingerprint, workersUts.fingerprint].sort()
+    );
+    expect(opened.episodes.get(kilo.fingerprint)?.episode.state).toBe('open');
+    expect(opened.episodes.get(workersUts.fingerprint)?.episode.state).toBe('open');
+
+    // Only kilo_audit keeps firing: cloudflare_workers_uts resolves on its own.
+    let episodes = opened.episodes;
+    for (let runIndex = 1; runIndex <= 3; runIndex++) {
+      const run = await runRunner({
+        findings: [kilo],
+        episodes,
+        fetchImpl,
+        nowMs: T0 + runIndex * 5 * MINUTE,
+      });
+      episodes = run.episodes;
+      expect(run.summary.dispatched).toBe(runIndex === 3 ? 1 : 0);
+    }
+    expect(episodes.get(kilo.fingerprint)).toMatchObject({
+      episode: { state: 'open' },
+      dispatchedOpen: true,
+    });
+    expect(episodes.get(workersUts.fingerprint)?.episode.state).toBe('closed');
   });
 
   it('keeps the HTTP-status floor at three distinct actors', () => {
@@ -591,7 +637,8 @@ describe('per-source baseline isolation', () => {
     const priorKiloKey = priorIdentity(
       'worker',
       'sts.token_exchange.refused',
-      'fresh sign-in required'
+      'fresh sign-in required',
+      'kilo_audit'
     );
     const { client } = fakeClient({
       rows: {
@@ -963,6 +1010,73 @@ describe('one-shot chronic delivery', () => {
     });
     expect(silent.summary.dispatched).toBe(0);
     expect(requests).toHaveLength(1);
+  });
+
+  it('keeps a refusal first seen during baseline active past its window until baseline completion', async () => {
+    const refusalRow = {
+      project: 'kilocode-app',
+      surface: 'api',
+      route: '/api/auth/native',
+      status: 403,
+      failCount: 50,
+      distinctActors: 5,
+    };
+    const state = createReplaySignalState();
+    state.commit({
+      nowMs: T0,
+      baseline: {
+        startedAtMs: T0,
+        backfilledFromMs: T0 - REFUSAL_KEY_RETENTION_MS,
+        backfillFailures: 0,
+      },
+      episodes: [],
+      servedSightings: [],
+      refusalSightings: [],
+      deployments: [],
+    });
+    const { client } = fakeClient({ rows: { refusals: [refusalRow] } });
+
+    const first = await runReplayTick({ client, state, nowMs: T0 });
+    expect(first.payloads).toEqual([]);
+    expect(state.snapshot().episodes).toHaveLength(1);
+    expect(state.snapshot().episodes[0]).toMatchObject({
+      episode: { state: 'chronic', openedAtMs: T0 },
+      baselineSeeded: true,
+      dispatchedOpen: false,
+    });
+    expect(state.snapshot().refusalKeys).toEqual([
+      {
+        refusalKey: refusalIdentity('api', refusalKey({ route: refusalRow.route, status: 403 })),
+        firstSeenAtMs: T0,
+      },
+    ]);
+
+    // Past the 60-minute refusal window but still inside the 24h baseline: the episode must
+    // stay active instead of aging the refusal into the prior set and closing silently.
+    for (const offset of [65, 70, 75]) {
+      const tick = await runReplayTick({ client, state, nowMs: T0 + offset * MINUTE });
+      expect(tick.payloads).toEqual([]);
+      expect(state.snapshot().episodes[0]).toMatchObject({
+        episode: { state: 'chronic' },
+        baselineSeeded: true,
+        dispatchedOpen: false,
+      });
+    }
+
+    const completed = await runReplayTick({ client, state, nowMs: T0 + DAY });
+    expect(completed.payloads).toHaveLength(1);
+    expect(completed.payloads[0]).toMatchObject({
+      detectorId: 'new_refusal_reason',
+      episode: { state: 'chronic' },
+    });
+    expect(state.snapshot().episodes[0]).toMatchObject({
+      episode: { state: 'chronic' },
+      dispatchedOpen: true,
+    });
+    expect(state.snapshot().episodes[0]?.baselineSeeded).toBeUndefined();
+
+    const later = await runReplayTick({ client, state, nowMs: T0 + DAY + 5 * MINUTE });
+    expect(later.payloads).toEqual([]);
   });
 
   it('never re-notifies a two-cycle flapping episode promoted to chronic', async () => {

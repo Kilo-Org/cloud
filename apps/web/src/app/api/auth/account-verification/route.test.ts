@@ -23,16 +23,23 @@ jest.mock('@/lib/credit-campaigns', () => ({
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const USER = { id: 'user-1', google_user_email: 'user@example.com' } as User;
 
-function makeRequest(body: unknown, headers: Record<string, string> = {}) {
+function makeRequest(body: unknown, headers: Record<string, string | undefined> = {}) {
+  const merged: Record<string, string> = {
+    host: 'app.kilo.ai',
+    origin: 'https://app.kilo.ai',
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) {
+      delete merged[key];
+    } else {
+      merged[key] = value;
+    }
+  }
   return new NextRequest('https://app.kilo.ai/api/auth/account-verification', {
     method: 'POST',
-    headers: {
-      host: 'app.kilo.ai',
-      origin: 'https://app.kilo.ai',
-      'sec-fetch-site': 'same-origin',
-      'content-type': 'application/json',
-      ...headers,
-    },
+    headers: merged,
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -50,14 +57,28 @@ describe('POST /api/auth/account-verification', () => {
     mockLookupCampaignBySlug.mockResolvedValue({ slug: 'summit', id: 1 });
   });
 
-  it('rejects cross-origin submissions with 403 and never authenticates', async () => {
-    const response = await POST(
-      makeRequest({ telemetryId: 'telemetry-1' }, { origin: 'https://evil.example' })
-    );
+  it.each<[string, Record<string, string | undefined>]>([
+    ['cross-origin Origin header', { origin: 'https://evil.example' }],
+    [
+      'cross-site Origin and Sec-Fetch-Site',
+      { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },
+    ],
+    ['contradictory Sec-Fetch-Site cross-site', { 'sec-fetch-site': 'cross-site' }],
+    ['sibling subdomain Sec-Fetch-Site same-site', { 'sec-fetch-site': 'same-site' }],
+    ['direct Sec-Fetch-Site none', { 'sec-fetch-site': 'none' }],
+    [
+      'missing both Origin and Sec-Fetch-Site',
+      { origin: undefined, 'sec-fetch-site': undefined },
+    ],
+  ])('rejects %s with 403 and never authenticates or calls Stytch', async (_label, headers) => {
+    const response = await POST(makeRequest({ telemetryId: 'telemetry-1' }, headers));
 
     expect(response.status).toBe(403);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });
     expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mockGetStytchStatus).not.toHaveBeenCalled();
+    expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
   });
 
   it('returns the auth failure response with no-store when unauthenticated', async () => {

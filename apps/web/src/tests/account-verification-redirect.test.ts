@@ -12,6 +12,7 @@
 
 import React from 'react';
 import type { User } from '@kilocode/db/schema';
+import { completeAccountVerification } from '@/lib/account-verification';
 
 // Make React available globally for JSX in the server component
 (globalThis as { React: typeof React }).React = React;
@@ -25,10 +26,6 @@ const mockRedirect = jest.fn<never, [string]>(() => {
 // --- Mock dependencies ---
 jest.mock('next/navigation', () => ({
   redirect: (...args: [string]) => mockRedirect(...args),
-}));
-
-jest.mock('next/headers', () => ({
-  headers: jest.fn().mockResolvedValue(new Headers()),
 }));
 
 const mockGetUserFromAuthOrRedirect = jest.fn<Promise<User>, [string?]>();
@@ -133,6 +130,14 @@ async function renderPage(searchParams: Record<string, string> = {}) {
   });
 }
 
+async function runCompleteVerification(user: User, callbackPath: string | null) {
+  return completeAccountVerification(user, {
+    telemetryId: 'test-telemetry-id',
+    callbackPath,
+    headers: new Headers(),
+  });
+}
+
 // --- Tests ---
 describe('account-verification redirect logic', () => {
   beforeEach(() => {
@@ -146,13 +151,25 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('when stytchStatus is null (not yet verified)', () => {
     it('should NOT redirect — renders the verification page', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: null, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: null, isFirstValidation: false });
 
       await renderPage();
 
       expect(mockRedirect).not.toHaveBeenCalled();
+      expect(mockGetStytchStatus).not.toHaveBeenCalled();
+      expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
+    });
+
+    it('ignores telemetry_id query param on GET and never calls Stytch', async () => {
+      const user = makeUser({ has_validation_stytch: null, customer_source: null });
+      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
+
+      await renderPage({ telemetry_id: 'attacker-telemetry-id' });
+
+      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(mockGetStytchStatus).not.toHaveBeenCalled();
+      expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
     });
   });
 
@@ -161,20 +178,19 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('when stytchStatus is non-null AND customer_source is null (survey not completed)', () => {
     it('should redirect to /get-started as the default destination', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage();
 
       expect(mockRedirect).toHaveBeenCalledTimes(1);
       expect(mockRedirect).toHaveBeenCalledWith('/get-started');
+      expect(mockGetStytchStatus).not.toHaveBeenCalled();
     });
 
     it('should redirect directly to callbackPath', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/get-started' });
 
@@ -185,9 +201,8 @@ describe('account-verification redirect logic', () => {
     // `/organizations/<id>` is claimed by the app, so the redirect goes through
     // the app-link interstitial like every other app-owned destination.
     it('should route an org callbackPath through the app-link interstitial', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/organizations/some-org-id' });
 
@@ -204,9 +219,8 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('when stytchStatus is non-null AND customer_source is set (survey already completed)', () => {
     it('should redirect directly to /get-started, NOT through /customer-source-survey', async () => {
-      const user = makeUser({ customer_source: 'Twitter' });
+      const user = makeUser({ has_validation_stytch: true, customer_source: 'Twitter' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage();
 
@@ -215,9 +229,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should redirect directly to callbackPath when customer_source is set', async () => {
-      const user = makeUser({ customer_source: 'Twitter' });
+      const user = makeUser({ has_validation_stytch: true, customer_source: 'Twitter' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/get-started' });
 
@@ -226,9 +239,11 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should route an org callbackPath through the interstitial when customer_source is set', async () => {
-      const user = makeUser({ customer_source: 'A friend or colleague' });
+      const user = makeUser({
+        has_validation_stytch: true,
+        customer_source: 'A friend or colleague',
+      });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/organizations/some-org-id' });
 
@@ -239,9 +254,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should redirect to /get-started when customer_source is empty string (skipped survey)', async () => {
-      const user = makeUser({ customer_source: '' });
+      const user = makeUser({ has_validation_stytch: true, customer_source: '' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage();
 
@@ -250,9 +264,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should redirect directly to callbackPath when customer_source is empty string (skipped)', async () => {
-      const user = makeUser({ customer_source: '' });
+      const user = makeUser({ has_validation_stytch: true, customer_source: '' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/get-started' });
 
@@ -267,9 +280,8 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('when stytchStatus is false (verified but not allowed free tier)', () => {
     it('should still redirect — false is non-null', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: false, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: false, isFirstValidation: false });
 
       await renderPage();
 
@@ -278,9 +290,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should skip survey when customer_source is set even with stytchStatus=false', async () => {
-      const user = makeUser({ customer_source: 'Google search' });
+      const user = makeUser({ has_validation_stytch: false, customer_source: 'Google search' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: false, isFirstValidation: false });
 
       await renderPage();
 
@@ -301,10 +312,9 @@ describe('account-verification redirect logic', () => {
   describe('openclaw-security-advisor signupSource attribution', () => {
     it('attributes a new user with callbackPath=/openclaw-advisor', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
         kind: 'openclaw-security-advisor',
@@ -313,43 +323,37 @@ describe('account-verification redirect logic', () => {
 
     it('does NOT attribute when a concurrent request won the first-validation transition', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
-      await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+      const result = await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-      expect(mockRedirect).toHaveBeenCalledWith('/openclaw-advisor?code=ABCD-1234');
+      expect(result.redirectUrl).toBe('/openclaw-advisor?code=ABCD-1234');
     });
 
     it('does NOT attribute sibling path /openclaw-advisor-fake (exact-pathname match)', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({
-        callbackPath: '/openclaw-advisor-fake?code=ABCD-1234',
-      });
+      await runCompleteVerification(user, '/openclaw-advisor-fake?code=ABCD-1234');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute already-validated user who visits with openclaw-advisor callback', async () => {
       const user = makeUser({ has_validation_stytch: true });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
-      await renderPage({ callbackPath: '/openclaw-advisor?code=ABCD-1234' });
+      await runCompleteVerification(user, '/openclaw-advisor?code=ABCD-1234');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute when callbackPath is a different product path', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/device-auth?code=ABCD-1234' });
+      await runCompleteVerification(user, '/device-auth?code=ABCD-1234');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
@@ -363,37 +367,32 @@ describe('account-verification redirect logic', () => {
     // could self-award the bonus by visiting the sign-in URL directly.
     it('does NOT attribute when callbackPath=/openclaw-advisor has no code param', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/openclaw-advisor' });
+      await runCompleteVerification(user, '/openclaw-advisor');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute when callbackPath=/openclaw-advisor code is malformed', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
       // `.` and `_` survive URL parsing but fall outside the device-auth
       // charset `[A-Za-z0-9-]`. Must not qualify for the bonus even
       // though the pathname exact-matches.
-      await renderPage({ callbackPath: '/openclaw-advisor?code=ab.cd' });
+      await runCompleteVerification(user, '/openclaw-advisor?code=ab.cd');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute when callbackPath=/openclaw-advisor code exceeds 16 chars', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
       // 17 ASCII alphanumerics — within the charset but longer than the
       // device-auth generator ever produces. Rejected by the format guard.
-      await renderPage({
-        callbackPath: '/openclaw-advisor?code=ABCDEFGHIJKLMNOPQ',
-      });
+      await runCompleteVerification(user, '/openclaw-advisor?code=ABCDEFGHIJKLMNOPQ');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
@@ -422,37 +421,34 @@ describe('account-verification redirect logic', () => {
         has_validation_stytch: null,
         customer_source: 'Reddit',
       });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/summit' });
+      const result = await runCompleteVerification(user, '/c/summit');
 
       expect(mockLookupCampaignBySlug).toHaveBeenCalledWith('summit');
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
         kind: 'credit-campaign',
         slug: 'summit',
       });
-      expect(mockRedirect).toHaveBeenCalledWith('/get-started');
+      expect(result.redirectUrl).toBe('/get-started');
     });
 
     it('does NOT attribute a credit campaign when a concurrent request won the first-validation transition', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
-      await renderPage({ callbackPath: '/c/summit' });
+      const result = await runCompleteVerification(user, '/c/summit');
 
       expect(mockLookupCampaignBySlug).not.toHaveBeenCalled();
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-      expect(mockRedirect).toHaveBeenCalledWith('/get-started');
+      expect(result.redirectUrl).toBe('/get-started');
     });
 
     it('attributes a slug with internal hyphens and digits', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/podcast-q1-2026' });
+      await runCompleteVerification(user, '/c/podcast-q1-2026');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, {
         kind: 'credit-campaign',
@@ -469,13 +465,12 @@ describe('account-verification redirect logic', () => {
         has_validation_stytch: null,
         customer_source: 'Reddit',
       });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/doesnotexist' });
+      const result = await runCompleteVerification(user, '/c/doesnotexist');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-      expect(mockRedirect).toHaveBeenCalledWith('/get-started');
+      expect(result.redirectUrl).toBe('/get-started');
     });
 
     it('strips malformed /c/<slug> callbacks (uppercase, too short) — no bounce to the malformed URL', async () => {
@@ -489,90 +484,80 @@ describe('account-verification redirect logic', () => {
         has_validation_stytch: null,
         customer_source: 'Reddit',
       });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/Summit' });
+      const result = await runCompleteVerification(user, '/c/Summit');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
-      expect(mockRedirect).toHaveBeenCalledWith('/get-started');
+      expect(result.redirectUrl).toBe('/get-started');
     });
 
     it('strips /c/<slug> callbacks on the post-validation pass (has_validation_stytch already set)', async () => {
-      // During a real signup, account-verification renders twice: first
-      // to mount the Stytch client, then after Stytch completes. By the
-      // second pass `has_validation_stytch` is no longer null. The strip
-      // decision runs independently of `isFirstValidation` so the redirect
-      // still routes to /get-started, not the (now-useless) /c/<slug>.
+      // Already-validated users visiting /account-verification?callbackPath=/c/<slug>
+      // directly still have the /c/ callback stripped and land on /get-started.
       const user = makeUser({
         has_validation_stytch: true,
         customer_source: 'Reddit',
       });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/c/summit' });
 
-      expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
+      expect(mockGetStytchStatus).not.toHaveBeenCalled();
+      expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
       expect(mockRedirect).toHaveBeenCalledWith('/get-started');
     });
 
     it('does NOT attribute sibling path /c-fake/<slug> (prefix-match guard)', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c-fake/summit' });
+      await runCompleteVerification(user, '/c-fake/summit');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute when residual path segments follow the slug', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/summit/extra' });
+      await runCompleteVerification(user, '/c/summit/extra');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute a bare /c/ with no slug', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/' });
+      await runCompleteVerification(user, '/c/');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute a slug shorter than 5 chars', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/abc' });
+      await runCompleteVerification(user, '/c/abc');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute already-validated user with /c/<slug> callback', async () => {
       const user = makeUser({ has_validation_stytch: true });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
-      await renderPage({ callbackPath: '/c/summit' });
+      await runCompleteVerification(user, '/c/summit');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
 
     it('does NOT attribute slugs with uppercase or invalid chars', async () => {
       const user = makeUser({ has_validation_stytch: null });
-      mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
       mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: true });
 
-      await renderPage({ callbackPath: '/c/Summit' });
+      await runCompleteVerification(user, '/c/Summit');
 
       expect(mockHandleSignupPromotion).toHaveBeenCalledWith(user, true, null);
     });
@@ -583,9 +568,8 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('when callbackPath is invalid', () => {
     it('should ignore invalid callbackPath for user without customer_source', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: 'https://evil.com/phish' });
 
@@ -594,9 +578,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('should ignore invalid callbackPath for user with customer_source set', async () => {
-      const user = makeUser({ customer_source: 'Reddit' });
+      const user = makeUser({ has_validation_stytch: true, customer_source: 'Reddit' });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: 'https://evil.com/phish' });
 
@@ -611,9 +594,8 @@ describe('account-verification redirect logic', () => {
   // ---------------------------------------------------------------
   describe('app-link-safe-redirect interstitial', () => {
     it('keeps the web-only Claw callback outside the mobile interstitial', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/claw' });
 
@@ -622,9 +604,8 @@ describe('account-verification redirect logic', () => {
     });
 
     it('routes callbackPath=/profile through the interstitial', async () => {
-      const user = makeUser({ customer_source: null });
+      const user = makeUser({ has_validation_stytch: true, customer_source: null });
       mockGetUserFromAuthOrRedirect.mockResolvedValue(user);
-      mockGetStytchStatus.mockResolvedValue({ status: true, isFirstValidation: false });
 
       await renderPage({ callbackPath: '/profile' });
 

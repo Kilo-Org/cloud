@@ -862,7 +862,7 @@ describe('providers and models tabs', () => {
 
     const modelTable = (container: HTMLElement) =>
       Array.from(container.querySelectorAll('[aria-label="Models"] tbody tr')).map(row => ({
-        name: row.querySelector('label span')?.textContent,
+        name: row.querySelector('label .font-medium')?.textContent,
         checked: row.querySelector('input')?.checked,
         grantedBy: row.querySelector('td:last-child')?.textContent?.trim(),
       }));

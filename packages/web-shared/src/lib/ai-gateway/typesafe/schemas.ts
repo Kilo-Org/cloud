@@ -1,3 +1,4 @@
+import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import type {
   EntryType,
   Question,
@@ -8,38 +9,43 @@ import type {
 import { z } from 'zod';
 import { providerPrivacySchema } from '../provider-privacy';
 
-export const TYPESAFE_MODEL = 'typesafe/jev-1.13';
+export const TYPESAFE_MODEL = DEFAULT_CLASSIFIER_MODEL;
 
 // Bare TypeSafe ids accepted before System One models came from OpenRouter's model list.
 const SYSTEM_ONE_MODEL_ALIASES: ReadonlyMap<string, string> = new Map([
   ['jev-1.13', TYPESAFE_MODEL],
 ]);
 
-const entrySchema = z.union([
+export const systemOneJsonValueSchema = z.json();
+
+export const systemOneEntrySchema = z.union([
   z.string(),
-  z.record(z.string(), z.json()),
-  z.array(z.json()),
+  z.record(z.string(), systemOneJsonValueSchema),
+  z.array(systemOneJsonValueSchema),
   z.null(),
 ]) satisfies z.ZodType<EntryType>;
 
-const questionSchema = z.discriminatedUnion('type', [
+export const systemOneQuestionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('noul'),
-    instructions: entrySchema.optional(),
+    instructions: systemOneEntrySchema.optional(),
     criteria: z
-      .object({ true: entrySchema.optional(), false: entrySchema.optional() })
+      .object({
+        true: systemOneEntrySchema.optional(),
+        false: systemOneEntrySchema.optional(),
+      })
       .nullable()
       .optional(),
   }),
   z.object({
     type: z.literal('choice'),
-    instructions: entrySchema.optional(),
-    criteria: z.record(z.string(), entrySchema),
+    instructions: systemOneEntrySchema.optional(),
+    criteria: z.record(z.string(), systemOneEntrySchema),
   }),
   z.object({
     type: z.literal('score'),
-    instructions: entrySchema.optional(),
-    criteria: z.tuple([entrySchema, entrySchema]).rest(entrySchema),
+    instructions: systemOneEntrySchema.optional(),
+    criteria: z.tuple([systemOneEntrySchema, systemOneEntrySchema]).rest(systemOneEntrySchema),
   }),
 ]) satisfies z.ZodType<Question>;
 
@@ -63,10 +69,10 @@ export const systemOneRequestSchema = z
       .min(1)
       .default(TYPESAFE_MODEL)
       .transform(model => SYSTEM_ONE_MODEL_ALIASES.get(model) ?? model),
-    state: entrySchema,
+    state: systemOneEntrySchema,
     provider: providerPrivacySchema.optional(),
     questions: z
-      .record(z.string(), questionSchema)
+      .record(z.string(), systemOneQuestionSchema)
       .refine(questions => Object.keys(questions).length > 0, 'At least one question is required'),
   })
   .superRefine((request, ctx) => {
@@ -105,29 +111,28 @@ type OpenRouterSystemOneResult = SystemOneResult<Questions> & {
 const probability = z.number().min(0).max(1);
 const probabilities = z.record(z.string(), probability);
 
+export const systemOneAnswerSchema = z.discriminatedUnion('type', [
+  z.looseObject({ type: z.literal('noul'), noul: probability }),
+  z.looseObject({
+    type: z.literal('choice'),
+    choice: z.string(),
+    confidence: probability,
+    probabilities,
+  }),
+  z.looseObject({
+    type: z.literal('score'),
+    score: z.number().nonnegative(),
+    confidence: probability,
+    probabilities,
+    legend: z.record(z.string(), systemOneEntrySchema),
+  }),
+]);
+
 export const systemOneResponseSchema = z.looseObject({
   id: z.string().min(1),
   model: z.string().min(1),
   provider: z.string().optional(),
-  answers: z.record(
-    z.string(),
-    z.discriminatedUnion('type', [
-      z.looseObject({ type: z.literal('noul'), noul: probability }),
-      z.looseObject({
-        type: z.literal('choice'),
-        choice: z.string(),
-        confidence: probability,
-        probabilities,
-      }),
-      z.looseObject({
-        type: z.literal('score'),
-        score: z.number().nonnegative(),
-        confidence: probability,
-        probabilities,
-        legend: z.record(z.string(), entrySchema),
-      }),
-    ])
-  ),
+  answers: z.record(z.string(), systemOneAnswerSchema),
   usage: z.looseObject({
     input_tokens: z.number().int().nonnegative(),
     output_tokens: z.number().int().nonnegative(),

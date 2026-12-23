@@ -6,11 +6,18 @@ import {
   REASONING_COMPLEXITY_VALUES,
   RISK_LEVEL_VALUES,
 } from '@kilocode/auto-routing-contracts';
+import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import { describe, expect, test } from '@jest/globals';
 import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import * as openApiRoute from './route';
 import { generateGatewayOpenApiDocument } from '@kilocode/web-shared/lib/ai-gateway/handlers/openapi';
+import {
+  SYSTEM_ONE_MAX_QUESTIONS,
+  SYSTEM_ONE_MAX_QUESTIONS_BYTES,
+  SYSTEM_ONE_MAX_STATE_BYTES,
+  systemOneRequestSchema,
+} from '@kilocode/web-shared/lib/ai-gateway/typesafe/schemas';
 
 type JsonObject = Record<string, unknown>;
 
@@ -298,6 +305,7 @@ describe('AI Gateway OpenAPI specification routes', () => {
 
     const systemOneRequest = schemas().SystemOneRequest;
     expect(systemOneRequest.required).toEqual(['state', 'questions']);
+    expect(systemOneRequest.additionalProperties).toBe(true);
     const systemOneRequestProperties = systemOneRequest.properties as JsonObject;
     expect(systemOneRequestProperties).toHaveProperty('model');
     expect(systemOneRequestProperties).toHaveProperty('state');
@@ -306,10 +314,31 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(systemOneRequestProperties).not.toHaveProperty('messages');
     expect(systemOneRequestProperties).not.toHaveProperty('stream');
 
-    const systemOneResponse = schemas().SystemOneResponse;
-    expect(systemOneResponse.required).toEqual(
-      expect.arrayContaining(['id', 'model', 'answers', 'usage'])
+    const systemOneModel = systemOneRequestProperties.model as JsonObject;
+    expect(systemOneModel.default).toBe(DEFAULT_CLASSIFIER_MODEL);
+    expect(systemOneModel.default).toBe(
+      systemOneRequestSchema.parse({ state: null, questions: { q: { type: 'noul' } } }).model
     );
+    expect(systemOneModel.description).toContain(DEFAULT_CLASSIFIER_MODEL);
+    const systemOneState = systemOneRequestProperties.state as JsonObject;
+    expect(systemOneState.$ref).toBe('#/components/schemas/SystemOneEntry');
+    expect(systemOneState.description).toContain(`${SYSTEM_ONE_MAX_STATE_BYTES / 1024} KiB`);
+    const systemOneQuestions = systemOneRequestProperties.questions as JsonObject;
+    expect(systemOneQuestions.minProperties).toBe(1);
+    expect(systemOneQuestions.maxProperties).toBe(SYSTEM_ONE_MAX_QUESTIONS);
+    expect(systemOneQuestions.additionalProperties).toEqual({
+      $ref: '#/components/schemas/SystemOneQuestion',
+    });
+    expect(systemOneQuestions.description).toContain(`${SYSTEM_ONE_MAX_QUESTIONS} questions`);
+    expect(systemOneQuestions.description).toContain(
+      `${SYSTEM_ONE_MAX_QUESTIONS_BYTES / 1024} KiB`
+    );
+    const systemOneProvider = systemOneRequestProperties.provider as JsonObject;
+    expect(systemOneProvider.additionalProperties).toBe(true);
+
+    const systemOneResponse = schemas().SystemOneResponse;
+    expect(systemOneResponse.required).toEqual(['id', 'model', 'answers', 'usage']);
+    expect(systemOneResponse.additionalProperties).toBe(true);
     expect(systemOneResponse.properties).not.toHaveProperty('choices');
     const systemOneOk = (operation('/api/v1/systemone', 'post').responses as JsonObject)[
       '200'

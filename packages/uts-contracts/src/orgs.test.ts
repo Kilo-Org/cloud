@@ -20,6 +20,7 @@ import {
   UTS_ORGS_LIST_SCOPE,
   UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER,
   UtsOrgServiceAccountCreateRequestSchema,
+  UtsOrgServiceAccountIdempotencyKeySchema,
   UtsOrgServiceAccountSchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
@@ -240,6 +241,15 @@ describe('inline service account idempotency contract', () => {
       }).success
     ).toBe(true);
     expect(
+      UtsOrgServiceAccountCreateRequestSchema.parse({
+        ...legacyBody,
+        idempotencyKey: OTHER_IDEMPOTENCY_KEY.toUpperCase(),
+      }).idempotencyKey
+    ).toBe(OTHER_IDEMPOTENCY_KEY);
+    expect(
+      UtsOrgServiceAccountIdempotencyKeySchema.parse(OTHER_IDEMPOTENCY_KEY.toUpperCase())
+    ).toBe(OTHER_IDEMPOTENCY_KEY);
+    expect(
       UtsOrgServiceAccountCreateRequestSchema.safeParse({
         ...legacyBody,
         idempotencyKey: 'not-a-uuid',
@@ -262,7 +272,7 @@ describe('inline service account idempotency contract', () => {
     ]);
     const shuffled = `https://example.test/authorize?${shuffledQuery.toString()}`;
 
-    const retried = `${REQUEST_URL}&prompt=consent&retry_org=${ORGANIZATION_ID}&retry_sa=bot-sa-${OTHER_IDEMPOTENCY_KEY}&choose_method=1&mode=signup`;
+    const retried = `${REQUEST_URL}&prompt=consent&retry_org=${ORGANIZATION_ID}&retry_sa=bot-sa-${OTHER_IDEMPOTENCY_KEY}&choose_method=1&mode=signup&login_hint=person%40example.test&sso=true&domain=example.test&provider=google&connection_id=conn_example`;
     expect(await deriveConsentServiceAccountId({ ...baseInput, requestUrl: shuffled })).toBe(key);
     expect(await deriveConsentServiceAccountId({ ...baseInput, requestUrl: retried })).toBe(key);
   });

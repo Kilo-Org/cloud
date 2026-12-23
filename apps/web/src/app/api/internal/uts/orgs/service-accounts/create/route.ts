@@ -31,6 +31,10 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Internal UTS-only endpoint allowing an organization owner/admin to create a new Service Account
  * inline while approving a Third-Party OAuth 2.1 consent request.
@@ -39,15 +43,21 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
-  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  const rawBody: unknown = await request.json().catch(() => null);
   const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
     Response.json(body, { status, headers });
 
-  // Return HTTP 200 for structured domain outcomes (matching /api/internal/uts/orgs/list) so UTS's
-  // readWebAnswer parses created/forbidden/limit_reached/invalid_name cleanly; reserve 503 for retry.
+  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    // A malformed idempotency key is a retryable server-assignment failure, never the
+    // non-retryable name answer below; inspect it separately so a bad key cannot mask itself as
+    // `invalid_name`.
+    if (isRecord(rawBody) && rawBody.idempotencyKey !== undefined) {
+      const parsedKey = UtsOrgServiceAccountIdempotencyKeySchema.safeParse(rawBody.idempotencyKey);
+      if (!parsedKey.success) return reply({ outcome: 'retry' }, 503);
+    }
+    // Return HTTP 200 for structured domain outcomes (matching /api/internal/uts/orgs/list) so UTS's
+    // readWebAnswer parses created/forbidden/limit_reached/invalid_name cleanly; reserve 503 for retry.
     return reply({ outcome: 'invalid_name' }, 200);
   }
 
@@ -60,16 +70,15 @@ export async function POST(request: Request): Promise<Response> {
     return reply({ outcome: 'invalid_name' }, 200);
   }
 
-  const headerKey = request.headers.get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER);
   const bodyKey = parsed.data.idempotencyKey;
-  if (headerKey !== null && bodyKey !== undefined && headerKey !== bodyKey) {
-    return reply({ outcome: 'retry' }, 503);
-  }
-  const rawIdempotencyKey = headerKey ?? bodyKey;
-  let idempotencyKey: string | undefined;
-  if (rawIdempotencyKey !== null && rawIdempotencyKey !== undefined) {
-    const parsedKey = UtsOrgServiceAccountIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+  const headerKey = request.headers.get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER);
+  let idempotencyKey = bodyKey;
+  if (headerKey !== null) {
+    const parsedKey = UtsOrgServiceAccountIdempotencyKeySchema.safeParse(headerKey);
     if (!parsedKey.success) return reply({ outcome: 'retry' }, 503);
+    if (bodyKey !== undefined && parsedKey.data !== bodyKey) {
+      return reply({ outcome: 'retry' }, 503);
+    }
     idempotencyKey = parsedKey.data;
   }
 

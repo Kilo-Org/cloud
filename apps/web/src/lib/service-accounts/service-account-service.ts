@@ -170,8 +170,9 @@ export async function createOrganizationServiceAccount(input: {
   monthlyLimitUsd?: number | null;
   maxAccountsPerOrg?: number;
   /**
-   * Deterministic id for inline consent creation retries. When absent a random id is used, keeping
-   * the existing behavior for callers that do not need idempotent reconciliation.
+   * Deterministic id for inline consent creation retries. It is canonicalized to lowercase before
+   * becoming both the stored UUID and the Service Account user id. When absent a random id is
+   * used, keeping the existing behavior for callers that do not need idempotent reconciliation.
    */
   idempotencyKey?: string;
 }): Promise<OrganizationServiceAccount> {
@@ -196,7 +197,7 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountNotFoundError();
     }
 
-    const id = input.idempotencyKey ?? randomUUID();
+    const id = (input.idempotencyKey ?? randomUUID()).toLowerCase();
     if (input.idempotencyKey !== undefined) {
       const [existing] = await tx
         .select()

@@ -58,7 +58,9 @@ export const UtsOrgServiceAccountSchema = z.strictObject({
 });
 export type UtsOrgServiceAccount = z.output<typeof UtsOrgServiceAccountSchema>;
 
-export const UtsOrgServiceAccountIdempotencyKeySchema = z.uuid();
+export const UtsOrgServiceAccountIdempotencyKeySchema = z
+  .uuid()
+  .transform(value => value.toLowerCase());
 
 export const UtsOrgServiceAccountCreateRequestSchema = z.strictObject({
   appUserId: z.string().min(1).max(128),
@@ -84,19 +86,24 @@ export type UtsOrgServiceAccountCreateResponse = z.output<
   typeof UtsOrgServiceAccountCreateResponseSchema
 >;
 
-/** Retry-only and sign-in selection parameters that never distinguish a consent request. */
+/** Retry-only and sign-in hint or selection parameters that never distinguish a consent request. */
 const CONSENT_SERVICE_ACCOUNT_NON_IDENTITY_PARAMS = new Set<string>([
   'prompt',
   'retry_org',
   'retry_sa',
+  'login_hint',
+  'sso',
+  'domain',
+  'provider',
+  'connection_id',
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
 ]);
 
 /**
  * The authorization request URL reduced to the parameters that distinguish one request: retry-only
- * `prompt`/`retry_org`/`retry_sa` and sign-in selection params are dropped, and the remaining
- * parameters are sorted by name then value.
+ * `prompt`/`retry_org`/`retry_sa` and sign-in hint or selection params are dropped, and the
+ * remaining parameters are sorted by name then value.
  */
 function canonicalConsentAuthorizationRequestUrl(requestUrl: string): string {
   const url = new URL(requestUrl);

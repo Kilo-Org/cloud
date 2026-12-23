@@ -186,6 +186,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     // RFC 9396 details are not part of a stored consent, so the user reviews every request that
     // carries them, as for a pre-registered client: an earlier consent never approves them unseen.
     const reviewEach = preregistered || pending.authorizationDetails !== undefined;
+    const allowServiceAccount =
+      pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
     const detailLines =
       pending.authorizationDetails === undefined
         ? undefined
@@ -281,13 +283,27 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             : retryUnavailable
               ? { ...picker, selected: null, requireExplicitChoice: true }
               : picker;
+        const offeredServiceAccounts =
+          allowServiceAccount && picker !== undefined
+            ? picker.organizations.flatMap(organization => organization.serviceAccounts ?? [])
+            : [];
+        const retrySaUnavailable =
+          allowServiceAccount &&
+          submittedServiceAccountId !== undefined &&
+          submittedServiceAccountId !== '__create__' &&
+          !offeredServiceAccounts.some(account => account.kiloUserId === submittedServiceAccountId);
+        const effectiveServiceAccountId = retrySaUnavailable
+          ? undefined
+          : submittedServiceAccountId;
         const warning =
           customWarning ??
           (retryUnavailable
             ? noEligibleChoice
               ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
               : 'The requested organization is not available for this account. Choose another option below or deny this request.'
-            : undefined);
+            : retrySaUnavailable
+              ? 'The requested Service Account is not available for this account. Choose another account below or deny this request.'
+              : undefined);
         const signInAgainHref = sessionNeedsStepUp ? signInAgainUrl(request.url) : undefined;
         return interaction(
           consentPage({
@@ -310,10 +326,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             ...(switchAccount === undefined ? {} : { switchAccount }),
             consentedOrgs,
             checkedScopes,
-            allowServiceAccount:
-              pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
-            ...(submittedServiceAccountId !== undefined
-              ? { serviceAccountId: submittedServiceAccountId }
+            allowServiceAccount,
+            ...(effectiveServiceAccountId !== undefined
+              ? { serviceAccountId: effectiveServiceAccountId }
               : {}),
             ...(submittedNewServiceAccountName !== undefined
               ? { newServiceAccountName: submittedNewServiceAccountName }
@@ -347,10 +362,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         } else {
           url.searchParams.delete(RETRY_ORG_PARAM);
         }
-        if (retrySa === null) {
-          url.searchParams.delete(RETRY_SA_PARAM);
-        } else if (retrySa !== undefined && isServiceAccountUserId(retrySa)) {
+        if (retrySa !== undefined && retrySa !== null && isServiceAccountUserId(retrySa)) {
           url.searchParams.set(RETRY_SA_PARAM, retrySa);
+        } else {
+          url.searchParams.delete(RETRY_SA_PARAM);
         }
       }
       return interaction(

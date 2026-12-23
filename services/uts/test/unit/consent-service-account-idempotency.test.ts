@@ -494,6 +494,54 @@ describe('inline consent Service Account idempotency', () => {
     expect(stub.calls[1]?.idempotencyKey).toBeDefined();
     expect(stub.calls[0]?.idempotencyKey).not.toBe(stub.calls[1]?.idempotencyKey);
   });
+
+  it('drops a stale retry_sa when a retried POST fails before an account is selected', async () => {
+    const stub = new ServiceAccountStub({ maxAccounts: 2, outcomes: ['pre_commit_timeout'] });
+    const { deps, grantCalls } = makeConsentFixture({ stub });
+    const step = consentStep(deps, METHODS);
+    const staleSa = serviceAccountUserId(CONSENT_ID);
+    const urlWithStaleSa = `${AUTHORIZE_URL}&prompt=consent&retry_org=${ORG_ID}&retry_sa=${staleSa}`;
+
+    const failed = await step(
+      authorizePost(urlWithStaleSa, await bindingFor(urlWithStaleSa)),
+      PENDING,
+      SESSION
+    );
+    if (failed.status !== 'interaction') throw new Error('expected the retry page');
+    expect(failed.response.status).toBe(503);
+    expect(stub.accounts.size).toBe(0);
+    expect(grantCalls).toHaveLength(0);
+    const retryUrl = retryUrlFrom(await failed.response.text());
+    const retryParams = new URL(retryUrl).searchParams;
+    expect(retryParams.get('prompt')).toBe('consent');
+    expect(retryParams.get('retry_org')).toBe(ORG_ID);
+    expect(retryParams.has('retry_sa')).toBe(false);
+  });
+
+  it('warns and does not preselect a retry_sa that is no longer offered', async () => {
+    const stub = new ServiceAccountStub({ maxAccounts: 2 });
+    const existing = await stub.create({
+      appUserId: ACCOUNT_ID,
+      organizationId: ORG_ID,
+      name: 'Existing Bot',
+    });
+    if (existing.outcome !== 'created') throw new Error('expected the existing account');
+    const { deps } = makeConsentFixture({ stub });
+    const step = consentStep(deps, METHODS);
+    const missingSa = serviceAccountUserId(CONSENT_ID);
+    const retryUrl = `${AUTHORIZE_URL}&prompt=consent&retry_org=${ORG_ID}&retry_sa=${missingSa}`;
+
+    const review = await step(new Request(retryUrl, { headers: COOKIE_HEADER }), PENDING, SESSION);
+    if (review.status !== 'interaction') throw new Error('expected the consent page');
+    expect(review.response.status).toBe(200);
+    const html = await review.response.text();
+    expect(html).toContain(
+      'The requested Service Account is not available for this account. Choose another account below or deny this request.'
+    );
+    expect(html).not.toContain(`value="${missingSa}" selected`);
+    expect(html).toContain(`value="${existing.serviceAccount.kiloUserId}"`);
+    expect(html).not.toContain(`value="${existing.serviceAccount.kiloUserId}" selected`);
+  });
 });
 
 describe('stsServiceAccountCreator wire contract and transient failures', () => {
@@ -536,7 +584,10 @@ describe('stsServiceAccountCreator wire contract and transient failures', () => 
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        calls.push({ url: String(url), init });
+        calls.push({
+          url: typeof url === 'string' ? url : url instanceof URL ? url.href : url.url,
+          init,
+        });
         return Response.json({
           outcome: 'created',
           serviceAccount: {
@@ -557,7 +608,8 @@ describe('stsServiceAccountCreator wire contract and transient failures', () => 
     if (call === undefined) throw new Error('missing outbound call');
     expect(new URL(call.url).pathname).toBe(UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH);
     expect(new Headers(call.init?.headers).get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER)).toBe(KEY);
-    const body = JSON.parse(String(call.init?.body)) as Record<string, unknown>;
+    if (typeof call.init?.body !== 'string') throw new Error('missing JSON request body');
+    const body = JSON.parse(call.init.body) as Record<string, unknown>;
     expect(body).toEqual({
       appUserId: INPUT.appUserId,
       organizationId: INPUT.organizationId,
@@ -571,7 +623,10 @@ describe('stsServiceAccountCreator wire contract and transient failures', () => 
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        calls.push({ url: String(url), init });
+        calls.push({
+          url: typeof url === 'string' ? url : url instanceof URL ? url.href : url.url,
+          init,
+        });
         return Response.json({
           outcome: 'created',
           serviceAccount: { kiloUserId: serviceAccountUserId(KEY), name: 'Agency Bot' },
@@ -588,7 +643,8 @@ describe('stsServiceAccountCreator wire contract and transient failures', () => 
     const [call] = calls;
     if (call === undefined) throw new Error('missing outbound call');
     expect(new Headers(call.init?.headers).get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER)).toBeNull();
-    const body = JSON.parse(String(call.init?.body)) as Record<string, unknown>;
+    if (typeof call.init?.body !== 'string') throw new Error('missing JSON request body');
+    const body = JSON.parse(call.init.body) as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(['appUserId', 'name', 'organizationId']);
   });
 

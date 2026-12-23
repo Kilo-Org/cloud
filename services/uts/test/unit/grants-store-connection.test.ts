@@ -548,6 +548,17 @@ function noHttpCases(): {
     expectedOutcome: 'issued',
     expectedQueries: 3,
   });
+  cases.push({
+    name: 'exchangeDelegated (third-party family grant)',
+    setup: () => {
+      bindingRow = personalBinding;
+      browserSessionRow = null;
+    },
+    run: grants =>
+      grants.exchangeDelegated(delegatedExchangeInput({ clientKind: 'third_party', orgId: null })),
+    expectedOutcome: 'issued',
+    expectedQueries: 3,
+  });
   return cases;
 }
 
@@ -1070,6 +1081,63 @@ describe('grant store connection lifecycle', () => {
         expect(activeClients.size).toBe(0);
       }
     );
+
+    it('reuses the supplied session held client without reconnecting for a no-HTTP path', async () => {
+      bindingRow = personalBinding;
+      browserSessionRow = { connection: null, organization: null };
+      const orgs = vi.fn<OrgsDirectory>();
+      const sso = vi.fn<SsoAuthority>();
+      const { context, promises } = collector();
+      const session = createIdentityStoreSession(CONNECTION_STRING, context);
+      const access = grantsAccess(CONNECTION_STRING, context, { orgs, sso }, {}, session);
+      const result = await session.scope(async () => {
+        await session.access(async () => 'probe');
+        return access(grantWork('introspect', 'personal'));
+      });
+      await Promise.all(promises);
+
+      expect(result).toMatchObject({ outcome: 'active' });
+      expect(orgs).not.toHaveBeenCalled();
+      expect(sso).not.toHaveBeenCalled();
+      expect(connectedIds).toEqual([1]);
+      expect(useCounts.get(1)).toBe(3);
+      expect(activeClients.size).toBe(0);
+    });
+
+    it('releases before outbound authority for a third-party delegated exchange', async () => {
+      const { samples, record } = activeRecorder();
+      const orgs = vi.fn<OrgsDirectory>(async () => {
+        record();
+        return orgListOk('required');
+      });
+      const sso = vi.fn<SsoAuthority>(async () => {
+        record();
+        return ssoOk();
+      });
+      const harness = harnessFor('standalone', { orgs, sso });
+      const result = await harness.scope(() =>
+        harness.access(grants =>
+          grants.exchangeDelegated(
+            delegatedExchangeInput({ clientKind: 'third_party', orgId: ORG_ID })
+          )
+        )
+      );
+      await Promise.all(harness.promises);
+
+      expect(result).toMatchObject({ outcome: 'issued' });
+      expect(
+        queries.some(query => query.text.toLowerCase().includes('"third_party_grant_families"'))
+      ).toBe(true);
+      expect(queries.some(query => query.text.toLowerCase().includes('"refresh_grants"'))).toBe(
+        false
+      );
+      expect(orgs).toHaveBeenCalled();
+      expect(sso).toHaveBeenCalled();
+      expect(samples.length).toBeGreaterThan(0);
+      expect(Math.max(...samples)).toBe(0);
+      expect(connectedIds).toEqual([1, 2]);
+      expect(activeClients.size).toBe(0);
+    });
 
     it('never releases for a no-HTTP path and accepts the optional release callback', async () => {
       const release = vi.fn();

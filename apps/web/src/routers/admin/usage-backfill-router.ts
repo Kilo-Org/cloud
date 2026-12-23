@@ -15,6 +15,9 @@ import {
 const BackfillState = z.enum(['unconfigured', 'paused', 'unsettled', 'running', 'complete']);
 type BackfillState = z.infer<typeof BackfillState>;
 
+// An operator must still be able to pause or correct a saved pace if ranges narrow.
+const ExpectedPacing = z.object({ batchRows: z.int(), intervalMs: z.int() });
+
 const singleton = eq(checkpointTable.singleton, true);
 
 async function readCheckpoint(connection: DrizzleConnection, forUpdate = false) {
@@ -60,7 +63,7 @@ function toIso(timestamp: string | null | undefined) {
 export const adminUsageBackfillRouter = createTRPCRouter({
   get: adminProcedure.query(async () => {
     const checkpoint = await readCheckpoint(db);
-    const pacing = checkpoint ? BackfillPacing.parse(checkpoint) : DEFAULT_BACKFILL_PACING;
+    const pacing = checkpoint ? ExpectedPacing.parse(checkpoint) : DEFAULT_BACKFILL_PACING;
     return {
       state: backfillState(checkpoint),
       enabled: checkpoint ? !checkpoint.paused && !checkpoint.complete : false,
@@ -70,14 +73,16 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       endAt: toIso(checkpoint?.endAt),
       lastStartedAt: toIso(checkpoint?.lastStartedAt),
       ...pacing,
-      maxBatches: maxBackfillBatches(pacing.intervalMs),
+      maxBatches: BackfillPacing.safeParse(pacing).success
+        ? maxBackfillBatches(pacing.intervalMs)
+        : null,
     };
   }),
 
   setPacing: adminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'usage_backfill.set_pacing' } })
     .input(
-      z.object({ expected: BackfillPacing, expectedEnabled: z.boolean(), pacing: BackfillPacing })
+      z.object({ expected: ExpectedPacing, expectedEnabled: z.boolean(), pacing: BackfillPacing })
     )
     .mutation(async ({ input }) => {
       const { expected, expectedEnabled, pacing } = input;
@@ -104,7 +109,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       z.object({
         enabled: z.boolean(),
         expectedState: BackfillState,
-        expectedPacing: BackfillPacing.optional(),
+        expectedPacing: ExpectedPacing.optional(),
       })
     )
     .mutation(async ({ input }) => {
@@ -139,6 +144,7 @@ export const adminUsageBackfillRouter = createTRPCRouter({
           enabled &&
           checkpoint.paused &&
           (!expectedPacing ||
+            !BackfillPacing.safeParse(expectedPacing).success ||
             checkpoint.batchRows !== expectedPacing.batchRows ||
             checkpoint.intervalMs !== expectedPacing.intervalMs)
         ) {

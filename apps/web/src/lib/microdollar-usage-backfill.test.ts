@@ -309,7 +309,7 @@ describe('backfillUsageBatch', () => {
     await db.execute(sql`
       INSERT INTO microdollar_usage (created_at, kilo_user_id, cost, input_tokens, output_tokens,
                                     cache_write_tokens, cache_hit_tokens)
-      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 1251) n
+      SELECT ${start}::timestamptz, 'missing', n, 1, 2, 3, 4 FROM generate_series(1, 5251) n
     `);
     await db.execute(
       sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 250, interval_ms = 10000`
@@ -324,17 +324,17 @@ describe('backfillUsageBatch', () => {
     );
     expect(await backfillUsageBatch(db)).toMatchObject({ status: 'throttled' });
     await db.execute(
-      sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 1000, interval_ms = 1000`
+      sql`UPDATE microdollar_usage_v2_backfill SET batch_rows = 5000, interval_ms = 500`
     );
     expect(await backfillUsageBatch(db)).toMatchObject({
       status: 'copied',
-      scanned: 1000,
-      inserted: 1000,
+      scanned: 5000,
+      inserted: 5000,
     });
     await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET last_started_at = NULL`);
     await runFinalBatch(1);
     expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
-      { scanned: 1251, inserted: 1251, cursor_id: null },
+      { scanned: 5251, inserted: 5251, cursor_id: null },
     ]);
   });
 

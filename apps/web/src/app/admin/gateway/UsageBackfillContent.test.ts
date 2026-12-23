@@ -16,7 +16,7 @@ type BackfillStatus = {
   lastStartedAt: string | null;
   batchRows: number;
   intervalMs: number;
-  maxBatches: number;
+  maxBatches: number | null;
 };
 
 const baseStatus = (): BackfillStatus => ({
@@ -106,10 +106,6 @@ describe('UsageBackfillContent', () => {
       React,
       window,
       document,
-      // Radix constructs fragments directly; linkedom only supports the document factory.
-      DocumentFragment: function () {
-        return document.createDocumentFragment();
-      },
       HTMLElement: window.HTMLElement,
       HTMLButtonElement: window.HTMLButtonElement,
       Event: window.Event,
@@ -148,11 +144,16 @@ describe('UsageBackfillContent', () => {
     return found;
   }
 
-  function select(id: string, key: string) {
-    const trigger = container.querySelector<HTMLButtonElement>(`#${id}`);
-    if (!trigger) throw new Error(`Select ${id} missing`);
+  function fill(id: string, value: string) {
+    const input = container.querySelector<HTMLInputElement>(`#${id}`);
+    if (!input) throw new Error(`Input ${id} missing`);
     act(() => {
-      trigger.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key }));
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
 
@@ -168,7 +169,7 @@ describe('UsageBackfillContent', () => {
     mockStatusQuery.data = { ...baseStatus(), state };
     render();
 
-    expect(container.querySelector('[role="combobox"]')).toBeNull();
+    expect(container.querySelector('input[type="number"]')).toBeNull();
     expect(container.textContent).not.toContain('Save pacing');
   });
 
@@ -180,9 +181,9 @@ describe('UsageBackfillContent', () => {
 
       expect(saveButton().disabled).toBe(true);
       expect(container.textContent).toContain('Up to 5,000 rows/min');
-      select('backfill-rows', '1');
-      select('backfill-interval', '2');
-      expect(container.textContent).toContain('Up to 25,000 rows/min');
+      fill('backfill-rows', '2125');
+      fill('backfill-interval', '625');
+      expect(container.textContent).toContain('Up to 170,000 rows/min');
       expect(container.textContent).toContain('500 rows per batch · 5s between starts');
       expect(mockSetPacing).not.toHaveBeenCalled();
 
@@ -191,19 +192,35 @@ describe('UsageBackfillContent', () => {
       expect(mockSetPacing).toHaveBeenCalledWith({
         expected: { batchRows: 500, intervalMs: 5_000 },
         expectedEnabled: state !== 'paused',
-        pacing: { batchRows: 1_000, intervalMs: 2_000 },
+        pacing: { batchRows: 2_125, intervalMs: 625 },
       });
       expect(mockMutate).not.toHaveBeenCalled();
     }
   );
 
+  it('disables saving incomplete, fractional and out-of-range values and restores the preview after correction', () => {
+    mockStatusQuery.data = { ...baseStatus(), state: 'running', enabled: true };
+    render();
+    for (const rows of ['', '99', '100.5', '5001']) {
+      fill('backfill-rows', rows);
+      expect(saveButton().disabled).toBe(true);
+      expect(container.textContent).not.toContain('rows/min');
+    }
+    fill('backfill-rows', '5000');
+    fill('backfill-interval', '499');
+    expect(saveButton().disabled).toBe(true);
+    fill('backfill-interval', '500');
+    expect(saveButton().disabled).toBe(false);
+    expect(container.textContent).toContain('Up to 500,000 rows/min');
+  });
+
   it('preserves the original pace across polls and reloads the latest settings after a conflict', async () => {
     mockStatusQuery.data = { ...baseStatus(), state: 'running', enabled: true };
     render();
-    select('backfill-rows', '2');
+    fill('backfill-rows', '250');
     mockStatusQuery.data = { ...mockStatusQuery.data, intervalMs: 10_000, maxBatches: 5 };
     render();
-    select('backfill-interval', '2');
+    fill('backfill-interval', '2000');
     act(() => saveButton().click());
     expect(mockSetPacing).toHaveBeenCalledWith({
       expected: { batchRows: 500, intervalMs: 5_000 },
@@ -222,13 +239,13 @@ describe('UsageBackfillContent', () => {
   it.each(['saving', 'toggling', 'query error'])('blocks pacing edits during %s', condition => {
     mockStatusQuery.data = { ...baseStatus(), state: 'paused' };
     render();
-    select('backfill-rows', '2');
+    fill('backfill-rows', '250');
     mockPacingMutation.isPending = condition === 'saving';
     mockToggleMutation.isPending = condition === 'toggling';
     mockStatusQuery.isError = condition === 'query error';
     render();
 
-    expect(container.querySelectorAll('[role="combobox"][disabled]')).toHaveLength(2);
+    expect(container.querySelectorAll('input[type="number"][disabled]')).toHaveLength(2);
     expect(saveButton().disabled).toBe(true);
     expect(toggleSwitch().disabled).toBe(true);
   });

@@ -10,7 +10,7 @@ const singleton = eq(checkpoint.singleton, true);
 const pacingChange = {
   expected: { batchRows: 500, intervalMs: 5_000 },
   expectedEnabled: false,
-  pacing: { batchRows: 1_000, intervalMs: 2_000 },
+  pacing: { batchRows: 2_125, intervalMs: 625 },
 } as const;
 
 async function adminCaller() {
@@ -80,7 +80,7 @@ describe('admin.usageBackfill', () => {
     await caller.setPacing(pacingChange);
     await expect(caller.get()).resolves.toMatchObject({
       ...pacingChange.pacing,
-      maxBatches: 25,
+      maxBatches: 80,
       state: 'paused',
       enabled: false,
     });
@@ -88,7 +88,7 @@ describe('admin.usageBackfill', () => {
       caller.setPacing({ ...pacingChange, pacing: { batchRows: 250, intervalMs: 10_000 } })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(await db.select().from(checkpoint)).toEqual([
-      { ...initial, batch_rows: 1_000, interval_ms: 2_000 },
+      { ...initial, batch_rows: 2_125, interval_ms: 625 },
     ]);
     await expect(
       caller.setEnabled({
@@ -152,18 +152,34 @@ describe('admin.usageBackfill', () => {
     expect(await db.select().from(checkpoint)).toEqual([complete]);
   });
 
-  test('rejects non-preset pacing on the server', async () => {
+  test('rejects invalid pacing on the server', async () => {
     const caller = await adminCaller();
     const [initial] = await db.insert(checkpoint).values({}).returning();
     for (const pacing of [
-      { batchRows: 5_000, intervalMs: 1_000 },
-      { batchRows: 500, intervalMs: 0 },
+      { batchRows: 5_001, intervalMs: 1_000 },
+      { batchRows: 99, intervalMs: 1_000 },
+      { batchRows: 500.5, intervalMs: 1_000 },
+      { batchRows: 500, intervalMs: 499 },
+      { batchRows: 500, intervalMs: 10_001 },
+      { batchRows: 500, intervalMs: 500.5 },
     ]) {
       await expect(
-        caller.setPacing({ ...pacingChange, pacing } as typeof pacingChange)
+        caller.setPacing({ ...pacingChange, expectedEnabled: true, pacing })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
     expect(await db.select().from(checkpoint)).toEqual([initial]);
+  });
+
+  test('allows correction but not resumption at a previously stored out-of-range pace', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({ paused: true, interval_ms: 250 });
+    const expected = { batchRows: 500, intervalMs: 250 };
+    await expect(caller.get()).resolves.toMatchObject({ ...expected, maxBatches: null });
+    await expect(
+      caller.setEnabled({ enabled: true, expectedState: 'paused', expectedPacing: expected })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setPacing({ ...pacingChange, expected });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: false });
   });
 
   test('preserves the checkpoint across pause and resume and returns only ISO progress fields', async () => {

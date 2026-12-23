@@ -7,21 +7,15 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
-  BATCH_ROW_OPTIONS,
-  INTERVAL_MS_OPTIONS,
+  BATCH_ROWS,
+  INTERVAL_MS,
   maxBackfillBatches,
-  type BackfillPacing,
+  BackfillPacing,
 } from '@/lib/usage-backfill-pacing';
 import { cn } from '@/lib/utils';
 
@@ -75,7 +69,7 @@ export function UsageBackfillContent() {
   const [draft, setDraft] = useState<{
     expected: BackfillPacing;
     expectedEnabled: boolean;
-    pacing: BackfillPacing;
+    values: Record<keyof BackfillPacing, string>;
   } | null>(null);
   const status = useQuery({
     ...trpc.admin.usageBackfill.get.queryOptions(),
@@ -135,22 +129,33 @@ export function UsageBackfillContent() {
 
   const state = states[data.state];
   const current = { batchRows: data.batchRows, intervalMs: data.intervalMs };
-  const enabled = data.enabled;
-  const pacing = draft?.pacing ?? current;
-  const maxRows = maxBackfillBatches(pacing.intervalMs) * pacing.batchRows;
+  const values = draft?.values ?? {
+    batchRows: String(current.batchRows),
+    intervalMs: String(current.intervalMs),
+  };
+  const parsed = BackfillPacing.safeParse({
+    batchRows: Number(values.batchRows),
+    intervalMs: Number(values.intervalMs),
+  });
+  const pacing = parsed.data;
+  const changed =
+    pacing && (pacing.batchRows !== current.batchRows || pacing.intervalMs !== current.intervalMs);
+  const invalid = (key: keyof BackfillPacing) =>
+    parsed.error?.issues.some(issue => issue.path[0] === key);
 
-  function editPacing(next: BackfillPacing) {
-    // Polling must not replace the values the operator started editing.
+  // Keep the original settings across polls while the operator is typing.
+  const editPacing = (key: keyof BackfillPacing, value: string) => {
+    const next = { ...values, [key]: value };
     setDraft(
-      next.batchRows === current.batchRows && next.intervalMs === current.intervalMs
+      next.batchRows === String(current.batchRows) && next.intervalMs === String(current.intervalMs)
         ? null
         : {
             expected: draft?.expected ?? current,
-            expectedEnabled: draft?.expectedEnabled ?? enabled,
-            pacing: next,
+            expectedEnabled: draft?.expectedEnabled ?? data.enabled,
+            values: next,
           }
     );
-  }
+  };
 
   return (
     <Card className="max-w-5xl" aria-labelledby="backfill-title">
@@ -166,7 +171,9 @@ export function UsageBackfillContent() {
             Enable backfill
             <Switch
               checked={data.enabled}
-              disabled={disabled || data.state === 'complete'}
+              disabled={
+                disabled || data.state === 'complete' || (!data.enabled && data.maxBatches === null)
+              }
               aria-describedby="backfill-help"
               aria-busy={toggle.isPending}
               onCheckedChange={checked =>
@@ -215,74 +222,77 @@ export function UsageBackfillContent() {
         </dl>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
           <p className="text-muted-foreground text-sm tabular-nums">
-            Current pace: Up to {data.maxBatches} batches/min · {count.format(data.batchRows)} rows
-            per batch · {data.intervalMs / 1000}s between starts
+            {data.maxBatches === null ? (
+              'Saved pace is out of range. Save a valid pace to continue.'
+            ) : (
+              <>
+                Current pace: Up to {data.maxBatches} batches/min · {count.format(data.batchRows)}{' '}
+                rows per batch · {data.intervalMs / 1000}s between starts
+              </>
+            )}
           </p>
           {refresh}
         </div>
         {data.state !== 'unconfigured' && data.state !== 'complete' && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-end gap-4">
-              <div className="grid grow gap-2 sm:grow-0">
+              <div className="grid grow gap-2 sm:w-40 sm:grow-0">
                 <Label htmlFor="backfill-rows">Rows per batch</Label>
-                <Select
+                <Input
+                  id="backfill-rows"
+                  type="number"
+                  inputMode="numeric"
+                  {...BATCH_ROWS}
+                  required
+                  aria-invalid={invalid('batchRows')}
+                  aria-describedby="backfill-rows-help"
                   disabled={disabled}
-                  value={String(pacing.batchRows)}
-                  onValueChange={value => {
-                    const batchRows = BATCH_ROW_OPTIONS.find(rows => String(rows) === value);
-                    if (batchRows) editPacing({ ...pacing, batchRows });
-                  }}
-                >
-                  <SelectTrigger
-                    id="backfill-rows"
-                    className="w-full tabular-nums pointer-coarse:min-h-11"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {BATCH_ROW_OPTIONS.map(rows => (
-                      <SelectItem key={rows} value={String(rows)}>
-                        {count.format(rows)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  value={values.batchRows}
+                  onChange={event => editPacing('batchRows', event.target.value)}
+                  className="tabular-nums pointer-coarse:min-h-11"
+                />
+                <span id="backfill-rows-help" className="text-muted-foreground text-xs">
+                  {count.format(BATCH_ROWS.min)}–{count.format(BATCH_ROWS.max)} rows
+                </span>
               </div>
-              <div className="grid grow gap-2 sm:grow-0">
-                <Label htmlFor="backfill-interval">Between starts</Label>
-                <Select
+              <div className="grid grow gap-2 sm:w-44 sm:grow-0">
+                <Label htmlFor="backfill-interval">Start interval (ms)</Label>
+                <Input
+                  id="backfill-interval"
+                  type="number"
+                  inputMode="numeric"
+                  {...INTERVAL_MS}
+                  required
+                  aria-invalid={invalid('intervalMs')}
+                  aria-describedby="backfill-interval-help"
                   disabled={disabled}
-                  value={String(pacing.intervalMs)}
-                  onValueChange={value => {
-                    const intervalMs = INTERVAL_MS_OPTIONS.find(ms => String(ms) === value);
-                    if (intervalMs) editPacing({ ...pacing, intervalMs });
-                  }}
-                >
-                  <SelectTrigger
-                    id="backfill-interval"
-                    className="w-full tabular-nums pointer-coarse:min-h-11"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {INTERVAL_MS_OPTIONS.map(ms => (
-                      <SelectItem key={ms} value={String(ms)}>
-                        {ms / 1000}s
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  value={values.intervalMs}
+                  onChange={event => editPacing('intervalMs', event.target.value)}
+                  className="tabular-nums pointer-coarse:min-h-11"
+                />
+                <span id="backfill-interval-help" className="text-muted-foreground text-xs">
+                  {count.format(INTERVAL_MS.min)}–{count.format(INTERVAL_MS.max)} ms
+                </span>
               </div>
-              <p aria-live="polite" className="py-2 text-sm tabular-nums">
-                Up to {count.format(maxRows)} rows/min
+              <p aria-live="polite" className="self-center text-sm tabular-nums">
+                {pacing
+                  ? `Up to ${count.format(maxBackfillBatches(pacing.intervalMs) * pacing.batchRows)} rows/min`
+                  : 'Enter whole numbers within the ranges shown.'}
               </p>
               <Button
                 type="button"
-                className="w-full sm:ml-auto sm:w-auto pointer-coarse:min-h-11"
+                className="w-full self-center sm:ml-auto sm:w-auto pointer-coarse:min-h-11"
                 aria-describedby="backfill-pacing-help"
                 aria-busy={savePacing.isPending}
-                disabled={disabled || !draft}
-                onClick={() => draft && savePacing.mutate(draft)}
+                disabled={disabled || !changed}
+                onClick={() => {
+                  if (draft && pacing)
+                    savePacing.mutate({
+                      expected: draft.expected,
+                      expectedEnabled: draft.expectedEnabled,
+                      pacing,
+                    });
+                }}
               >
                 {savePacing.isPending ? 'Saving…' : 'Save pacing'}
               </Button>

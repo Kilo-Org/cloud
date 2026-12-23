@@ -1,5 +1,5 @@
 {
-  "id": "6a4549a4-e561-4964-ac9a-0fdcff46d924",
+  "id": "d34edd1c-7808-487b-b6f8-9a5296ba2b51",
   "prevId": "46ce4a05-1230-40ca-8870-c7e32e76e14b",
   "version": "7",
   "dialect": "postgresql",
@@ -30087,14 +30087,6 @@
         "usage_backfill_singleton": {
           "name": "usage_backfill_singleton",
           "value": "\"microdollar_usage_v2_backfill\".\"singleton\""
-        },
-        "usage_backfill_batch_rows": {
-          "name": "usage_backfill_batch_rows",
-          "value": "\"microdollar_usage_v2_backfill\".\"batch_rows\" IN (250, 500, 1000)"
-        },
-        "usage_backfill_interval_ms": {
-          "name": "usage_backfill_interval_ms",
-          "value": "\"microdollar_usage_v2_backfill\".\"interval_ms\" IN (1000, 2000, 5000, 10000)"
         },
         "usage_backfill_range": {
           "name": "usage_backfill_range",

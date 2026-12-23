@@ -33,7 +33,7 @@ import {
   findWorktreeReviewSnapshotFile,
   isWorktreeReviewFileAbsent,
   isWorktreeReviewFileAbsentFromIndex,
-  verifyWorktreeReviewComment,
+  verifyWorktreeReviewComments,
   type WorktreeReviewVerification,
 } from './worktree-review-verify';
 import {
@@ -57,6 +57,68 @@ export type WorktreeReviewDestination = {
 const WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS = [1_000, 3_000];
 const WORKTREE_REVIEW_SESSION_STALE_TIME_MS = 30_000;
 const WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES = 6;
+
+type ConcurrencyLimiter = <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
+
+function createAbortError(): Error {
+  const error = new Error('Concurrency-limited task was cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+  const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
+  let active = 0;
+  type Waiter = {
+    start: () => void;
+  };
+  const waiting: Waiter[] = [];
+  const grantNextSlot = () => {
+    while (active < normalizedLimit && waiting.length > 0) {
+      active += 1;
+      waiting.shift()?.start();
+    }
+  };
+  return async function runLimited<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw createAbortError();
+    if (active >= normalizedLimit) {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const index = waiting.indexOf(waiter);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(createAbortError());
+        };
+        const waiter: Waiter = {
+          start: () => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          },
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        waiting.push(waiter);
+      });
+      if (signal?.aborted) {
+        active -= 1;
+        grantNextSlot();
+        throw createAbortError();
+      }
+    } else {
+      active += 1;
+    }
+    try {
+      if (signal?.aborted) throw createAbortError();
+      return await task();
+    } finally {
+      active -= 1;
+      grantNextSlot();
+    }
+  };
+}
 
 type WorktreeReviewVerificationRecord = {
   signature: string;
@@ -132,6 +194,9 @@ export function useWorktreeReview({
   const deletingRef = useRef(deletingSessionIds);
   deletingRef.current = deletingSessionIds;
   const [store] = useState(() => createWorktreeReviewStore(createWorktreeReviewPersistence()));
+  const [verificationLimiter] = useState(() =>
+    createConcurrencyLimiter(WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES)
+  );
   const drafts = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const scope = useMemo<WorktreeReviewScope | null>(
     () =>
@@ -388,24 +453,38 @@ export function useWorktreeReview({
     return queryClient.query(options);
   };
 
-  const applyWorktreeReviewRebase = (
-    dispatched: WorktreeReviewComment,
-    rebased: WorktreeReviewComment
+  const applyWorktreeReviewRebases = (
+    updates: ReadonlyArray<{
+      dispatched: WorktreeReviewComment;
+      rebased: WorktreeReviewComment;
+    }>
   ) => {
-    if (!scope) return;
+    if (!scope || updates.length === 0) return;
     const current = store.getDraft(scope);
-    const existing = current.comments.find(comment => comment.id === dispatched.id);
-    if (!existing || existing.anchor.path !== dispatched.anchor.path) return;
-    if (!sameWorktreeReviewCapture(existing.anchor.capture, dispatched.anchor.capture)) return;
-    const group = current.comments.filter(comment => comment.anchor.path === rebased.anchor.path);
-    if (!group.some(comment => comment.id === rebased.id)) return;
-    store.replacePathComments(
-      scope,
-      rebased.anchor.path,
-      group.map(comment =>
-        comment.id === rebased.id ? { ...comment, anchor: rebased.anchor } : comment
-      )
-    );
+    const replacementsByPath = new Map<string, Map<string, WorktreeReviewComment>>();
+    for (const { dispatched, rebased } of updates) {
+      const existing = current.comments.find(comment => comment.id === dispatched.id);
+      if (!existing || existing.anchor.path !== dispatched.anchor.path) continue;
+      if (!sameWorktreeReviewCapture(existing.anchor.capture, dispatched.anchor.capture)) continue;
+      if (rebased.anchor.path !== existing.anchor.path) continue;
+      let replacements = replacementsByPath.get(rebased.anchor.path);
+      if (!replacements) {
+        replacements = new Map();
+        replacementsByPath.set(rebased.anchor.path, replacements);
+      }
+      replacements.set(rebased.id, rebased);
+    }
+    for (const [path, replacements] of replacementsByPath) {
+      const group = current.comments.filter(comment => comment.anchor.path === path);
+      let changed = false;
+      const next = group.map(comment => {
+        const rebased = replacements.get(comment.id);
+        if (!rebased) return comment;
+        changed = true;
+        return { ...comment, anchor: rebased.anchor };
+      });
+      if (changed) store.replacePathComments(scope, path, next);
+    }
   };
 
   const verificationRecords = useRef(new Map<string, WorktreeReviewVerificationRecord>());
@@ -413,14 +492,14 @@ export function useWorktreeReview({
   const capturesRef = useRef(captures);
   const snapshotsRef = useRef(latestSnapshots);
   const fetchFileRef = useRef(fetchWorktreeReviewFile);
-  const applyRebaseRef = useRef(applyWorktreeReviewRebase);
+  const applyRebaseRef = useRef(applyWorktreeReviewRebases);
   const isOpenRef = useRef(isOpen);
   const scopeKeyRef = useRef<string | null>(scope ? worktreeReviewScopeKey(scope) : null);
   const commentIdsRef = useRef(new Set((draft?.comments ?? []).map(comment => comment.id)));
   capturesRef.current = captures;
   snapshotsRef.current = latestSnapshots;
   fetchFileRef.current = fetchWorktreeReviewFile;
-  applyRebaseRef.current = applyWorktreeReviewRebase;
+  applyRebaseRef.current = applyWorktreeReviewRebases;
   isOpenRef.current = isOpen;
   scopeKeyRef.current = scope ? worktreeReviewScopeKey(scope) : null;
   commentIdsRef.current = new Set((draft?.comments ?? []).map(comment => comment.id));
@@ -459,6 +538,8 @@ export function useWorktreeReview({
     if (!isOpen || !scope || hydration !== 'ready') return;
 
     let cancelled = false;
+    const aborter = new AbortController();
+    const cancellationError = createAbortError();
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const pendingRetries: Array<(retry: boolean) => void> = [];
     const started = new Map<string, string>();
@@ -486,6 +567,19 @@ export function useWorktreeReview({
       return currentCapture !== null && sameWorktreeReviewCapture(currentCapture, capture);
     };
 
+    type Entry = {
+      comment: WorktreeReviewComment;
+      commentId: string;
+      signature: string;
+      capture: WorktreeReviewCapture;
+    };
+    const groups = new Map<
+      string,
+      {
+        snapshot: NonNullable<GetWorktreeChangesOutput['snapshot']>;
+        entries: Entry[];
+      }
+    >();
     for (const comment of comments) {
       const source = comment.anchor.capture.sourceCloudAgentSessionId;
       const capture = capturesRef.current.get(comment.id) ?? null;
@@ -497,38 +591,113 @@ export function useWorktreeReview({
       if (verificationRecords.current.get(comment.id)?.signature === signature) continue;
       verificationRecords.current.set(comment.id, { signature, phase: 'inflight' });
       started.set(comment.id, signature);
-      const commentId = comment.id;
+      const groupKey = JSON.stringify([
+        source,
+        comment.anchor.path,
+        capture.revision,
+        capture.scope ?? null,
+      ]);
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { snapshot, entries: [] };
+        groups.set(groupKey, group);
+      }
+      group.entries.push({ comment, commentId: comment.id, signature, capture });
+    }
+
+    for (const group of groups.values()) {
       void (async () => {
+        let active: Entry[] = group.entries;
         for (let attempt = 0; ; attempt += 1) {
-          if (!stillCurrent(commentId, signature, capture)) return;
-          const fetchFile = fetchFileRef.current;
-          const result: WorktreeReviewVerification = await verifyWorktreeReviewComment({
-            comment,
-            scope,
-            snapshot,
-            snapshotIndex: snapshotIndex?.snapshot === snapshot ? snapshotIndex : null,
-            fetchFile: input => fetchFile(source, input),
-          }).catch(() => ({ status: 'unverified' }));
-          if (!stillCurrent(commentId, signature, capture)) return;
-          if (result.status === 'applied') {
-            verificationRecords.current.set(commentId, { signature, phase: 'settled' });
-            applyRebaseRef.current(comment, result.comment);
-            forgetUnapplied(commentId);
-            return;
+          const currentEntries: Entry[] = [];
+          for (const entry of active) {
+            if (stillCurrent(entry.commentId, entry.signature, entry.capture)) {
+              currentEntries.push(entry);
+            } else if (!cancelled) {
+              releaseInflight(entry.commentId, entry.signature);
+            }
           }
-          if (result.status === 'unapplied') {
-            verificationRecords.current.set(commentId, { signature, phase: 'settled' });
-            setUnappliedVerifications(previous =>
-              previous.get(commentId) === signature
-                ? previous
-                : new Map(previous).set(commentId, signature)
+          active = currentEntries;
+          if (active.length === 0) return;
+          const snapshot = group.snapshot;
+          const results = await verificationLimiter(() => {
+            if (cancelled || aborter.signal.aborted) {
+              return Promise.resolve(
+                active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+              );
+            }
+            const hasCurrentEntry = active.some(entry =>
+              stillCurrent(entry.commentId, entry.signature, entry.capture)
             );
-            return;
+            if (!hasCurrentEntry) {
+              return Promise.resolve(
+                active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+              );
+            }
+            return verifyWorktreeReviewComments({
+              comments: active.map(entry => entry.comment),
+              scope,
+              snapshotForSource: () => snapshot,
+              snapshotIndex: snapshotIndex?.snapshot === snapshot ? snapshotIndex : null,
+              fetchFile: input => {
+                if (cancelled || aborter.signal.aborted) throw cancellationError;
+                return fetchFileRef.current(input.sourceCloudAgentSessionId, input);
+              },
+            });
+          }, aborter.signal).catch(() =>
+            active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+          );
+          const retryEntries: Entry[] = [];
+          const appliedUpdates: Array<{
+            dispatched: WorktreeReviewComment;
+            rebased: WorktreeReviewComment;
+          }> = [];
+          const unappliedUpdates: Array<{ commentId: string; signature: string }> = [];
+          for (let index = 0; index < active.length; index += 1) {
+            const entry = active[index];
+            const result = results[index];
+            if (!entry || !result) continue;
+            if (!stillCurrent(entry.commentId, entry.signature, entry.capture)) continue;
+            if (result.status === 'applied') {
+              verificationRecords.current.set(entry.commentId, {
+                signature: entry.signature,
+                phase: 'settled',
+              });
+              appliedUpdates.push({ dispatched: entry.comment, rebased: result.comment });
+              forgetUnapplied(entry.commentId);
+              continue;
+            }
+            if (result.status === 'unapplied') {
+              verificationRecords.current.set(entry.commentId, {
+                signature: entry.signature,
+                phase: 'settled',
+              });
+              unappliedUpdates.push({
+                commentId: entry.commentId,
+                signature: entry.signature,
+              });
+              continue;
+            }
+            retryEntries.push(entry);
           }
+          if (appliedUpdates.length > 0) applyRebaseRef.current(appliedUpdates);
+          if (unappliedUpdates.length > 0) {
+            setUnappliedVerifications(previous => {
+              let next: Map<string, string> | null = null;
+              for (const { commentId, signature } of unappliedUpdates) {
+                if ((next ?? previous).get(commentId) === signature) continue;
+                next = new Map(next ?? previous).set(commentId, signature);
+              }
+              return next ?? previous;
+            });
+          }
+          if (retryEntries.length === 0) return;
           const delay = WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS[attempt];
           if (delay === undefined || !isOpenRef.current) {
-            releaseInflight(commentId, signature);
-            forgetUnapplied(commentId);
+            for (const entry of retryEntries) {
+              releaseInflight(entry.commentId, entry.signature);
+              forgetUnapplied(entry.commentId);
+            }
             return;
           }
           const retry = await new Promise<boolean>(resolve => {
@@ -539,16 +708,20 @@ export function useWorktreeReview({
             }, delay);
             timers.add(timer);
           });
-          if (!retry || !stillCurrent(commentId, signature, capture)) {
-            if (!cancelled) releaseInflight(commentId, signature);
+          if (!retry) {
+            if (!cancelled) {
+              for (const entry of retryEntries) releaseInflight(entry.commentId, entry.signature);
+            }
             return;
           }
+          active = retryEntries;
         }
       })();
     }
 
     return () => {
       cancelled = true;
+      aborter.abort();
       for (const timer of timers) clearTimeout(timer);
       for (const resolve of pendingRetries) resolve(false);
       for (const [id, signature] of started) releaseInflight(id, signature);
@@ -680,46 +853,19 @@ export function useWorktreeReview({
           ? (latestCapture.data?.snapshot ?? null)
           : null;
         const latestSnapshotIndex = createWorktreeReviewSnapshotIndex(latestSnapshot);
-        const fileFetches = new Map<string, ReturnType<typeof fetchWorktreeReviewFile>>();
-        const fetchQueue: Array<() => void> = [];
-        let activeFetches = 0;
-        const runLimitedFetch = <T>(task: () => Promise<T>): Promise<T> =>
-          new Promise<T>((resolve, reject) => {
-            const start = () => {
-              activeFetches += 1;
-              void task()
-                .then(resolve, reject)
-                .finally(() => {
-                  activeFetches -= 1;
-                  fetchQueue.shift()?.();
-                });
-            };
-            if (activeFetches < WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES) start();
-            else fetchQueue.push(start);
-          });
-        const fetchFor = (
-          source: string,
-          input: { path: string; revision: number; scope?: WorktreeFileQuery['scope'] }
-        ) => {
-          const key = JSON.stringify([source, input.path, input.revision, input.scope ?? null]);
-          const existing = fileFetches.get(key);
-          if (existing) return existing;
-          const promise = runLimitedFetch(() => fetchWorktreeReviewFile(source, input));
-          fileFetches.set(key, promise);
-          return promise;
-        };
-        const verificationResults = await Promise.all(
-          frozenDraft.comments.map(comment => {
-            const source = comment.anchor.capture.sourceCloudAgentSessionId;
-            return verifyWorktreeReviewComment({
-              comment,
-              scope,
-              snapshot: latestSnapshotFor(source),
-              snapshotIndex: latestSnapshotIndex,
-              fetchFile: input => fetchFor(source, input),
-            });
-          })
-        );
+        const verificationResults = await verifyWorktreeReviewComments({
+          comments: frozenDraft.comments,
+          scope,
+          snapshotForSource: latestSnapshotFor,
+          snapshotIndex: latestSnapshotIndex,
+          fetchFile: input =>
+            fetchWorktreeReviewFile(input.sourceCloudAgentSessionId, {
+              path: input.path,
+              revision: input.revision,
+              scope: input.scope,
+            }),
+          maxConcurrency: WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES,
+        });
         const rebased: WorktreeReviewComment[] = [];
         for (const result of verificationResults) {
           if (result.status === 'applied') rebased.push(result.comment);

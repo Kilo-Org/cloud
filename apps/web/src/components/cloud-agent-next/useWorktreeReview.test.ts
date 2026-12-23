@@ -778,6 +778,217 @@ describe('useWorktreeReview hydration', () => {
     }
   });
 
+  it('batches stale verification for comments on the same source and file while review is open', async () => {
+    const sameFileComments = ['one', 'two'].map(id => ({
+      id,
+      anchor: {
+        ...anchor,
+        capture: { ...anchor.capture, revision: 3 },
+      },
+      text: `Feedback ${id}`,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: sameFileComments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    let fetches = 0;
+    mockFetchQuery = async () => {
+      fetches += 1;
+      return { status: 'not_captured' };
+    };
+    const originalRevision = snapshot.revision;
+    const originalFiles = snapshot.files;
+    snapshot.revision = 99;
+    snapshot.files = [{ path: 'src/example.ts', revision: 99 }];
+    jest.useFakeTimers();
+    try {
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(fetches).toBe(1);
+      expect(latest?.draft?.comments).toHaveLength(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_000);
+      });
+      expect(fetches).toBe(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+      expect(fetches).toBe(3);
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
+  it('bounds concurrent stale file verification fetches across files while review is open', async () => {
+    const comments = Array.from({ length: 9 }, (_, index) => {
+      const path = `src/p${index}.ts`;
+      return {
+        id: `c${index}`,
+        anchor: {
+          ...anchor,
+          path,
+        },
+        text: `Feedback ${index}`,
+      };
+    });
+    const originalFiles = snapshot.files;
+    const originalRevision = snapshot.revision;
+    snapshot.revision = 99;
+    snapshot.files = comments.map((_comment, index) => ({
+      path: `src/p${index}.ts`,
+      revision: 99,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const deferreds: Array<ReturnType<typeof deferred<unknown>>> = [];
+    let activeFetches = 0;
+    let maxActiveFetches = 0;
+    mockFetchQuery = () => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      const pending = deferred<unknown>();
+      deferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeFetches -= 1;
+      });
+    };
+    jest.useFakeTimers();
+    try {
+      mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions.mockClear();
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+      expect(activeFetches).toBe(6);
+
+      for (let round = 0; round < 2 && deferreds.length > 0; round += 1) {
+        const batch = deferreds.splice(0);
+        for (const pending of batch) pending.resolve({ status: 'not_captured' });
+        await flushAsyncWork();
+        await flushAsyncWork();
+      }
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(9);
+      expect(maxActiveFetches).toBe(6);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels queued verifications on cleanup and shares the fetch limit across review reopen', async () => {
+    const comments = Array.from({ length: 9 }, (_, index) => {
+      const path = `src/q${index}.ts`;
+      return {
+        id: `q${index}`,
+        anchor: {
+          ...anchor,
+          path,
+        },
+        text: `Feedback ${index}`,
+      };
+    });
+    const originalFiles = snapshot.files;
+    const originalRevision = snapshot.revision;
+    snapshot.revision = 99;
+    snapshot.files = comments.map((_comment, index) => ({
+      path: `src/q${index}.ts`,
+      revision: 99,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const deferreds: Array<ReturnType<typeof deferred<unknown>>> = [];
+    let activeFetches = 0;
+    let maxActiveFetches = 0;
+    mockFetchQuery = () => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      const pending = deferred<unknown>();
+      deferreds.push(pending);
+      return pending.promise.finally(() => {
+        activeFetches -= 1;
+      });
+    };
+    jest.useFakeTimers();
+    try {
+      mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions.mockClear();
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+
+      act(() => latest?.setOpen(false));
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(6);
+      expect(deferreds).toHaveLength(6);
+
+      const initialBatch = deferreds.splice(0);
+      for (const pending of initialBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(12);
+      expect(deferreds).toHaveLength(6);
+
+      const secondBatch = deferreds.splice(0);
+      for (const pending of secondBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(mockTrpc.cloudAgentNext.getWorktreeFile.queryOptions).toHaveBeenCalledTimes(15);
+      const finalBatch = deferreds.splice(0);
+      for (const pending of finalBatch) pending.resolve({ status: 'not_captured' });
+      await flushAsyncWork();
+      await flushAsyncWork();
+
+      expect(maxActiveFetches).toBe(6);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
   it('retries an unverified stale comment without refetching on an unrelated render', async () => {
     mockLoad.mockResolvedValue({
       version: 1,

@@ -18,6 +18,7 @@ import type {
   WorktreeReviewRange,
   WorktreeReviewResult,
 } from './worktree-review';
+import type { WorktreeReviewVerificationFetchInput } from './worktree-review-verify';
 
 const require = createRequire(import.meta.url);
 const { parsePatchFiles }: typeof import('@pierre/diffs') = require('@pierre/diffs');
@@ -26,6 +27,7 @@ const {
 }: typeof import('./worktree-file-diff') = require('./worktree-file-diff');
 const {
   verifyWorktreeReviewComment,
+  verifyWorktreeReviewComments,
 }: typeof import('./worktree-review-verify') = require('./worktree-review-verify');
 const {
   getWorktreeReviewAnnotations,
@@ -1199,6 +1201,146 @@ describe('worktree review verification', () => {
     });
     assert.equal(result.status, 'applied');
     assert.equal(fetched, false);
+  });
+
+  it('batches stale comments into one fetch and one rendered-diff resolution per source and file', async () => {
+    const { file, snapshot } = verificationFixture('alpha\nbeta\ndelta\n');
+    const first = { ...staleVerificationComment(), id: 'first' };
+    const second = { ...staleVerificationComment(), id: 'second' };
+    const identityBase = staleVerificationComment();
+    const identity: WorktreeReviewComment = {
+      ...identityBase,
+      id: 'identity',
+      anchor: { ...identityBase.anchor, capture: latestCapture(snapshot) },
+    };
+    const absentBase = staleVerificationComment('missing.txt');
+    const absent: WorktreeReviewComment = {
+      ...absentBase,
+      id: 'absent',
+      anchor: {
+        ...absentBase.anchor,
+        capture: { ...capture, scope: 'against-base-branch' },
+      },
+    };
+    const fetches: WorktreeReviewVerificationFetchInput[] = [];
+    let diffContentReads = 0;
+    const countedFile: WorktreeFileRecord = {
+      ...file,
+      get content() {
+        diffContentReads += 1;
+        return file.content;
+      },
+    };
+    const results = await verifyWorktreeReviewComments({
+      comments: [first, second, identity, absent],
+      scope: reviewScope,
+      snapshotForSource: () => snapshot,
+      fetchFile: async input => {
+        fetches.push(input);
+        return fileOutput(countedFile, snapshot);
+      },
+    });
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0]?.sourceCloudAgentSessionId, capture.sourceCloudAgentSessionId);
+    assert.equal(fetches[0]?.path, file.path);
+    assert.equal(fetches[0]?.revision, snapshot.revision);
+    assert.equal(diffContentReads, 4);
+    assert.equal(results[0]?.status, 'applied');
+    assert.equal(results[1]?.status, 'applied');
+    assert.equal(results[2]?.status, 'applied');
+    assert.equal(results[3]?.status, 'unapplied');
+    if (results[0]?.status === 'applied') {
+      assert.equal(results[0].comment.id, 'first');
+      assert.notEqual(results[0].comment, first);
+    }
+    if (results[1]?.status === 'applied') {
+      assert.equal(results[1].comment.id, 'second');
+      assert.notEqual(results[1].comment, second);
+    }
+    if (results[2]?.status === 'applied') {
+      assert.equal(results[2].comment, identity);
+    }
+  });
+
+  it('keeps distinct sources and file scopes in separate verification groups', async () => {
+    const { file, snapshot } = verificationFixture('alpha\nbeta\ndelta\n');
+    const listedFile = snapshot.files[0];
+    assert.ok(listedFile);
+    const snapshotOne: WorktreeChangesSnapshot = {
+      ...snapshot,
+      files: [...snapshot.files, { ...listedFile, scope: 'uncommitted' as const, revision: 5 }],
+    };
+    const snapshotTwo: WorktreeChangesSnapshot = {
+      ...snapshot,
+      revision: 9,
+      files: [...snapshot.files.map(entry => ({ ...entry, revision: 9 }))],
+    };
+    const makeComment = (
+      id: string,
+      anchorCapture: WorktreeReviewCapture
+    ): WorktreeReviewComment => {
+      const base = staleVerificationComment();
+      return { ...base, id, anchor: { ...base.anchor, capture: anchorCapture } };
+    };
+    const comments = [
+      makeComment('one', { ...capture, sourceCloudAgentSessionId: 'source-one' }),
+      makeComment('one-uncommitted', {
+        ...capture,
+        sourceCloudAgentSessionId: 'source-one',
+        scope: 'uncommitted',
+      }),
+      makeComment('two', { ...capture, sourceCloudAgentSessionId: 'source-two' }),
+    ];
+    const snapshots = new Map<string, WorktreeChangesSnapshot>([
+      ['source-one', snapshotOne],
+      ['source-two', snapshotTwo],
+    ]);
+    const fetches: Array<{ source: string; revision: number; scope?: string }> = [];
+    const results = await verifyWorktreeReviewComments({
+      comments,
+      scope: reviewScope,
+      snapshotForSource: source => snapshots.get(source),
+      fetchFile: async input => {
+        fetches.push({
+          source: input.sourceCloudAgentSessionId,
+          revision: input.revision,
+          scope: input.scope,
+        });
+        const sourceSnapshot = snapshots.get(input.sourceCloudAgentSessionId) ?? snapshot;
+        return fileOutput(
+          { ...file, revision: input.revision, ...(input.scope ? { scope: input.scope } : {}) },
+          sourceSnapshot
+        );
+      },
+    });
+    assert.deepEqual(
+      fetches.sort((a, b) =>
+        `${a.source}|${a.scope ?? ''}|${a.revision}`.localeCompare(
+          `${b.source}|${b.scope ?? ''}|${b.revision}`
+        )
+      ),
+      [
+        { source: 'source-one', revision: 4, scope: undefined },
+        { source: 'source-one', revision: 5, scope: 'uncommitted' },
+        { source: 'source-two', revision: 9, scope: undefined },
+      ]
+    );
+    assert.deepEqual(
+      results.map(result => result.status),
+      ['applied', 'applied', 'applied']
+    );
+    assert.equal(
+      results[0]?.status === 'applied' ? results[0].comment.anchor.capture.revision : null,
+      4
+    );
+    assert.equal(
+      results[1]?.status === 'applied' ? results[1].comment.anchor.capture.revision : null,
+      5
+    );
+    assert.equal(
+      results[2]?.status === 'applied' ? results[2].comment.anchor.capture.revision : null,
+      9
+    );
   });
 });
 

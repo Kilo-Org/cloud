@@ -1,8 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS } from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import {
+  IdentityStore,
+  IdentityStoreError,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+} from '../../src/db/client';
 import {
   clearCredentialRecovery,
   type ClearCredentialRecoveryOutcome,
@@ -61,6 +67,37 @@ const clear = (
     sourceVersion,
     ...OPERATOR,
   });
+
+/**
+ * A store whose clear transaction first stamps the account's block age relative to that same
+ * transaction's `now()`, so the floor boundary never depends on wall-clock time between the
+ * setup insert and the clear transaction.
+ */
+class PinnedBlockAgeStore extends IdentityStore {
+  readonly #subject: string;
+  readonly #blockedSecondsAgo: number;
+
+  constructor(client: pg.Client, subject: string, blockedSecondsAgo: number) {
+    super(client);
+    this.#subject = subject;
+    this.#blockedSecondsAgo = blockedSecondsAgo;
+  }
+
+  override async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options?: IdentityStoreTransactionOptions
+  ): Promise<Result> {
+    const pinAge = async (tx: UtsDb): Promise<Result> => {
+      await tx.execute(sql`
+        UPDATE uts.accounts
+           SET blocked_at = now() - make_interval(secs => ${this.#blockedSecondsAgo})
+         WHERE id = ${this.#subject}
+      `);
+      return work(tx);
+    };
+    return super.transaction(pinAge, options);
+  }
+}
 
 describe('the credential-recovery clear', () => {
   it('clears the quarantine with its receipt, audit row and 20-minute feed entry', async () => {
@@ -387,13 +424,29 @@ describe('the credential-recovery clear', () => {
   });
 
   it('enforces the contract block floor at the exact boundary', async () => {
-    const tooYoung = await insertQuarantined(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS - 0.5);
-    expect(await clear(tooYoung.subject, tooYoung.statusVersion + 1)).toEqual({
+    const clearAtAge = async (blockedSecondsAgo: number) => {
+      const account = await insertQuarantined();
+      const store = new PinnedBlockAgeStore(
+        await db.connectAsOwner(),
+        account.subject,
+        blockedSecondsAgo
+      );
+      return clearCredentialRecovery(store, {
+        environment: 'development',
+        subject: account.subject,
+        operationId: randomUUID(),
+        sourceVersion: account.statusVersion + 1,
+        ...OPERATOR,
+      });
+    };
+
+    // Both ages are stamped inside the clear transaction itself, so scheduling delay between the
+    // insert and the clear cannot move the boundary.
+    expect(await clearAtAge(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS - 0.001)).toEqual({
       status: 'block_too_recent',
       retryAfterSeconds: UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
     });
-    const oldEnough = await insertQuarantined(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS);
-    expect(await clear(oldEnough.subject, oldEnough.statusVersion + 1)).toMatchObject({
+    expect(await clearAtAge(UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS)).toMatchObject({
       status: 'cleared',
       replayed: false,
     });

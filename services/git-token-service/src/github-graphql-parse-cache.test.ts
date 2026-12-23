@@ -75,6 +75,47 @@ describe('GitHub GraphQL parse cache', () => {
     expect(parseGitHubGraphqlDocument(queries[1])).not.toBe(second);
   });
 
+  it('parses but does not cache queries above the cacheable length', () => {
+    const longQuery = `query { ${'a'.repeat(20_000)} }`;
+    const first = parseGitHubGraphqlDocument(longQuery);
+    expect(first.kind).toBe('Document');
+    expect(githubGraphqlParseCache.size).toBe(0);
+    expect(githubGraphqlParseCache.bytes).toBe(0);
+    expect(parseGitHubGraphqlDocument(longQuery)).not.toBe(first);
+  });
+
+  it('evicts least recently used entries to stay within the byte budget', () => {
+    const paddedQuery = (index: number) =>
+      `# ${String(index).padStart(5, '0')}${'x'.repeat(15_000)}\nquery { viewer { id } }`;
+    const firstQuery = paddedQuery(0);
+    const first = parseGitHubGraphqlDocument(firstQuery);
+    const queries = Array.from({ length: 200 }, (_, index) => paddedQuery(index + 1));
+    const documents = queries.map(query => parseGitHubGraphqlDocument(query));
+
+    expect(githubGraphqlParseCache.size).toBeLessThan(256);
+    expect(githubGraphqlParseCache.bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(parseGitHubGraphqlDocument(firstQuery)).not.toBe(first);
+    expect(parseGitHubGraphqlDocument(queries[queries.length - 1]!)).toBe(
+      documents[documents.length - 1]
+    );
+  });
+
+  it('releases byte accounting on invalidation, expiry, and clearing', () => {
+    const first = parseGitHubGraphqlDocument(QUERY);
+    expect(githubGraphqlParseCache.bytes).toBeGreaterThan(0);
+    invalidateGitHubGraphqlDocument(QUERY);
+    expect(githubGraphqlParseCache.bytes).toBe(0);
+
+    parseGitHubGraphqlDocument(QUERY);
+    vi.advanceTimersByTime(5 * 60 * 1000);
+    const second = parseGitHubGraphqlDocument(QUERY);
+    expect(second).not.toBe(first);
+    expect(githubGraphqlParseCache.bytes).toBeGreaterThan(0);
+    clearGitHubGraphqlDocumentCache();
+    expect(githubGraphqlParseCache.size).toBe(0);
+    expect(githubGraphqlParseCache.bytes).toBe(0);
+  });
+
   it('expires entries after the insertion-based TTL', () => {
     const first = parseGitHubGraphqlDocument(QUERY);
     vi.advanceTimersByTime(5 * 60 * 1000 - 1);

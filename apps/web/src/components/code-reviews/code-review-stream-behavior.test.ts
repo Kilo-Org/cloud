@@ -1,4 +1,7 @@
-import { getCodeReviewDisplayBehavior } from './code-review-stream-behavior';
+import {
+  getCodeReviewDetailPollInterval,
+  getCodeReviewDisplayBehavior,
+} from './code-review-stream-behavior';
 
 describe('getCodeReviewDisplayBehavior', () => {
   it('loads persisted history without polling for a nonterminal V1 review', () => {
@@ -68,4 +71,27 @@ describe('getCodeReviewDisplayBehavior', () => {
       });
     }
   );
+});
+
+describe('getCodeReviewDetailPollInterval', () => {
+  it.each(['completed', 'failed', 'cancelled', 'interrupted'])(
+    'stops detail polling for terminal status %s',
+    status => {
+      expect(getCodeReviewDetailPollInterval(status, 'v2')).toBe(false);
+    }
+  );
+
+  it('polls pending reviews every 5s', () => {
+    expect(getCodeReviewDetailPollInterval('pending', 'v2')).toBe(5000);
+  });
+
+  it('polls legacy in-flight reviews every 5s', () => {
+    expect(getCodeReviewDetailPollInterval('running', 'v1')).toBe(5000);
+    expect(getCodeReviewDetailPollInterval('queued', null)).toBe(5000);
+  });
+
+  it('keeps a slow fallback for in-flight v2 reviews', () => {
+    expect(getCodeReviewDetailPollInterval('queued', 'v2')).toBe(30_000);
+    expect(getCodeReviewDetailPollInterval('running', 'v2')).toBe(30_000);
+  });
 });

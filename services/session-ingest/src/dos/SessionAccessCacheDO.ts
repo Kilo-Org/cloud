@@ -1,11 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
-import { and, eq, gt, lte } from 'drizzle-orm';
+import { and, eq, getTableName, gt, lte } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { sessions } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import migrations from '../../drizzle/migrations';
+import { hasStoredTable, migrationsCurrent } from './migrations';
+
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
 export const SESSION_ACCESS_CACHE_TTL_MS = 60_000;
 
@@ -103,18 +106,45 @@ function isStoredScopedChildAccess(value: unknown): value is StoredScopedChildAc
  */
 export class SessionAccessCacheDO extends DurableObject<Env> {
   private db: DrizzleSqliteDODatabase;
+  private schemaReady = false;
+  private migration: Promise<void> | undefined;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
     this.db = drizzle(state.storage, { logger: false });
 
-    void state.blockConcurrencyWhile(() => {
-      return migrate(this.db, migrations);
+    void state.blockConcurrencyWhile(async () => {
+      if (migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) {
+        this.schemaReady = true;
+        return;
+      }
+      if (this.hasStoredSchema()) {
+        await this.ensureMigrated();
+      }
     });
+  }
+
+  private hasStoredSchema(): boolean {
+    return this.schemaReady || hasStoredTable(this.db, getTableName(sessions));
+  }
+
+  private async ensureMigrated(): Promise<void> {
+    if (this.schemaReady) return;
+    this.migration ??= (async () => {
+      if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS)) {
+        await migrate(this.db, migrations);
+      }
+      this.schemaReady = true;
+    })().catch((error: unknown) => {
+      this.migration = undefined;
+      throw error;
+    });
+    await this.migration;
   }
 
   async getAccess(sessionId: string): Promise<CachedSessionAccess | null> {
     if (this.tombstoneExpiresAt(sessionId) !== null) return null;
+    if (!this.hasStoredSchema()) return null;
     const row = this.db
       .select({
         sessionId: sessions.session_id,
@@ -198,12 +228,20 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   async putValidated(access: CachedSessionAccess): Promise<void> {
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
-    const now = Date.now();
     const scopeKey = scopeIdentityKey(access.sessionId);
     const expectedScope = scopeIdentity(
       access.cloudAgentSessionScopeId ?? null,
       access.organizationId ?? null
     );
+    if (!this.schemaReady) {
+      const fenceNow = Date.now();
+      const fenceScope = this.liveScopeIdentity(scopeKey, fenceNow);
+      if (fenceScope !== null && fenceScope !== expectedScope) return;
+      if (this.scopedChildConflictsWith(access, fenceNow)) return;
+      await this.ensureMigrated();
+      if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    }
+    const now = Date.now();
     const existingScope = this.liveScopeIdentity(scopeKey, now);
     if (existingScope !== null && existingScope !== expectedScope) return;
     if (this.scopedChildConflictsWith(access, now)) return;
@@ -241,12 +279,16 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     );
     this.ctx.storage.kv.delete(scopeIdentityKey(sessionId));
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
-    this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    if (this.hasStoredSchema()) {
+      this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    }
   }
 
   async remove(sessionId: string): Promise<void> {
     this.ctx.storage.kv.delete(scopedChildKey(sessionId));
-    this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    if (this.hasStoredSchema()) {
+      this.db.delete(sessions).where(eq(sessions.session_id, sessionId)).run();
+    }
   }
 
   async invalidateOrganization(organizationId: string): Promise<void> {
@@ -259,14 +301,18 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
         this.ctx.storage.kv.delete(key);
       }
     }
-    this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
+    if (this.hasStoredSchema()) {
+      this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
+    }
   }
 
   async invalidateAll(): Promise<void> {
     for (const [key] of this.ctx.storage.kv.list<unknown>({ prefix: SCOPED_CHILD_KEY_PREFIX })) {
       this.ctx.storage.kv.delete(key);
     }
-    this.db.delete(sessions).run();
+    if (this.hasStoredSchema()) {
+      this.db.delete(sessions).run();
+    }
   }
 
   /**

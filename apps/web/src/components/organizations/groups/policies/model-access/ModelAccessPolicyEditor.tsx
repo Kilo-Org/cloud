@@ -19,20 +19,37 @@ import {
   providerLocations,
   sortedCountries,
 } from '@/components/organizations/providers-and-models/ProviderCountry';
+import { compareRecommendedThenSourceIndex } from '@/components/organizations/providers-and-models/recommendedModelOrder';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { ModelAccessPolicyTarget } from './model-access.definition.client';
+import { getProviderGrants } from './providerGrants';
+
+const accessDescriptions = {
+  default:
+    'Members can use a model if the model or one of its providers is enabled here. This sets their default access, and group policies can add to it.',
+  group:
+    'Members of this group can use a model if the model or one of its providers is enabled here. This adds to any access they have from the default policy and their other groups.',
+} satisfies Record<ModelAccessPolicyTarget, string>;
+
+function countLabel(count: number, noun: string) {
+  return `${count} ${count === 1 ? noun : `${noun}s`}`;
+}
 
 export function ModelAccessPolicyEditor({
   organizationId,
+  target,
   policy,
   onSave,
   onCancel,
 }: {
   organizationId: string;
+  target: ModelAccessPolicyTarget;
   policy: OrganizationGroupModelAccessPolicy;
   onSave: (policy: OrganizationGroupModelAccessPolicy) => void;
   onCancel: () => void;
@@ -83,24 +100,39 @@ export function ModelAccessPolicyEditor({
   );
   const providerIndex = useMemo(() => buildModelProvidersIndex(providers), [providers]);
 
+  const providerGrants = useMemo(
+    () => getProviderGrants(providers, selectedProviders),
+    [providers, selectedProviders]
+  );
+
+  const preferredModels = usePreferredModels();
   const modelRows = useMemo((): ModelRow[] => {
-    return models.map((model, sourceIndex) => {
+    const preferredIndexByModelId = new Map(
+      preferredModels.map((modelId, index) => [normalizeModelId(modelId), index])
+    );
+    const rows = models.map((model, sourceIndex) => {
       const modelId = normalizeModelId(model.slug);
       const routes = [...(providerIndex.get(modelId) ?? [])];
       return {
         modelId,
         modelName: model.name,
         providerSlugs: routes,
-        preferredIndex: undefined,
+        preferredIndex: preferredIndexByModelId.get(modelId),
         sourceIndex,
       };
     });
-  }, [models, providerIndex]);
+    return rows.sort(compareRecommendedThenSourceIndex);
+  }, [models, preferredModels, providerIndex]);
 
   const filteredModels = useMemo(() => {
     const search = modelSearch.trim().toLowerCase();
     return modelRows.filter(row => {
-      if (selectedModelsOnly && !selectedModels.has(row.modelId)) return false;
+      if (
+        selectedModelsOnly &&
+        !selectedModels.has(row.modelId) &&
+        !providerGrants.has(row.modelId)
+      )
+        return false;
       return (
         !search ||
         row.modelName.toLowerCase().includes(search) ||
@@ -108,7 +140,7 @@ export function ModelAccessPolicyEditor({
         row.providerSlugs.some(slug => slug.toLowerCase().includes(search))
       );
     });
-  }, [modelRows, modelSearch, selectedModels, selectedModelsOnly]);
+  }, [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]);
 
   const providerRows = useMemo(
     () =>
@@ -119,6 +151,21 @@ export function ModelAccessPolicyEditor({
       ),
     [byokRules, providers]
   );
+
+  // Saved selections can be missing from the catalog. The lists leave them out; `save` keeps them.
+  const listedModels = useMemo(
+    () => new Set(modelRows.map(row => row.modelId).filter(id => selectedModels.has(id))),
+    [modelRows, selectedModels]
+  );
+  const listedProviders = useMemo(
+    () =>
+      new Set(
+        providerRows.map(row => row.providerSlug).filter(slug => selectedProviders.has(slug))
+      ),
+    [providerRows, selectedProviders]
+  );
+  const unlistedModelCount = selectedModels.size - listedModels.size;
+  const unlistedProviderCount = selectedProviders.size - listedProviders.size;
 
   const locationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),
@@ -182,17 +229,28 @@ export function ModelAccessPolicyEditor({
   if (editorDataQuery.isLoading) {
     return <p className="type-body text-muted-foreground p-5">Loading model catalog...</p>;
   }
-  if (editorDataQuery.isError || !editorData) {
+  if (editorDataQuery.isError || models.length === 0) {
     return (
-      <p role="alert" className="type-body text-status-destructive p-5">
-        {editorDataQuery.error?.message ?? 'Unable to load the model catalog.'}
-      </p>
+      <div role="alert" className="type-body flex flex-wrap items-center gap-3 p-5">
+        <p className="text-status-destructive">
+          {editorDataQuery.error?.message ?? 'Unable to load the model catalog.'}
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={editorDataQuery.isFetching}
+          onClick={() => void editorDataQuery.refetch()}
+        >
+          Retry
+        </Button>
+      </div>
     );
   }
 
   return (
     <div className="flex min-h-full flex-col">
       <div className="grid flex-1 content-start gap-4 p-5">
+        <p className="type-body text-muted-foreground">{accessDescriptions[target]}</p>
         <Tabs defaultValue="models">
           <TabsList>
             <TabsTrigger value="models">Models</TabsTrigger>
@@ -209,8 +267,9 @@ export function ModelAccessPolicyEditor({
               enabledOnly={selectedModelsOnly}
               onSearchChange={setModelSearch}
               onEnabledOnlyChange={setSelectedModelsOnly}
-              allowedModelIds={selectedModels}
-              enabledProviderSlugs={selectedProviders}
+              allowedModelIds={listedModels}
+              providerGrantsByModelId={providerGrants}
+              enabledProviderSlugs={listedProviders}
               filteredModelRows={filteredModels}
               onToggleModelAllowed={(modelId, selected) =>
                 setModelIds(current =>
@@ -244,7 +303,7 @@ export function ModelAccessPolicyEditor({
               providerLocationsFilter={locations}
               providerLocationOptions={locationOptions}
               filteredProviderRows={filteredProviders}
-              enabledProviderSlugs={selectedProviders}
+              enabledProviderSlugs={listedProviders}
               enabledModelCountByProviderSlug={selectedModelCountByProvider}
               onSearchChange={setProviderSearch}
               onEnabledOnlyChange={setSelectedProvidersOnly}
@@ -272,6 +331,18 @@ export function ModelAccessPolicyEditor({
             />
           </TabsContent>
         </Tabs>
+        {(unlistedModelCount > 0 || unlistedProviderCount > 0) && (
+          <p className="type-label text-muted-foreground">
+            Not in the current catalog, but kept in this policy:{' '}
+            {[
+              unlistedModelCount > 0 && countLabel(unlistedModelCount, 'model'),
+              unlistedProviderCount > 0 && countLabel(unlistedProviderCount, 'provider'),
+            ]
+              .filter(Boolean)
+              .join(' and ')}
+            .
+          </p>
+        )}
         <p className="type-label text-muted-foreground">
           Direct BYOK models with a provider prefix remain available organization-wide. Keys that
           use Kilo catalog model IDs follow this policy.

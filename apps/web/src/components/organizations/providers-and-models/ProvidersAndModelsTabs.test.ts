@@ -42,9 +42,15 @@ jest.mock('@/components/ui/tabs', () => ({
 jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ query }: { query: string }) => ({
     isLoading: false,
-    isError: false,
+    isFetching: false,
+    isError: query === 'editor' && mockCatalogError !== null,
+    error: query === 'editor' ? mockCatalogError : null,
+    refetch: mockRefetch,
     data: {
-      editor: { policyType: 'model_access', catalog: { providers: mockProviders } },
+      preferred: mockPreferredModels,
+      editor: mockCatalogError
+        ? undefined
+        : { policyType: 'model_access', catalog: { providers: mockProviders } },
       gateway: { available: true },
       byokRules: { rules: mockByokRules },
     }[query],
@@ -61,8 +67,12 @@ const defaultProviders = [
 ];
 let mockProviders = defaultProviders;
 let mockByokRules: unknown[] = [];
+let mockPreferredModels: string[] = [];
+let mockCatalogError: Error | null = null;
+const mockRefetch = jest.fn();
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
+    models: { preferred: { queryOptions: () => ({ query: 'preferred' }) } },
     organizations: {
       groups: { getPolicyEditorData: { queryOptions: () => ({ query: 'editor' }) } },
       settings: {
@@ -220,6 +230,9 @@ describe('providers and models tabs', () => {
     cleanup = undefined;
     mockProviders = defaultProviders;
     mockByokRules = [];
+    mockPreferredModels = [];
+    mockCatalogError = null;
+    mockRefetch.mockClear();
   });
 
   function mount(node: React.ReactNode) {
@@ -370,6 +383,7 @@ describe('providers and models tabs', () => {
     const container = mount(
       createElement(ModelAccessPolicyEditor, {
         organizationId: 'organization',
+        target: 'group',
         policy: {
           type: 'model_access',
           data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
@@ -413,6 +427,7 @@ describe('providers and models tabs', () => {
     const container = mount(
       createElement(ModelAccessPolicyEditor, {
         organizationId: 'organization',
+        target: 'group',
         policy: {
           type: 'model_access',
           data: { mode: 'selected', model_allow_list: [], provider_allow_list: ['shown-provider'] },
@@ -700,6 +715,7 @@ describe('providers and models tabs', () => {
     const container = mount(
       createElement(ModelAccessPolicyEditor, {
         organizationId: 'organization',
+        target: 'group',
         policy: {
           type: 'model_access',
           data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
@@ -733,6 +749,7 @@ describe('providers and models tabs', () => {
     const container = mount(
       createElement(ModelAccessPolicyEditor, {
         organizationId: 'organization',
+        target: 'group',
         policy: {
           type: 'model_access',
           data: {
@@ -771,6 +788,7 @@ describe('providers and models tabs', () => {
     const container = mount(
       createElement(ModelAccessPolicyEditor, {
         organizationId: 'organization',
+        target: 'group',
         policy: {
           type: 'model_access',
           data: {
@@ -810,6 +828,151 @@ describe('providers and models tabs', () => {
         model_allow_list: ['vendor/hidden-model'],
         provider_allow_list: ['hidden-provider'],
       },
+    });
+  });
+
+  describe('group policy display', () => {
+    const catalogProvider = (slug: string, displayName: string, modelNames: string[]) => ({
+      ...defaultProviders[0],
+      slug,
+      displayName,
+      models: modelNames.map(name => ({ slug: `vendor/${name}`, name, endpoint: {} })),
+    });
+    const catalog = [
+      catalogProvider('one', 'Provider One', ['alpha', 'beta']),
+      catalogProvider('two', 'Provider Two', ['beta', 'gamma', 'delta']),
+    ];
+
+    function mountEditor(
+      lists: { model_allow_list: string[]; provider_allow_list: string[] },
+      target: 'default' | 'group' = 'group'
+    ) {
+      const onSave = jest.fn();
+      const container = mount(
+        createElement(ModelAccessPolicyEditor, {
+          organizationId: 'organization',
+          target,
+          policy: { type: 'model_access', data: { mode: 'selected', ...lists } },
+          onSave,
+          onCancel: jest.fn(),
+        })
+      );
+      return { container, onSave };
+    }
+
+    const modelTable = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll('[aria-label="Models"] tbody tr')).map(row => ({
+        name: row.querySelector('label span')?.textContent,
+        checked: row.querySelector('input')?.checked,
+        grantedBy: row.querySelector('td:last-child')?.textContent?.trim(),
+      }));
+
+    function showEnabledModelsOnly(container: HTMLElement) {
+      const checkbox = Array.from(container.querySelectorAll('label'))
+        .find(label => label.textContent === 'Show enabled only')
+        ?.querySelector('input');
+      if (!checkbox) throw new Error('Show enabled only missing');
+      // linkedom does not toggle a clicked checkbox.
+      Object.defineProperty(checkbox, 'checked', { value: true, writable: true });
+      click(checkbox);
+    }
+
+    it('marks models granted by an enabled provider without saving them', () => {
+      mockProviders = catalog;
+      const lists = { model_allow_list: ['vendor/gamma'], provider_allow_list: ['one'] };
+      const { container, onSave } = mountEditor(lists);
+
+      expect(modelTable(container)).toEqual([
+        { name: 'alpha', checked: false, grantedBy: 'Provider One' },
+        { name: 'beta', checked: false, grantedBy: 'Provider One' },
+        { name: 'gamma', checked: true, grantedBy: '—' },
+        { name: 'delta', checked: false, grantedBy: '—' },
+      ]);
+      expect(container.textContent).toContain('1 enabled • 2 more granted by providers • 4 shown');
+
+      showEnabledModelsOnly(container);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta', 'gamma']);
+
+      click(button(container, 'Apply'));
+      expect(onSave).toHaveBeenCalledWith({
+        type: 'model_access',
+        data: { mode: 'selected', ...lists },
+      });
+    });
+
+    it('names every enabled provider that grants a model', () => {
+      mockProviders = catalog;
+      const { container } = mountEditor({
+        model_allow_list: ['vendor/beta'],
+        provider_allow_list: ['one', 'two'],
+      });
+      expect(modelTable(container)[1]).toEqual({
+        name: 'beta',
+        checked: true,
+        grantedBy: 'Provider One + 1 more',
+      });
+      expect(container.querySelector('[title="Provider One, Provider Two"]')).not.toBeNull();
+      expect(container.textContent).toContain('1 enabled • 3 more granted by providers • 4 shown');
+    });
+
+    it('counts only catalog selections and keeps the others in the saved policy', () => {
+      mockProviders = catalog;
+      const lists = {
+        model_allow_list: ['vendor/alpha', 'vendor/retired'],
+        provider_allow_list: ['retired-one', 'retired-two', 'two'],
+      };
+      const { container, onSave } = mountEditor(lists);
+      expect(container.textContent).toContain('1 enabled • 3 more granted by providers • 4 shown');
+      expect(container.textContent).toContain('1 enabled • 2 shown');
+      expect(container.textContent).toContain(
+        'Not in the current catalog, but kept in this policy: 1 model and 2 providers.'
+      );
+      click(button(container, 'Apply'));
+      expect(onSave).toHaveBeenCalledWith({
+        type: 'model_access',
+        data: { mode: 'selected', ...lists },
+      });
+    });
+
+    it('lists recommended models first without changing the saved policy', () => {
+      mockProviders = catalog;
+      mockPreferredModels = ['vendor/delta', 'vendor/beta'];
+      const lists = {
+        model_allow_list: ['vendor/alpha', 'vendor/delta'],
+        provider_allow_list: [],
+      };
+      const { container, onSave } = mountEditor(lists);
+      expect(modelTable(container).map(row => row.name)).toEqual([
+        'delta',
+        'beta',
+        'alpha',
+        'gamma',
+      ]);
+      click(button(container, 'Apply'));
+      expect(onSave).toHaveBeenCalledWith({
+        type: 'model_access',
+        data: { mode: 'selected', ...lists },
+      });
+    });
+
+    it('describes a group policy as an addition and the default policy as the default access', () => {
+      const lists = { model_allow_list: [], provider_allow_list: [] };
+      expect(mountEditor(lists, 'group').container.textContent).toContain(
+        'This adds to any access they have from the default policy and their other groups.'
+      );
+      act(() => root?.unmount());
+      cleanup?.();
+      const text = mountEditor(lists, 'default').container.textContent;
+      expect(text).toContain('This sets their default access, and group policies can add to it.');
+      expect(text).not.toContain('Members of this group');
+    });
+
+    it('offers a retry when the catalog fails to load', () => {
+      mockCatalogError = new Error('Catalog failed');
+      const { container } = mountEditor({ model_allow_list: [], provider_allow_list: [] });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('Catalog failed');
+      click(button(container, 'Retry'));
+      expect(mockRefetch).toHaveBeenCalledTimes(1);
     });
   });
 });

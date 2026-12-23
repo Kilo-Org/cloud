@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { providerLocations, sortedCountries } from './ProviderCountry';
 import { buildProviderRows } from './providerRows';
+import { compareRecommendedThenSourceIndex } from './recommendedModelOrder';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -68,25 +69,6 @@ function OrganizationAutoRouting({ organizationId }: { organizationId: string })
       <CustomRoutersCard organizationId={organizationId} readonly={readonly} />
     </div>
   );
-}
-
-type RecommendedThenSourceIndexSortKey = {
-  preferredIndex: number | undefined;
-  sourceIndex: number;
-};
-
-function compareRecommendedThenSourceIndex(
-  a: RecommendedThenSourceIndexSortKey,
-  b: RecommendedThenSourceIndexSortKey
-): number {
-  if (a.preferredIndex !== undefined && b.preferredIndex === undefined) return -1;
-  if (a.preferredIndex === undefined && b.preferredIndex !== undefined) return 1;
-
-  if (a.preferredIndex !== undefined && b.preferredIndex !== undefined) {
-    return a.preferredIndex - b.preferredIndex;
-  }
-
-  return a.sourceIndex - b.sourceIndex;
 }
 
 export function OrganizationProvidersAndModelsPage({

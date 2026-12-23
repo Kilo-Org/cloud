@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Info, TriangleAlert } from 'lucide-react';
+import { Check, Info, TriangleAlert } from 'lucide-react';
 import type {
   ModelRow,
   ModelRoutePolicy,
@@ -33,6 +33,19 @@ import {
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
+function ProviderGrants({ names }: { names: readonly string[] }) {
+  return (
+    <span title={names.join(', ')}>
+      <Check
+        aria-hidden="true"
+        className="text-status-success-icon mr-1 inline size-4 align-text-bottom"
+      />
+      {names[0]}
+      {names.length > 1 && ` + ${names.length - 1} more`}
+    </span>
+  );
+}
+
 export function ModelsTab({
   isLoading,
   canEdit,
@@ -48,6 +61,7 @@ export function ModelsTab({
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
   routePolicyByModelId,
+  providerGrantsByModelId,
   showOpenRouterRequired = false,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -72,6 +86,8 @@ export function ModelsTab({
   filteredModelRows: ReadonlyArray<ModelRow>;
   /** Models with an enabled provider. Omit to hide the privacy columns. */
   routePolicyByModelId?: ReadonlyMap<string, ModelRoutePolicy>;
+  /** Names of the enabled providers that grant each model on their own. Omit to hide the column. */
+  providerGrantsByModelId?: ReadonlyMap<string, readonly string[]>;
   showOpenRouterRequired?: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
@@ -89,13 +105,17 @@ export function ModelsTab({
     .filter(row => allowedModelIds.has(row.modelId) || pendingAutoEnable?.has(row.modelId))
     .map(row => row.modelId);
 
+  const onlyProviderGrantedCount = providerGrantsByModelId
+    ? [...providerGrantsByModelId.keys()].filter(modelId => !allowedModelIds.has(modelId)).length
+    : 0;
+
   return (
     <div className="flex flex-col gap-y-4">
       <div className="text-muted-foreground space-y-1 text-sm">
         <p>
           {scope === 'organization'
             ? `Disable specific models for organization members. ${newModelsDisabledByDefault ? 'New models are disabled by default, as set on the Advanced policies tab.' : 'New models from enabled providers are enabled by default.'} A group policy in "Specific models and providers" mode gives its own members the models and providers it selects.`
-            : 'Grant specific models in addition to the organization default access.'}
+            : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
         {routePolicyByModelId && <ListPrivacyDescription list="models" />}
       </div>
@@ -110,7 +130,10 @@ export function ModelsTab({
             <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
               <div className="text-sm font-medium">Models</div>
               <div className="text-muted-foreground text-xs">
-                {allowedModelIds.size} enabled • {filteredModelRows.length} shown
+                {allowedModelIds.size} enabled •{' '}
+                {onlyProviderGrantedCount > 0 &&
+                  `${onlyProviderGrantedCount} more granted by providers • `}
+                {filteredModelRows.length} shown
               </div>
             </div>
 
@@ -177,6 +200,11 @@ export function ModelsTab({
                         Enabled
                       </TableHead>
                     )}
+                    {providerGrantsByModelId && (
+                      <TableHead scope="col" className="hidden w-48 pl-6 @2xl:table-cell">
+                        Granted by provider
+                      </TableHead>
+                    )}
                     {showDetails && (
                       <TableHead scope="col" className="w-14">
                         <span className="sr-only">Details</span>
@@ -203,6 +231,7 @@ export function ModelsTab({
                     const noEnabledProviders =
                       showEnabledProviders && checked && enabledProviderCount === 0;
                     const routePolicy = routePolicyByModelId?.get(row.modelId);
+                    const providerGrants = providerGrantsByModelId?.get(row.modelId);
                     const unavailable = Boolean(row.unavailableReason);
                     return (
                       <TableRow key={row.modelId}>
@@ -267,6 +296,12 @@ export function ModelsTab({
                                 )}
                               </span>
                             )}
+                            {providerGrants && (
+                              <>
+                                {' '}
+                                • Granted by <ProviderGrants names={providerGrants} />
+                              </>
+                            )}
                           </div>
                           {routePolicy && (
                             <div className="mt-1 flex flex-wrap gap-1 @2xl:hidden">
@@ -310,6 +345,15 @@ export function ModelsTab({
                               </span>
                             ) : checked ? (
                               enabledProviderCount
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        )}
+                        {providerGrantsByModelId && (
+                          <TableCell className="hidden truncate pl-6 @2xl:table-cell">
+                            {providerGrants ? (
+                              <ProviderGrants names={providerGrants} />
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}

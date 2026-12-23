@@ -85,13 +85,23 @@ async function deriveOrganizationSeatCount(
     .from(organization_seats_purchases)
     .where(and(...activeConditions));
 
+  const eventVersion = sql`
+    coalesce(
+      ${organization_seats_purchases.stripe_event_version},
+      floor(extract(epoch from ${organization_seats_purchases.created_at}))
+    )
+  `;
+
   const latestPeriodPurchases = await tx
     .select({ seatCount: organization_seats_purchases.seat_count })
     .from(organization_seats_purchases)
     .where(
       and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
     )
+    // Prefer the Stripe event timestamp so a delayed older event cannot replace newer state.
+    // Rows written before that column existed fall back to their insertion time.
     .orderBy(
+      desc(eventVersion),
       desc(organization_seats_purchases.created_at),
       asc(organization_seats_purchases.seat_count)
     );

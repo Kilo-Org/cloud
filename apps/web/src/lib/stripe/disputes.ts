@@ -992,6 +992,7 @@ export async function cancelOrganizationSeatsForAcceptedDispute(params: {
         subscription_status: 'ended',
         billing_cycle: params.billingCycle,
         idempotency_key: idempotencyKey,
+        stripe_event_version: Math.floor(Date.now() / 1000),
       })
       .onConflictDoNothing({ target: [organization_seats_purchases.idempotency_key] })
       .returning({ id: organization_seats_purchases.id });

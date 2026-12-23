@@ -846,6 +846,92 @@ describe('Organization seat count tracking', () => {
     ).rejects.toThrow();
   });
 
+  test('should keep the newest mid-period seat count when earlier events arrive late', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const createPeriodSubscription = (seats: number) =>
+      createMockSubscription({
+        metadata: {
+          type: 'organization_seats',
+          kiloUserId: testUser.id,
+          organizationId: testOrganization.id,
+          seats: seats.toString(),
+          planType: 'teams',
+        },
+        items: {
+          object: 'list',
+          data: [
+            {
+              ...createMockSubscription().items.data[0],
+              quantity: seats,
+              current_period_start: baseTime,
+              current_period_end: baseTime + 2592000,
+            },
+          ],
+          has_more: false,
+          url: '/v1/subscription_items',
+        },
+      });
+
+    await handleSubscriptionEvent(
+      createPeriodSubscription(20),
+      'test-mid-period-initial',
+      false,
+      baseTime + 100
+    );
+    await handleSubscriptionEvent(
+      createPeriodSubscription(10),
+      'test-mid-period-newer-downgrade',
+      false,
+      baseTime + 300
+    );
+    await handleSubscriptionEvent(
+      createPeriodSubscription(1),
+      'test-mid-period-delayed-lower',
+      false,
+      baseTime + 200
+    );
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    expect(purchases).toHaveLength(3);
+    expect(purchases).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ seat_count: 20, stripe_event_version: baseTime + 100 }),
+        expect.objectContaining({ seat_count: 10, stripe_event_version: baseTime + 300 }),
+        expect.objectContaining({ seat_count: 1, stripe_event_version: baseTime + 200 }),
+      ])
+    );
+
+    let updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(10);
+
+    await handleSubscriptionEvent(
+      createPeriodSubscription(4),
+      'test-mid-period-newer-lower',
+      false,
+      baseTime + 500
+    );
+    await handleSubscriptionEvent(
+      createPeriodSubscription(25),
+      'test-mid-period-delayed-higher',
+      false,
+      baseTime + 400
+    );
+
+    updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(4);
+  });
+
   test('should handle multiple subscription events and use most recent starts_at', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 

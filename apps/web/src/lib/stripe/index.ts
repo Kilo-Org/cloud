@@ -2073,7 +2073,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
-          true
+          true,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2107,7 +2108,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
-          true
+          true,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2127,7 +2129,9 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
-          event.request?.idempotency_key ?? event.id
+          event.request?.idempotency_key ?? event.id,
+          false,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2166,7 +2170,9 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       ) {
         await handleSubscriptionEvent(
           event.data.object,
-          event.request?.idempotency_key ?? event.id
+          event.request?.idempotency_key ?? event.id,
+          false,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,

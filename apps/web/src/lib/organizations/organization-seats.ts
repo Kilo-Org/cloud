@@ -227,7 +227,8 @@ function getPlanTypeFromSubscription(subscription: Stripe.Subscription): Organiz
 async function handleSubscriptionEventInternal(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   const meta = SubscriptionMetadataSchema.parse(subscription.metadata);
   logExceptInTest(
@@ -404,6 +405,8 @@ async function handleSubscriptionEventInternal(
         idempotency_key: idempotencyKey || undefined,
         subscription_status: isSubscriptionEnded ? 'ended' : subscription.status,
         billing_cycle: billingCycleDb,
+        // The Stripe event timestamp orders mid-period updates even when handlers finish late.
+        stripe_event_version: eventCreated ?? Math.floor(Date.now() / 1000),
       })
       .onConflictDoNothing({ target: [organization_seats_purchases.idempotency_key] });
 
@@ -458,10 +461,11 @@ async function handleSubscriptionEventInternal(
 export async function handleSubscriptionEvent(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   try {
-    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation);
+    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation, eventCreated);
   } catch (error) {
     errorExceptInTest('Error handling subscription event:', error);
     captureException(error, {

@@ -5535,6 +5535,7 @@ export const organization_seats_purchases = pgTable(
       .default(sql`pg_catalog.gen_random_uuid()`),
     starts_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     billing_cycle: text().$type<BillingCycle>().notNull().default('monthly'),
+    stripe_event_version: bigint({ mode: 'number' }),
   },
   table => [
     index('IDX_organization_seats_org_id').on(table.organization_id),

@@ -452,6 +452,20 @@ test('requires an explicit current-model variant', async () => {
   expect(fetchPreview).not.toHaveBeenCalled();
 });
 
+test('keeps the preview when the current model is a virtual auto model', async () => {
+  const response = await handleAutoRoutingPreview(
+    request({
+      prompt: 'Write a test',
+      profile: 'frontier',
+      currentModel: { model: 'kilo-auto/efficient', variant: null },
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.not.objectContaining({ currentModel: expect.anything() })
+  );
+});
+
 test('does not send or mark a current model denied in the caller organization', async () => {
   authorize(organizationId);
   getTable.mockResolvedValue(policyTable);

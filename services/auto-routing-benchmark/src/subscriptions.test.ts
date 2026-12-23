@@ -235,6 +235,36 @@ describe('saved daily benchmark subscriptions', () => {
     expect(snapshot[0].servingPairs).toEqual([{ model: 'vendor/M', variant: null }]);
   });
 
+  it('reads stored snapshot pairs that name a virtual auto model', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_subscriptions (router, owner_type, owner_id, revision, snapshot, updated_at)
+         VALUES ('efficient', 'platform', '', 'rev', ?, '2026-06-01T00:00:00.000Z')`
+      )
+      .run(
+        JSON.stringify({
+          entries: [
+            {
+              model: 'kilo-auto/efficient',
+              pairs: [{ model: 'kilo-auto/efficient', variant: null }],
+              servingPairs: [{ model: 'kilo-auto/efficient', variant: 'high' }],
+              resolutionError: null,
+            },
+          ],
+          previousEntries: [],
+        })
+      );
+    const snapshot = await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner);
+    expect(snapshot).toEqual([
+      {
+        model: 'kilo-auto/efficient',
+        pairs: [{ model: 'kilo-auto/efficient', variant: null }],
+        servingPairs: [{ model: 'kilo-auto/efficient', variant: 'high' }],
+        resolutionError: null,
+      },
+    ]);
+  });
+
   it('does not create an empty subscription for the platform without a pool', async () => {
     expect(await syncSubscriptionSnapshot(env, config, platformOwner, [])).toEqual([]);
     expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);

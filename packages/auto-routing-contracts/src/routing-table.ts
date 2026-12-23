@@ -28,16 +28,18 @@ export {
 /** Maximum models in one benchmark profile registration request. */
 export const MAX_POOL_ENTRIES = 10;
 
+const BenchmarkModelIdSchema = z.string().trim().min(1);
+
 export const PoolEntrySchema = z.object({
-  model: z
-    .string()
-    .trim()
-    .min(1)
-    .refine(model => !isVirtualAutoModelId(model), 'Pool entry must name a concrete model'),
+  model: BenchmarkModelIdSchema.refine(
+    model => !isVirtualAutoModelId(model),
+    'Pool entry must name a concrete model'
+  ),
 });
 export type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
-export const BenchmarkPairSchema = PoolEntrySchema.extend({
+export const BenchmarkPairSchema = z.object({
+  model: BenchmarkModelIdSchema,
   // Canonical catalog variant key, shared with every other variant field in the package.
   variant: VariantSchema,
 });

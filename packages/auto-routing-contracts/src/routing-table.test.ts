@@ -771,9 +771,15 @@ describe('virtual auto-model rejection', () => {
     }
   });
 
-  it.each(virtualModelIds)('rejects %j in BenchmarkPairSchema', model => {
-    expect(BenchmarkPairSchema.safeParse({ model, variant: null }).success).toBe(false);
-  });
+  it.each(virtualModelIds)(
+    'keeps %j parseable in BenchmarkPairSchema for stored snapshots and previews',
+    model => {
+      const result = BenchmarkPairSchema.safeParse({ model, variant: null });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.model).toBe(model.trim());
+    }
+  );
 
   it.each(virtualModelIds)('rejects %j in EfficientModelPoolSchema', model => {
     expect(EfficientModelPoolSchema.safeParse([{ model }]).success).toBe(false);

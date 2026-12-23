@@ -1,4 +1,20 @@
-import { stripHtmlComments, type ReasoningPart } from './types';
+type ReasoningPart = { time?: { start: number; end?: number } };
+function stripHtmlComments(value: string): string {
+  let opener = value.indexOf('<!--');
+  if (opener === -1) return value;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  while (opener !== -1) {
+    const closer = value.indexOf('-->', opener + 4);
+    if (closer === -1) break;
+    parts.push(value.slice(copiedUntil, opener));
+    copiedUntil = closer + 3;
+    opener = value.indexOf('<!--', copiedUntil);
+  }
+  if (parts.length === 0) return value;
+  parts.push(value.slice(copiedUntil));
+  return parts.join('');
+}
 
 function formatReasoningDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -27,6 +43,84 @@ type ReasoningPresentation = {
   body: string;
 };
 
+export type ReasoningSummary = {
+  title?: string;
+  hasBody: boolean;
+};
+
+export const REASONING_CACHE_MAX_ENTRIES = 128;
+export const REASONING_CACHE_MAX_CHARS = 1_000_000;
+export const REASONING_CACHE_TTL_MS = 30_000;
+
+type ReasoningCacheEntry = {
+  chars: number;
+  expiresAt: number;
+  presentation?: ReasoningPresentation;
+  summary?: ReasoningSummary;
+};
+
+const reasoningCache = new Map<string, ReasoningCacheEntry>();
+let reasoningCacheChars = 0;
+
+export function clearReasoningPresentationCache(): void {
+  reasoningCache.clear();
+  reasoningCacheChars = 0;
+}
+
+function getCachedReasoningEntry(text: string, now: number): ReasoningCacheEntry | undefined {
+  const entry = reasoningCache.get(text);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    reasoningCache.delete(text);
+    reasoningCacheChars -= entry.chars;
+    return undefined;
+  }
+  reasoningCache.delete(text);
+  reasoningCache.set(text, entry);
+  return entry;
+}
+
+function storeCachedReasoningEntry(
+  text: string,
+  now: number,
+  patch: Pick<ReasoningCacheEntry, 'presentation' | 'summary'>
+): void {
+  const chars = text.length;
+  if (chars > REASONING_CACHE_MAX_CHARS) return;
+
+  let entry = reasoningCache.get(text);
+  if (entry && entry.expiresAt <= now) {
+    reasoningCache.delete(text);
+    reasoningCacheChars -= entry.chars;
+    entry = undefined;
+  }
+  if (entry) {
+    reasoningCache.delete(text);
+    entry.expiresAt = now + REASONING_CACHE_TTL_MS;
+    Object.assign(entry, patch);
+    reasoningCache.set(text, entry);
+    return;
+  }
+
+  while (
+    reasoningCache.size >= REASONING_CACHE_MAX_ENTRIES ||
+    reasoningCacheChars + chars > REASONING_CACHE_MAX_CHARS
+  ) {
+    const oldestKey = reasoningCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = reasoningCache.get(oldestKey);
+    reasoningCache.delete(oldestKey);
+    if (oldest) reasoningCacheChars -= oldest.chars;
+  }
+
+  reasoningCache.set(text, {
+    chars,
+    expiresAt: now + REASONING_CACHE_TTL_MS,
+    ...patch,
+  });
+  reasoningCacheChars += chars;
+}
+
 function plainTitle(value: string): string {
   return value
     .replace(/`([^`]+)`/g, '$1')
@@ -38,6 +132,7 @@ function plainTitle(value: string): string {
 }
 
 function visibleBody(value: string): string {
+  if (!value.includes('<')) return value.trim() ? value : '';
   const withoutComments = stripHtmlComments(value);
   const openComment = withoutComments.indexOf('<!--');
   if (openComment === -1) return withoutComments.trim() ? value : '';
@@ -58,14 +153,327 @@ function leadingHeading(
   return { title, body: visibleBody(text.slice(match[0].length).trimStart()) };
 }
 
+const HTML_HEADING = /^<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>[ \t]*(?:\n|$)?/i;
+const ATX_HEADING = /^#{1,6}[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?(?:\n|$)/;
+const SETEXT_HEADING = /^([^\n]+)\n(?:=+|-+)[ \t]*(?:\n|$)/;
+const BOLD_HEADING = /^(\*\*|__)([^\n]+?)\1[ \t]*(?:\n|$)/;
+
+function normalizeReasoningText(text: string): string {
+  let normalized = text;
+  if (normalized.includes('[REDACTED]')) normalized = normalized.replaceAll('[REDACTED]', '');
+  if (normalized.includes('\r')) normalized = normalized.replace(/\r\n?/g, '\n');
+  return normalized.trim();
+}
+
 export function getReasoningPresentation(text: string): ReasoningPresentation {
-  const normalized = text.replaceAll('[REDACTED]', '').replace(/\r\n?/g, '\n').trim();
-  return (
-    leadingHeading(normalized, /^<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>[ \t]*(?:\n|$)?/i) ??
-    leadingHeading(normalized, /^#{1,6}[ \t]+([^\n]+?)(?:[ \t]+#+[ \t]*)?(?:\n|$)/) ??
-    leadingHeading(normalized, /^([^\n]+)\n(?:=+|-+)[ \t]*(?:\n|$)/) ??
-    leadingHeading(normalized, /^(\*\*|__)([^\n]+?)\1[ \t]*(?:\n|$)/, 2) ?? {
+  const now = Date.now();
+  const cached = getCachedReasoningEntry(text, now);
+  if (cached?.presentation) return cached.presentation;
+
+  const normalized = normalizeReasoningText(text);
+  const presentation = leadingHeading(normalized, HTML_HEADING) ??
+    leadingHeading(normalized, ATX_HEADING) ??
+    leadingHeading(normalized, SETEXT_HEADING) ??
+    leadingHeading(normalized, BOLD_HEADING, 2) ?? {
       body: visibleBody(normalized),
+    };
+
+  const summary = cached?.summary ?? {
+    title: presentation.title,
+    hasBody: presentation.body.length > 0,
+  };
+  storeCachedReasoningEntry(text, now, { presentation, summary });
+  return presentation;
+}
+
+const REDACTED_MARKER = '[REDACTED]';
+const WHITESPACE = /^\s$/;
+
+class NormalizedCursor {
+  private readonly raw: string;
+  private readonly end: number;
+  position: number;
+
+  constructor(raw: string, position = 0) {
+    this.raw = raw;
+    this.position = position;
+    let end = raw.length;
+    while (end > 0) {
+      if (
+        end >= REDACTED_MARKER.length &&
+        raw.startsWith(REDACTED_MARKER, end - REDACTED_MARKER.length)
+      ) {
+        end -= REDACTED_MARKER.length;
+        continue;
+      }
+      if (!isWhitespace(raw[end - 1])) break;
+      end--;
     }
-  );
+    this.end = end;
+  }
+
+  private skipRedacted(): void {
+    while (
+      this.position + REDACTED_MARKER.length <= this.end &&
+      this.raw.charCodeAt(this.position) === 91 &&
+      this.raw.startsWith(REDACTED_MARKER, this.position)
+    ) {
+      this.position += REDACTED_MARKER.length;
+    }
+  }
+
+  peek(): string | undefined {
+    this.skipRedacted();
+    if (this.position >= this.end) return undefined;
+    return this.raw.charCodeAt(this.position) === 13 ? '\n' : this.raw[this.position];
+  }
+
+  advance(): string | undefined {
+    this.skipRedacted();
+    if (this.position >= this.end) return undefined;
+    if (this.raw.charCodeAt(this.position) === 13) {
+      this.position++;
+      this.skipRedacted();
+      if (this.position < this.end && this.raw.charCodeAt(this.position) === 10) {
+        this.position++;
+      }
+      return '\n';
+    }
+    return this.raw[this.position++];
+  }
+
+  peekAt(offset: number): string | undefined {
+    const saved = this.position;
+    let result: string | undefined;
+    for (let index = 0; index <= offset; index++) {
+      if (index === offset) {
+        result = this.peek();
+        break;
+      }
+      if (this.advance() === undefined) break;
+    }
+    this.position = saved;
+    return result;
+  }
+
+  advanceBy(count: number): void {
+    for (let index = 0; index < count; index++) {
+      if (this.advance() === undefined) return;
+    }
+  }
+}
+
+function isWhitespace(value: string | undefined): boolean {
+  return value !== undefined && WHITESPACE.test(value);
+}
+
+function skipLeadingWhitespace(cursor: NormalizedCursor): void {
+  while (isWhitespace(cursor.peek())) cursor.advance();
+}
+
+function readLine(cursor: NormalizedCursor): { text: string; endedWithNewline: boolean } {
+  let text = '';
+  let ch = cursor.peek();
+  while (ch !== undefined && ch !== '\n') {
+    text += cursor.advance() ?? '';
+    ch = cursor.peek();
+  }
+  if (ch === '\n') {
+    cursor.advance();
+    return { text, endedWithNewline: true };
+  }
+  return { text, endedWithNewline: false };
+}
+
+function hasVisibleBody(cursor: NormalizedCursor): boolean {
+  let pending = '';
+  let openerFound = false;
+  const feed = (ch: string): boolean => {
+    if (openerFound) return !isWhitespace(ch);
+    const combined = pending + ch;
+    const opener = combined.indexOf('<!--');
+    if (opener !== -1) {
+      for (let index = 0; index < opener; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      openerFound = true;
+      pending = '';
+      for (let index = opener + 4; index < combined.length; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      return false;
+    }
+    let keep = 0;
+    if (combined.endsWith('<!-')) keep = 3;
+    else if (combined.endsWith('<!')) keep = 2;
+    else if (combined.endsWith('<')) keep = 1;
+    const finalizedEnd = combined.length - keep;
+    for (let index = 0; index < finalizedEnd; index++) {
+      if (!isWhitespace(combined[index])) return true;
+    }
+    pending = combined.slice(finalizedEnd);
+    return false;
+  };
+
+  let commentsActive = true;
+  for (;;) {
+    const ch = cursor.peek();
+    if (ch === undefined) return openerFound ? false : pending.length > 0;
+    if (
+      commentsActive &&
+      ch === '<' &&
+      cursor.peekAt(1) === '!' &&
+      cursor.peekAt(2) === '-' &&
+      cursor.peekAt(3) === '-'
+    ) {
+      const openerPosition = cursor.position;
+      cursor.advanceBy(4);
+      let closerFound = false;
+      for (;;) {
+        const inner = cursor.peek();
+        if (inner === undefined) break;
+        if (inner === '-' && cursor.peekAt(1) === '-' && cursor.peekAt(2) === '>') {
+          cursor.advanceBy(3);
+          closerFound = true;
+          break;
+        }
+        cursor.advance();
+      }
+      if (closerFound) continue;
+      cursor.position = openerPosition;
+      commentsActive = false;
+    }
+    const next = cursor.advance();
+    if (next !== undefined && feed(next)) return true;
+  }
+}
+
+function setextUnderlineMatches(cursor: NormalizedCursor): boolean {
+  const marker = cursor.peek();
+  if (marker !== '=' && marker !== '-') return false;
+  while (cursor.peek() === marker) cursor.advance();
+  while (cursor.peek() === ' ' || cursor.peek() === '\t') cursor.advance();
+  const next = cursor.peek();
+  return next === undefined || next === '\n';
+}
+
+function readLeadingHeading(
+  text: string,
+  startPosition: number
+): { title: string; length: number } | undefined {
+  const start = new NormalizedCursor(text, startPosition);
+
+  // HTML heading: may span multiple lines, so collect only when the prefix matches.
+  if (
+    start.peek() === '<' &&
+    start.peekAt(1)?.toLowerCase() === 'h' &&
+    /^[1-6]$/.test(start.peekAt(2) ?? '')
+  ) {
+    const cursor = new NormalizedCursor(text, startPosition);
+    let buffer = '';
+    let ch = cursor.peek();
+    while (ch !== undefined) {
+      buffer += cursor.advance() ?? '';
+      if (ch === '>') {
+        const match = HTML_HEADING.exec(buffer);
+        if (match) {
+          const value = match[1];
+          const title = value ? plainTitle(value) : '';
+          if (title) return { title, length: match[0].length };
+          break;
+        }
+      }
+      ch = cursor.peek();
+    }
+  }
+
+  const first = start.peek();
+  const isAtxPrefix = first === '#';
+  const isBoldPrefix =
+    (first === '*' && start.peekAt(1) === '*') || (first === '_' && start.peekAt(1) === '_');
+
+  if (isAtxPrefix) {
+    const cursor = new NormalizedCursor(text, startPosition);
+    const line = readLine(cursor);
+    const candidate = line.text + (line.endedWithNewline ? '\n' : '');
+    const match = ATX_HEADING.exec(candidate);
+    if (match?.[1]) {
+      const title = plainTitle(match[1]);
+      if (title) return { title, length: match[0].length };
+    }
+  }
+
+  // Setext headings start with any non-empty line, followed by an underline line.
+  {
+    const cursor = new NormalizedCursor(text, startPosition);
+    let firstLineLength = 0;
+    let ch = cursor.peek();
+    if (text.indexOf('\n', startPosition) !== -1 || text.indexOf('\r', startPosition) !== -1) {
+      while (ch !== undefined && ch !== '\n') {
+        firstLineLength++;
+        cursor.advance();
+        ch = cursor.peek();
+      }
+    }
+    if (ch === '\n' && firstLineLength > 0) {
+      cursor.advance();
+      if (setextUnderlineMatches(cursor)) {
+        const lineCursor = new NormalizedCursor(text, startPosition);
+        const firstLine = readLine(lineCursor);
+        const secondLine = readLine(lineCursor);
+        const candidate =
+          firstLine.text + '\n' + secondLine.text + (secondLine.endedWithNewline ? '\n' : '');
+        const match = SETEXT_HEADING.exec(candidate);
+        if (match?.[1]) {
+          const title = plainTitle(match[1]);
+          if (title) return { title, length: match[0].length };
+        }
+      }
+    }
+  }
+
+  if (isBoldPrefix) {
+    const cursor = new NormalizedCursor(text, startPosition);
+    const line = readLine(cursor);
+    const candidate = line.text + (line.endedWithNewline ? '\n' : '');
+    const match = BOLD_HEADING.exec(candidate);
+    if (match?.[2]) {
+      const title = plainTitle(match[2]);
+      if (title) return { title, length: match[0].length };
+    }
+  }
+
+  return undefined;
+}
+
+function computeReasoningSummary(text: string): ReasoningSummary {
+  const cursor = new NormalizedCursor(text);
+  skipLeadingWhitespace(cursor);
+  const startPosition = cursor.position;
+  const heading = readLeadingHeading(text, startPosition);
+  if (heading) {
+    const bodyCursor = new NormalizedCursor(text, startPosition);
+    bodyCursor.advanceBy(heading.length);
+    skipLeadingWhitespace(bodyCursor);
+    return { title: heading.title, hasBody: hasVisibleBody(bodyCursor) };
+  }
+  return { title: undefined, hasBody: hasVisibleBody(cursor) };
+}
+
+export function getReasoningSummary(text: string): ReasoningSummary {
+  const now = Date.now();
+  const cached = getCachedReasoningEntry(text, now);
+  if (cached?.summary) return cached.summary;
+  if (cached?.presentation) {
+    const summary = {
+      title: cached.presentation.title,
+      hasBody: cached.presentation.body.length > 0,
+    };
+    storeCachedReasoningEntry(text, now, { summary });
+    return summary;
+  }
+
+  const summary = computeReasoningSummary(text);
+  storeCachedReasoningEntry(text, now, { summary });
+  return summary;
 }

@@ -1748,7 +1748,6 @@ const baseAuthOptions = {
           let verifiedEmail =
             isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
           let githubMailboxProof: boolean | null = null;
-          let emailCollisionChecked = false;
           let emailCollision: DbUser | undefined;
           if (
             !existingId &&
@@ -1756,7 +1755,6 @@ const baseAuthOptions = {
             account.provider === 'github' &&
             account.access_token
           ) {
-            emailCollisionChecked = true;
             emailCollision = await findUserByEmail(accountInfo.google_user_email);
             if (!emailCollision) {
               verifiedEmail = await githubCallbackProvesEmail(
@@ -1783,13 +1781,13 @@ const baseAuthOptions = {
           // magic links and verified OAuth auto-links) at park time so
           // `resetAccountToMagicLink` deletes the parked continuation and the
           // sibling receipt carries the pre-recovery pepper across park->claim.
+          // Never reuse a negative lookup from before `githubCallbackProvesEmail`
+          // so an account created during that network fetch still gets bound.
           const autoLinkTarget =
             !existingId &&
             accountInfo.provider !== 'workos' &&
             (verifiedEmail || githubMailboxProof === true)
-              ? emailCollisionChecked
-                ? emailCollision
-                : await findUserByEmail(accountInfo.google_user_email)
+              ? (emailCollision ?? (await findUserByEmail(accountInfo.google_user_email)))
               : undefined;
           const parkedUserId = existingId ?? autoLinkTarget?.id ?? null;
           const stampedPepper = pepperStampedAtConsume(user);

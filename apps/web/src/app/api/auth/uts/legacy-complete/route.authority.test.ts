@@ -1235,6 +1235,117 @@ test('parks verified email auto-link and consumed email magic-link proofs with t
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
+test('parks a verified OAuth auto-link proof without a consume stamp using autoLinkTarget.web_session_pepper', async () => {
+  setUtsBrowserSessionsServed(true);
+  const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+    '@/lib/user/next-auth-options'
+  );
+  const options = await readAuthOptions();
+  const signIn = options.callbacks?.signIn;
+  if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
+
+  const target = defineTestUser({
+    id: 'oauth-autolink-target',
+    google_user_email: 'oauth-autolink-target@gmail.com',
+    web_session_pepper: 'pre-recovery-park-pepper',
+  });
+  const oauth = {
+    id: attempt,
+    provider: 'google',
+    mode: 'issue',
+    returnPath: '/profile',
+  } as const;
+  const store = new Map<string, BrowserContinuation>();
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    kind: 'oauth_start',
+    facts: oauth,
+  });
+  jest
+    .mocked(replaceOAuthStartWithVerification)
+    .mockImplementationOnce(async (_corr, nextKey, original, facts, captcha, userId) => {
+      store.set(nextKey, {
+        proof_hash: createHash('sha256').update(nextKey).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        kind: 'legacy_sign_in',
+        user_id: userId,
+        captcha_guid: captcha,
+        facts,
+        expires_at: new Date(Date.now() + 120_000).toISOString(),
+      });
+      return true;
+    });
+  jest
+    .mocked(storeBrowserContinuation)
+    .mockImplementation(async (key, original, init, lifetime = 120) => {
+      store.set(key, {
+        proof_hash: createHash('sha256').update(key).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        user_id: null,
+        captcha_guid: null,
+        facts: null,
+        expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+        ...init,
+      });
+      return true;
+    });
+  const { findUserIdByAuthProvider } = jest.requireMock<typeof UserModule>('@/lib/user');
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByEmail).mockResolvedValueOnce(target);
+  jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
+    ok: true,
+    payload: { guid: captchaGuid, ip: '203.0.113.7', iat: 0, exp: 1 },
+  });
+
+  const stateCookie = legacyOAuthAttemptOptions(options, oauth, true).cookies?.state?.name;
+  const oauthResponse = await withLegacyBrowserAttempt(
+    new NextRequest(
+      `${origin}/api/auth/callback/google?state=fixture-google-state-1234&code=fixture-code`,
+      {
+        headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}=sealed-state` },
+      }
+    ),
+    ['callback', 'google'],
+    async () => {
+      const location = await signIn({
+        user: {
+          id: 'google-oauth-sub',
+          email: target.google_user_email,
+          name: 'OAuth Target',
+        },
+        account: {
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'google-oauth-sub',
+        },
+        profile: {
+          email: target.google_user_email,
+          email_verified: true,
+        } as never,
+      });
+      return new Response(null, {
+        status: 302,
+        headers: typeof location === 'string' ? { location } : {},
+      });
+    }
+  );
+  expect(oauthResponse.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  const storedRows = [...store.values()];
+  const mainRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'account' in row.facts
+  );
+  const receiptRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'pepperBinding' in row.facts
+  );
+  expect(mainRow?.user_id).toBe(target.id);
+  expect(receiptRow?.user_id).toBe(target.id);
+  expect(receiptRow?.facts).toEqual({
+    pepperBinding: browserSessionPepperBinding('pre-recovery-park-pepper'),
+  });
+});
+
 test.each([
   { label: 'unlinked email auto-link target', providerAlreadyLinked: false },
   { label: 'already-linked email account (existingId)', providerAlreadyLinked: true },

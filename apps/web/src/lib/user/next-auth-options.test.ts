@@ -116,6 +116,7 @@ import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revoc
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { createSignInTicket } from '@/lib/auth/passkey';
+import { createMagicLinkToken } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import {
   auth_audit_logs,
@@ -1680,6 +1681,80 @@ describe('passkey provider', () => {
     expect(token.webSessionPepper).toBe('passkey-web-session-pepper');
     // 32 random bytes, base64url, minted only on the sign-in trigger.
     expect(token.webSessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  describe('email credentials provider pepper stamping', () => {
+    async function getEmailAuthorize() {
+      const emailOptions = await readAuthOptions('email');
+      const configs = emailOptions.providers.map(candidate => ({
+        id: candidate.id,
+        ...((candidate as { options?: { id?: string; authorize?: unknown } }).options ?? {}),
+      }));
+      const config = configs.find(candidate => candidate.id === 'email');
+      if (!config || typeof config.authorize !== 'function') {
+        throw new Error('Email credentials provider is not registered');
+      }
+      return config.authorize as (
+        credentials: { token: string } | undefined
+      ) => Promise<Record<string, unknown> | null>;
+    }
+
+    test('stamps null explicitly when an existing account row was locked with a null pepper', async () => {
+      const authorize = await getEmailAuthorize();
+      const user = await insertTestUser({
+        google_user_name: 'Null Pepper Magic User',
+        web_session_pepper: null,
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      const { plaintext_token } = await createMagicLinkToken(user.google_user_email);
+
+      const authorized = await authorize({ token: plaintext_token });
+      expect(authorized).not.toBeNull();
+      expect(Object.prototype.hasOwnProperty.call(authorized, 'webSessionPepperAtConsume')).toBe(
+        true
+      );
+      expect(authorized?.webSessionPepperAtConsume).toBeNull();
+
+      // Account recovery rotates null -> rotated pepper before JWT issuance.
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: 'post-recovery-pepper' })
+        .where(eq(kilocode_users.id, user.id));
+
+      await expect(
+        authOptions.callbacks!.jwt!({
+          token: {},
+          account: {
+            provider: 'email',
+            providerAccountId: user.google_user_email,
+            type: 'credentials',
+          },
+          user: authorized,
+          trigger: 'signIn',
+          profile: undefined,
+          isNewUser: false,
+          session: undefined,
+        } as never)
+      ).rejects.toThrow('Sign-in superseded by account recovery');
+    });
+
+    test('leaves webSessionPepperAtConsume unstamped for a first sign-up with no existing account row', async () => {
+      const authorize = await getEmailAuthorize();
+      const email = `first-signup-${crypto.randomUUID()}@gmail.com`;
+      const { plaintext_token } = await createMagicLinkToken(email);
+
+      const authorized = await authorize({ token: plaintext_token });
+      expect(authorized).not.toBeNull();
+      expect(Object.prototype.hasOwnProperty.call(authorized, 'webSessionPepperAtConsume')).toBe(
+        false
+      );
+    });
   });
 
   describe('parseWorkOsProfile', () => {

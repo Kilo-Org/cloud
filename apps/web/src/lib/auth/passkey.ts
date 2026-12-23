@@ -703,12 +703,22 @@ export async function verifyAuthentication(
   // write with a stale expectation, so it updates no row: only the assertion
   // that won the row is allowed to mint a ticket.
   //
-  // The update also holds the credential's row lock until the ticket commits.
-  // Account recovery and account deletion delete the credential and then the
-  // user's tickets, so they either commit first, and this update matches no
-  // row, or wait for this commit and then delete the ticket minted here.
-  // Neither can leave a ticket that outlives the removed credential.
+  // Lock the owning account row FIRST (matching `resetAccountToMagicLink`,
+  // `revokeWebSessions`, `deletePasskey`, and `consumeSignInTicket`:
+  // `kilocode_users` -> `passkey_credentials` -> `passkey_sign_in_tickets`) so
+  // sign-out-everywhere (`revokeWebSessions`, which locks only `kilocode_users`
+  // before deleting unconsumed tickets) and account recovery cannot race with
+  // this mint and leave a pre-sign-out ticket alive after commit.
   const ticket = await db.transaction(async tx => {
+    const [owner] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, credential.kilo_user_id))
+      .for('update')
+      .limit(1);
+    if (!owner) {
+      throw new PasskeyVerificationError('UNKNOWN_CREDENTIAL');
+    }
     await commitAuthenticationCounter(credential, newCounter, tx);
     return createSignInTicket(credential.kilo_user_id, tx);
   });

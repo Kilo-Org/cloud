@@ -546,7 +546,12 @@ describe('POST /api/auth/uts/legacy-complete quarantine boundary', () => {
 
     let linkAttempt: Promise<unknown> | undefined;
     try {
-      const recoveryPid = await lockAcquired.promise;
+      const recoveryPid = await Promise.race([
+        lockAcquired.promise,
+        recoveryTx.then(() => {
+          throw new Error('recoveryTx completed before acquiring kilocode_users row lock');
+        }),
+      ]);
       let linkSettled = false;
       linkAttempt = createOrUpdateUser(
         {
@@ -569,6 +574,9 @@ describe('POST /api/auth/uts/legacy-complete quarantine boundary', () => {
       ).finally(() => {
         linkSettled = true;
       });
+      // Attach a rejection handler early so a fast failure before `await expect(linkAttempt)`
+      // never triggers an unhandledRejection while awaiting `recoveryTx`.
+      void linkAttempt.catch(() => undefined);
       // Wait deterministically on Postgres lock telemetry until linkAuthProviderToUser
       // blocks on recoveryTx's FOR UPDATE lock on kilocode_users.
       const deadline = Date.now() + 5_000;

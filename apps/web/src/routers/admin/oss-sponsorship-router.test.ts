@@ -20,6 +20,7 @@ import {
   sendOssInviteNewUserEmail,
 } from '@kilocode/web-shared/lib/email';
 import { eq, inArray } from 'drizzle-orm';
+import { extractRepoNameFromUrl } from '@/routers/admin/oss-sponsorship-router';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
@@ -542,4 +543,22 @@ describe('OSS sponsorship router', () => {
       await cleanupOrganizations(orgIds, kiloclawIds);
     }
   });
+
+  it.each([
+    'javascript:alert(1)',
+    'ftp://github.com/example/repo',
+    'http://github.com/example/repo',
+    'data:text/html,<script>alert(1)</script>',
+    'https://evil.example/example/repo',
+  ])(
+    'rejects non-HTTPS or non-GitHub URL %s in processOssCsv and extractRepoNameFromUrl',
+    async badUrl => {
+      const caller = await createStaffCaller(true);
+
+      expect(extractRepoNameFromUrl(badUrl)).toBeNull();
+      await expect(caller.processOssCsv([ossOrgRow({ githubUrl: badUrl })])).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+  );
 });

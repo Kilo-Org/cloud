@@ -50,6 +50,14 @@ export class RecoveryMailboxOwnedElsewhereError extends Error {
   }
 }
 
+/** A non-superadmin attempted to reset a superadmin account's credentials. */
+export class SuperadminRecoveryForbiddenError extends Error {
+  constructor() {
+    super('Only a superadmin can reset login credentials for a superadmin account');
+    this.name = 'SuperadminRecoveryForbiddenError';
+  }
+}
+
 /**
  * Locks every email method of the delivered `mailbox`, whatever spelling it was stored under: a
  * magic-link sign-in stores the address as typed, while UTS and the mirror compare delivered
@@ -106,12 +114,26 @@ async function lockMailboxMethod(
  * Returns null when the user does not exist.
  */
 export async function resetAccountToMagicLink(
-  kiloUserId: string
+  kiloUserId: string,
+  options?: { allowSuperadmin?: boolean }
 ): Promise<MagicLinkRecoveryResult | null> {
+  const allowSuperadmin = options?.allowSuperadmin === true;
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
   const apply = async (tx: DrizzleTransaction, held: boolean) => {
+    const [existing] = await tx
+      .select({
+        id: kilocode_users.id,
+        isSuperAdmin: kilocode_users.is_super_admin,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, kiloUserId))
+      .for('update');
+    if (!existing) return null;
+    if (existing.isSuperAdmin && !allowSuperadmin) {
+      throw new SuperadminRecoveryForbiddenError();
+    }
     const [user] = await tx
       .update(kilocode_users)
       .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
@@ -249,11 +271,15 @@ export async function resetAccountToMagicLink(
               id: kilocode_users.id,
               email: kilocode_users.google_user_email,
               pepper: kilocode_users.web_session_pepper,
+              isSuperAdmin: kilocode_users.is_super_admin,
             })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, kiloUserId))
             .for('update');
           if (!user) return null;
+          if (user.isSuperAdmin && !allowSuperadmin) {
+            throw new SuperadminRecoveryForbiddenError();
+          }
           const mailbox = getDeliveredEmailAddress(user.email);
           if (!planned && (await lockMailboxMethod(tx, kiloUserId, mailbox)) === 'owned_elsewhere')
             throw new RecoveryMailboxOwnedElsewhereError();

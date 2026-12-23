@@ -34,6 +34,10 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
+import {
+  resetAccountToMagicLink,
+  SuperadminRecoveryForbiddenError,
+} from '@/lib/user/account-recovery';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 
@@ -1765,5 +1769,107 @@ describe('admin.users read-proxy revocation delivery', () => {
       target_generation: 2,
       reason: 'permission_revoked',
     });
+  });
+});
+
+describe('superadmin credential-reset protection', () => {
+  test('ordinary admin cannot reset credentials, sessions, or email of a superadmin account', async () => {
+    const ordinaryAdmin = await insertTestUser({ is_admin: true, is_super_admin: false });
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'super-api-pepper',
+      web_session_pepper: 'super-web-pepper',
+      google_user_email: `super-${crypto.randomUUID()}@example.com`,
+    });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: superadmin.id,
+      provider: 'google',
+      provider_account_id: `google-${crypto.randomUUID()}`,
+      email: superadmin.google_user_email,
+      avatar_url: '',
+    });
+
+    const caller = await createSessionCallerForUser(ordinaryAdmin.id);
+
+    await expect(caller.admin.users.resetAPIKey({ userId: superadmin.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: superadmin.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.admin.users.resetToMagicLinkLogin({ userId: superadmin.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.admin.users.releaseEmailAddress({
+        userId: superadmin.id,
+        expectedEmail: superadmin.google_user_email,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+    });
+    expect(unchanged?.api_token_pepper).toBe('super-api-pepper');
+    expect(unchanged?.web_session_pepper).toBe('super-web-pepper');
+    expect(unchanged?.google_user_email).toBe(superadmin.google_user_email);
+    const providers = await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, superadmin.id));
+    expect(providers.map(provider => provider.provider)).toContain('google');
+  });
+
+  test('resetAccountToMagicLink helper rejects a superadmin target unless allowSuperadmin is true', async () => {
+    const superadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'helper-api-pepper',
+      web_session_pepper: 'helper-web-pepper',
+    });
+
+    await expect(resetAccountToMagicLink(superadmin.id)).rejects.toBeInstanceOf(
+      SuperadminRecoveryForbiddenError
+    );
+
+    const unchanged = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, superadmin.id),
+    });
+    expect(unchanged?.api_token_pepper).toBe('helper-api-pepper');
+    expect(unchanged?.web_session_pepper).toBe('helper-web-pepper');
+  });
+
+  test('superadmin can reset API key, browser sessions, and login method of a superadmin account', async () => {
+    const actorSuperadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const targetSuperadmin = await insertTestUser({
+      is_admin: true,
+      is_super_admin: true,
+      api_token_pepper: 'before-api-pepper',
+      web_session_pepper: 'before-web-pepper',
+      google_user_email: `target-super-${crypto.randomUUID()}@example.com`,
+    });
+
+    const caller = await createSessionCallerForUser(actorSuperadmin.id);
+
+    try {
+      await expect(
+        caller.admin.users.resetAPIKey({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+      await expect(
+        caller.admin.users.signOutBrowserSessions({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+      await expect(
+        caller.admin.users.resetToMagicLinkLogin({ userId: targetSuperadmin.id })
+      ).resolves.toMatchObject({ success: true });
+
+      const updated = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, targetSuperadmin.id),
+      });
+      expect(updated?.api_token_pepper).not.toBe('before-api-pepper');
+      expect(updated?.web_session_pepper).not.toBe('before-web-pepper');
+    } finally {
+      await deleteTransactionalEmailLogForUsers([targetSuperadmin.id]);
+    }
   });
 });

@@ -17,6 +17,7 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
@@ -2000,6 +2001,299 @@ describe('organization admin router', () => {
         await db
           .delete(organizations)
           .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
+      }
+    });
+
+    it('revokes inherited UTS access and Cloud Agent streams when detaching a child organization', async () => {
+      const inheritedOnly = await insertTestUser();
+      const demotedDirectMember = await insertTestUser();
+      const retainedDirectOwner = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Detach parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Detach child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, inheritedOnly.id, 'admin');
+        await addUserToOrganization(parentOrganization.id, demotedDirectMember.id, 'admin');
+        await addUserToOrganization(childOrganization.id, demotedDirectMember.id, 'member');
+        await addUserToOrganization(parentOrganization.id, retainedDirectOwner.id, 'admin');
+        await addUserToOrganization(childOrganization.id, retainedDirectOwner.id, 'owner');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+
+        const rows = await db
+          .select({
+            subject: uts_web_authority_outbox.subject,
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+          })
+          .from(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              inheritedOnly.id,
+              demotedDirectMember.id,
+              retainedDirectOwner.id,
+            ])
+          );
+
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            {
+              subject: inheritedOnly.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'removed',
+                notify: [adminUser.id, retainedDirectOwner.id].sort(),
+              },
+            },
+            {
+              subject: demotedDirectMember.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id, retainedDirectOwner.id].sort(),
+              },
+            },
+          ])
+        );
+        expect(rows).toHaveLength(2);
+        expect(rows.some(row => row.subject === retainedDirectOwner.id)).toBe(false);
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          inheritedOnly.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(
+          inheritedOnly.id,
+          childOrganization.id
+        );
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          demotedDirectMember.id,
+          childOrganization.id,
+          expect.anything()
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedDirectMember.id,
+          childOrganization.id
+        );
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          retainedDirectOwner.id,
+          childOrganization.id,
+          expect.anything()
+        );
+      } finally {
+        process.env = previousEnv;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              inheritedOnly.id,
+              demotedDirectMember.id,
+              retainedDirectOwner.id,
+            ])
+          );
+        await db
+          .delete(uts_web_authority_versions)
+          .where(
+            inArray(uts_web_authority_versions.subject, [
+              inheritedOnly.id,
+              demotedDirectMember.id,
+              retainedDirectOwner.id,
+            ])
+          );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
+      }
+    });
+
+    it('evaluates former parent managers against direct and new-parent authority when reparenting', async () => {
+      const formerParentOnly = await insertTestUser();
+      const demotedBilling = await insertTestUser();
+      const demotedManaging = await insertTestUser();
+      const retainedByNewParent = await insertTestUser();
+      const retainedByDirectMembership = await insertTestUser();
+      const oldParent = await createTestOrganization(
+        `Reparent old ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const newParent = await createTestOrganization(
+        `Reparent new ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Reparent child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(oldParent.id, formerParentOnly.id, 'admin');
+        await addUserToOrganization(oldParent.id, demotedBilling.id, 'billing_manager');
+        await addUserToOrganization(childOrganization.id, demotedBilling.id, 'member');
+        await addUserToOrganization(oldParent.id, demotedManaging.id, 'admin');
+        await addUserToOrganization(newParent.id, demotedManaging.id, 'billing_manager');
+        await addUserToOrganization(oldParent.id, retainedByNewParent.id, 'admin');
+        await addUserToOrganization(newParent.id, retainedByNewParent.id, 'owner');
+        await addUserToOrganization(oldParent.id, retainedByDirectMembership.id, 'admin');
+        await addUserToOrganization(newParent.id, retainedByDirectMembership.id, 'admin');
+        await addUserToOrganization(childOrganization.id, retainedByDirectMembership.id, 'member');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: oldParent.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: newParent.id,
+        });
+
+        const rows = await db
+          .select({
+            subject: uts_web_authority_outbox.subject,
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+          })
+          .from(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              formerParentOnly.id,
+              demotedBilling.id,
+              demotedManaging.id,
+              retainedByNewParent.id,
+              retainedByDirectMembership.id,
+            ])
+          );
+
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            {
+              subject: formerParentOnly.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'removed',
+                notify: [adminUser.id],
+              },
+            },
+            {
+              subject: demotedBilling.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id],
+              },
+            },
+            {
+              subject: demotedManaging.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id],
+              },
+            },
+          ])
+        );
+        expect(rows).toHaveLength(3);
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          formerParentOnly.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(
+          formerParentOnly.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedBilling.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedManaging.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          retainedByNewParent.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          retainedByDirectMembership.id,
+          childOrganization.id
+        );
+      } finally {
+        process.env = previousEnv;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              formerParentOnly.id,
+              demotedBilling.id,
+              demotedManaging.id,
+              retainedByNewParent.id,
+              retainedByDirectMembership.id,
+            ])
+          );
+        await db
+          .delete(uts_web_authority_versions)
+          .where(
+            inArray(uts_web_authority_versions.subject, [
+              formerParentOnly.id,
+              demotedBilling.id,
+              demotedManaging.id,
+              retainedByNewParent.id,
+              retainedByDirectMembership.id,
+            ])
+          );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, oldParent.id, newParent.id]));
       }
     });
 

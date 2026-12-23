@@ -4,6 +4,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   advanceOrganizationAuthorityVersion,
+  enqueueMembershipRemoved,
+  userAuthorityActor,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
@@ -61,6 +63,13 @@ import {
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
+  canManageOrganization,
+  canManageOrganizationBilling,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
@@ -409,8 +418,9 @@ export const organizationAdminRouter = createTRPCRouter({
       let previous;
       let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
         null;
+      const revokedFormerParentUserIds: string[] = [];
       try {
-        previous = await db.transaction(async tx => {
+        previous = await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(
             tx,
             input.organizationId,
@@ -523,6 +533,103 @@ export const organizationAdminRouter = createTRPCRouter({
           // families it leaves and joins, so every candidate's authority version advances here.
           for (const id of candidateOrganizationIds)
             await advanceOrganizationAuthorityVersion(tx, id);
+          if (currentParentId !== null && input.parentOrganizationId !== currentParentId) {
+            const effectiveRole = (
+              directRole: OrganizationRole | undefined,
+              parentRole: OrganizationRole | undefined
+            ): OrganizationRole | undefined =>
+              ORGANIZATION_ROLE_PRIORITY.find(
+                candidate => candidate === directRole || candidate === parentRole
+              );
+            const formerParentManagers = await tx
+              .select({
+                userId: organization_memberships.kilo_user_id,
+                role: organization_memberships.role,
+              })
+              .from(organization_memberships)
+              .where(
+                and(
+                  eq(organization_memberships.organization_id, currentParentId),
+                  inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
+                )
+              );
+            if (formerParentManagers.length > 0) {
+              const userIds = formerParentManagers.map(member => member.userId);
+              const directMemberships = await tx
+                .select({
+                  userId: organization_memberships.kilo_user_id,
+                  role: organization_memberships.role,
+                })
+                .from(organization_memberships)
+                .where(
+                  and(
+                    eq(organization_memberships.organization_id, input.organizationId),
+                    inArray(organization_memberships.kilo_user_id, userIds)
+                  )
+                );
+              const newParentMemberships = input.parentOrganizationId
+                ? await tx
+                    .select({
+                      userId: organization_memberships.kilo_user_id,
+                      role: organization_memberships.role,
+                    })
+                    .from(organization_memberships)
+                    .where(
+                      and(
+                        eq(organization_memberships.organization_id, input.parentOrganizationId),
+                        inArray(organization_memberships.kilo_user_id, userIds),
+                        inArray(organization_memberships.role, [
+                          ...ORGANIZATION_PARENT_ACCESS_ROLES,
+                        ])
+                      )
+                    )
+                : [];
+              const directRoleByUser = new Map(
+                directMemberships.map(member => [member.userId, member.role])
+              );
+              const newParentRoleByUser = new Map(
+                newParentMemberships.map(member => [member.userId, member.role])
+              );
+              const actor = userAuthorityActor(ctx.user.id, 'organization-hierarchy');
+              const removals: {
+                subject: string;
+                organizationId: string;
+                change: 'removed' | 'demoted';
+                actor: string;
+              }[] = [];
+              for (const formerManager of formerParentManagers) {
+                const directRole = directRoleByUser.get(formerManager.userId);
+                const beforeRole = effectiveRole(directRole, formerManager.role);
+                const afterRole = effectiveRole(
+                  directRole,
+                  newParentRoleByUser.get(formerManager.userId)
+                );
+                if (!afterRole) {
+                  removals.push({
+                    subject: formerManager.userId,
+                    organizationId: input.organizationId,
+                    change: 'removed',
+                    actor,
+                  });
+                  revokedFormerParentUserIds.push(formerManager.userId);
+                } else if (
+                  (canManageOrganization(beforeRole) && !canManageOrganization(afterRole)) ||
+                  (canManageOrganizationBilling(beforeRole) &&
+                    !canManageOrganizationBilling(afterRole))
+                ) {
+                  removals.push({
+                    subject: formerManager.userId,
+                    organizationId: input.organizationId,
+                    change: 'demoted',
+                    actor,
+                  });
+                }
+              }
+              for (const removal of removals) {
+                await enqueueMembershipRemoved(tx, removal);
+              }
+            }
+          }
           if (currentParentId !== input.parentOrganizationId) {
             await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
               input.organizationId,
@@ -554,6 +661,13 @@ export const organizationAdminRouter = createTRPCRouter({
 
       // The customer's family root changed with the hierarchy; best-effort, the backfill repairs it.
       await syncOrganizationStripeRootMetadata(input.organizationId);
+
+      if (revokedFormerParentUserIds.length > 0) {
+        const revokedUserIds = revokedFormerParentUserIds;
+        await runAfterResponse(() =>
+          invalidateOrganizationSessionAccessForUsers(input.organizationId, revokedUserIds)
+        );
+      }
 
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',

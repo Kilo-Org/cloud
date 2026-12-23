@@ -101,7 +101,12 @@ export async function OrganizationByPageLayout({
   // A read-only support report must not prompt staff to upgrade a customer's trial.
   if (isSupport && supportRead === '/organizations/[id]/usage-details') return content;
   return (
-    <OrganizationTrialWrapper organizationId={organization.id} role={role} fullBleed={fullBleed}>
+    <OrganizationTrialWrapper
+      organizationId={organization.id}
+      organizationName={organization.name}
+      role={role}
+      fullBleed={fullBleed}
+    >
       {content}
     </OrganizationTrialWrapper>
   );

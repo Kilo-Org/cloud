@@ -27,14 +27,16 @@ jest.mock('./OrganizationTrialWrapper', () => {
       children,
       role,
       organizationId,
+      organizationName,
     }: {
       children: React.ReactNode;
       role: string;
       organizationId: string;
+      organizationName: string;
     }) =>
       ReactActual.createElement(
         'section',
-        { 'data-role': role, 'data-org': organizationId },
+        { 'data-role': role, 'data-org': organizationId, 'data-org-name': organizationName },
         children
       ),
   };
@@ -84,7 +86,7 @@ afterAll(() => {
   if (previousReact === undefined) Reflect.deleteProperty(globalThis, 'React');
   else Reflect.set(globalThis, 'React', previousReact);
 });
-const organization = { id: 'org-1' } as PageRenderProps['organization'];
+const organization = { id: 'org-1', name: 'Org One' } as PageRenderProps['organization'];
 const params = Promise.resolve({ id: 'org-1' });
 
 describe('OrganizationByPageLayout', () => {
@@ -116,6 +118,7 @@ describe('OrganizationByPageLayout', () => {
         isSupport: false,
       });
       expect(html).toContain(`data-role="${role}"`);
+      expect(html).toContain('data-org-name="Org One"');
       expect(html).toContain(`${role}:false`);
       expect(html).not.toContain('Support read access');
     }

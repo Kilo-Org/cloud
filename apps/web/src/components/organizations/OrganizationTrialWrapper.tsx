@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from 'react';
 import { usePathname } from 'next/navigation';
-import { useOrganizationTrial, useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useOrganizationTrial } from '@/app/api/organizations/hooks';
 import { FreeTrialWarningDialog } from './FreeTrialWarningDialog';
 import { FreeTrialWarningBanner } from './FreeTrialWarningBanner';
 import { UpgradeTrialDialog } from './UpgradeTrialDialog';
@@ -38,6 +38,7 @@ function isOrganizationPaymentDetailsPath(
 
 type OrganizationTrialWrapperProps = {
   organizationId: string;
+  organizationName: string;
   role: OrganizationRole;
   children: React.ReactNode;
   /** When true, render children directly without the PageContainer max-width wrapper. */
@@ -46,6 +47,7 @@ type OrganizationTrialWrapperProps = {
 
 export function OrganizationTrialWrapper({
   organizationId,
+  organizationName,
   role,
   children,
   fullBleed = false,
@@ -54,7 +56,6 @@ export function OrganizationTrialWrapper({
   const [showUpgradeDialog, setShowUpgradeDialog] = useState(false);
 
   const pathname = usePathname();
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const { data: trial, isError } = useOrganizationTrial(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
@@ -91,23 +92,19 @@ export function OrganizationTrialWrapper({
         }}
       >
         {/* Trial Lock Dialog - shows on top of everything when in lock state */}
-        {isLocked &&
-          trial &&
-          organizationData &&
-          !softLockDismissed &&
-          !allowReadOnlyInvoiceAccess && (
-            <FreeTrialWarningDialog
-              trialStatus={trialStatus}
-              daysExpired={Math.abs(trial.daysRemaining)}
-              organization={organizationData}
-              onClose={
-                trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
-              }
-              onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
-              contactBilling={contactBilling}
-              invoicesHref={invoicesHref}
-            />
-          )}
+        {isLocked && trial && !softLockDismissed && !allowReadOnlyInvoiceAccess && (
+          <FreeTrialWarningDialog
+            trialStatus={trialStatus}
+            daysExpired={Math.abs(trial.daysRemaining)}
+            organization={{ name: organizationName }}
+            onClose={
+              trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
+            }
+            onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+            contactBilling={contactBilling}
+            invoicesHref={invoicesHref}
+          />
+        )}
 
         {/* Upgrade Dialog - separate from lock dialog */}
         {showUpgradeDialog && checkoutOrganization && (

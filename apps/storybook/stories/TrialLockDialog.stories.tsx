@@ -28,7 +28,7 @@ export const SoftLock_ThreeDaysExpired: Story = {
   args: {
     trialStatus: 'trial_expired_soft',
     daysExpired: 3,
-    organization: { ...mockOrganization, plan: 'teams' },
+    organization: mockOrganization,
     onClose: () => console.log('Close clicked'),
     onUpgradeClick: () => console.log('Upgrade clicked'),
   },
@@ -48,7 +48,7 @@ export const HardLock_SevenDaysExpired: Story = {
   args: {
     trialStatus: 'trial_expired_hard',
     daysExpired: 7,
-    organization: { ...mockOrganization, plan: 'teams' },
+    organization: mockOrganization,
     onUpgradeClick: () => console.log('Upgrade clicked'),
   },
 };

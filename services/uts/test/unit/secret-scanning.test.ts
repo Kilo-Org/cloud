@@ -6,6 +6,7 @@ import {
   FAILURE_BACKOFF_MS,
   GITHUB_SECRET_SCANNING_KEYS_URL,
   KEYS_FETCH_TIMEOUT_MS,
+  KEYS_MAX_STALE_MS,
   KEYS_TTL_MS,
   MAX_KEY_IDENTIFIER_LENGTH,
   MAX_SIGNATURE_LENGTH,
@@ -733,5 +734,32 @@ describe('POST /webhooks/github/secret-scanning', () => {
       // Nor the body without its prefix, which would still be the secret.
       expect(seen).not.toContain(token.slice(9));
     }
+  });
+
+  it('refuses stale cached GitHub keys past KEYS_MAX_STALE_MS when refreshes keep failing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cache = githubKeyCache();
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ public_keys: [{ key_identifier: KEY_ID, key: pem }] }),
+          { status: 200, headers: { etag: '"v1"' } }
+        );
+      }
+      return new Response('unavailable', { status: 503 });
+    };
+    const t0 = 1_700_000_000_000;
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, t0)).status).toBe('key');
+    // Within KEYS_MAX_STALE_MS after TTL expiry, stale cache still bridges transient outages.
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, t0 + KEYS_TTL_MS + 1_000)).status).toBe(
+      'key'
+    );
+    // Past KEYS_MAX_STALE_MS, stale keys are no longer trusted when refresh fails.
+    expect(
+      (await githubPublicKey(KEY_ID, cache, fetcher, t0 + KEYS_MAX_STALE_MS + FAILURE_BACKOFF_MS))
+        .status
+    ).toBe('unavailable');
   });
 });

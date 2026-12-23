@@ -65,6 +65,7 @@ class FaultStub {
   };
   private readonly locks = new Map<string, LockEntry>();
   private tokenSequence = 0;
+  lastCombinedSql = '';
   /** The one concurrent writer commit released when the grant reaches its blocking point. */
   releaseConcurrent: (() => void) | undefined;
 
@@ -147,6 +148,7 @@ class FaultStub {
   }
 
   private async runCombined(text: string, token: number) {
+    this.lastCombinedSql = text;
     const sessionCte = this.cteBlock(text, 'live_session');
     const clientCte = this.cteBlock(text, 'live_client');
     let sessionActive = this.state.sessionStatus === 'active';
@@ -363,4 +365,30 @@ describe('consent grant concurrent revocation races', () => {
       }
     });
   }
+
+  it('excludes requires_review rows from existing_consent and does not reuse an existing consent when requiresReview is true', async () => {
+    const stub = new FaultStub(900);
+    stub.state.consents.set('existing-consent', { status: 'active' });
+    const grant = stub.createGrantTx();
+    const result = await grantConsent(
+      grant.tx,
+      {
+        sessionTokenHash: new Uint8Array(32).fill(1),
+        clientId: CLIENT_ID,
+        orgId: null,
+        scopes: ['kilo-gateway:inference'],
+        environment: 'development',
+        requiresReview: true,
+      },
+      null
+    );
+    grant.commit();
+
+    expect(stub.lastCombinedSql).toContain('AND NOT requires_review');
+    expect(result.outcome).toBe('granted');
+    if (result.outcome === 'granted') {
+      expect(result.consentId).not.toBe('existing-consent');
+    }
+    expect(stub.activeConsents()).toHaveLength(2);
+  });
 });

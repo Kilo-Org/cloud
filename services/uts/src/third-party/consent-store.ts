@@ -169,7 +169,9 @@ export async function grantConsent(
     -- scalar subquery the outer SELECT uses to read the consent id.
     existing_consent AS MATERIALIZED (
       SELECT id FROM ${thirdPartyConsents}
-      WHERE account_id = ${session.accountId} AND client_id = ${clientId}
+      WHERE NOT ${requiresReview}::boolean
+        AND NOT requires_review
+        AND account_id = ${session.accountId} AND client_id = ${clientId}
         AND org_id IS NOT DISTINCT FROM ${orgId}::uuid AND scopes = ${sql.param(scopes)}::text[]
         AND selected_sso_activation IS NOT DISTINCT FROM ${selectedSso?.activation ?? null}::uuid
         AND service_account_id IS NOT DISTINCT FROM ${serviceAccountId}
@@ -205,7 +207,7 @@ export async function grantConsent(
   `);
   if (rows[0]?.session_active !== true) return { outcome: 'no_session' };
   if (rows[0]?.client_active !== true) return { outcome: 'unknown_client' };
-  if (typeof rows[0]?.existing_consent_id === 'string') {
+  if (!requiresReview && typeof rows[0]?.existing_consent_id === 'string') {
     return {
       outcome: 'granted',
       consentId: rows[0].existing_consent_id,

@@ -21,6 +21,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
+import { invalidatePlatformMeasurementsCache } from '@/lib/auto-routing-custom-routers';
 import { autoRoutingRouter } from '@/routers/auto-routing-router';
 
 const mockedStatus = jest.mocked(getCustomRouterStatus);
@@ -125,6 +126,7 @@ describe('autoRouting router', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    invalidatePlatformMeasurementsCache();
     user = await insertTestUser();
     mockedStatus.mockResolvedValue({ status: 200, body: { entries: [] } } as never);
     mockedPlatform.mockResolvedValue({

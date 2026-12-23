@@ -7,7 +7,9 @@ import {
   PendingUploadQuotaRefusalError,
   pendingUploadAccountQuotaRefusal,
 } from '@/lib/r2/pending-upload-quota-refusal';
+import { AttachmentUrlPolicyError } from './attachment-url-policy';
 import type { extractAndUploadAttachments as ExtractAndUploadAttachments } from './attachments';
+import { createSlackAttachmentUrlFetcher } from './platforms/slack-attachment-fetcher';
 
 const mockR2Client = { send: jest.fn() };
 const mockGetR2Client = jest.fn(async () => mockR2Client);
@@ -829,7 +831,7 @@ describe('extractAndUploadAttachments', () => {
     });
   });
 
-  it('falls back to the adapter fetch when the attachment URL returns JSON', async () => {
+  it('fails closed without calling adapter fetch when the attachment URL returns a disallowed content type', async () => {
     mockRandomUUID
       .mockReturnValueOnce(MESSAGE_UUID)
       .mockReturnValueOnce(TEXT_ID)
@@ -841,6 +843,152 @@ describe('extractAndUploadAttachments', () => {
           headers: { 'content-type': 'application/json; charset=utf-8' },
         })
     );
+    const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          url: 'https://files.slack.com/files-pri/T1-F1/notes.txt',
+          size: 12,
+          fetchData: adapterFetch,
+        },
+      ]),
+      'user-1',
+      { fetchAttachmentUrl }
+    );
+
+    expect(fetchAttachmentUrl).toHaveBeenCalledTimes(1);
+    expect(adapterFetch).not.toHaveBeenCalled();
+    expect(result).toEqual({ objectKeys: [], declinedFilenames: ['notes.txt'] });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(AttachmentUrlPolicyError),
+      expect.objectContaining({
+        tags: { component: 'kilo-bot', op: 'upload-bot-attachment' },
+      })
+    );
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
+    ]);
+  });
+
+  it('never falls back to adapter fetch when the Slack attachment fetcher refuses a disallowed host', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(TEXT_ID)
+      .mockReturnValueOnce(FRESH_IDS[0]);
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          url: 'https://evil.example.com/files-pri/T1-F1/notes.txt',
+          size: 12,
+          fetchData: adapterFetch,
+        },
+      ]),
+      'user-1',
+      { fetchAttachmentUrl: createSlackAttachmentUrlFetcher('test-slack-token') }
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(adapterFetch).not.toHaveBeenCalled();
+    expect(result).toEqual({ objectKeys: [], declinedFilenames: ['notes.txt'] });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
+    ]);
+  });
+
+  it('never falls back to adapter fetch when the Slack attachment fetcher refuses a disallowed redirect', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(TEXT_ID)
+      .mockReturnValueOnce(FRESH_IDS[0]);
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example.com/steal-token' },
+      })
+    );
+    const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          url: 'https://files.slack.com/files-pri/T1-F1/notes.txt',
+          size: 12,
+          fetchData: adapterFetch,
+        },
+      ]),
+      'user-1',
+      { fetchAttachmentUrl: createSlackAttachmentUrlFetcher('test-slack-token') }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(adapterFetch).not.toHaveBeenCalled();
+    expect(result).toEqual({ objectKeys: [], declinedFilenames: ['notes.txt'] });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
+    ]);
+  });
+
+  it('never falls back to adapter fetch when the Slack attachment fetcher refuses a disallowed content type', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(TEXT_ID)
+      .mockReturnValueOnce(FRESH_IDS[0]);
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html><body>Sign in</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })
+    );
+    const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
+
+    const result = await extractAndUploadAttachments(
+      createMessage([
+        {
+          type: 'file',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          url: 'https://files.slack.com/files-pri/T1-F1/notes.txt',
+          size: 12,
+          fetchData: adapterFetch,
+        },
+      ]),
+      'user-1',
+      { fetchAttachmentUrl: createSlackAttachmentUrlFetcher('test-slack-token') }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(adapterFetch).not.toHaveBeenCalled();
+    expect(result).toEqual({ objectKeys: [], declinedFilenames: ['notes.txt'] });
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockDiscardServerPendingUploads).toHaveBeenCalledWith('user-1', [
+      `user-1/cloud-agent/${MESSAGE_UUID}/${TEXT_ID}.txt`,
+    ]);
+  });
+
+  it('falls back to the adapter fetch when the attachment URL fails with a transient network error', async () => {
+    mockRandomUUID
+      .mockReturnValueOnce(MESSAGE_UUID)
+      .mockReturnValueOnce(TEXT_ID)
+      .mockReturnValueOnce(FRESH_IDS[0]);
+    const fetchAttachmentUrl = jest.fn(async (): Promise<Response> => {
+      throw new TypeError('fetch failed');
+    });
     const adapterFetch = jest.fn(async () => Buffer.from('from-adapter'));
 
     const result = await extractAndUploadAttachments(

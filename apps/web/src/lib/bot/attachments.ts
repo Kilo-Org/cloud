@@ -23,6 +23,10 @@ import { captureException } from '@sentry/nextjs';
 import type { Attachment, Message } from 'chat';
 import { randomUUID } from 'crypto';
 import pLimit from 'p-limit';
+import {
+  AttachmentUrlPolicyError,
+  isDisallowedAttachmentContentType,
+} from './attachment-url-policy';
 
 export const BOT_ATTACHMENT_UPLOAD_CONCURRENCY = 3;
 
@@ -172,9 +176,10 @@ async function readBoundedBody(
 
 /**
  * Read the platform attachment URL with the caller's authorization. Returns
- * undefined when the URL is not the body this message carries — a non-2xx
- * answer, a login page, or a failed request — so the caller can fall back to
- * the adapter's own fetch instead of declining a file that would have uploaded.
+ * undefined when the request fails transiently or returns a non-2xx status so
+ * the caller can fall back to the adapter's own fetch. Policy refusals
+ * (`AttachmentUrlPolicyError`, including disallowed 2xx content types) are
+ * propagated so the caller fails closed without calling `attachment.fetchData`.
  */
 async function readAttachmentUrl(
   url: string,
@@ -184,7 +189,10 @@ async function readAttachmentUrl(
   let response: Response;
   try {
     response = await fetchAttachmentUrl(url);
-  } catch {
+  } catch (error) {
+    if (error instanceof AttachmentUrlPolicyError) {
+      throw error;
+    }
     return undefined;
   }
 
@@ -193,16 +201,11 @@ async function readAttachmentUrl(
     return undefined;
   }
 
-  const mediaType =
-    (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  if (
-    mediaType === 'text/html' ||
-    mediaType === 'application/json' ||
-    mediaType === 'text/json' ||
-    mediaType.endsWith('+json')
-  ) {
+  if (isDisallowedAttachmentContentType(response.headers.get('content-type'))) {
     await response.body?.cancel().catch(() => undefined);
-    return undefined;
+    throw new AttachmentUrlPolicyError(
+      'Refused an attachment response with a disallowed content type'
+    );
   }
 
   if (!response.body) return undefined;

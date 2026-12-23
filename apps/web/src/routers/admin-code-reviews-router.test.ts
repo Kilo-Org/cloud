@@ -909,4 +909,326 @@ describe('adminCodeReviewsRouter', () => {
 
     expect(result).toEqual([]);
   });
+
+  async function insertDashboardParityRows() {
+    const userOwner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const orgOwner = { type: 'org', id: testOrganizationId } satisfies ReviewOwner;
+
+    const reviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({
+          owner: userOwner,
+          status: 'completed',
+          createdAt: timestamp(600),
+          startedAt: timestamp(602),
+          completedAt: timestamp(640),
+        }),
+        reviewValues({
+          owner: userOwner,
+          status: 'failed',
+          createdAt: timestamp(660),
+          startedAt: timestamp(665),
+          completedAt: timestamp(680),
+          errorMessage: 'Container shutdown: SIGTERM',
+          terminalReason: 'sandbox_error',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'failed',
+          createdAt: timestamp(700),
+          startedAt: timestamp(705),
+          completedAt: timestamp(710),
+          errorMessage: 'Provider returned HTTP 429',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'cancelled',
+          createdAt: timestamp(900),
+          terminalReason: 'user_cancelled',
+          errorMessage: 'User cancelled',
+        }),
+        reviewValues({
+          owner: userOwner,
+          status: 'failed',
+          createdAt: timestamp(1000),
+          errorMessage: 'Model not found: kilo/retired-model',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'completed',
+          createdAt: timestamp(1100),
+          startedAt: timestamp(1102),
+          completedAt: timestamp(1160),
+        }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: reviews[0].id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(601),
+        started_at: timestamp(602),
+        completed_at: timestamp(640),
+      },
+      {
+        code_review_id: reviews[1].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Container shutdown: SIGTERM',
+        terminal_reason: 'sandbox_error',
+        created_at: timestamp(661),
+        started_at: timestamp(665),
+        completed_at: timestamp(680),
+      },
+      {
+        code_review_id: reviews[2].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Provider returned HTTP 429',
+        created_at: timestamp(701),
+        started_at: timestamp(705),
+        completed_at: timestamp(710),
+      },
+      {
+        code_review_id: reviews[3].id,
+        attempt_number: 1,
+        status: 'cancelled',
+        terminal_reason: 'user_cancelled',
+        error_message: 'User cancelled',
+        created_at: timestamp(901),
+        started_at: timestamp(902),
+        completed_at: timestamp(903),
+      },
+      {
+        code_review_id: reviews[4].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Model not found: kilo/retired-model',
+        created_at: timestamp(1001),
+        started_at: timestamp(1002),
+        completed_at: timestamp(1003),
+      },
+      {
+        code_review_id: reviews[5].id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(1101),
+        started_at: timestamp(1102),
+        completed_at: timestamp(1160),
+      },
+    ]);
+  }
+
+  function sortRows<T>(rows: T[], key: (row: T) => string | null): T[] {
+    return [...rows].sort((a, b) => (key(a) ?? '').localeCompare(key(b) ?? ''));
+  }
+
+  it('returns dashboard stats with parity to the individual procedures across filters and modes', async () => {
+    await insertWaitMetricRows();
+    await insertDashboardParityRows();
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const inputs: FilterInput[] = [];
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      inputs.push(
+        filterInput({ retryAccountingMode }),
+        filterInput({ retryAccountingMode, ownershipType: 'personal' }),
+        filterInput({ retryAccountingMode, ownershipType: 'organization' }),
+        filterInput({ retryAccountingMode, userId: adminUser.id }),
+        filterInput({ retryAccountingMode, organizationId: testOrganizationId })
+      );
+    }
+
+    for (const input of inputs) {
+      const [
+        dashboard,
+        queueHealth,
+        overview,
+        daily,
+        performance,
+        waitTime,
+        cancellations,
+        errors,
+        segmentation,
+      ] = await Promise.all([
+        caller.admin.codeReviews.getDashboardStats(input),
+        caller.admin.codeReviews.getQueueHealthStats(input),
+        caller.admin.codeReviews.getOverviewStats(input),
+        caller.admin.codeReviews.getDailyStats(input),
+        caller.admin.codeReviews.getPerformanceStats(input),
+        caller.admin.codeReviews.getWaitTimeStats(input),
+        caller.admin.codeReviews.getCancellationAnalysis(input),
+        caller.admin.codeReviews.getErrorAnalysis(input),
+        caller.admin.codeReviews.getUserSegmentation(input),
+      ]);
+
+      const { oldestPendingAgeSeconds: expectedOldestAge, ...expectedQueueHealth } = queueHealth;
+      const { oldestPendingAgeSeconds: actualOldestAge, ...actualQueueHealth } =
+        dashboard.queueHealth;
+      expect(actualQueueHealth).toEqual(expectedQueueHealth);
+      expect(actualOldestAge).toBeCloseTo(expectedOldestAge, 0);
+      expect(dashboard.overview).toEqual(overview);
+      expect(sortRows(dashboard.daily, row => row.day)).toEqual(sortRows(daily, row => row.day));
+      expect(sortRows(dashboard.performance, row => row.day)).toEqual(
+        sortRows(performance, row => row.day)
+      );
+      expect(sortRows(dashboard.waitTime, row => `${row.day}|${row.ownershipType}`)).toEqual(
+        sortRows(waitTime, row => `${row.day}|${row.ownershipType}`)
+      );
+      expect(sortRows(dashboard.cancellations, row => row.reason)).toEqual(
+        sortRows(cancellations, row => row.reason)
+      );
+      expect(sortRows(dashboard.errors.categories, row => row.category)).toEqual(
+        sortRows(errors.categories, row => row.category)
+      );
+      expect(sortRows(dashboard.errors.details, row => `${row.category}|${row.errorType}`)).toEqual(
+        sortRows(errors.details, row => `${row.category}|${row.errorType}`)
+      );
+      expect(sortRows(dashboard.segmentation.ownershipBreakdown, row => row.type)).toEqual(
+        sortRows(segmentation.ownershipBreakdown, row => row.type)
+      );
+      expect(sortRows(dashboard.segmentation.topUsers, row => row.userId)).toEqual(
+        sortRows(segmentation.topUsers, row => row.userId)
+      );
+      expect(sortRows(dashboard.segmentation.topOrgs, row => row.orgId)).toEqual(
+        sortRows(segmentation.topOrgs, row => row.orgId)
+      );
+    }
+  });
+
+  it('returns empty dashboard stats for intervals without reviews', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const input = filterInput({
+        retryAccountingMode,
+        startDate: '2040-01-01T00:00:00.000Z',
+        endDate: '2040-01-05T00:00:00.000Z',
+      });
+      const [dashboard, overview, daily, performance, waitTime, cancellations, errors] =
+        await Promise.all([
+          caller.admin.codeReviews.getDashboardStats(input),
+          caller.admin.codeReviews.getOverviewStats(input),
+          caller.admin.codeReviews.getDailyStats(input),
+          caller.admin.codeReviews.getPerformanceStats(input),
+          caller.admin.codeReviews.getWaitTimeStats(input),
+          caller.admin.codeReviews.getCancellationAnalysis(input),
+          caller.admin.codeReviews.getErrorAnalysis(input),
+        ]);
+
+      expect(dashboard.overview).toEqual(overview);
+      expect(dashboard.daily).toEqual(daily);
+      expect(dashboard.performance).toEqual(performance);
+      expect(dashboard.waitTime).toEqual(waitTime);
+      expect(dashboard.cancellations).toEqual(cancellations);
+      expect(dashboard.errors).toEqual(errors);
+      expect(dashboard.segmentation).toEqual({
+        ownershipBreakdown: [],
+        topUsers: [],
+        topOrgs: [],
+      });
+    }
+  });
+
+  it('enforces date interval validation and admin access on dashboard stats', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    await expect(
+      caller.admin.codeReviews.getDashboardStats(
+        filterInput({ startDate: timestamp(780), endDate: timestamp(780) })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.admin.codeReviews.getDashboardStats(
+        filterInput({
+          startDate: '2035-01-01T00:00:00.000Z',
+          endDate: '2035-04-02T00:00:00.000Z',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const regularCaller = await createSessionCallerForUser(regularUser.id);
+    await expect(regularCaller.admin.codeReviews.getDashboardStats(filterInput())).rejects.toThrow(
+      'Admin access required'
+    );
+  });
+
+  it('bounds dashboard error details to the top 50 distinct messages', async () => {
+    const personalOwner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const repeatedMessage = 'Dynamic failure for request req-repeated';
+    const entries = [
+      { errorMessage: repeatedMessage, createdAt: timestamp(600) },
+      { errorMessage: repeatedMessage, createdAt: timestamp(900) },
+      ...Array.from({ length: 59 }, (_, index) => ({
+        errorMessage: `Dynamic failure for request req-${String(index).padStart(2, '0')}`,
+        createdAt: timestamp(610 + index),
+      })),
+    ];
+
+    const insertedReviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        entries.map(entry =>
+          reviewValues({
+            owner: personalOwner,
+            status: 'failed',
+            createdAt: entry.createdAt,
+            errorMessage: entry.errorMessage,
+          })
+        )
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values(
+      entries.map((entry, index) => ({
+        code_review_id: insertedReviews[index].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: entry.errorMessage,
+        created_at: entry.createdAt,
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const input = filterInput({
+        retryAccountingMode,
+        userId: adminUser.id,
+        ownershipType: 'personal',
+      });
+      const [dashboard, errors] = await Promise.all([
+        caller.admin.codeReviews.getDashboardStats(input),
+        caller.admin.codeReviews.getErrorAnalysis(input),
+      ]);
+
+      expect(dashboard.errors.details).toHaveLength(50);
+      expect(dashboard.errors.details).not.toHaveLength(60);
+      expect(sortRows(dashboard.errors.details, row => `${row.category}|${row.errorType}`)).toEqual(
+        sortRows(errors.details, row => `${row.category}|${row.errorType}`)
+      );
+      expect(sortRows(dashboard.errors.categories, row => row.category)).toEqual(
+        sortRows(errors.categories, row => row.category)
+      );
+
+      const otherCategory = dashboard.errors.categories.find(row => row.category === 'Other');
+      expect(otherCategory?.count).toBe(61);
+      const repeatedDetail = dashboard.errors.details.find(
+        row => row.errorType === repeatedMessage
+      );
+      expect(repeatedDetail?.count).toBe(2);
+      const expectedOther = errors.categories.find(row => row.category === 'Other');
+      expect(otherCategory?.firstOccurrence).toBe(expectedOther?.firstOccurrence);
+      expect(otherCategory?.lastOccurrence).toBe(expectedOther?.lastOccurrence);
+      expect(repeatedDetail?.firstOccurrence).toBe(
+        errors.details.find(row => row.errorType === repeatedMessage)?.firstOccurrence
+      );
+      expect(repeatedDetail?.lastOccurrence).toBe(
+        errors.details.find(row => row.errorType === repeatedMessage)?.lastOccurrence
+      );
+    }
+  });
 });

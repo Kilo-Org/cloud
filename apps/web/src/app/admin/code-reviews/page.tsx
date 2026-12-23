@@ -17,17 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { RefreshCw, Download } from 'lucide-react';
-import {
-  useCodeReviewQueueHealthStats,
-  useCodeReviewOverviewStats,
-  useCodeReviewDailyStats,
-  useCodeReviewPerformanceStats,
-  useCodeReviewWaitTimeStats,
-  useCodeReviewCancellationAnalysis,
-  useCodeReviewErrorAnalysis,
-  useCodeReviewUserSegmentation,
-  type FilterParams,
-} from '@/app/admin/api/code-reviews/hooks';
+import { useCodeReviewDashboardStats, type FilterParams } from '@/app/admin/api/code-reviews/hooks';
 import { exportCodeReviewsToCSV } from './utils/csvExport';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
@@ -211,14 +201,15 @@ export default function CodeReviewsPage() {
     [startDate, endDate, selectedUser, selectedOrg, ownershipType, retryAccountingMode]
   );
 
-  const queueHealthQuery = useCodeReviewQueueHealthStats(filterParams);
-  const overviewQuery = useCodeReviewOverviewStats(filterParams);
-  const dailyQuery = useCodeReviewDailyStats(filterParams);
-  const performanceQuery = useCodeReviewPerformanceStats(filterParams);
-  const waitTimeQuery = useCodeReviewWaitTimeStats(filterParams);
-  const cancellationQuery = useCodeReviewCancellationAnalysis(filterParams);
-  const errorQuery = useCodeReviewErrorAnalysis(filterParams);
-  const segmentationQuery = useCodeReviewUserSegmentation(filterParams);
+  const dashboardQuery = useCodeReviewDashboardStats(filterParams);
+  const queueHealthData = dashboardQuery.data?.queueHealth;
+  const overviewData = dashboardQuery.data?.overview;
+  const dailyData = dashboardQuery.data?.daily;
+  const performanceData = dashboardQuery.data?.performance;
+  const waitTimeData = dashboardQuery.data?.waitTime;
+  const cancellationData = dashboardQuery.data?.cancellations;
+  const errorData = dashboardQuery.data?.errors;
+  const segmentationData = dashboardQuery.data?.segmentation;
 
   const handleRefresh = useCallback(() => {
     if (isIntervalDraftInvalid) return;
@@ -234,28 +225,8 @@ export default function CodeReviewsPage() {
       }
     }
 
-    void queueHealthQuery.refetch();
-    void overviewQuery.refetch();
-    void dailyQuery.refetch();
-    void performanceQuery.refetch();
-    void waitTimeQuery.refetch();
-    void cancellationQuery.refetch();
-    void errorQuery.refetch();
-    void segmentationQuery.refetch();
-  }, [
-    isIntervalDraftInvalid,
-    rangeType,
-    startDate,
-    endDate,
-    queueHealthQuery,
-    overviewQuery,
-    dailyQuery,
-    performanceQuery,
-    waitTimeQuery,
-    cancellationQuery,
-    errorQuery,
-    segmentationQuery,
-  ]);
+    void dashboardQuery.refetch();
+  }, [isIntervalDraftInvalid, rangeType, startDate, endDate, dashboardQuery]);
 
   const handleSelectUser = (user: SelectedUser) => {
     setSelectedUser(user);
@@ -313,21 +284,9 @@ export default function CodeReviewsPage() {
     }
   }, [trpcClient, filterParams, startDate, endDate, isExporting, isIntervalDraftInvalid]);
 
-  const isQueueHealthLoading = queueHealthQuery.isLoading;
-  const isHistoricalLoading =
-    overviewQuery.isLoading ||
-    dailyQuery.isLoading ||
-    performanceQuery.isLoading ||
-    waitTimeQuery.isLoading;
-  const isRefreshing =
-    queueHealthQuery.isFetching ||
-    overviewQuery.isFetching ||
-    dailyQuery.isFetching ||
-    performanceQuery.isFetching ||
-    waitTimeQuery.isFetching ||
-    cancellationQuery.isFetching ||
-    errorQuery.isFetching ||
-    segmentationQuery.isFetching;
+  const isQueueHealthLoading = dashboardQuery.isLoading;
+  const isHistoricalLoading = dashboardQuery.isLoading;
+  const isRefreshing = dashboardQuery.isFetching;
 
   return (
     <AdminPage
@@ -392,14 +351,14 @@ export default function CodeReviewsPage() {
             <div className="flex items-center justify-center py-12">
               <div className="text-muted-foreground">Loading queue health...</div>
             </div>
-          ) : queueHealthQuery.error ? (
+          ) : dashboardQuery.error ? (
             <div className="rounded-lg border border-red-200 bg-red-50 p-4">
               <p className="text-sm text-red-800">
-                Error loading queue health: {queueHealthQuery.error.message}
+                Error loading queue health: {dashboardQuery.error.message}
               </p>
             </div>
           ) : (
-            queueHealthQuery.data && <CodeReviewQueueHealthSummary data={queueHealthQuery.data} />
+            queueHealthData && <CodeReviewQueueHealthSummary data={queueHealthData} />
           )}
         </section>
 
@@ -539,71 +498,55 @@ export default function CodeReviewsPage() {
           ) : (
             <div className="flex flex-col gap-6">
               {/* KPI Cards */}
-              {overviewQuery.data && <CodeReviewStats data={overviewQuery.data} />}
+              {overviewData && <CodeReviewStats data={overviewData} />}
 
               {/* Queue Wait Summary */}
-              {overviewQuery.data && <CodeReviewWaitTimeSummary data={overviewQuery.data} />}
+              {overviewData && <CodeReviewWaitTimeSummary data={overviewData} />}
 
               {/* Daily Chart */}
-              {dailyQuery.data && <CodeReviewDailyChart data={dailyQuery.data} />}
+              {dailyData && <CodeReviewDailyChart data={dailyData} />}
 
               {/* Queue Wait Trend */}
-              {waitTimeQuery.data && (
+              {waitTimeData && (
                 <CodeReviewWaitTimeChart
-                  data={waitTimeQuery.data}
+                  data={waitTimeData}
                   splitByOwnership={splitWaitTimeByOwnership}
                   filteredSeriesLabel={waitTimeSeriesLabel}
                 />
               )}
 
               {/* Performance Trend */}
-              {performanceQuery.data && (
+              {performanceData && (
                 <CodeReviewPerformanceChart
-                  data={performanceQuery.data}
+                  data={performanceData}
                   retryAccountingMode={retryAccountingMode}
                 />
               )}
 
               {/* User Segmentation */}
-              {segmentationQuery.data && (
+              {segmentationData && (
                 <CodeReviewUserSegmentation
-                  data={segmentationQuery.data}
+                  data={segmentationData}
                   onUserClick={handleUserClick}
                   onOrgClick={handleOrgClick}
                 />
               )}
 
               {/* Cancellation Reasons */}
-              {cancellationQuery.data && (
-                <CodeReviewCancellationAnalysis data={cancellationQuery.data} />
-              )}
+              {cancellationData && <CodeReviewCancellationAnalysis data={cancellationData} />}
 
               {/* Error Analysis */}
-              {errorQuery.data && (
-                <CodeReviewErrorAnalysis data={errorQuery.data} filterParams={filterParams} />
+              {errorData && (
+                <CodeReviewErrorAnalysis data={errorData} filterParams={filterParams} />
               )}
             </div>
           )}
 
           {/* Historical Error State */}
-          {(overviewQuery.error ||
-            dailyQuery.error ||
-            performanceQuery.error ||
-            waitTimeQuery.error ||
-            cancellationQuery.error ||
-            errorQuery.error ||
-            segmentationQuery.error) && (
+          {dashboardQuery.error && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-4">
               <p className="text-sm text-red-800">
-                Error loading data:{' '}
-                {overviewQuery.error?.message ||
-                  dailyQuery.error?.message ||
-                  performanceQuery.error?.message ||
-                  waitTimeQuery.error?.message ||
-                  cancellationQuery.error?.message ||
-                  errorQuery.error?.message ||
-                  segmentationQuery.error?.message ||
-                  'Unknown error'}
+                Error loading data: {dashboardQuery.error.message || 'Unknown error'}
               </p>
             </div>
           )}

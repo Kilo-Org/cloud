@@ -141,6 +141,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.cloudBillingSkus.usageHealth query [admin] -> trpc.admin.cloudBillingSkus",
   "admin.codeReviews.getCancellationAnalysis query [admin] -> trpc.admin.codeReviews",
   "admin.codeReviews.getDailyStats query [admin] -> trpc.admin.codeReviews",
+  "admin.codeReviews.getDashboardStats query [admin] -> trpc.admin.codeReviews",
   "admin.codeReviews.getErrorAnalysis query [admin] -> trpc.admin.codeReviews",
   "admin.codeReviews.getErrorSessions query [admin] -> trpc.admin.codeReviews",
   "admin.codeReviews.getExportData query [admin] -> trpc.admin.codeReviews",

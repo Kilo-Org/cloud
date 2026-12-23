@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -200,10 +204,9 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(row.id)).toBeNull();
   });
 
-  test('classifies only one association per installation identity', async () => {
-    // Two users associated with one installation: the per-owner uniqueness rule
-    // cannot hold both rows for one user, and the workflow identity index cannot
-    // hold both as workflow, so the oldest association takes the role.
+  test('leaves an ambiguous multi-user installation roleless', async () => {
+    // Two users associated with one installation: neither association is
+    // unambiguously the personal owner, so neither takes the workflow role.
     const [first] = await db
       .insert(platform_integrations)
       .values(personalIntegration('890007', { created_at: '2026-01-01T00:00:00.000Z' }))
@@ -221,9 +224,134 @@ describe('personal GitHub installation role backfill', () => {
 
     await applyConnectionRoleBackfill();
 
-    expect(await readRole(first.id)).toBe('workflow');
-    // The second association would collide with the workflow identity index, so
-    // it stays out of the listing rather than breaking the migration.
+    expect(await readRole(first.id)).toBeNull();
     expect(await readRole(second.id)).toBeNull();
+  });
+
+  test.each([
+    [
+      'pending_approval metadata',
+      { metadata: { pending_approval: { status: 'awaiting_installation' } } },
+    ],
+    ['completed_installation metadata', { metadata: { completed_installation: {} } }],
+    ['the 0205 dedup suspension marker', { suspended_by: 'migration-0205-github-dedup' }],
+  ])('leaves a personal installation with %s roleless', async (_label, overrides) => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890008', overrides))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test('leaves a personal installation alongside an agent_only peer roleless', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890009'))
+      .returning();
+    const organization = await createTestOrganization('Role backfill shared peer', otherUserId, 0);
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890009',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      github_installation_id: canonical.id,
+      github_connection_role: 'agent_only',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890009', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test.each([
+    ['roleless active', { integration_status: 'active' as const }],
+    ['inactive', { integration_status: 'suspended' as const }],
+  ])(
+    'leaves a personal installation with a competing %s organization association roleless',
+    async (_label, peerOverrides) => {
+      const [canonical] = await db
+        .insert(github_app_installations)
+        .values(installation('890010'))
+        .returning();
+      const organization = await createTestOrganization(
+        'Role backfill competing org',
+        otherUserId,
+        0
+      );
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        created_by_user_id: otherUserId,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: '890010',
+        platform_account_login: 'acme',
+        github_app_type: 'standard',
+        github_installation_id: canonical.id,
+        repositories: REPOSITORIES,
+        repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+        ...peerOverrides,
+      });
+      const [row] = await db
+        .insert(platform_integrations)
+        .values(personalIntegration('890010', { github_installation_id: canonical.id }))
+        .returning();
+
+      await applyConnectionRoleBackfill();
+
+      expect(await readRole(row.id)).toBeNull();
+    }
+  );
+
+  test.each([
+    ['sharing_mode = web_cloud_agent', { sharing_mode: 'web_cloud_agent' as const }],
+    [
+      'a pending sharing admission check',
+      { sharing_admission_checked_at: new Date('2026-01-01T00:00:00.000Z').toISOString() },
+    ],
+    [
+      'an auth-invalid canonical record',
+      { auth_invalid_at: new Date('2026-01-01T00:00:00.000Z').toISOString() },
+    ],
+  ])('leaves a personal installation bound to %s roleless', async (_label, canonicalOverrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values({ ...installation('890011'), ...canonicalOverrides })
+      .returning();
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890011', { github_installation_id: canonical.id }))
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
+  });
+
+  test.each([
+    ['blocked_at', { blocked_at: new Date('2026-01-01T00:00:00.000Z').toISOString() }],
+    ['blocked_reason', { blocked_reason: 'abuse' }],
+  ])('leaves a personal installation owned by a user with %s roleless', async (_label, blocked) => {
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890012'))
+      .returning();
+    await db.update(kilocode_users).set(blocked).where(eq(kilocode_users.id, userId));
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBeNull();
   });
 });

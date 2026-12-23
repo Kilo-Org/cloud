@@ -935,14 +935,30 @@ const markFrameSubtreeUnreadable = (input: {
   return true;
 };
 
+const enclosingUnanchoredFrameOf = (input: {
+  readonly childSessions: ReadonlyMap<string, string>;
+  readonly frameId: string;
+  readonly parents: ReadonlyMap<string, string | undefined>;
+}): string | undefined => {
+  const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, input.frameId);
+
+  if (sessionRoot !== undefined) {
+    return sessionRoot;
+  }
+
+  // An attached OOPIF runs in its own renderer process and never inlines AX nodes into the tab tree.
+  return input.childSessions.has(input.frameId) ? undefined : input.parents.get(input.frameId);
+};
+
 /**
- * Fails closed when a queried withheld descendant hosted inside a child CDP
- * session has no readable owner element: without that anchor, walking the
- * enclosing OOPIF tree could expose inlined accessibility nodes. Propagates to
- * a fixpoint across nested OOPIFs and returns true when `rootId` itself (or an
- * enclosing OOPIF containing `rootId`) must be withheld.
+ * Fails closed when a queried withheld descendant has no readable owner element
+ * in its enclosing same-process document (tab session or child OOPIF session):
+ * without that anchor, walking the enclosing tree could expose inlined
+ * accessibility nodes. Propagates to a fixpoint across nested frames and
+ * returns true when `rootId` itself (or an ancestor containing `rootId`) must
+ * be withheld.
  */
-const withholdUnanchoredChildSessionSubtrees = (input: {
+const withholdUnanchoredSubtrees = (input: {
   readonly childSessions: ReadonlyMap<string, string>;
   readonly descendantIds: ReadonlySet<string>;
   readonly frames: readonly BrowserAgentFrame[];
@@ -960,13 +976,21 @@ const withholdUnanchoredChildSessionSubtrees = (input: {
     const unanchoredRoots = new Set<string>();
 
     for (const frameId of input.withheldByFrameId.keys()) {
-      const sessionRoot =
+      const enclosing =
         input.descendantIds.has(frameId) && !input.ownerAnchors.has(frameId)
-          ? ownerSessionRootOf(input.parents, input.childSessions, frameId)
+          ? enclosingUnanchoredFrameOf({
+              childSessions: input.childSessions,
+              frameId,
+              parents: input.parents,
+            })
           : undefined;
 
-      if (sessionRoot !== undefined) {
-        unanchoredRoots.add(sessionRoot);
+      if (enclosing === input.rootId) {
+        return true;
+      }
+
+      if (enclosing !== undefined) {
+        unanchoredRoots.add(enclosing);
       }
     }
 
@@ -1140,7 +1164,7 @@ export const captureAgentAriaSnapshot = async (
     }
   }
 
-  const rootWithheld = withholdUnanchoredChildSessionSubtrees({
+  const rootWithheld = withholdUnanchoredSubtrees({
     childSessions: inventory.childSessions,
     descendantIds,
     frames,

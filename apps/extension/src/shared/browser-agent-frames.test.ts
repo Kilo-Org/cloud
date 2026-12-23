@@ -243,6 +243,85 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
   });
 
+  it('fails closed instead of leaking inlined AX nodes when a tab-session withheld frame lacks an owner anchor', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({}),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.readableFrameIds).toStrictEqual([]);
+    expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
+  it('withholds an anchored same-process parent frame when its nested withheld child lacks an owner anchor', async () => {
+    const nestedFrames = {
+      frameTree: {
+        childFrames: [
+          {
+            childFrames: [
+              {
+                frame: {
+                  id: 'secret',
+                  parentId: 'mid',
+                  securityOrigin: 'https://secret.example.com',
+                  url: 'https://secret.example.com/embed',
+                },
+              },
+            ],
+            frame: {
+              id: 'mid',
+              parentId: 'main',
+              securityOrigin: 'https://mid.example.com',
+              url: 'https://mid.example.com/',
+            },
+          },
+        ],
+        frame: {
+          id: 'main',
+          securityOrigin: 'https://app.example.com',
+          url: 'https://app.example.com/dashboard',
+        },
+      },
+    };
+    const midTree = {
+      nodes: [
+        { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 21,
+          name: { value: 'inlined nested secret' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const trees = new Map<string, Record<string, unknown>>([
+      ['main', MAIN_TREE],
+      ['mid', midTree],
+    ]);
+    const owners = new Map<string, number>([['mid', 10]]);
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params => trees.get(String(params?.['frameId'])),
+      'DOM.getFrameOwner': params => ({ backendNodeId: owners.get(String(params?.['frameId'])) }),
+      'Page.getFrameTree': () => nestedFrames,
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://mid.example.com'],
+    });
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).toContain('- iframe [ref=e10] [origin withheld: https://mid.example.com]');
+    expect(capture.text).not.toContain('inlined nested secret');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+  });
+
   it('maps an iframe owner node to the frame it hosts', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),

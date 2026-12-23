@@ -3,6 +3,7 @@ import {
   ORGANIZATION_GUARDRAIL_STATUSES,
   ORGANIZATION_MCP_CONNECT_DECISIONS,
   OrganizationGuardrailEnforcementSchema,
+  OrganizationMcpConnectTargetSchema,
   type OrganizationGuardrailConfig,
   type OrganizationGuardrailSource,
   type OrganizationGuardrailType,
@@ -85,14 +86,7 @@ const AddCustomInputSchema = OrganizationIdInputSchema.extend({
   type: z.literal('mcp'),
   source: z.literal('custom'),
   name: GuardrailNameSchema.optional(),
-  target: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
-    z.object({
-      kind: z.literal('package'),
-      ecosystem: z.enum(['npm', 'pypi']),
-      identifier: z.string().max(300),
-    }),
-  ]),
+  target: OrganizationMcpConnectTargetSchema,
   versionSpec: VersionSpecInputSchema,
   /** Transitional alias for clients deployed before version ranges. */
   minVersion: VersionSpecInputSchema,

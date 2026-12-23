@@ -187,9 +187,7 @@ export async function getOrganizationGuardrailsPolicy(
   };
 }
 
-export type McpConnectTargetInput =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
+export type McpConnectTargetInput = McpTarget;
 
 export type NormalizedMcpConnectTarget = {
   target: McpTarget;

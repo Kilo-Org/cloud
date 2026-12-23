@@ -20,6 +20,7 @@ type SessionForwards = {
 const sessions = new Map<string, SessionForwards>();
 const listeners = new Set<() => void>();
 let snapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> = new Map();
+let clearGeneration = 0;
 
 export function subscribeForwards(listener: () => void): () => void {
   listeners.add(listener);
@@ -82,6 +83,7 @@ export async function startForward(
     return;
   }
   const starting: ForwardStatus = { kind: 'starting' };
+  const generation = clearGeneration;
   setStatus(sessionId, forward.id, starting);
   try {
     const ssh = await sshPackage();
@@ -95,7 +97,11 @@ export async function startForward(
       forward.direction === 'local'
         ? await ssh.startLocalForward(nativeSessionId, config)
         : await ssh.startRemoteForward(nativeSessionId, config);
-    if (sessions.get(sessionId) !== entry || entry.statuses.get(forward.id) !== starting) {
+    if (
+      generation !== clearGeneration ||
+      sessions.get(sessionId) !== entry ||
+      entry.statuses.get(forward.id) !== starting
+    ) {
       await stopQuietly(handle);
       return;
     }
@@ -103,7 +109,11 @@ export async function startForward(
     setStatus(sessionId, forward.id, { kind: 'listening', port: handle.port });
     trackSshForwardStarted(forward.direction);
   } catch (error) {
-    if (sessions.get(sessionId) !== entry || entry.statuses.get(forward.id) !== starting) {
+    if (
+      generation !== clearGeneration ||
+      sessions.get(sessionId) !== entry ||
+      entry.statuses.get(forward.id) !== starting
+    ) {
       return;
     }
     setStatus(sessionId, forward.id, { kind: 'failed', code: nativeErrorCode(error) });
@@ -134,7 +144,11 @@ export async function autoStartForwards(
   nativeSessionId: string,
   forwards: readonly SshForward[]
 ): Promise<void> {
+  const generation = clearGeneration;
   await resetSessionForwards(sessionId);
+  if (generation !== clearGeneration) {
+    return;
+  }
   entryFor(sessionId).nativeSessionId = nativeSessionId;
   await Promise.all(
     forwards
@@ -212,6 +226,26 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
   sessions.delete(sessionId);
   publish();
   await Promise.all([...entry.handles.values()].map(handle => stopQuietly(handle)));
+}
+
+/**
+ * Synchronously drops every session's forward state and stops all tracked
+ * native listeners in the background. Safe to call at an account boundary:
+ * never throws and never lets one failed stop skip the rest.
+ */
+export async function clearAllSessionForwards(): Promise<void> {
+  clearGeneration += 1;
+  const handles: Forward[] = [];
+  for (const entry of sessions.values()) {
+    for (const handle of entry.handles.values()) {
+      handles.push(handle);
+    }
+  }
+  if (sessions.size > 0) {
+    sessions.clear();
+    publish();
+  }
+  await Promise.all(handles.map(handle => stopQuietly(handle)));
 }
 
 async function stopQuietly(handle: Forward): Promise<void> {

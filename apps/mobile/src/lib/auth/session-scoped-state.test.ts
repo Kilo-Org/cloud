@@ -30,6 +30,50 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const sshNativeMock = vi.hoisted(() => ({
+  answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
+  answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
+  closeShell: vi.fn<(shellId: string) => void>(),
+  closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
+  disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
+  listSessions: vi.fn<() => Promise<unknown[]>>(),
+  listForwards: vi.fn<() => Promise<unknown[]>>(),
+  stopForwardById: vi.fn<(forwardId: string) => Promise<void>>(),
+  upload: vi.fn<() => Promise<number>>(),
+  download: vi.fn<() => Promise<number>>(),
+}));
+
+const secureStoreMock = vi.hoisted(() => {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItemAsync: vi.fn<(key: string) => Promise<string | null>>(key =>
+      Promise.resolve(items.get(key) ?? null)
+    ),
+    setItemAsync: vi.fn<(key: string, value: string) => Promise<void>>((key, value) => {
+      items.set(key, value);
+      return Promise.resolve();
+    }),
+    deleteItemAsync: vi.fn<(key: string) => Promise<void>>(key => {
+      items.delete(key);
+      return Promise.resolve();
+    }),
+  };
+});
+
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: secureStoreMock.getItemAsync,
+  setItemAsync: secureStoreMock.setItemAsync,
+  deleteItemAsync: secureStoreMock.deleteItemAsync,
+}));
+
+vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
+
+vi.mock('@/lib/ssh/native', () => ({
+  sshPackage: () => Promise.resolve(sshNativeMock),
+  nativeErrorCode: () => null,
+}));
+
 vi.mock('@/lib/native-system-search', () => nativeSearchMock);
 
 // The staged share deliveries are the account-bound store this clear owns; its
@@ -77,6 +121,37 @@ import {
 } from '@/lib/pr-review/discussion/conversation-retention';
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
+import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
+import {
+  clearAllTransfers,
+  jobs,
+  publishTransfers,
+  transfers,
+  transfersSnapshot,
+} from '@/lib/ssh/files/transfers-state';
+import {
+  adoptForwards,
+  clearAllSessionForwards,
+  forwardsSnapshot,
+} from '@/lib/ssh/forwards-runtime';
+import {
+  isKeyAccessUnlocked,
+  resetKeyAccess,
+  setKeyAccessUnlocked,
+} from '@/lib/ssh/session/biometric-state';
+import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
+import { live, type LiveSession, openingNativeSessionIds } from '@/lib/ssh/session/live';
+import { clearSshSessionOwner, recordSshSessionOwner } from '@/lib/ssh/session/owner';
+import {
+  clearSessions,
+  sessionById,
+  sessionList,
+  writeSession,
+} from '@/lib/ssh/session/session-store';
+import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
+import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
   clearSessionScopedState,
@@ -86,7 +161,7 @@ import {
 /** Shared deleted-URI log and root-existence state for the mocked expo-file-system. */
 const fakeFs = vi.hoisted(() => {
   const deleted: string[] = [];
-  const state = { rootExists: true };
+  const state = { rootExists: true, cacheDirs: new Set<string>() };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- vi.hoisted runs before module scope
   function segmentOf(part: unknown): string {
@@ -95,20 +170,30 @@ const fakeFs = vi.hoisted(() => {
 
   class DirectoryMock {
     readonly uri: string;
-    exists = state.rootExists;
+    get exists(): boolean {
+      return this.uri.startsWith('file:///cache/')
+        ? state.cacheDirs.has(this.uri)
+        : state.rootExists;
+    }
     constructor(...parts: unknown[]) {
       this.uri = parts.map(part => segmentOf(part)).join('/');
     }
     delete(): void {
       deleted.push(this.uri);
-      state.rootExists = false;
+      if (this.uri.startsWith('file:///cache/')) {
+        state.cacheDirs.delete(this.uri);
+      } else {
+        state.rootExists = false;
+      }
     }
   }
 
-  const paths: { appleSharedContainers: Record<string, string>; document: string } = {
-    appleSharedContainers: {},
-    document: 'file:///documents',
-  };
+  const paths: { appleSharedContainers: Record<string, string>; cache: string; document: string } =
+    {
+      appleSharedContainers: {},
+      cache: 'file:///cache',
+      document: 'file:///documents',
+    };
 
   return {
     Directory: DirectoryMock,
@@ -243,13 +328,45 @@ const SESSION_MEMBERS = [
 /** Android mirror root: `Paths.document` plus the mirror folder name. */
 const MIRROR_ROOT_URI = 'file:///documents/artifacts';
 
-beforeEach(() => {
+async function flushMicrotasks(turns: number): Promise<void> {
+  if (turns <= 0) {
+    return;
+  }
+  await Promise.resolve();
+  await flushMicrotasks(turns - 1);
+}
+
+beforeEach(async () => {
   vi.clearAllMocks();
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
+  fakeFs.state.cacheDirs.clear();
+  livePreviewUris.clear();
+  secureStoreMock.items.clear();
   nativeSearchMock.clearSystemSearchIndex.mockResolvedValue(undefined);
   recentPrsMock.clearRecentPrs.mockResolvedValue(undefined);
   sessionCatalogMock.clearNativeSessionCatalog.mockResolvedValue(true);
+  sshNativeMock.answerHostKey.mockReturnValue(true);
+  sshNativeMock.answerPrompts.mockReturnValue(true);
+  sshNativeMock.closeShell.mockImplementation(() => undefined);
+  sshNativeMock.closeSftp.mockResolvedValue(undefined);
+  sshNativeMock.disconnect.mockResolvedValue(undefined);
+  sshNativeMock.listSessions.mockResolvedValue([]);
+  sshNativeMock.listForwards.mockResolvedValue([]);
+  sshNativeMock.stopForwardById.mockResolvedValue(undefined);
+  sshNativeMock.upload.mockResolvedValue(0);
+  sshNativeMock.download.mockResolvedValue(0);
+  live.clear();
+  openingNativeSessionIds.clear();
+  clearSessions();
+  await clearAllSessionForwards();
+  clearIdleNotify();
+  clearAllTransfers();
+  resetKeyAccess();
+  takeCreatedKeyId();
+  await clearSshSessionOwner();
+  await waitForSshClear();
+  vi.clearAllMocks();
 });
 
 describe('clearSessionScopedState', () => {
@@ -551,6 +668,44 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
     expect(telemetryMock.captureTelemetry).not.toHaveBeenCalled();
   });
+
+  it('disconnects surviving native SSH sessions and forwards on a signed-out launch', async () => {
+    await recordSshSessionOwner('user-a');
+    expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    sshNativeMock.listSessions.mockResolvedValueOnce([
+      {
+        sessionId: 'surviving-native',
+        appSessionId: 'surviving-app',
+        viaSessionId: null,
+        host: 'web.test',
+        port: 22,
+        username: 'alice',
+        shellIds: ['surviving-shell'],
+        sftpIds: ['surviving-sftp'],
+        forwardIds: ['surviving-fwd'],
+      },
+    ]);
+    sshNativeMock.listForwards.mockResolvedValueOnce([
+      {
+        forwardId: 'surviving-fwd',
+        sessionId: 'surviving-native',
+        direction: 'local',
+        bindHost: '127.0.0.1',
+        bindPort: 8080,
+        port: 8080,
+      },
+    ]);
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+    await waitForSshClear();
+
+    expect(sshNativeMock.closeShell).toHaveBeenCalledWith('surviving-shell');
+    expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('surviving-sftp');
+    expect(sshNativeMock.stopForwardById).toHaveBeenCalledWith('surviving-fwd');
+    expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
+    expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+  });
 });
 
 // The mirror and goal-disclosure stores stay real, so the wiring is under test.
@@ -666,5 +821,313 @@ describe('clearSessionScopedState', () => {
     clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('disconnects active native SSH sessions and clears all JS SSH session state', async () => {
+    vi.useFakeTimers();
+    try {
+      const abortController = new AbortController();
+      const transferAbort = new AbortController();
+      const reconnectCallback = vi.fn();
+      const timer = setTimeout(() => {
+        reconnectCallback();
+      }, 60_000);
+      const entry: LiveSession = {
+        id: 'ssh-app-1',
+        authEpoch: currentAuthEpoch(),
+        host: {
+          id: 'host-1',
+          label: 'prod',
+          hostname: 'prod.test',
+          port: 22,
+          username: 'alice',
+          authMethod: 'password',
+          password: null,
+          keyId: null,
+          jumpHostId: null,
+          tmuxAttach: false,
+          tmuxSessionName: null,
+          sortOrder: 0,
+          createdAt: 0,
+          updatedAt: 0,
+          lastConnectedAt: null,
+        },
+        nativeSessionId: 'native-target',
+        attempt: 1,
+        reconnecting: false,
+        timer,
+        hostKey: {
+          requestId: 'hk-req-1',
+          connectAttemptId: 'attempt-1',
+          hostPattern: 'prod.test',
+          algorithm: 'ssh-ed25519',
+          publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+          fingerprintSha256: 'SHA256:test',
+          knownFingerprintSha256: null,
+        },
+        prompts: {
+          requestId: 'prompt-req-1',
+          name: 'Auth',
+          instructions: '',
+          prompts: [{ text: 'OTP:', echo: false }],
+        },
+        passwords: new Map([['host-1', 'secret-password']]),
+        authHostId: 'host-1',
+        jumpSessionIds: ['hop-outer', 'hop-inner'],
+        passphrase: 'secret-passphrase',
+        connecting: false,
+        attemptAbort: abortController,
+        connectAttemptId: null,
+      };
+      live.set(entry.id, entry);
+      writeSession({
+        id: entry.id,
+        hostId: 'host-1',
+        label: 'prod',
+        target: 'alice@prod.test:22',
+        startedAt: 1,
+        phase: { kind: 'connected' },
+        shellId: 'shell-1',
+        nativeSessionId: 'native-target',
+        pendingCommand: null,
+      });
+      adoptForwards(entry.id, 'native-target', [
+        { forwardId: 'fwd-row-1', nativeForwardId: 'native-fwd-1', port: 8080 },
+      ]);
+      setIdleNotify(entry.id, true);
+      setKeyAccessUnlocked(true);
+      setCreatedKeyId('key-1');
+      await recordSshSessionOwner('user-a');
+      expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+      transfers.set('transfer-1', {
+        id: 'transfer-1',
+        sessionId: entry.id,
+        kind: 'upload',
+        name: 'file',
+        remotePath: '/tmp/file',
+        bytes: 0,
+        total: null,
+        status: 'active',
+        code: null,
+      });
+      jobs.set('transfer-1', { controller: transferAbort });
+      publishTransfers();
+      fakeFs.state.cacheDirs.add('file:///cache/ssh-files');
+      fakeFs.state.cacheDirs.add('file:///cache/ssh-file-previews');
+      livePreviewUris.add('file:///cache/ssh-file-previews/preview-1.png');
+      sshNativeMock.listSessions.mockResolvedValueOnce([
+        {
+          sessionId: 'native-untracked',
+          appSessionId: 'ssh-stale',
+          viaSessionId: null,
+          host: 'old.test',
+          port: 22,
+          username: 'alice',
+          shellIds: ['shell-untracked'],
+          sftpIds: ['sftp-untracked'],
+          forwardIds: ['native-fwd-untracked'],
+        },
+      ]);
+      sshNativeMock.listForwards.mockResolvedValueOnce([
+        {
+          forwardId: 'native-fwd-untracked',
+          sessionId: 'native-untracked',
+          direction: 'local',
+          bindHost: '127.0.0.1',
+          bindPort: 9000,
+          port: 9000,
+        },
+      ]);
+
+      clearSessionScopedState();
+
+      // Synchronous JS teardown completes before returning.
+      expect(live.size).toBe(0);
+      expect(sessionList()).toEqual([]);
+      expect(sessionById('ssh-app-1')).toBeNull();
+      expect(forwardsSnapshot().size).toBe(0);
+      expect(transfersSnapshot()).toEqual([]);
+      expect(transferAbort.signal.aborted).toBe(true);
+      expect(abortController.signal.aborted).toBe(true);
+      expect(entry.timer).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(entry.passwords.size).toBe(0);
+      expect(entry.passphrase).toBeNull();
+      expect(entry.hostKey).toBeNull();
+      expect(entry.prompts).toBeNull();
+      expect(isKeyAccessUnlocked()).toBe(false);
+      expect(takeCreatedKeyId()).toBeNull();
+      expect(livePreviewUris.size).toBe(0);
+      expect(fakeFs.state.cacheDirs.size).toBe(0);
+      expect(fakeFs.deleted).toContain('file:///cache/ssh-files');
+      expect(fakeFs.deleted).toContain('file:///cache/ssh-file-previews');
+
+      vi.advanceTimersByTime(60_000);
+      expect(reconnectCallback).not.toHaveBeenCalled();
+
+      await waitForSshClear();
+
+      expect(sshNativeMock.answerHostKey).toHaveBeenCalledWith('hk-req-1', false);
+      expect(sshNativeMock.answerPrompts).toHaveBeenCalledWith('prompt-req-1', null);
+      expect(sshNativeMock.closeShell).toHaveBeenCalledWith('shell-1');
+      expect(sshNativeMock.closeShell).toHaveBeenCalledWith('shell-untracked');
+      expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('sftp-untracked');
+      expect(sshNativeMock.stopForwardById).toHaveBeenCalledWith('native-fwd-1');
+      expect(sshNativeMock.stopForwardById).toHaveBeenCalledWith('native-fwd-untracked');
+      expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-target');
+      expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-inner');
+      expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-outer');
+      expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-untracked');
+      expect(secureStoreMock.items.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+      expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not throw and disconnects remaining sessions when native SSH disconnect rejects', async () => {
+    const makeEntry = (id: string, nativeSessionId: string): LiveSession => ({
+      id,
+      authEpoch: currentAuthEpoch(),
+      host: {
+        id: `host-${id}`,
+        label: id,
+        hostname: `${id}.test`,
+        port: 22,
+        username: 'alice',
+        authMethod: 'password',
+        password: null,
+        keyId: null,
+        jumpHostId: null,
+        tmuxAttach: false,
+        tmuxSessionName: null,
+        sortOrder: 0,
+        createdAt: 0,
+        updatedAt: 0,
+        lastConnectedAt: null,
+      },
+      nativeSessionId,
+      attempt: 1,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: false,
+      attemptAbort: null,
+      connectAttemptId: null,
+    });
+    live.set('s1', makeEntry('s1', 'native-failing'));
+    live.set('s2', makeEntry('s2', 'native-ok'));
+    const first = live.get('s1');
+    if (first !== undefined) {
+      first.hostKey = {
+        requestId: 'hk-failing',
+        connectAttemptId: 'attempt-1',
+        hostPattern: 's1.test',
+        algorithm: 'ssh-ed25519',
+        publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+        fingerprintSha256: 'SHA256:test',
+        knownFingerprintSha256: null,
+      };
+      first.prompts = {
+        requestId: 'prompt-after-failing-hk',
+        name: '',
+        instructions: '',
+        prompts: [{ text: 'Code:', echo: false }],
+      };
+    }
+    writeSession({
+      id: 's1',
+      hostId: 'host-s1',
+      label: 's1',
+      target: 'alice@s1.test:22',
+      startedAt: 1,
+      phase: { kind: 'connected' },
+      shellId: 'shell-failing',
+      nativeSessionId: 'native-failing',
+      pendingCommand: null,
+    });
+    sshNativeMock.answerHostKey.mockImplementationOnce(() => {
+      throw new Error('host key already resolved');
+    });
+    sshNativeMock.closeShell.mockImplementationOnce(() => {
+      throw new Error('shell already closed');
+    });
+    sshNativeMock.disconnect.mockImplementation(sessionId =>
+      sessionId === 'native-failing'
+        ? Promise.reject(new Error('native disconnect failed'))
+        : Promise.resolve()
+    );
+    sshNativeMock.listSessions.mockResolvedValueOnce([
+      {
+        sessionId: 'native-failing',
+        appSessionId: 's1',
+        viaSessionId: null,
+        host: 's1.test',
+        port: 22,
+        username: 'alice',
+        shellIds: ['shell-retry'],
+        sftpIds: ['sftp-retry'],
+        forwardIds: [],
+      },
+    ]);
+
+    expect(() => {
+      clearSessionScopedState();
+    }).not.toThrow();
+
+    await waitForSshClear();
+
+    expect(live.size).toBe(0);
+    expect(sessionList()).toEqual([]);
+    expect(sshNativeMock.answerHostKey).toHaveBeenCalledWith('hk-failing', false);
+    expect(sshNativeMock.answerPrompts).toHaveBeenCalledWith('prompt-after-failing-hk', null);
+    expect(
+      sshNativeMock.disconnect.mock.calls.filter(([id]) => id === 'native-failing')
+    ).toHaveLength(2);
+    expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('sftp-retry');
+    expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-ok');
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnects in-flight opening native sessions in reverse insertion order', async () => {
+    const priorEpoch = currentAuthEpoch() - 1;
+    openingNativeSessionIds.set('opening-hop-1', { appSessionId: 'app-1', authEpoch: priorEpoch });
+    openingNativeSessionIds.set('opening-hop-2', { appSessionId: 'app-1', authEpoch: priorEpoch });
+
+    clearSessionScopedState();
+
+    expect(openingNativeSessionIds.size).toBe(0);
+    await waitForSshClear();
+    expect(sshNativeMock.disconnect.mock.calls).toEqual([['opening-hop-2'], ['opening-hop-1']]);
+  });
+
+  it('drains in-flight native connect attempts before sweeping the registry', async () => {
+    vi.useFakeTimers();
+    const inFlight = Promise.withResolvers<string>();
+    void trackInFlightConnect(inFlight.promise);
+    let sweepStarted = false;
+    sshNativeMock.listSessions.mockImplementationOnce(() => {
+      sweepStarted = true;
+      return Promise.resolve([]);
+    });
+    try {
+      clearSessionScopedState();
+      await flushMicrotasks(50);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(sweepStarted).toBe(false);
+
+      inFlight.resolve('late-native-session');
+      await flushMicrotasks(50);
+      expect(sweepStarted).toBe(true);
+    } finally {
+      inFlight.resolve('late-native-session');
+      await waitForSshClear();
+      vi.useRealTimers();
+    }
   });
 });

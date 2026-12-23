@@ -1,12 +1,10 @@
 import { SSH_ERROR_CODES } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
-import { type ConnectOptions, type SshAuth } from '../../../../modules/kilo-ssh/src';
-
-import { type SshReconnectOutcome } from '@kilocode/app-shared/analytics';
 
 import { i18n } from '@/i18n';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
-import { trackSshConnectFailed, trackSshConnectSucceeded, trackSshReconnect } from '../analytics';
+import { trackSshConnectSucceeded, trackSshReconnect } from '../analytics';
 import { type SshDatabase } from '../database';
 import { listForwardsForHost } from '../forwards';
 import { autoStartForwards } from '../forwards-runtime';
@@ -16,13 +14,21 @@ import { nativeErrorCode, sshPackage } from '../native';
 import { newId } from '../id';
 import { quoteShellArg } from '../shell-quote';
 import { sshDatabase } from '../store';
-import { MAX_RECONNECT_ATTEMPTS, reconnectDelayMs } from './backoff';
 import { requireKeyAccess, waitForForeground } from './biometric';
-import { disconnectAll, releaseShell } from './connection';
-import { clearTimer, type LiveSession, setPhase, stillOpen } from './live';
+import { disconnectAll } from './connection';
+import { fail, finishReconnect } from './fail';
+import {
+  canProceedWithSessionWork,
+  clearTimer,
+  type LiveSession,
+  openingNativeSessionIds,
+  setPhase,
+  stillOpen,
+} from './live';
+import { closeShellQuietlySync, trackInFlightConnect, waitForSshClear } from './native-teardown';
 import { passwordFor } from './password';
 import { patchSession, sessionById } from './session-store';
-import { isRetryableReason, type SshCloseReason } from './types';
+import { type SshCloseReason } from './types';
 
 const TERMINAL_TYPE = 'xterm-256color';
 const DEFAULT_TMUX_SESSION = 'kilo';
@@ -35,12 +41,30 @@ type ChainOpening = Readonly<{
   opened: string[];
 }>;
 
-type FailOptions = Readonly<{
-  /** The host the failure came from, when it is not the target. */
-  hop?: SshHost;
-  /** Whether the ending is a connection attempt's outcome or an established session's. */
-  origin?: 'connect' | 'session';
-}>;
+type AuthResult =
+  | { readonly kind: 'auth'; readonly auth: SshPackage.SshAuth }
+  | { readonly kind: 'interrupted' }
+  | { readonly kind: 'cancelled' };
+
+function forgetOpeningIds(opened: readonly string[]): void {
+  for (const id of opened) {
+    openingNativeSessionIds.delete(id);
+  }
+}
+
+function failIfInterrupted(entry: LiveSession, interrupted = false): void {
+  if (stillOpen(entry) && (interrupted || isSignOutActive())) {
+    fail(entry, 'disconnected', { skipReconnect: true });
+  }
+}
+
+async function abandonOpened(entry: LiveSession, opened: readonly string[]): Promise<void> {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  forgetOpeningIds(opened);
+  patchSession(entry.id, { nativeSessionId: null });
+  await disconnectAll(opened);
+}
 
 /**
  * Opens the hop chain outermost-first, each hop reaching the next through the
@@ -56,13 +80,15 @@ async function openChain(
   if (hop === undefined) {
     return true;
   }
-  const auth = await authFor(entry, db, hop);
-  if (auth === null) {
-    await disconnectAll(opened);
+  const result = await authFor(entry, db, hop);
+  if (result.kind !== 'auth') {
+    await abandonOpened(entry, opened);
+    failIfInterrupted(entry, result.kind === 'interrupted');
     return false;
   }
+  const { auth } = result;
   entry.connectAttemptId = newId();
-  const options: ConnectOptions = {
+  const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
     // connection has no screen of its own, so a reload must not adopt it.
     appSessionId: hops.length === 1 ? entry.id : '',
@@ -73,17 +99,24 @@ async function openChain(
     auth,
   };
   try {
-    const nativeSessionId =
-      via === null ? await ssh.connect(options) : await ssh.connectVia(via, options);
+    const nativeSessionId = await trackInFlightConnect(
+      via === null ? ssh.connect(options) : ssh.connectVia(via, options)
+    );
     entry.connectAttemptId = null;
     opened.push(nativeSessionId);
-    if (!stillOpen(entry)) {
-      await disconnectAll(opened);
+    openingNativeSessionIds.set(nativeSessionId, {
+      appSessionId: entry.id,
+      authEpoch: entry.authEpoch,
+    });
+    if (!canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
+      await abandonOpened(entry, opened);
+      failIfInterrupted(entry, interrupted);
       return false;
     }
     return await openChain(opening, hops.slice(1), nativeSessionId);
   } catch (error) {
-    await disconnectAll(opened);
+    await abandonOpened(entry, opened);
     fail(entry, reasonOf(error), { hop });
     return false;
   }
@@ -96,57 +129,80 @@ async function openChain(
  * session retries, asks for an answer, or closes.
  */
 export async function attempt(entry: LiveSession): Promise<void> {
-  if (!stillOpen(entry)) {
+  if (!canProceedWithSessionWork(entry)) {
+    failIfInterrupted(entry);
     return;
   }
   clearTimer(entry);
   entry.connecting = true;
   const reconnecting = sessionById(entry.id)?.phase.kind === 'reconnecting';
   const cancellation = new AbortController();
+  const isAborted = (): boolean => cancellation.signal.aborted;
   entry.attemptAbort = cancellation;
   const opened: string[] = [];
   try {
     const db = await sshDatabase();
     const host = getHost(db, entry.host.id);
-    if (host === null) {
+    const chain = host === null ? null : hopChain(db, host);
+    if (host === null || chain === null) {
       fail(entry, 'host-missing');
       return;
     }
     entry.host = host;
-    const chain = hopChain(db, host);
-    if (chain === null) {
-      fail(entry, 'host-missing');
-      return;
-    }
     if (reconnecting && chain.some(hop => hop.authMethod === 'key')) {
       const foreground = waitForForeground(cancellation.signal);
       if (foreground !== null && !(await foreground)) {
         return;
       }
     }
-    if (!stillOpen(entry) || cancellation.signal.aborted) {
+    if (isAborted()) {
+      return;
+    }
+    if (!canProceedWithSessionWork(entry)) {
+      failIfInterrupted(entry);
       return;
     }
     entry.attempt += 1;
     setPhase(entry, { kind: 'connecting', attempt: entry.attempt });
 
     const ssh = await sshPackage();
+    await waitForSshClear();
+    if (isAborted()) {
+      return;
+    }
+    if (!canProceedWithSessionWork(entry)) {
+      failIfInterrupted(entry);
+      return;
+    }
     if (!(await openChain({ entry, db, ssh, opened }, chain, null))) {
       return;
     }
 
     const targetSessionId = opened.at(-1) ?? null;
     if (targetSessionId === null) {
+      await abandonOpened(entry, opened);
       fail(entry, 'Protocol');
       return;
     }
     entry.jumpSessionIds = opened.slice(0, -1);
     entry.nativeSessionId = targetSessionId;
+    forgetOpeningIds(opened);
     patchSession(entry.id, { nativeSessionId: targetSessionId });
+    if (!canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
+      await abandonOpened(entry, opened);
+      failIfInterrupted(entry, interrupted);
+      return;
+    }
 
     const shellId = await ssh.openShell(targetSessionId, { term: TERMINAL_TYPE });
-    if (!stillOpen(entry)) {
-      ssh.closeShell(shellId);
+    if (isAborted() || !canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
+      closeShellQuietlySync(ssh, shellId);
+      await abandonOpened(entry, opened);
+      if (!isAborted()) {
+        failIfInterrupted(entry, interrupted);
+      }
       return;
     }
     updateHost(db, host.id, { lastConnectedAt: Date.now() });
@@ -167,66 +223,11 @@ export async function attempt(entry: LiveSession): Promise<void> {
   } catch (error) {
     fail(entry, reasonOf(error));
   } finally {
+    forgetOpeningIds(opened);
     entry.attemptAbort = null;
     entry.connecting = false;
     entry.connectAttemptId = null;
   }
-}
-
-/**
- * Applies the ending of an attempt: the sheets a reason can be answered with,
- * an automatic retry for a transport failure, and the closed state otherwise.
- */
-export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOptions = {}): void {
-  const origin = options.origin ?? 'connect';
-  if (!stillOpen(entry)) {
-    return;
-  }
-  entry.attemptAbort?.abort();
-  releaseShell(entry);
-  entry.prompts = null;
-  entry.hostKey = null;
-  const failedHost = options.hop ?? entry.host;
-  entry.connectAttemptId = null;
-  if (reason === 'AuthFailed' && failedHost.authMethod === 'password') {
-    entry.passwords.delete(failedHost.id);
-    entry.authHostId = failedHost.id;
-    setPhase(entry, {
-      kind: 'awaiting-password',
-      failed: true,
-      label: failedHost.id === entry.host.id ? null : failedHost.label,
-    });
-    finishReconnect(entry, 'requires_input');
-    return;
-  }
-  if (reason === 'WrongPassphrase') {
-    setPhase(entry, { kind: 'awaiting-passphrase', failed: true });
-    finishReconnect(entry, 'requires_input');
-    return;
-  }
-  if (isRetryableReason(reason) && entry.attempt < MAX_RECONNECT_ATTEMPTS) {
-    scheduleReconnect(entry, reason, origin);
-    return;
-  }
-  setPhase(entry, { kind: 'closed', reason, retryable: isRetryableReason(reason) });
-  if (origin === 'session') {
-    finishReconnect(entry, 'failed');
-    return;
-  }
-  if (entry.reconnecting) {
-    finishReconnect(entry, 'failed');
-    return;
-  }
-  trackSshConnectFailed(entry.host.authMethod, reason);
-}
-
-/** Ends the automatic retry sequence and reports it exactly once. */
-function finishReconnect(entry: LiveSession, outcome: SshReconnectOutcome): void {
-  if (!entry.reconnecting) {
-    return;
-  }
-  entry.reconnecting = false;
-  trackSshReconnect(outcome);
 }
 
 /**
@@ -256,11 +257,10 @@ function hopChain(db: SshDatabase, host: SshHost): SshHost[] | null {
  * The authentication the next attempt sends for `host`. `null` means a sheet is
  * open and the session continues when its answer arrives.
  */
-async function authFor(
-  entry: LiveSession,
-  db: SshDatabase,
-  host: SshHost
-): Promise<SshAuth | null> {
+async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Promise<AuthResult> {
+  if (!canProceedWithSessionWork(entry)) {
+    return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
+  }
   if (host.authMethod === 'password') {
     const password = passwordFor(host, entry.passwords);
     if (password === null) {
@@ -271,25 +271,25 @@ async function authFor(
         label: host.id === entry.host.id ? null : host.label,
       });
       finishReconnect(entry, 'requires_input');
-      return null;
+      return { kind: 'cancelled' };
     }
-    return { type: 'password', password };
+    return { kind: 'auth', auth: { type: 'password', password } };
   }
 
   if (host.authMethod === 'key') {
     const key = host.keyId === null ? null : getKey(db, host.keyId);
     if (key === null) {
       fail(entry, 'key-missing');
-      return null;
+      return { kind: 'cancelled' };
     }
     if (!(await requireKeyAccess(i18n.t('ssh.session.keyPrompt'), entry.attemptAbort?.signal))) {
       if (!entry.attemptAbort?.signal.aborted) {
         fail(entry, 'AuthCancelled');
       }
-      return null;
+      return { kind: 'cancelled' };
     }
-    if (!stillOpen(entry)) {
-      return null;
+    if (!canProceedWithSessionWork(entry)) {
+      return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
     }
     const passphrase = entry.passphrase ?? key.passphrase ?? undefined;
     try {
@@ -300,31 +300,18 @@ async function authFor(
       if (reason === 'WrongPassphrase') {
         setPhase(entry, { kind: 'awaiting-passphrase', failed: passphrase !== undefined });
         finishReconnect(entry, 'requires_input');
-        return null;
+        return { kind: 'cancelled' };
       }
       fail(entry, reason);
-      return null;
+      return { kind: 'cancelled' };
     }
-    return { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase };
+    return {
+      kind: 'auth',
+      auth: { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase },
+    };
   }
 
-  return { type: 'keyboardInteractive' };
-}
-
-function scheduleReconnect(
-  entry: LiveSession,
-  reason: SshCloseReason,
-  origin: 'connect' | 'session'
-): void {
-  if (origin === 'session') {
-    entry.reconnecting = true;
-  }
-  const next = entry.attempt + 1;
-  setPhase(entry, { kind: 'reconnecting', attempt: next, reason });
-  entry.timer = setTimeout(() => {
-    entry.timer = null;
-    void attempt(entry);
-  }, reconnectDelayMs(next));
+  return { kind: 'auth', auth: { type: 'keyboardInteractive' } };
 }
 
 function tmuxAttachCommand(host: SshHost): string {

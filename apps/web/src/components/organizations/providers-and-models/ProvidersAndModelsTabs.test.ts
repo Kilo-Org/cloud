@@ -386,6 +386,26 @@ describe('providers and models tabs', () => {
     ).toBeNull();
   });
 
+  it('shows a decorative family icon, or a placeholder of the same size, before model names', () => {
+    const container = mount(
+      createElement(
+        ModelsTab,
+        modelProps({
+          filteredModelRows: [
+            { ...modelRows[0], modelId: '~moonshotai/kimi-pro-latest' },
+            { ...modelRows[1], modelId: 'vendor/unknown' },
+          ],
+        })
+      )
+    );
+    const icons = Array.from(container.querySelectorAll('tbody label > :first-child'));
+    expect(icons.map(icon => icon.getAttribute('data-model-family'))).toEqual(['kimi', null]);
+    for (const icon of icons) {
+      expect(icon.getAttribute('aria-hidden')).toBe('true');
+      expect(icon.className).toContain('size-5');
+    }
+  });
+
   it('matches catalog provider slugs by their canonical form in group policies', () => {
     mockProviders = [{ ...defaultProviders[0], slug: 'Shown-Provider' }];
     mockByokRules = [{ includes: ['vendor/'], providers: ['shown-provider'] }];

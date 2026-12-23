@@ -23,6 +23,7 @@ import {
   RouteRequirements,
   ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
+import { ModelFamilyIcon } from '@/components/organizations/providers-and-models/ModelFamilyIcon';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -218,12 +219,18 @@ export function ModelsTab({
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <label htmlFor={checkboxId} className="min-w-0 flex-1 cursor-pointer">
-                              <span className="block truncate text-sm font-medium">
-                                {row.modelName}
-                              </span>
-                              <span className="text-muted-foreground block truncate text-xs">
-                                {row.modelId}
+                            <label
+                              htmlFor={checkboxId}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+                            >
+                              <ModelFamilyIcon modelId={row.modelId} />
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium">
+                                  {row.modelName}
+                                </span>
+                                <span className="text-muted-foreground block truncate text-xs">
+                                  {row.modelId}
+                                </span>
                               </span>
                             </label>
                             {showEnabledProviders && checked ? (

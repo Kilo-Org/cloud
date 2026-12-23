@@ -235,6 +235,14 @@ jobs:
           fi
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            if jq -e 'index("package.json#typecheck") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+              typecheck_groups_non_trpc='[]'
+            fi
+            if jq -e 'index("package.json#lint") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+              lint_groups_non_trpc='[]'
+            fi
+          fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
             ["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
@@ -773,9 +781,7 @@ jobs:
   # `changes` alone, so they start as soon as the group lists exist.
   typecheck-groups:
     needs: changes
-    if: >-
-      needs.changes.outputs.typecheck_groups_non_trpc != '[]' &&
-      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#typecheck'))
+    if: needs.changes.outputs.typecheck_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -886,9 +892,7 @@ jobs:
   # alone, so they start as soon as the group lists exist.
   lint-groups:
     needs: changes
-    if: >-
-      needs.changes.outputs.lint_groups_non_trpc != '[]' &&
-      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#lint'))
+    if: needs.changes.outputs.lint_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       matrix:

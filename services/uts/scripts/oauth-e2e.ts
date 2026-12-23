@@ -16,7 +16,7 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { request } from 'node:http';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
 import { maintainRows } from '../src/audit/outbox';
@@ -44,13 +44,6 @@ const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';
 const THIRD_PARTY = `https://client.example.com/${randomUUID()}`;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
-const TokenSchema = z.looseObject({
-  access_token: z.string(),
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), audience: z.string(), scope: z.string() })
-  ),
-  refresh_token: z.string().optional(),
-});
 const secrets: string[] = [];
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 
@@ -201,7 +194,7 @@ async function main() {
     },
     await device.proof('/token')
   );
-  const first = TokenSchema.parse(exchanged.body);
+  const first = TokenResponseSchema.parse(exchanged.body);
   const grant = z.string().parse(first.refresh_token);
   secrets.push(grant);
   log('token (authorization_code)', {
@@ -221,7 +214,9 @@ async function main() {
   );
   log('refresh (first party, DPoP)', {
     status: refreshed.status,
-    jtis: TokenSchema.parse(refreshed.body).issued_tokens.map(token => jtiOf(token.access_token)),
+    jtis: TokenResponseSchema.parse(refreshed.body).issued_tokens.map(token =>
+      jtiOf(token.access_token)
+    ),
   });
   const otherKey = await dpopKey({ issuer });
   const stolen = await post(
@@ -296,8 +291,9 @@ async function main() {
   const secondGrant = z
     .string()
     .parse(
-      TokenSchema.parse((await post('/token', secondExchange, await device.proof('/token'))).body)
-        .refresh_token
+      TokenResponseSchema.parse(
+        (await post('/token', secondExchange, await device.proof('/token'))).body
+      ).refresh_token
     );
   secrets.push(secondGrant);
 
@@ -340,7 +336,7 @@ async function main() {
     dev_consent_id: consentId,
   });
   secrets.push(thirdCode);
-  const thirdToken = TokenSchema.parse(
+  const thirdToken = TokenResponseSchema.parse(
     (
       await post('/token', {
         grant_type: 'authorization_code',
@@ -361,7 +357,7 @@ async function main() {
     refresh_token: t1,
     client_id: THIRD_PARTY,
   });
-  const t2 = z.string().parse(TokenSchema.parse(rotated.body).refresh_token);
+  const t2 = z.string().parse(TokenResponseSchema.parse(rotated.body).refresh_token);
   secrets.push(t2);
   log('rotate (third party)', { status: rotated.status, rotated: t2 !== t1 });
   const introspected = await post('/introspect', { token: t2, client_id: THIRD_PARTY });
@@ -401,7 +397,7 @@ async function main() {
     client_id: THIRD_PARTY,
     code_verifier: verifier,
   });
-  const t3 = z.string().parse(TokenSchema.parse(again.body).refresh_token);
+  const t3 = z.string().parse(TokenResponseSchema.parse(again.body).refresh_token);
   secrets.push(t3);
   await admin.query(`UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`, [
     THIRD_PARTY,

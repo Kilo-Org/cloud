@@ -22,7 +22,9 @@ import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  OAuthErrorSchema,
   PatListSchema,
+  TokenResponseSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
@@ -53,14 +55,6 @@ function expectThat(condition: boolean, step: string) {
   if (!condition) failures.push(step);
 }
 
-const TokenSchema = z.looseObject({
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), scope: z.string(), expires_in: z.number() }).loose()
-  ),
-  refresh_token: z.string().optional(),
-});
-const ErrorSchema = z.looseObject({ error: z.string() });
-
 function claimsOf(accessToken: string) {
   return z
     .looseObject({ sid: z.uuid(), org: z.uuid().optional() })
@@ -81,7 +75,7 @@ async function cliGrant(scope: string, org: string | null) {
       body: new URLSearchParams({ client_id: 'kilo-cli', ...form }),
     });
     const body: unknown = await response.json();
-    const tokens = TokenSchema.safeParse(body).data;
+    const tokens = TokenResponseSchema.safeParse(body).data;
     if (tokens !== undefined) {
       secrets.push(
         ...(tokens.refresh_token === undefined ? [] : [tokens.refresh_token]),
@@ -91,7 +85,7 @@ async function cliGrant(scope: string, org: string | null) {
     return {
       status: response.status,
       tokens,
-      error: ErrorSchema.safeParse(body).data?.error ?? null,
+      error: OAuthErrorSchema.safeParse(body).data?.error ?? null,
     };
   };
 

@@ -1,9 +1,110 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { payment_methods } from '@kilocode/db/schema';
-import { hasPaymentMethod } from './admin-utils-serverside';
+import { payment_methods, type PaymentMethod } from '@kilocode/db/schema';
+import { describePaymentMethods, hasPaymentMethod } from './admin-utils-serverside';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
+import {
+  PAYMENT_METHOD_STATUS,
+  type PaymentMethodStatus,
+} from '@kilocode/web-shared/lib/payment-method-status';
+
+const paymentMethod = (
+  overrides: Partial<Pick<PaymentMethod, 'eligible_for_free_credits' | 'deleted_at'>> = {}
+): PaymentMethod =>
+  ({
+    ...createTestPaymentMethod('test-user'),
+    ...overrides,
+  }) as PaymentMethod;
 
 describe('admin-utils-serverside', () => {
+  describe('describePaymentMethods', () => {
+    const userWithoutHold = { id: 'test-user', has_validation_novel_card_with_hold: false };
+    const userWithHold = { id: 'test-user', has_validation_novel_card_with_hold: true };
+
+    const cases: Array<{
+      name: string;
+      paymentMethods: PaymentMethod[];
+      user: typeof userWithoutHold;
+      hasReceivedAnyFreeWelcomeCredits: boolean;
+      expected: PaymentMethodStatus;
+    }> = [
+      {
+        name: 'stytch welcome credits takes precedence over payment methods',
+        paymentMethods: [paymentMethod({ eligible_for_free_credits: true })],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: true,
+        expected: 'stytch welcome credits',
+      },
+      {
+        name: 'has hold when the user has a validation hold',
+        paymentMethods: [],
+        user: userWithHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'has hold',
+      },
+      {
+        name: 'none when there are no payment methods',
+        paymentMethods: [],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'none',
+      },
+      {
+        name: 'eligible for hold when an active payment method is eligible',
+        paymentMethods: [
+          paymentMethod({ eligible_for_free_credits: false }),
+          paymentMethod({ eligible_for_free_credits: true }),
+        ],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'eligible for hold',
+      },
+      {
+        name: 'prev. eligible when only a deleted payment method was eligible',
+        paymentMethods: [
+          paymentMethod({
+            eligible_for_free_credits: true,
+            deleted_at: new Date().toISOString(),
+          }),
+        ],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'prev. eligible',
+      },
+      {
+        name: 'all deleted when all payment methods are deleted and ineligible',
+        paymentMethods: [
+          paymentMethod({
+            eligible_for_free_credits: false,
+            deleted_at: new Date().toISOString(),
+          }),
+        ],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'all deleted',
+      },
+      {
+        name: 'has ineligible when active payment methods are not eligible',
+        paymentMethods: [paymentMethod({ eligible_for_free_credits: false })],
+        user: userWithoutHold,
+        hasReceivedAnyFreeWelcomeCredits: false,
+        expected: 'has ineligible',
+      },
+    ];
+
+    it.each(cases)(
+      '$name',
+      ({ paymentMethods, user, hasReceivedAnyFreeWelcomeCredits, expected }) => {
+        const status = describePaymentMethods(
+          paymentMethods,
+          user,
+          hasReceivedAnyFreeWelcomeCredits
+        );
+        expect(status).toBe(expected);
+        expect(PAYMENT_METHOD_STATUS).toContain(status);
+      }
+    );
+  });
+
   describe('hasPaymentMethod', () => {
     it('should return true when user has an active payment method', async () => {
       const userId = 'test-user-1';

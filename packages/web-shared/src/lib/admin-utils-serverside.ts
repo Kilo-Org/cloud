@@ -2,12 +2,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { PaymentMethod, User } from '@kilocode/db/schema';
 import { payment_methods } from '@kilocode/db/schema';
 import { inArray, eq, and, isNull } from 'drizzle-orm';
+import type { PaymentMethodStatus } from './payment-method-status';
 
 export const describePaymentMethods = (
   paymentMethods: PaymentMethod[],
   user: Pick<User, 'id' | 'has_validation_novel_card_with_hold'>,
   hasReceivedAnyFreeWelcomeCredits: boolean
-) => {
+): PaymentMethodStatus => {
   const activePaymentMethods = paymentMethods.filter(pm => !pm.deleted_at);
 
   // if true, user already received free credits for card validation

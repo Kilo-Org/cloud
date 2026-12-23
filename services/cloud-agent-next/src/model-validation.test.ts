@@ -92,6 +92,36 @@ describe('model validation', () => {
     expect(headers.get('X-KiloCode-Feature')).toBe('cloud-agent');
   });
 
+  it('falls back feature attribution while preserving a known platform absent from features', async () => {
+    fetchMock.mockResolvedValue(Response.json({ valid: false, reason: 'unavailable' }));
+
+    await expect(
+      assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'missing/model',
+        originalToken: 'stored-token',
+        createdOnPlatform: 'vscode',
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Selected model is not available for this cloud agent session',
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Headers;
+    expect(headers.get('X-KiloCode-Feature')).toBe('cloud-agent');
+    expect(logRecords.entries).toEqual([
+      {
+        level: 'warn',
+        fields: expect.objectContaining({
+          responseClass: 'unavailable-model',
+          createdOnPlatform: 'vscode',
+        }),
+      },
+    ]);
+  });
+
   it('rejects an unavailable selected model as a bad request', async () => {
     fetchMock.mockResolvedValue(Response.json({ valid: false, reason: 'unavailable' }));
 

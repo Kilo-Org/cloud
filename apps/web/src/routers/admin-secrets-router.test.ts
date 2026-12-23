@@ -101,6 +101,7 @@ describe('adminSecretsRouter', () => {
       acknowledgeDuplicateOfShared: false,
     });
     expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
+      timeoutMs: 25_000,
       ctx: {
         user: { id: admin.id },
         utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },

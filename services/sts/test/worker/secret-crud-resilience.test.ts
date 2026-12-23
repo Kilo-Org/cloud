@@ -120,6 +120,9 @@ function ledgerWith(
     consumeSlot?: (
       params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]
     ) => Promise<unknown>;
+    claimDelete?: (
+      params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]
+    ) => Promise<unknown>;
     markExecuted?: (
       params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
     ) => Promise<unknown>;
@@ -266,7 +269,7 @@ function delayedFetchResponse(
   onAbort?: () => void
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
     const abort = () => {
       if (timer !== undefined) clearTimeout(timer);
       onAbort?.();
@@ -787,7 +790,7 @@ describe('secret-crud distributed resilience', () => {
     }
     await expect(
       real.target({ requestId, staffSub: 'requester-delete', now: NOW + 29_000 })
-    ).resolves.toMatchObject({ status: 'failed' });
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write' });
   });
 
   it('fails closed with 503 when the invalid-request audit RPC hangs or fails', async () => {
@@ -1226,7 +1229,7 @@ describe('secret-crud distributed resilience', () => {
       ledgerWith(real, {
         markExecuted: async () => {
           markCalls += 1;
-          clock += 28_001;
+          clock += 33_251;
           throw new Error('markExecuted past route deadline');
         },
         target: async params => {
@@ -1285,7 +1288,7 @@ describe('secret-crud distributed resilience', () => {
       ledgerWith(real, {
         markExecuted: async () => {
           markCalls += 1;
-          clock += 18_001;
+          clock += 23_251;
           throw new Error('markExecuted past route deadline');
         },
         target: async params => {
@@ -1882,7 +1885,7 @@ describe('secret-crud distributed resilience', () => {
     const written = vi.spyOn(d.client, 'writeSecretForCrud').mockImplementation(async params => {
       observedWriteDeadline = params.deadlineMs;
       // The irreversible mutation returns after the route deadline.
-      clock = base + 18_001;
+      clock = base + 23_251;
       return { status: 'ok', version: 9 };
     });
 
@@ -1917,7 +1920,7 @@ describe('secret-crud distributed resilience', () => {
     const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_DELETE_OVERRUN_KEY');
     if (d.client === null) throw new Error('missing CRUD client');
     const deleted = vi.spyOn(d.client, 'deleteSecretForCrud').mockImplementation(async () => {
-      clock = base + 28_001;
+      clock = base + 33_251;
       return { status: 'ok', version: 1 };
     });
     try {
@@ -2242,7 +2245,7 @@ describe('secret-crud distributed resilience', () => {
     d.ledger = ledgerWith(real, {
       stillEntitled: async params => {
         const entitled = await real.stillEntitled(params);
-        // DELETE_GATE_DEADLINE_MS (28 s) minus SETTLEMENT_RESERVE_MS (5 s).
+        // DELETE_GATE_DEADLINE_MS (33.25 s) minus SETTLEMENT_RESERVE_MS (10.25 s).
         clock = base + 23_000;
         return entitled;
       },
@@ -2312,6 +2315,265 @@ describe('secret-crud distributed resilience', () => {
     ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
     expect(freshCalls).toBeGreaterThan(0);
     expect(written).not.toHaveBeenCalled();
+    expect(await storedStatus(real, requestId)).toBe('failed');
+    expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
+  });
+
+  it('passes the pre-mutation deadline to claimDelete', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const base = Date.now();
+    const d = deps({ now: () => base });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_DEADLINE_KEY');
+    let observedDeadline: number | undefined;
+    d.ledger = ledgerWith(real, {
+      claimDelete: async params => {
+        observedDeadline = params.deadlineMs;
+        return real.claimDelete(params);
+      },
+    });
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // DELETE_GATE_DEADLINE_MS (33.25 s) minus SETTLEMENT_RESERVE_MS (10.25 s).
+    expect(observedDeadline).toBe(base + 23_000);
+  });
+
+  it('releases a delete claim when the pre-mutation budget times out during stillEntitled', async () => {
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock, ledgerDeadlineMs: 60_000 });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'PRE_MUTATION_TIMEOUT_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    d.ledger = ledgerWith(real, {
+      stillEntitled: () => new Promise<never>(() => {}),
+    });
+    d.freshLedger = () => real;
+    stubAxiomOk({}, () => {
+      // Leave 10 ms of the pre-mutation budget so the deadline timer fires for real.
+      clock = base + 22_990;
+    });
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    await expect(
+      real.target({ requestId, staffSub: 'requester-delete', now: clock })
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write' });
+  }, 3_000);
+
+  it('releases a delete claim when the pre-mutation budget times out during knownWorkloads', async () => {
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock, ledgerDeadlineMs: 60_000 });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'KNOWN_WORKLOADS_TIMEOUT_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    d.client.scanForDelete = async () => {
+      // Leave 10 ms of the pre-mutation budget so the deadline timer fires for real.
+      clock = base + 22_990;
+      return { status: 'fresh', referenced: false, imported: false, hidden: 0 };
+    };
+    d.knownWorkloads = () => new Promise<never>(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    await expect(
+      real.target({ requestId, staffSub: 'requester-delete', now: clock })
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write' });
+  }, 3_000);
+
+  it('does not dispatch delivery tails once the pre-mutation budget is exactly spent', async () => {
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'TAIL_BOUNDARY_KEY');
+    const deliveryTail = vi.fn(d.deliveryTail);
+    d.deliveryTail = deliveryTail;
+    stubAxiomOk({}, () => {
+      clock = base + 23_000;
+    });
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deliveryTail).not.toHaveBeenCalled();
+    await expect(
+      real.target({ requestId, staffSub: 'requester-delete', now: clock })
+    ).resolves.toMatchObject({ status: 'approved_awaiting_write' });
+  });
+
+  it('retries settlement after a timed-out markExecuted inside the reserved window', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_RESERVE_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.deleteSecretForCrud = async () => {
+      // The mutation finishes exactly at the reserve boundary: only the settlement window remains.
+      clock = base + 23_000;
+      return { status: 'ok', version: 1 };
+    };
+    let markCalls = 0;
+    let targetCalls = 0;
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async params => {
+          markCalls += 1;
+          if (markCalls === 1) {
+            // A full 5 s ledger RPC timeout leaves retry/readback time inside the reserve.
+            clock += 5_000;
+            throw new Error('markExecuted timed out');
+          }
+          return real.markExecuted(params);
+        },
+        target: async params => {
+          targetCalls += 1;
+          return real.target(params);
+        },
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = makeLedger;
+    d.sleep = async ms => {
+      clock += ms;
+    };
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(markCalls).toBeGreaterThanOrEqual(2);
+    expect(targetCalls).toBeGreaterThanOrEqual(1);
+    expect(await storedStatus(real, requestId)).toBe('executed');
+  });
+
+  it('does not duplicate a denied audit row when a lost recordAudit reply is retried', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const requestId = crypto.randomUUID();
+    let recordCalls = 0;
+    let freshCalls = 0;
+    d.ledger = ledgerWith(real, {
+      recordAudit: async (record, reportRefusal, capability) => {
+        recordCalls += 1;
+        await real.recordAudit(record, reportRefusal, capability);
+        throw new Error('recordAudit reply lost after commit');
+      },
+    });
+    d.freshLedger = () => {
+      freshCalls += 1;
+      return ledgerWith(real, {
+        recordAudit: async (...args) => {
+          recordCalls += 1;
+          return await real.recordAudit(...args);
+        },
+      });
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_found' });
+    expect(freshCalls).toBeGreaterThan(0);
+    expect(recordCalls).toBe(2);
+    const denied = (await auditRows(real)).filter(
+      row => row.type === 'ai.kilo.sts.secret_crud.denied' && row.attributes.requestId === requestId
+    );
+    expect(denied).toHaveLength(1);
+  });
+
+  it('falls back to the cached ledger when fresh stub creation fails during cleanup', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    const d = deps({
+      now: () => base,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async () => {
+        throw new Error('cached stillEntitled transport failed');
+      },
+    });
+    d.freshLedger = () => {
+      throw new Error('fresh stub provisioning failed');
+    };
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          value: 'cleanup-fallback-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
     expect(await storedStatus(real, requestId)).toBe('failed');
     expect(await activeRequestCount(real, 'requester-serve')).toBe(0);
   });

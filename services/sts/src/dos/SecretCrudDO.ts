@@ -133,6 +133,9 @@ const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => 
   ', '
 )})`;
 
+const AUDIT_IDEMPOTENCY_KEY_MAX_LENGTH = 128;
+const AUDIT_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   dev_read: true,
   dev_export: true,
@@ -193,6 +196,14 @@ const SECRET_CRUD_TABLES: readonly SecretCrudTableSpec[] = [
       ['jti', 'TEXT PRIMARY KEY'],
       ['used_at', 'INTEGER NOT NULL'],
     ],
+  },
+  {
+    name: 'secret_crud_audit_keys',
+    columns: [
+      ['idempotency_key', 'TEXT PRIMARY KEY'],
+      ['created_at', 'INTEGER NOT NULL'],
+    ],
+    indexes: [{ name: 'idx_secret_crud_audit_keys_created', columns: ['created_at'] }],
   },
   ...AUDIT_TABLE_SPECS,
 ];
@@ -339,22 +350,46 @@ export class SecretCrudDO extends DurableObject<Env> {
    */
   async #commitAudit(
     records: readonly SecretCrudAuditRecord[],
-    mutate?: () => void
-  ): Promise<void> {
+    mutate?: () => void,
+    idempotencyKey?: string
+  ): Promise<boolean> {
     const commit = await this.#audit.prepareAppend(
       this.#stream,
       records.map(record => secretCrudEvent(this.#config.environment, record))
     );
+    let committed = false;
     this.ctx.storage.transactionSync(() => {
+      if (idempotencyKey !== undefined) {
+        const existing = this.ctx.storage.sql
+          .exec<{ idempotency_key: string }>(
+            'SELECT idempotency_key FROM secret_crud_audit_keys WHERE idempotency_key = ?',
+            idempotencyKey
+          )
+          .toArray();
+        if (existing.length > 0) return;
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          'INSERT INTO secret_crud_audit_keys (idempotency_key, created_at) VALUES (?, ?)',
+          idempotencyKey,
+          now
+        );
+        this.ctx.storage.sql.exec(
+          'DELETE FROM secret_crud_audit_keys WHERE created_at < ?',
+          now - AUDIT_IDEMPOTENCY_TTL_MS
+        );
+      }
       mutate?.();
       commit();
+      committed = true;
     });
+    if (!committed) return false;
     try {
       await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The rows are committed; the next append or alarm relays them.
       console.warn('sts: secret-crud relay alarm could not be set', { reason: errorName(error) });
     }
+    return true;
   }
 
   /**
@@ -380,6 +415,26 @@ export class SecretCrudDO extends DurableObject<Env> {
       (record.action === 'denied' && record.outcome === 'success')
     ) {
       throw new Error('invalid Worker secret-crud audit record');
+    }
+    const idempotencyKey = record.idempotencyKey;
+    if (
+      idempotencyKey !== undefined &&
+      (typeof idempotencyKey !== 'string' ||
+        idempotencyKey.length === 0 ||
+        idempotencyKey.length > AUDIT_IDEMPOTENCY_KEY_MAX_LENGTH)
+    ) {
+      throw new Error('invalid Worker secret-crud audit record');
+    }
+    if (
+      idempotencyKey !== undefined &&
+      this.ctx.storage.sql
+        .exec<{ present: number }>(
+          'SELECT 1 AS present FROM secret_crud_audit_keys WHERE idempotency_key = ?',
+          idempotencyKey
+        )
+        .toArray().length > 0
+    ) {
+      return;
     }
     if (record.outcome === 'success') {
       const reason = Object.hasOwn(DEV_READ_AUDIT_ACTIONS, record.action)
@@ -407,7 +462,7 @@ export class SecretCrudDO extends DurableObject<Env> {
         if (held.count > SecretCrudDO.maxRefusalRowsPerMinute) return;
       }
     }
-    await this.#commitAudit([record]);
+    await this.#commitAudit([record], undefined, idempotencyKey);
   }
 
   /** Relays the audit stream to AUDIT_QUEUE and prunes rows past retention. */

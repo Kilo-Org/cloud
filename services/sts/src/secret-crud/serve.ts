@@ -278,16 +278,29 @@ function disposingLedger(
 }
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
+/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
+const SETTLE_ATTEMPTS = 3;
+/** Bounded increasing backoff around settlement readback retries. */
+const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
+/**
+ * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
+ * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
+ * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
+ * call are bounded by the route deadline minus this window.
+ */
+const SETTLEMENT_RESERVE_MS = SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SETTLE_RETRY_DELAYS_MS[1];
 /**
  * Execute-write's whole-route budget — claim, shared read, write and settlement — inside
- * the BFF's default 20 s execute-write allowance.
+ * the BFF's 25 s execute-write allowance. Pre-mutation work keeps its 13 s budget and the
+ * remainder reserves settlement time.
  */
-const EXECUTE_WRITE_DEADLINE_MS = 18_000;
+const EXECUTE_WRITE_DEADLINE_MS = 13_000 + SETTLEMENT_RESERVE_MS;
 /**
  * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
- * and settlement — inside the BFF's 35 s delete-route allowance.
+ * and settlement — inside the BFF's 35 s delete-route allowance. Pre-mutation work keeps
+ * its 23 s budget and the remainder reserves settlement time.
  */
-const DELETE_GATE_DEADLINE_MS = 28_000;
+const DELETE_GATE_DEADLINE_MS = 23_000 + SETTLEMENT_RESERVE_MS;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
 const DELETE_TAIL_CONCURRENCY = 8;
 /**
@@ -301,17 +314,6 @@ const DELETE_EVIDENCE_WINDOW_MS = DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000;
 const ISOLATE_DRAIN_MARGIN_MS = 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
-
-/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
-const SETTLE_ATTEMPTS = 3;
-/**
- * Reserved tail of each mutating route's budget for settling an applied mutation. Pre-mutation
- * work and the Infisical call are bounded by the route deadline minus this window, so
- * `settleExecuted` can still commit `markExecuted` instead of stranding `executing`.
- */
-const SETTLEMENT_RESERVE_MS = 5_000;
-/** Bounded increasing backoff around settlement readback retries. */
-const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
 
 function settleRetryDelay(attempt: number): number {
   return SETTLE_RETRY_DELAYS_MS[Math.min(attempt, SETTLE_RETRY_DELAYS_MS.length - 1)];
@@ -420,6 +422,13 @@ async function settleExecuted(
   return { kind: 'unavailable' };
 }
 
+class SecretCrudDeadlineError extends Error {
+  constructor() {
+    super('secret-crud deadline exceeded');
+    this.name = 'SecretCrudDeadlineError';
+  }
+}
+
 /**
  * Races `promise` against a route's shared deadline: an RPC that would outlast the budget
  * rejects instead, so no single hop can stretch the route past it. The underlying call may
@@ -438,14 +447,14 @@ async function withDeadline<T>(
       () => undefined,
       () => undefined
     );
-    throw new Error('secret-crud deadline exceeded');
+    throw new SecretCrudDeadlineError();
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       Promise.resolve(promise),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('secret-crud deadline exceeded')), remainingMs);
+        timer = setTimeout(() => reject(new SecretCrudDeadlineError()), remainingMs);
       }),
     ]);
   } finally {
@@ -733,6 +742,8 @@ async function auditServeOutcome(
   } else if (result.status !== 'ok') {
     base.refusalReason = result.status;
   }
+  // Retrying after an ambiguous RPC failure must not append the same audit event twice.
+  base.idempotencyKey = crypto.randomUUID();
   return withFreshLedgerRetry(() => auditCtx.ledger.recordAudit(base, true));
 }
 
@@ -1151,7 +1162,7 @@ async function serveSecretCrudRoutes(
               requesterSub: staff.sub,
               protocolVersion: 2,
               attemptId,
-              deadlineMs,
+              deadlineMs: mutationDeadlineMs,
               now: now(),
             })
           ),
@@ -1195,6 +1206,7 @@ async function serveSecretCrudRoutes(
         now,
       };
       let mutationOutcome: 'not_applied' | 'unknown' = 'not_applied';
+      const mutationDeadlineExceeded = () => now() >= mutationDeadlineMs;
       try {
         const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
@@ -1290,7 +1302,7 @@ async function serveSecretCrudRoutes(
         // so neither a dropped final batch nor a pruned prefix can slip between them.
         const tailSinceMs = now() - LOCAL_DELIVERY_TAIL_WINDOW_MS;
         for (let at = 0; at < tailWorkloads.length; at += DELETE_TAIL_CONCURRENCY) {
-          if (now() > mutationDeadlineMs) return await release(refused('axiom_unavailable'));
+          if (mutationDeadlineExceeded()) return await release(refused('axiom_unavailable'));
           const wave = tailWorkloads.slice(at, at + DELETE_TAIL_CONCURRENCY);
           const tails = await withDeadline(
             Promise.all(
@@ -1348,7 +1360,7 @@ async function serveSecretCrudRoutes(
         );
         // As for a write: the ledger failed the claim with the refusal, so no release is owed.
         if (!entitled.ok) return refused(entitled.reason);
-        if (now() >= mutationDeadlineMs) {
+        if (mutationDeadlineExceeded()) {
           // No DELETE was dispatched: release the claim so the approved request can be retried.
           return await release(UNAVAILABLE);
         }
@@ -1390,7 +1402,15 @@ async function serveSecretCrudRoutes(
         if (settled.kind === 'refused') return refused(settled.reason);
         if (settled.kind === 'unavailable') return UNAVAILABLE;
         return { status: 'ok', request: settled.request };
-      } catch {
+      } catch (error) {
+        if (
+          mutationOutcome === 'not_applied' &&
+          (error instanceof SecretCrudDeadlineError || mutationDeadlineExceeded())
+        ) {
+          // The pre-mutation budget was spent before any DELETE was dispatched: release the
+          // claim so the approved request stays retryable.
+          return await releaseFailedFresh(deps, auditCtx, settlement, UNAVAILABLE);
+        }
         return await settleFailedFresh(
           deps,
           auditCtx,
@@ -1564,7 +1584,11 @@ async function settleFailedFresh(
   mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
 ): Promise<SecretCrudResult> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    try {
+      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    } catch {
+      // Stub refresh failed: still try cleanup through the current stub.
+    }
     try {
       return await settleFailed(
         { ...settlement, ledger: auditCtx.ledger },
@@ -1572,6 +1596,44 @@ async function settleFailedFresh(
         failureCode,
         mutationOutcome
       );
+    } catch {
+      // Retry once on another fresh stub; cleanup must not throw out of the route.
+    }
+  }
+  return UNAVAILABLE;
+}
+
+/**
+ * Releases a delete claim whose pre-mutation budget expired while no DELETE was dispatched.
+ * The cached ledger stub may be the one that failed, so every attempt refreshes it; a cleanup
+ * transport error never escapes into the outer route catch while the row is still `executing`.
+ */
+async function releaseFailedFresh(
+  deps: SecretCrudDeps,
+  auditCtx: ServeAuditContext,
+  settlement: {
+    requestId: string;
+    requesterSub: string;
+    now: () => number;
+  },
+  result: SecretCrudResult
+): Promise<SecretCrudResult> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    } catch {
+      // Stub refresh failed: still try the release through the current stub.
+    }
+    try {
+      const settled = await auditCtx.ledger.releaseExecution({
+        requestId: settlement.requestId,
+        requesterSub: settlement.requesterSub,
+        now: settlement.now(),
+      });
+      if (!settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')) {
+        return refused(settled.reason);
+      }
+      return result;
     } catch {
       // Retry once on another fresh stub; cleanup must not throw out of the route.
     }

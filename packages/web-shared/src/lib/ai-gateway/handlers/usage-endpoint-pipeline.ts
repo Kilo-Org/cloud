@@ -9,7 +9,7 @@ import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
-import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerDecide, type DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
@@ -163,6 +163,11 @@ export type UsageEndpoint<Body> = {
     | ByokKeysUnreadable
     | NonChatKiloCreditsFallbackRefused
   >;
+  /**
+   * Whether bouncer decides may start before organization policy and upstream body preparation.
+   * Only set when {@link buildUpstreamBody} cannot reject.
+   */
+  startBouncerBeforeBody?: boolean;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -253,25 +258,28 @@ export async function handleUsageEndpointRequest<Body>(
 
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
-  let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
   const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const principalKiloUserId =
     organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
-  const organizationDecision = () =>
-    (organizationDecisionPromise ??=
-      caller.kind === 'signed-in' && organizationId
-        ? organizationBot
-          ? resolveOrganizationDefaultModelDecision({
-              organizationId,
-              modelId: requestedModelLowerCased,
-            })
-          : resolveOrganizationMemberModelDecision({
-              organizationId,
-              kiloUserId: user.id,
-              modelId: requestedModelLowerCased,
-              fromDb: readDb,
-            }).then(({ decision }) => decision)
-        : Promise.resolve(undefined));
+  // Start the organization model-policy read alongside the balance read instead of waiting for it
+  // to finish first. Keep a handled branch so an early rejection return cannot surface a later
+  // policy failure as an unhandled rejection.
+  const organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined =
+    caller.kind === 'signed-in' && organizationId
+      ? organizationBot
+        ? resolveOrganizationDefaultModelDecision({
+            organizationId,
+            modelId: requestedModelLowerCased,
+          })
+        : resolveOrganizationMemberModelDecision({
+            organizationId,
+            kiloUserId: user.id,
+            modelId: requestedModelLowerCased,
+            fromDb: readDb,
+          }).then(({ decision }) => decision)
+      : undefined;
+  organizationDecisionPromise?.catch(() => {});
+  const organizationDecision = () => organizationDecisionPromise ?? Promise.resolve(undefined);
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =
@@ -353,6 +361,18 @@ export async function handleUsageEndpointRequest<Body>(
   let accountPayer: BalancePayer | undefined;
   let dataRegion: OrganizationDataRegion | null = null;
 
+  // The one decide for this request, awaited just before the upstream call within its 500 ms
+  // budget. Only an enforced verdict rejects; every other outcome sends the request.
+  let bouncerVerdictPromise: Promise<DecideResponse | null> | undefined;
+  const getBouncerVerdict = () =>
+    (bouncerVerdictPromise ??=
+      bouncer.kind === 'signed-in'
+        ? bouncer.decide({
+            tier: bouncerDecideTier(organizationId, accountPlan, accountBalance),
+            payer: accountPayer,
+          })
+        : bouncer.decide());
+
   if (caller.kind === 'signed-in' && account) {
     const { balance, settings, plan, payer } = account;
     accountBalance = balance;
@@ -373,6 +393,10 @@ export async function handleUsageEndpointRequest<Body>(
       organizationBot: caller.botId !== undefined && isOrganizationBot(caller.botId),
     });
     if (creditsBlocked) return await creditsBlocked();
+
+    // Endpoints whose body preparation cannot reject can overlap the bouncer decision with the
+    // organization policy lookup, training-policy lookup, and body preparation.
+    if (endpoint.startBouncerBeforeBody) void getBouncerVerdict().catch(() => {});
 
     const preferences = organizationProviderPreferences({
       decision: await organizationDecision(),
@@ -418,22 +442,12 @@ export async function handleUsageEndpointRequest<Body>(
   if ('rejection' in upstreamBody) return upstreamBody.rejection;
   usageContext.inference_region = upstreamBody.inferenceRegion ?? null;
 
-  // The one decide for this request, awaited just before the upstream call within its 500 ms
-  // budget. Only an enforced verdict rejects; every other outcome sends the request.
-  const bouncerVerdictPromise =
-    bouncer.kind === 'signed-in'
-      ? bouncer.decide({
-          tier: bouncerDecideTier(organizationId, accountPlan, accountBalance),
-          payer: accountPayer,
-        })
-      : bouncer.decide();
-
   const requestSpan = startInactiveSpan({
     name: `${endpoint.spanPrefix}-request-start`,
     op: 'http.client',
   });
 
-  const bouncerVerdict = await bouncerVerdictPromise;
+  const bouncerVerdict = await getBouncerVerdict();
   const bouncerRejection = bouncer.apply(bouncerVerdict, usageContext.bouncer);
   if (bouncerRejection) return bouncerRejection;
 

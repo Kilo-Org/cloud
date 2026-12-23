@@ -128,6 +128,8 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
   durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   defaultFeature: '',
   allowAnonymousFreeModels: false,
+  // Transcription body preparation never rejects, so bouncer can decide while policies resolve.
+  startBouncerBeforeBody: true,
 
   async parse(request) {
     const parsed = await parseTranscriptionRequest(request);

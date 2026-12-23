@@ -20,6 +20,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
 }));
 
 let mockCanManage = false;
+let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
 let mockEnvironments: EnvironmentSummary[];
 let mockDetailError = false;
@@ -125,7 +126,10 @@ jest.mock('@/hooks/useEnvironmentProfiles', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
-  useCloudAgentSettingsCanManage: () => ({ data: { canManage: mockCanManage } }),
+  useCloudAgentSettingsCanManage: (options: { enabled?: boolean } = {}) => {
+    mockCanManageEnabled = options.enabled;
+    return { data: { canManage: mockCanManage } };
+  },
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -246,6 +250,7 @@ const environmentDetail: EnvironmentResponse = {
 
 beforeEach(() => {
   mockCanManage = false;
+  mockCanManageEnabled = undefined;
   mockEnvironment = environmentDetail;
   mockEnvironments = [environment];
   mockDetailError = false;
@@ -395,6 +400,46 @@ function chipElement(): React.ReactElement {
 }
 
 describe('environment access for members and managers', () => {
+  test('hidden mounts do not enable the management-permission query', () => {
+    const Chip = RepositoryEnvironmentChip as unknown as React.ComponentType<
+      Record<string, unknown>
+    >;
+    const baseProps = {
+      repository: { platform: 'github' as const, fullName: environment.repoFullName },
+      repositoryLabel: environment.repoFullName,
+      environment,
+      environments: [environment],
+      onChooseEnvironment: () => {},
+    };
+
+    const withoutEnvironments = mount(
+      React.createElement(Chip, { ...baseProps, environments: undefined })
+    );
+    try {
+      expect(withoutEnvironments.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutEnvironments.cleanup();
+    }
+
+    const withoutRepository = mount(
+      React.createElement(Chip, { ...baseProps, repository: undefined })
+    );
+    try {
+      expect(withoutRepository.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutRepository.cleanup();
+    }
+
+    const renderable = mount(chipElement());
+    try {
+      expect(mockCanManageEnabled).toBe(true);
+    } finally {
+      renderable.cleanup();
+    }
+  });
+
   test('a member opens a read-only dialog, navigates its editors, and closes it', () => {
     mockCanManage = false;
     const mounted = mount(chipElement());

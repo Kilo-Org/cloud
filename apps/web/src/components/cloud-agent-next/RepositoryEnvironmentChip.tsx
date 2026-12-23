@@ -41,7 +41,10 @@ export function RepositoryEnvironmentChip({
 }: RepositoryEnvironmentChipProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const { data: canManageData } = useCloudAgentSettingsCanManage({ organizationId });
+  const { data: canManageData } = useCloudAgentSettingsCanManage({
+    organizationId,
+    enabled: Boolean(repository) && environments !== undefined,
+  });
   const canManage = canManageData?.canManage ?? false;
 
   if (!repository || environments === undefined) return null;

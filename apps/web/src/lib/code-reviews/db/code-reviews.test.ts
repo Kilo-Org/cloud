@@ -3167,10 +3167,14 @@ describe('resetCodeReviewForRetry', () => {
     expect(cleared?.previous_summary_observed).toBe(false);
   });
 
-  it('marks a reserved review failed when its dispatch error contains a NUL character', async () => {
+  it('marks a reserved review failed together with its non-terminal attempts, sanitizing NUL characters', async () => {
     const reservationId = crypto.randomUUID();
     const reviewId = await insertReview('queued', {
       dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'pending',
     });
 
     await expect(
@@ -3183,6 +3187,13 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.status).toBe('failed');
     expect(stored?.dispatch_reservation_id).toBeNull();
     expect(stored?.error_message).toBe('Dispatch failed: actual\ufffdNUL');
+
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt?.status).toBe('failed');
+    expect(storedAttempt?.error_message).toBe('Dispatch failed: actual\ufffdNUL');
+    expect(storedAttempt?.completed_at).not.toBeNull();
   });
 });
 

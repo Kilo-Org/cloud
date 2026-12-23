@@ -2767,13 +2767,19 @@ describe('tryDispatchPendingReviews', () => {
       expect(logLine).not.toContain('error-marker');
       expect(logLine).not.toContain('reconcile write rejected by test trigger');
       expect(logLine).not.toContain('params:');
-      // The failed write leaves the claim in place for stale-queued recovery.
+      // The failed write leaves the claim in place for stale-queued recovery,
+      // and the attempt write rolled back with its parent.
       expect(storedReview).toEqual(
         expect.objectContaining({
           status: 'queued',
           dispatchReservationId: expect.any(String),
         })
       );
+      const [storedAttempt] = await db
+        .select({ status: cloud_agent_code_review_attempts.status })
+        .from(cloud_agent_code_review_attempts)
+        .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+      expect(storedAttempt?.status).toBe('queued');
     }
   );
 
@@ -2826,6 +2832,21 @@ describe('tryDispatchPendingReviews', () => {
       })
     );
     expect(storedReview?.errorMessage).toContain('could not reach the code review service');
+    const [storedAttempt] = await db
+      .select({
+        status: cloud_agent_code_review_attempts.status,
+        terminalReason: cloud_agent_code_review_attempts.terminal_reason,
+        errorMessage: cloud_agent_code_review_attempts.error_message,
+      })
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+    expect(storedAttempt).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        terminalReason: 'upstream_error',
+        errorMessage: storedReview?.errorMessage,
+      })
+    );
 
     // A refusal proves the worker never accepted the review, so the dispatch
     // failure is not recovered and still reaches Sentry.
@@ -2855,7 +2876,7 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
-  it('records the confirmed manual dispatch failure once when the attempt write fails', async () => {
+  it('leaves the manual review queued when the atomic attempt write fails', async () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
@@ -2897,9 +2918,14 @@ describe('tryDispatchPendingReviews', () => {
     }
 
     expect(await getStoredReview(review.id)).toMatchObject({
-      status: 'failed',
-      dispatchReservationId: null,
+      status: 'queued',
+      dispatchReservationId: expect.any(String),
     });
+    const [storedAttempt] = await db
+      .select({ status: cloud_agent_code_review_attempts.status })
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+    expect(storedAttempt?.status).toBe('queued');
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({
         cause: expect.objectContaining({ message: 'attempt write rejected by test trigger' }),
@@ -3366,6 +3392,76 @@ describe('tryDispatchPendingReviews', () => {
       userIntegrationId,
       'workflow'
     );
+  });
+
+  it('leaves a billing-refused review un-failed when the atomic attempt insert fails', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(0);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: 'inst-1',
+      github_app_type: 'standard',
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+      github_connection_role: 'workflow',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_billing_attempt_failure() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'billing attempt write rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_billing_attempt_failure
+        BEFORE INSERT OR UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_billing_attempt_failure()
+      `);
+      await tryDispatchPendingReviews({
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_billing_attempt_failure
+        ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_billing_attempt_failure()`);
+    }
+
+    // The parent failure rolled back with the rejected attempt insert, then the
+    // claim was released for a later dispatch.
+    expect(await getStoredReview(review.id)).toMatchObject({
+      status: 'pending',
+      dispatchReservationId: null,
+    });
+    const attempts = await db
+      .select({ id: cloud_agent_code_review_attempts.id })
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id));
+    expect(attempts).toEqual([]);
   });
 
   it('refuses a funded organization review whose Claude billing link needs a reconnect', async () => {

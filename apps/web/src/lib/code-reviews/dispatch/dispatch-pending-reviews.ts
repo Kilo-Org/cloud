@@ -32,8 +32,8 @@ import {
   reviewIsStillQueued,
   reviewIsStillReserved,
   reviewIsSuperseded,
+  updateCodeReviewAttemptAndParentStatusIfNonTerminal,
   updateCodeReviewAttemptForCallback,
-  updateCodeReviewStatusIfNonTerminal,
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -738,7 +738,8 @@ async function failReviewForBillingRefusal(
       review.id,
       dispatchReservationId,
       refusal.message,
-      'billing'
+      'billing',
+      { ensureAttempt: true }
     );
   } catch (error) {
     errorExceptInTest(`[dispatchReview] Failed to mark review failed for ${refusal.reason}`, {
@@ -769,27 +770,6 @@ async function failReviewForBillingRefusal(
       reviewId: review.id,
     });
     return;
-  }
-
-  try {
-    const attempt = await ensureCurrentCodeReviewAttemptFromReview(review);
-    await updateCodeReviewAttemptForCallback({
-      codeReviewId: review.id,
-      attemptId: attempt.id,
-      status: 'failed',
-      errorMessage: refusal.message,
-      terminalReason: 'billing',
-      completedAt: new Date(),
-    });
-  } catch (error) {
-    errorExceptInTest(`[dispatchReview] Failed to record ${refusal.reason} attempt`, {
-      reviewId: review.id,
-      error,
-    });
-    captureException(error, {
-      tags: { operation: `dispatch-review-${refusal.reason}-attempt` },
-      extra: { reviewId: review.id },
-    });
   }
 
   try {
@@ -1184,14 +1164,6 @@ async function handleWorkerStatusRequestFailure(
       'Dispatch failed: could not reach the code review service. ' +
       'It may be offline — retry the review once it is running.';
     try {
-      await updateCodeReviewAttemptForCallback({
-        codeReviewId: review.id,
-        attemptId,
-        status: 'failed',
-        errorMessage,
-        terminalReason: 'upstream_error',
-        completedAt: new Date(),
-      });
       await failReservedQueuedReview(
         review.id,
         dispatchReservationId,
@@ -1310,23 +1282,18 @@ async function reconcileProbedDispatch(
     }
   }
 
-  await updateCodeReviewAttemptForCallback(
-    {
-      codeReviewId: review.id,
-      attemptId,
-      status: workerStatus.status,
+  const parentUpdated = await updateCodeReviewAttemptAndParentStatusIfNonTerminal({
+    codeReviewId: review.id,
+    attemptId,
+    status: workerStatus.status,
+    attemptUpdates: {
       sessionId: workerStatus.sessionId,
       cliSessionId: workerStatus.cliSessionId,
       errorMessage: workerStatus.errorMessage,
       terminalReason,
       completedAt,
     },
-    PROBE_RECONCILE_OPERATION
-  );
-  const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
-    review.id,
-    workerStatus.status,
-    {
+    reviewUpdates: {
       sessionId: workerStatus.sessionId,
       cliSessionId: workerStatus.cliSessionId,
       errorMessage: workerStatus.errorMessage,
@@ -1334,8 +1301,8 @@ async function reconcileProbedDispatch(
       completedAt,
     },
     dispatchReservationId,
-    PROBE_RECONCILE_OPERATION
-  );
+    captureOperation: PROBE_RECONCILE_OPERATION,
+  });
 
   logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
     reviewId: review.id,

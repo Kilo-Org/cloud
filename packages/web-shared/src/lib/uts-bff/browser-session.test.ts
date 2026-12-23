@@ -1653,10 +1653,22 @@ describe('browser session token coalescing', () => {
       .spyOn(setup.client, 'mintAccountTokenWithDeadline')
       .mockImplementation(async (_handle, target) => {
         const exp = Math.floor(Date.now() / 1000) + 600;
-        const token = await signToken(target.scope, exp, target.org, target.cloudSession);
+        const token = await signToken(
+          target.scope,
+          exp,
+          target.org,
+          target.cloudSession,
+          target.revokeKid
+        );
         return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
       });
-    async function signToken(scope: string, exp: number, org?: string, cloudSession?: string) {
+    async function signToken(
+      scope: string,
+      exp: number,
+      org?: string,
+      cloudSession?: string,
+      revokeKid?: string
+    ) {
       return new SignJWT({
         ...fixtureBrowserMintClaims({
           scope,
@@ -1675,7 +1687,14 @@ describe('browser session token coalescing', () => {
                 nonce: '0'.repeat(32),
               },
             }
-          : {}),
+          : scope === 'uts:keys.revoke-kid' && revokeKid !== undefined
+            ? {
+                decision_binding: {
+                  action: 'revoke_kid',
+                  kid: revokeKid,
+                },
+              }
+            : {}),
       })
         .setProtectedHeader({ alg: 'HS256' })
         .sign(new Uint8Array(32));
@@ -1814,7 +1833,11 @@ describe('browser session token coalescing', () => {
     'internal-read-proxy:staff.manage',
   ])('does not coalesce or reuse sensitive scope %s', async scope => {
     const { input, mint } = await mintFixture();
-    const invoke = () => mintFromRequestSession({ ...input, target: { scope } });
+    const target =
+      scope === 'uts:keys.revoke-kid'
+        ? { scope, revokeKid: `uts-token-07-${'A'.repeat(43)}` }
+        : { scope };
+    const invoke = () => mintFromRequestSession({ ...input, target });
     const [first, second] = await Promise.all([invoke(), invoke()]);
     expect(first.kind).toBe('issued');
     expect(second.kind).toBe('issued');

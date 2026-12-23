@@ -278,7 +278,7 @@ describe('mintFromRequestSession', () => {
     }
   });
 
-  test('checks revoke_kid decision_binding when present and allows unbound during rollout', async () => {
+  test('requires revoke_kid decision_binding to be present and match the requested kid', async () => {
     const kid = `uts-token-03-${'A'.repeat(43)}`;
     const otherKid = `uts-token-03-${'B'.repeat(43)}`;
     const target: AccountTokenTarget = { scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: kid };
@@ -302,7 +302,27 @@ describe('mintFromRequestSession', () => {
       target,
       setup: issuedSetup({ scope: UTS_KEYS_REVOKE_KID_SCOPE }),
     });
-    expect(unbound.kind).toBe('issued');
+    expect(unbound).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'unreadable',
+    });
+
+    const missingTargetKid = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: UTS_KEYS_REVOKE_KID_SCOPE },
+      setup: issuedSetup({
+        scope: UTS_KEYS_REVOKE_KID_SCOPE,
+        decision_binding: { action: 'revoke_kid', kid },
+      }),
+    });
+    expect(missingTargetKid).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
 
     const mismatched = await mintFromRequestSession({
       session,

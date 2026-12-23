@@ -224,10 +224,14 @@ describe('the emergency key removal route', () => {
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
     const unknownKid = `uts-token-07-${'A'.repeat(43)}`;
-    const unknown = await handleRevokeKid(
-      post(TOKEN, { kid: unknownKid }),
-      deps({ kid: unknownKid }).deps
-    );
+    const unknown = await handleRevokeKid(post(TOKEN, { kid: unknownKid }), {
+      ...route,
+      staff: async () => ({
+        status: 'ok' as const,
+        ...STAFF,
+        decisionBinding: { action: 'revoke_kid' as const, kid: unknownKid },
+      }),
+    });
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: 'unknown_kid' });
 
@@ -318,10 +322,14 @@ describe('the emergency key removal route', () => {
     expect(await stored()).toEqual(after);
 
     const unknownOidcKid = `uts-oidc-07-${'A'.repeat(43)}`;
-    const unknown = await handleRevokeKid(
-      post(TOKEN, { kid: unknownOidcKid }),
-      deps({ kid: unknownOidcKid }).deps
-    );
+    const unknown = await handleRevokeKid(post(TOKEN, { kid: unknownOidcKid }), {
+      ...route,
+      staff: async () => ({
+        status: 'ok' as const,
+        ...STAFF,
+        decisionBinding: { action: 'revoke_kid' as const, kid: unknownOidcKid },
+      }),
+    });
     expect(unknown.status).toBe(404);
     expect(published).toHaveLength(2);
   });

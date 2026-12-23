@@ -471,17 +471,21 @@ describe('bot runtime authority fence failures are retryable', () => {
 
   it('keeps terminal authorization failures as null invalid_grant without probing authority state', async () => {
     const grantId = randomUUID();
-    const sourceTx = makeTx({ source: orgSource(), fenced: () => true });
+    const sourceTx = makeTx({
+      source: { ...orgSource(), purpose: 'github-bot' },
+      fenced: () => true,
+    });
 
     await expect(
       botRuntimeSource(
         sourceTx.tx,
         'production',
         grantId,
-        'cloud-agent-next:github.session.launch',
-        member('owner', 7)
+        'cloud-agent-next:github-bot.session.launch',
+        { kind: 'not_member' }
       )
     ).resolves.toBeNull();
+    expect(sourceTx.selectLogs).toHaveLength(1);
     expect(sourceTx.executeLogs).toHaveLength(0);
   });
 });

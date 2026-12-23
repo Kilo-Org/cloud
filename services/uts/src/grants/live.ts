@@ -57,6 +57,15 @@ const GRANTS_LIVE_CONNECT_TIMEOUT_MS = 1_000;
 
 const TIMED_OUT = Symbol('timed out');
 
+function grantsLiveDeadlineError(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+}
+
 /**
  * Reads exactly the asked `pairs` from the identity store. PostgreSQL returns uuid columns in
  * canonical lowercase, so matched rows are projected back onto every exact `(user_id, sid)` pair
@@ -132,13 +141,32 @@ export function identityStoreGrantsLive(
   connectionString: string,
   context: WaitUntil
 ): GrantsLiveRead {
-  return pairs =>
-    withIdentityStore(
+  return pairs => {
+    const deadlineAt = Date.now() + GRANTS_LIVE_DEADLINE_MS;
+    return withIdentityStore(
       connectionString,
       context,
-      store => store.drizzle(db => readGrantsLive(db, pairs)),
-      { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
+      async store => {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) throw grantsLiveDeadlineError();
+        const timedOut = Promise.withResolvers<never>();
+        const timer = setTimeout(() => timedOut.reject(grantsLiveDeadlineError()), remainingMs);
+        try {
+          return await Promise.race([
+            store.drizzle(db => readGrantsLive(db, pairs)),
+            timedOut.promise,
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      {
+        connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS,
+        connectDeadlineMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS,
+        operationDeadlineMillis: GRANTS_LIVE_DEADLINE_MS,
+      }
     );
+  };
 }
 
 export type GrantsLiveDeps = {

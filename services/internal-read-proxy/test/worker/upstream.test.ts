@@ -347,6 +347,16 @@ describe('redactSensitive', () => {
     expect(redactSensitive('note="bad token:" password="hunter2"')).toBe(
       'note="bad token:" password=[secret]'
     );
+    expect(redactSensitive('note="bad token:" password=";s3cr3t!"')).toBe(
+      'note="bad token:" password=[secret]'
+    );
+    expect(redactSensitive('password=";s3cr3t!"')).toBe('password=[secret]');
+    expect(redactSensitive('password: ",s3cr3t"')).toBe('password:[secret]');
+    expect(redactSensitive('api_key=")live-key"')).toBe('api_key=[secret]');
+    expect(redactSensitive('secret: "\nmy-secret"')).toBe('secret:[secret]');
+    expect(redactSensitive('secret: "\nmy-secret" password: ";s3cr3t!"')).toBe(
+      'secret:[secret] password:[secret]'
+    );
   });
 
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {

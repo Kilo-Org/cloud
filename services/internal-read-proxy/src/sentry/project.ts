@@ -6,6 +6,7 @@ import {
   redactCredentials,
   redactEmailAddresses,
   redactSensitive,
+  skipConsumedSpanParity,
 } from '../upstream';
 
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
@@ -190,6 +191,7 @@ function redactBareSecrets(text: string): string {
     // while still consuming any placeholder-prefixed tail (`[secret]tail`, `[secret] extra`) whole.
     if (valueEnd === valueStart + 8 && text.slice(valueStart, valueEnd) === '[secret]') continue;
     (chunks ??= []).push(text.slice(copiedUntil, match.index), '[redacted-header]=[secret]');
+    skipConsumedSpanParity(text, parity, match.index, valueEnd);
     copiedUntil = valueEnd;
     key.lastIndex = valueEnd;
   }

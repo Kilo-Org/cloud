@@ -1400,6 +1400,17 @@ describe('Sentry internal read proxy', () => {
       const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
       expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
     }
+    for (const [raw, secret] of [
+      ['password=";s3cr3t!"', 's3cr3t'],
+      ['password: ",s3cr3t"', 's3cr3t'],
+      ['api_key=")live-key"', 'live-key'],
+      ['secret: "\nmy-secret"', 'my-secret'],
+      ['note="bad token:" password=";s3cr3t!"', 's3cr3t'],
+      ['secret: "\nmy-secret" password: ";s3cr3t!"', 's3cr3t'],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
   });
 
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {

@@ -408,7 +408,9 @@ export function isClosingDelimiterQuote(
   let ws = afterQuote;
   while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
   const afterWs = text[ws];
-  if (
+  const followedByBoundary =
+    immediateNext === ' ' ||
+    immediateNext === '\t' ||
     afterWs === undefined ||
     afterWs === '\r' ||
     afterWs === '\n' ||
@@ -416,20 +418,34 @@ export function isClosingDelimiterQuote(
     afterWs === ';' ||
     afterWs === '}' ||
     afterWs === ']' ||
-    afterWs === ')'
-  ) {
-    return true;
-  }
+    afterWs === ')';
 
-  if (immediateNext === ' ' || immediateNext === '\t') {
-    advanceQuoteParity(text, tracker, matchIndex);
-    if (escaped) {
-      return quote === '"' ? tracker.escapedDoubleQuoteOdd : tracker.escapedSingleQuoteOdd;
+  if (!followedByBoundary) return false;
+
+  advanceQuoteParity(text, tracker, matchIndex);
+  if (escaped) {
+    return quote === '"' ? tracker.escapedDoubleQuoteOdd : tracker.escapedSingleQuoteOdd;
+  }
+  return quote === '"' ? tracker.doubleQuoteOdd : tracker.singleQuoteOdd;
+}
+
+export function skipConsumedSpanParity(
+  text: string,
+  tracker: QuoteParityTracker,
+  matchIndex: number,
+  valueEnd: number
+): void {
+  advanceQuoteParity(text, tracker, matchIndex);
+  for (let i = matchIndex; i < valueEnd; i += 1) {
+    if (text[i] === '\n' || text[i] === '\r') {
+      tracker.doubleQuoteOdd = false;
+      tracker.singleQuoteOdd = false;
+      tracker.escapedDoubleQuoteOdd = false;
+      tracker.escapedSingleQuoteOdd = false;
+      break;
     }
-    return quote === '"' ? tracker.doubleQuoteOdd : tracker.singleQuoteOdd;
   }
-
-  return false;
+  tracker.cursor = valueEnd;
 }
 
 function isRawFieldDelimiter(text: string, index: number): boolean {
@@ -643,6 +659,7 @@ function redactBareSecretFields(text: string): string {
     }
 
     out += text.slice(cursor, match.index) + key + ':' + SECRET;
+    skipConsumedSpanParity(text, parity, match.index, valueEnd);
     cursor = valueEnd;
     BARE_FIELD_KEY_RE.lastIndex = valueEnd;
   }
@@ -678,6 +695,7 @@ function redactKeyValueEquals(text: string): string {
     }
 
     out += text.slice(cursor, match.index) + prefix + SECRET;
+    skipConsumedSpanParity(text, parity, keyStart, valueEnd);
     cursor = valueEnd;
     KEY_VALUE_EQUALS_RE.lastIndex = valueEnd;
   }

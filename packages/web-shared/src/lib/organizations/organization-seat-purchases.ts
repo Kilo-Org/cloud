@@ -6,6 +6,13 @@ import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 /** Purchase statuses that terminate a subscription's seat entitlement. */
 export const TERMINAL_SEAT_PURCHASE_STATUSES = ['ended', 'canceled', 'incomplete_expired'] as const;
 
+/** Orders rows by the Stripe event time when recorded, otherwise local insert time. */
+function seatPurchaseOrder() {
+  return desc(
+    sql`coalesce(${organization_seats_purchases.stripe_event_created_at}, ${organization_seats_purchases.created_at})`
+  );
+}
+
 /** The append-only seat purchase table's latest row is the current subscription state. */
 export async function getMostRecentSeatPurchase(
   organizationId: Organization['id'],
@@ -15,7 +22,11 @@ export async function getMostRecentSeatPurchase(
     .select()
     .from(organization_seats_purchases)
     .where(eq(organization_seats_purchases.organization_id, organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
+    .orderBy(
+      seatPurchaseOrder(),
+      desc(organization_seats_purchases.created_at),
+      desc(organization_seats_purchases.id)
+    )
     .limit(1);
 
   return purchase || null;
@@ -92,6 +103,7 @@ async function deriveOrganizationSeatCount(
       and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
     )
     .orderBy(
+      seatPurchaseOrder(),
       desc(organization_seats_purchases.created_at),
       asc(organization_seats_purchases.seat_count),
       desc(organization_seats_purchases.id)

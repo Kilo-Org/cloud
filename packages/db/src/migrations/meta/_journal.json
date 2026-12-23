@@ -3900,6 +3900,13 @@
       "when": 1797949727365,
       "tag": "0556_backfill_raced_yearly_upgrade_issuance_source",
       "breakpoints": true
+    },
+    {
+      "idx": 557,
+      "version": "7",
+      "when": 1797986175536,
+      "tag": "0557_organization_seats_purchase_event_time",
+      "breakpoints": true
     }
   ]
 }

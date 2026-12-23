@@ -781,6 +781,183 @@ describe('Organization seat count tracking', () => {
     expect(updatedOrg.seat_count).toBe(8);
   });
 
+  test('should ignore an older downgrade event delivered after a newer upgrade', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+
+    const upgradeSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '20',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 20,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      upgradeSubscription,
+      'test-late-downgrade-upgrade',
+      false,
+      baseTime + 100
+    );
+
+    const downgradeSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '8',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 8,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      downgradeSubscription,
+      'test-late-downgrade-downgrade',
+      false,
+      baseTime + 50
+    );
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(20);
+
+    const downgradePurchase = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.idempotency_key, 'test-late-downgrade-downgrade'))
+      .then(rows => rows[0]);
+    expect(downgradePurchase.stripe_event_created_at).not.toBeNull();
+    expect(new Date(downgradePurchase.stripe_event_created_at!).getTime()).toBe(
+      (baseTime + 50) * 1000
+    );
+  });
+
+  test('should ignore an older upgrade event delivered after a newer downgrade', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+
+    const initialSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '20',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 20,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      initialSubscription,
+      'test-late-upgrade-initial',
+      false,
+      baseTime + 100
+    );
+
+    const downgradeSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '8',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 8,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      downgradeSubscription,
+      'test-late-upgrade-downgrade',
+      false,
+      baseTime + 150
+    );
+
+    const lateUpgradeSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '20',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 20,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(
+      lateUpgradeSubscription,
+      'test-late-upgrade-upgrade',
+      false,
+      baseTime + 50
+    );
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(8);
+  });
+
   test('should immediately reject invites beyond capacity after a same-period downgrade', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 

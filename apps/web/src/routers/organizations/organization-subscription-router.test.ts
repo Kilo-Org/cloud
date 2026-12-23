@@ -526,6 +526,7 @@ const purchaseRecord: OrganizationSeatsPurchase = {
   updated_at: new Date().toISOString(),
   idempotency_key: randomUUID(),
   billing_cycle: 'monthly',
+  stripe_event_created_at: null,
 };
 
 function deferred<T>() {

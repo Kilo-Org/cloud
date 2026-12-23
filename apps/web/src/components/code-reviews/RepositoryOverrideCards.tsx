@@ -450,6 +450,10 @@ function AddRepositoryOverrideButton({
   const [open, setOpen] = useState(false);
   const noneLeft = repositories.length === 0;
 
+  useEffect(() => {
+    if (disabled || noneLeft) setOpen(false);
+  }, [disabled, noneLeft]);
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -550,7 +554,9 @@ function AddRepositoryOverridePicker({
                     height: REPOSITORY_PICKER_ITEM_HEIGHT,
                   }}
                 >
-                  {repository.full_name}
+                  <span className="min-w-0 flex-1 truncate" title={repository.full_name}>
+                    {repository.full_name}
+                  </span>
                 </CommandItem>
               );
             })}

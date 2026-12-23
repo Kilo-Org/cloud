@@ -668,9 +668,34 @@ describe('RepositoryOverrideSection', () => {
     expect(buttonWithText('Add repository override').disabled).toBe(true);
     expect(container.querySelector('[data-testid="command"]')).toBeNull();
 
+    // Clearing `disabled` must not silently reopen the popover without a click.
+    await render(makeProps({ cards: [], repositories: manyRepositories }));
+    expect(buttonWithText('Add repository override').disabled).toBe(false);
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
+
+    await toggleAddPicker();
+    expect(container.querySelector('[data-testid="command"]')).not.toBeNull();
+
     await render(makeProps());
     expect(buttonWithText('Add repository override').disabled).toBe(true);
     expect(container.querySelector('[data-testid="command"]')).toBeNull();
+
+    // Exhausting options also clears the open state, so returning options do not reopen it.
+    await render(makeProps({ cards: [], repositories: manyRepositories }));
+    expect(buttonWithText('Add repository override').disabled).toBe(false);
+    expect(container.querySelector('[data-testid="command"]')).toBeNull();
+  });
+
+  it('truncates long repository names inside the fixed-height option row', async () => {
+    const longName = `owner/${'very-long-repository-name-'.repeat(8)}end`;
+    await render(makeProps({ cards: [], repositories: [{ id: 999, full_name: longName }] }));
+    await toggleAddPicker();
+
+    const option = container.querySelector<HTMLElement>('[role="option"]');
+    if (!option) throw new Error('Repository option missing');
+    const label = option.querySelector<HTMLElement>('span.truncate');
+    expect(label?.textContent).toBe(longName);
+    expect(label?.getAttribute('title')).toBe(longName);
   });
 
   it('passes the exact repository and updated values to keyed handlers', async () => {

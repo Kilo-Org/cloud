@@ -1,5 +1,8 @@
-# Exhaustive Cloudflare Zones (7/7), Turnstile Widgets (2/2), and non-Bouncer Zero Trust Access Apps (3/3)
+# Exhaustive Cloudflare Zones (7/7) and non-Bouncer Zero Trust Access Apps (3/3)
 # in account e115e769bcdd4c3d66af59d3332cb394 (Bouncer Admin lives in Kilo-Org/bouncer/infra/).
+# Note: Turnstile widgets (0x4AAAAAAB1etOa0J3__watr, 0x4AAAAAAGf6ms6rusQO-TwK) are intentionally
+# excluded until OpenTofu KMS state encryption is enabled, because provider v5.30.0 persists
+# Turnstile secret keys into state on Read/Import.
 # Every resource MUST keep `lifecycle { prevent_destroy = true }`.
 
 locals {
@@ -11,21 +14,6 @@ locals {
     kilo_sts_dev        = { id = "9015982a6cbafaed20fc9ed84b5fdaca", name = "kilo-sts.dev" }
     kilousercontent_com = { id = "c37507f74abf24160449831e998a03cc", name = "kilousercontent.com" }
     pinchbench_com      = { id = "8db00ed640f6e40ff82a16a44fe664e6", name = "pinchbench.com" }
-  }
-
-  turnstile_widgets = {
-    kilo_code_login = {
-      sitekey = "0x4AAAAAAB1etOa0J3__watr"
-      name    = "Kilo Code Login protection"
-      domains = ["api.kilo.ai", "app.kilo.ai", "app.kilocode.ai"]
-      mode    = "managed"
-    }
-    uts = {
-      sitekey = "0x4AAAAAAGf6ms6rusQO-TwK"
-      name    = "uts"
-      domains = ["uts.kiloapps.io"]
-      mode    = "managed"
-    }
   }
 
   access_apps = {
@@ -63,25 +51,6 @@ resource "cloudflare_zone" "all" {
   lifecycle {
     prevent_destroy = true
     ignore_changes  = [type, paused, vanity_name_servers]
-  }
-}
-
-import {
-  for_each = local.turnstile_widgets
-  to       = cloudflare_turnstile_widget.all[each.key]
-  id       = "${var.cloudflare_account_id}/${each.value.sitekey}"
-}
-
-resource "cloudflare_turnstile_widget" "all" {
-  for_each   = local.turnstile_widgets
-  account_id = var.cloudflare_account_id
-  name       = each.value.name
-  domains    = each.value.domains
-  mode       = each.value.mode
-
-  lifecycle {
-    prevent_destroy = true
-    ignore_changes  = [bot_fight_mode, clearance_level, ephemeral_id, offlabel, region]
   }
 }
 

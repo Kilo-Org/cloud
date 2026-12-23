@@ -1,4 +1,9 @@
-import { KILO_WEB_CLIENT_ID, audienceOfScope, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_BROWSER_SESSION_READ_SCOPE,
+  audienceOfScope,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -203,7 +208,7 @@ export async function exchangeWebCode(
       eq(lockedCode.accountId, prepared.subject),
       gt(lockedCode.authTime, prepared.freshAfter.toISOString()),
       isNull(lockedCode.orgId),
-      sql`${lockedCode.scopes} = ARRAY['uts:browser-session.read']::text[]`,
+      sql`${lockedCode.scopes} = ARRAY[${UTS_BROWSER_SESSION_READ_SCOPE}]::text[]`,
       gt(lockedCode.expiresAt, sql`now()`)
     );
     const recoverySessionPredicates = and(

@@ -1,4 +1,4 @@
-import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import { KILO_WEB_CLIENT_ID, UTS_BROWSER_SESSION_READ_SCOPE } from '@kilocode/uts-contracts';
 import { getTableName, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
@@ -114,6 +114,7 @@ function fakeTx(respond: (call: Call) => unknown) {
   const select = (fields: unknown) => {
     const tables: string[] = [];
     let text = '';
+    let params: readonly unknown[] = [];
     let lock = '';
     const builder = {
       from(table: unknown) {
@@ -125,7 +126,9 @@ function fakeTx(respond: (call: Call) => unknown) {
         return builder;
       },
       where(condition: SQL) {
-        text = dialect.sqlToQuery(condition).sql;
+        const compiled = dialect.sqlToQuery(condition);
+        text = compiled.sql;
+        params = compiled.params;
         return builder;
       },
       for(mode: string, options?: { of?: unknown }) {
@@ -148,7 +151,7 @@ function fakeTx(respond: (call: Call) => unknown) {
           projection: sqlText(fields),
           projectionFields,
           lock,
-          params: [],
+          params,
         });
         return Promise.resolve(respond(call) ?? []).then(onFulfilled, onRejected);
       },
@@ -469,6 +472,7 @@ describe('personal authorization-code exchange authority fence', () => {
         call.lock.includes('browser_sessions')
     );
     expect(recoverySelect).toBeDefined();
+    expect(recoverySelect?.params).toContain(UTS_BROWSER_SESSION_READ_SCOPE);
     const sessionLive = recoverySelect?.projectionFields.sessionLive ?? '';
     expect(sessionLive).toContain('revocations');
     expect(sessionLive).toContain('subject_cutoff');

@@ -119,10 +119,7 @@ export function rehydrateSshSessions(options: RehydrateOptions): Promise<Rehydra
   return promise;
 }
 
-async function runRehydration(
-  ownerUserId: string | null,
-  authEpoch: number
-): Promise<Rehydration> {
+async function runRehydration(ownerUserId: string | null, authEpoch: number): Promise<Rehydration> {
   try {
     return await adoptRegistrySessions(ownerUserId, authEpoch);
   } catch {

@@ -74,11 +74,7 @@ export function clearSshSessions(): Promise<void> {
   const ownerTeardown = clearSshSessionOwner();
 
   return enqueueSshClear(async () => {
-    await Promise.all([
-      forwardsTeardown,
-      ownerTeardown,
-      disconnectTrackedAndRegistry(tracked),
-    ]);
+    await Promise.all([forwardsTeardown, ownerTeardown, disconnectTrackedAndRegistry(tracked)]);
   });
 }
 

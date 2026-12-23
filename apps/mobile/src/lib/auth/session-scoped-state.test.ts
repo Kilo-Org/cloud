@@ -192,11 +192,12 @@ const fakeFs = vi.hoisted(() => {
     }
   }
 
-  const paths: { appleSharedContainers: Record<string, string>; cache: string; document: string } = {
-    appleSharedContainers: {},
-    cache: 'file:///cache',
-    document: 'file:///documents',
-  };
+  const paths: { appleSharedContainers: Record<string, string>; cache: string; document: string } =
+    {
+      appleSharedContainers: {},
+      cache: 'file:///cache',
+      document: 'file:///documents',
+    };
 
   return {
     Directory: DirectoryMock,

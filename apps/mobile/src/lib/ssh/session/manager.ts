@@ -17,11 +17,7 @@ import {
   disconnectSequentially,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
-import {
-  clearSshSessionOwner,
-  getActiveSshAccountUserId,
-  recordSshSessionOwner,
-} from './owner';
+import { clearSshSessionOwner, getActiveSshAccountUserId, recordSshSessionOwner } from './owner';
 import {
   answerPrompts,
   handleDisconnect,

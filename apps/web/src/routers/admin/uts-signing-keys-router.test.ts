@@ -224,32 +224,18 @@ describe('admin.signingKeys.revoke', () => {
     );
   });
 
-  it('still accepts an unbound staff token during dual-accept rollout', async () => {
-    revokeKid.mockResolvedValue({
-      outcome: 'revoked',
-      answer: { kid: KID, signer: 3, revokeUntil: REVOKE_UNTIL },
-    });
+  it('rejects an unbound staff token as BAD_GATEWAY without calling UTS revoke-kid', async () => {
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
         const sessionId = crypto.randomUUID();
         const { operator, caller } = await superadminCaller(sessionId);
         await insertRevokeStepUpProof(operator.id, sessionId);
-        const token = await givenStaffTokenMint(operator.id, sessionId, null);
+        await givenStaffTokenMint(operator.id, sessionId, null);
 
         await expect(
           caller.admin.signingKeys.revoke({ kid: KID, reason: 'key material exposed' })
-        ).resolves.toEqual({
-          outcome: 'revoked',
-          kid: KID,
-          signer: 3,
-          revokeUntil: REVOKE_UNTIL,
-        });
-        expect(mockMintAccountToken).toHaveBeenCalledWith(
-          HANDLE,
-          { scope: 'uts:keys.revoke-kid', revokeKid: KID },
-          undefined
-        );
-        expect(revokeKid).toHaveBeenCalledWith({ kid: KID, staffAccessToken: token });
+        ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+        expect(revokeKid).not.toHaveBeenCalled();
       })
     );
   });

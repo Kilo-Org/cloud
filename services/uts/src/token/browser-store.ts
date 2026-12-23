@@ -199,19 +199,21 @@ export async function mintBrowserToken(
     };
     authTime = confirmation.verifiedAt;
     amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else if (input.stepUp) {
+  } else if (scope === UTS_KEYS_REVOKE_KID_SCOPE || input.stepUp) {
     // Only the staff step-up ceremony's own proof for this exact scope opens a step-up-gated
     // staff scope: a generic step-up, a legacy unbound `staff` proof, or a proof for another
     // scope never does.
     const expectedPurpose = staffStepUpPurposeForScope(scope);
     if (
+      !input.stepUp ||
       !fresh_passkey ||
       expectedPurpose === null ||
       live.handleStepUpPurpose !== expectedPurpose
     ) {
       return { outcome: 'step_up_required' };
     }
-    if (scope === UTS_KEYS_REVOKE_KID_SCOPE && input.revokeKid !== undefined) {
+    if (scope === UTS_KEYS_REVOKE_KID_SCOPE) {
+      if (input.revokeKid === undefined) return { outcome: 'step_up_required' };
       decisionBinding = { action: 'revoke_kid', kid: input.revokeKid };
     }
   }

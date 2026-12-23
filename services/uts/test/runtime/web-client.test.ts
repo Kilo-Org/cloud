@@ -2605,15 +2605,11 @@ describe('revoke-kid staff mint', () => {
     });
   });
 
-  it('still mints an unbound token when revoke_kid is omitted during dual-accept rollout', async () => {
+  it('rejects missing revoke_kid on uts:keys.revoke-kid with invalid_request', async () => {
     const { response, calls } = await mintRevokeKid({});
-    expect(response.status).toBe(200);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.input).not.toHaveProperty('revokeKid');
-    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
-    const claims = decodeJwt(access_token);
-    expect(claims).toMatchObject({ scope: UTS_KEYS_REVOKE_KID_SCOPE, aud: 'uts' });
-    expect(claims.decision_binding).toBeUndefined();
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
   });
 
   it.each([

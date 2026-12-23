@@ -333,7 +333,7 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       kind: 'revoke',
       body: { actor: 'system:fixture', reason: 'access_block' },
       lease_id: randomUUID(),
-      due_at: sql`clock_timestamp() - interval '61 seconds'`,
+      due_at: sql`clock_timestamp() + interval '30 seconds'`,
     });
     try {
       expireHeartbeat();

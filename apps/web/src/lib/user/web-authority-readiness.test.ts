@@ -105,7 +105,7 @@ it('stays ready while a fresh live outbox row is within the lag threshold', asyn
   expect(heartbeat).toHaveBeenCalledTimes(1);
 });
 
-it('blocks readiness when a live outbox row exceeds the lag threshold', async () => {
+it('stays ready during an active first-attempt delivery lease', async () => {
   const subject = await seedUser();
   await db.insert(uts_web_authority_outbox).values({
     operation_id: randomUUID(),
@@ -114,13 +114,66 @@ it('blocks readiness when a live outbox row exceeds the lag threshold', async ()
     source_version: 7,
     kind: 'revoke',
     body: { actor, reason: 'access_block' },
-    due_at: sql`clock_timestamp() - interval '61 seconds'`,
+    attempts: 1,
+    lease_id: randomUUID(),
+    due_at: sql`clock_timestamp() + interval '30 seconds'`,
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+  ).resolves.toBe(true);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['overdue unclaimed row', 0, false, `clock_timestamp() - interval '61 seconds'`],
+  ['failed first attempt in backoff', 1, false, `clock_timestamp() + interval '300 seconds'`],
+  ['retrying second attempt', 2, true, `clock_timestamp() + interval '30 seconds'`],
+  ['expired first-attempt lease', 1, true, `clock_timestamp() - interval '1 second'`],
+] as const)('blocks readiness on %s', async (_label, attempts, leased, dueAtExpr) => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'revoke',
+    body: { actor, reason: 'access_block' },
+    attempts,
+    lease_id: leased ? randomUUID() : null,
+    due_at: sql.raw(dueAtExpr),
   });
   const heartbeat = jest.fn(async () => 'accepted' as const);
 
   await expect(
     renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
   ).resolves.toBe(false);
+  expect(heartbeat).not.toHaveBeenCalled();
+});
+
+it('blocks hold readiness on a credential_recovery_required row for the same subject', async () => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'credential-removal',
+    body: { actor, credential: { kind: 'passkey', credential_id: 'readiness-fixture' } },
+    dead_reason: 'credential_recovery_required',
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    withWebAuthorityReadiness(
+      AbortSignal.timeout(5_000),
+      async () => 'prepared' as const,
+      { intentId: randomUUID(), subject },
+      async () => undefined,
+      heartbeat
+    )
+  ).resolves.toBeUndefined();
   expect(heartbeat).not.toHaveBeenCalled();
 });
 

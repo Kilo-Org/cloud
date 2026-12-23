@@ -67,13 +67,21 @@ export async function withWebAuthorityReadiness<T>(
   const exclude = allowed
     ? sql`AND ${uts_web_authority_intents.intent_id} <> ${allowed.intentId}`
     : sql``;
-  const subjectOutboxFilter = allowed?.subject ? sql`OR q.subject = ${allowed.subject}` : sql``;
+  const subjectOutboxCheck = allowed?.subject
+    ? sql`OR EXISTS (
+        SELECT 1 FROM ${uts_web_authority_outbox} s
+        WHERE s.subject = ${allowed.subject}
+          AND NOT ${retiredWebAuthorityRow('s')}
+      )`
+    : sql``;
   // Start the monotonic budget before reading the primary clock. The DB floors
   // that clock to milliseconds, so subtract one millisecond conservatively.
   const deadlineAt = performance.now() + heartbeatWindowMs - 1;
   // UTS already recorded a removal that ended in credential recovery, so that dead row fences
-  // only its own subject; an `invalid_event` row UTS never applied or a stalled outbox row
-  // still fails global readiness closed.
+  // only its own subject (checked in `subjectOutboxCheck`); globally, only a freshly enqueued
+  // unclaimed row within `WEB_AUTHORITY_OUTBOX_LAG_MS` or a live first-attempt delivery lease
+  // (`attempts = 1` with unexpired lease) stays non-blocking. Any dead row, retrying/backed-off
+  // row, expired lease, or overdue unclaimed row fails global readiness closed.
   const { rows } = await db.execute<{
     settled: boolean;
     generation: string;
@@ -84,13 +92,23 @@ export async function withWebAuthorityReadiness<T>(
         SELECT 1 FROM ${uts_web_authority_outbox} q
         WHERE NOT ${retiredWebAuthorityRow('q')}
           AND q.dead_reason IS DISTINCT FROM 'credential_recovery_required'
-          AND (
-            q.dead_reason IS NOT NULL
-            OR q.due_at <= clock_timestamp() - (${WEB_AUTHORITY_OUTBOX_LAG_MS}::int * interval '1 millisecond')
-            ${subjectOutboxFilter}
+          AND NOT (
+            q.dead_reason IS NULL
+            AND (
+              (
+                q.attempts = 0
+                AND q.lease_id IS NULL
+                AND q.due_at > clock_timestamp() - (${WEB_AUTHORITY_OUTBOX_LAG_MS}::int * interval '1 millisecond')
+              ) OR (
+                q.attempts = 1
+                AND q.lease_id IS NOT NULL
+                AND q.due_at > clock_timestamp()
+              )
+            )
           )
-      ) OR
-      EXISTS (
+      )
+      ${subjectOutboxCheck}
+      OR EXISTS (
         SELECT 1 FROM ${uts_web_authority_intents}
         WHERE NOT (${uts_web_authority_intents.phase} = 'committed'
           AND ${uts_web_authority_intents.recovery_required})

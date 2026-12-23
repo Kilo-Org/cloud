@@ -80,6 +80,7 @@ export interface ProxyClaimDeps {
   assignTimeoutMs?: number;
   imdsConfirmTimeoutMs?: number;
   signalTimeoutMs?: number;
+  failureSignalTimeoutMs?: number;
 }
 
 function ownsAddressAndEip(
@@ -189,12 +190,79 @@ function isStackNotSignaling(error: unknown): boolean {
   );
 }
 
+const DEFAULT_FAILURE_SIGNAL_TIMEOUT_MS = 30_000;
+const FAILURE_SIGNAL_MAX_ATTEMPTS = 5;
+
+function isRetryableFailureSignalError(error: unknown): boolean {
+  if (!(error instanceof AwsRequestError)) return true;
+  if (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500) {
+    return true;
+  }
+  return (
+    error.code === 'Throttling' ||
+    error.code === 'ThrottlingException' ||
+    error.code === 'RequestLimitExceeded'
+  );
+}
+
 async function releaseClaim(deps: ProxyClaimDeps, interfaceId: string | undefined) {
   const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
   await deps.removeReadyMarker(readyFile).catch(() => {});
   await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
-  if (interfaceId) {
-    await deps.aws.unassignPrivateIpAddress(interfaceId, deps.config.proxyAddress).catch(() => {});
+  let resolvedInterfaceId = interfaceId;
+  if (!resolvedInterfaceId) {
+    // The readiness loop may fail before capturing IMDS state; fall back to a best-effort lookup
+    // so the claimed address is still released from this ENI.
+    resolvedInterfaceId = await deps
+      .networkState()
+      .then(state => state.interfaceId)
+      .catch(() => undefined);
+  }
+  if (resolvedInterfaceId) {
+    await deps.aws
+      .unassignPrivateIpAddress(resolvedInterfaceId, deps.config.proxyAddress)
+      .catch(() => {});
+  }
+}
+
+type FailureSignalOutcome =
+  | { outcome: 'signaled' }
+  | { outcome: 'skipped' }
+  | { outcome: 'failed'; error: unknown };
+
+async function signalFailureWithRetry(
+  deps: ProxyClaimDeps,
+  input: { sleep: (ms: number) => Promise<void>; now: () => number }
+): Promise<FailureSignalOutcome> {
+  const deadline = input.now() + (deps.failureSignalTimeoutMs ?? DEFAULT_FAILURE_SIGNAL_TIMEOUT_MS);
+  let attempts = 0;
+  let backoffMs = 250;
+  let lastError: unknown;
+  while (true) {
+    try {
+      await deps.aws.signalResource(
+        deps.config.stackName,
+        deps.config.proxyResourceId,
+        deps.identity.instanceId,
+        'FAILURE'
+      );
+      return { outcome: 'signaled' };
+    } catch (error) {
+      if (isStackNotSignaling(error)) return { outcome: 'skipped' };
+      lastError = error;
+      attempts += 1;
+      if (
+        !isRetryableFailureSignalError(error) ||
+        attempts >= FAILURE_SIGNAL_MAX_ATTEMPTS ||
+        input.now() >= deadline
+      ) {
+        return { outcome: 'failed', error: lastError };
+      }
+      const waitMs = Math.min(backoffMs, deadline - input.now());
+      if (waitMs <= 0) return { outcome: 'failed', error: lastError };
+      await input.sleep(waitMs);
+      backoffMs = Math.min(backoffMs * 2, 10_000);
+    }
   }
 }
 
@@ -206,14 +274,10 @@ async function rollbackAfterClaimFailure(
   // A preflight failure claimed nothing, so the live proxy keeps its ready marker and address.
   if (interfaceId) await releaseClaim(deps, interfaceId);
   if (signalFailure) {
-    await deps.aws
-      .signalResource(
-        deps.config.stackName,
-        deps.config.proxyResourceId,
-        deps.identity.instanceId,
-        'FAILURE'
-      )
-      .catch(() => {});
+    await signalFailureWithRetry(deps, {
+      sleep: deps.sleep ?? (ms => delay(ms)),
+      now: deps.now ?? Date.now,
+    });
   }
 }
 
@@ -545,16 +609,11 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySigna
     }
   } catch (error) {
     // Only a stack that still waits for this signal may fail and release .10. A rejected FAILURE
-    // means the stack finished creating, so the healthy proxy keeps its address.
-    try {
-      await deps.aws.signalResource(
-        deps.config.stackName,
-        deps.config.proxyResourceId,
-        deps.identity.instanceId,
-        'FAILURE'
-      );
-    } catch (signalError) {
-      if (!isStackNotSignaling(signalError)) throw error;
+    // means the stack finished creating, so the healthy proxy keeps its address. Transient
+    // FAILURE-signal errors are retried with a bounded budget; regardless of how signaling ends
+    // (except for a completed stack), release the claimed address before surfacing the error.
+    const failure = await signalFailureWithRetry(deps, { sleep, now });
+    if (failure.outcome === 'skipped') {
       await markSignaled();
       return { signaled: 'skipped' };
     }

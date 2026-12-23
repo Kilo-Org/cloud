@@ -60,7 +60,7 @@ describe('startFakeSts', () => {
         workload: 'feed',
         audience: 'other-audience',
         scope: 'other:read',
-        environment: 'staging',
+        environment: 'production',
       })
     );
 
@@ -69,7 +69,8 @@ describe('startFakeSts', () => {
     expect(payload.req).toBe('feed');
     expect(payload.aud).toBe('other-audience');
     expect(payload.scope).toBe('other:read');
-    expect(payload.env).toBe('staging');
+    expect(payload.env).toBe('production');
+    expect(ServiceTokenClaimsSchema.safeParse(payload).success).toBe(true);
   });
 
   it('keeps expired tokens with the legacy issued and expiration times', async () => {

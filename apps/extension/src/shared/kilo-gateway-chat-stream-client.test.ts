@@ -454,8 +454,8 @@ describe('kilo gateway chat stream client', () => {
     const reasoningDeltas: string[] = [];
     const malformedPayloads = [
       '{"choices":{"delta":{"content":"leaked-content"}}}',
-      '{"choices":["bad",{"delta":{"content":"leaked-content"}}]}',
-      '{"choices":[{"delta":"bad","finish_reason":"stop"}]}',
+      '{"choices":[{"delta":{"content":"leaked-content"}},"bad"]}',
+      '{"choices":[{"delta":{"content":"leaked-content"}},{"delta":"bad","finish_reason":"stop"}]}',
       '{"choices":[{"delta":{"content":42,"reasoning":"leaked-reasoning"}}]}',
       '{"choices":[{"delta":{"content":"leaked-content","reasoning":42}}]}',
       '{"choices":[{"delta":{"content":"leaked-content","reasoning_details":"bad"}}]}',

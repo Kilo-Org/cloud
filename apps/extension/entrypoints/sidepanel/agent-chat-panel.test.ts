@@ -69,8 +69,8 @@ vi.mock('./account-credential-context', () => ({
 vi.mock('./agent-conversation-storage', async importOriginal => {
   const actual = await importOriginal<typeof import('./agent-conversation-storage')>();
   const { useCallback, useState } = await import('react');
-  const { getDefaultStore } = await import('jotai');
-  const { conversationStoreAtom } = await import('./agent-chat-atoms');
+  const { getDefaultStore: getJotaiStore } = await import('jotai');
+  const { conversationStoreAtom: storeAtom } = await import('./agent-chat-atoms');
 
   return {
     ...actual,
@@ -97,7 +97,7 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
 
           const next = typeof update === 'function' ? update(current) : update;
           panelFixture.conversationStore = next;
-          getDefaultStore().set(conversationStoreAtom, next);
+          getJotaiStore().set(storeAtom, next);
           setStoreState(next);
         },
         []

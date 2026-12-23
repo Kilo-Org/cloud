@@ -521,28 +521,38 @@ export function isClosingDelimiterQuote(
   // Segment-bounded sensitive key check covering upstream `isSensitiveFieldKey`,
   // `EQUALS_EXTRA_KEY_RE` (`key`, `signature`, `code`), and Sentry's `session` key,
   // while rejecting random base64 tokens that merely end with substrings like `jwt`/`dsn`.
+  // Full follow-up sensitive key check covering `isSensitiveFieldKey`, `EQUALS_EXTRA_KEY_RE`
+  // (`key`, `signature`, `code`), and Sentry's `session` key, while rejecting base64 values that
+  // happen to contain a short substring (`jwt`, `dsn`, `pat`) without a segment/camelCase boundary.
   const isFollowupSensitiveKey = (key: string): boolean => {
-    const segments = key
-      .toLowerCase()
-      .split(/[_.-]+/)
-      .filter(Boolean);
-    if (segments.length === 0) return false;
-    const last = segments[segments.length - 1] ?? '';
-    if (last === 'key' || last === 'signature' || last === 'code' || last === 'session') {
-      return true;
+    if (EQUALS_EXTRA_KEY_RE.test(key) || /(?:^|[_.-])session$/i.test(key)) return true;
+    if (!isSensitiveFieldKey(key)) return false;
+    // If matched only via a short 3-letter token (`jwt`/`dsn`/`pat`), require a word or camelCase boundary.
+    if (/(?:jwt|dsn|pat)/i.test(key)) {
+      const hasBoundedShort =
+        /(?:^|[_.-])(?:jwt|dsn|pat)(?:$|[_.-])/i.test(key) ||
+        /[a-z](?:Jwt|Dsn|Pat)(?:$|[A-Z_.-])/.test(key);
+      if (
+        !hasBoundedShort &&
+        !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))
+      ) {
+        return false;
+      }
     }
-    return segments.some(seg =>
-      /^(?:password|passwd|pwd|secret|token|tokens|apikey|auth|authorization|bearer|pat|jwt|dsn|cookie|cookies|credential|credentials|privatekey|accesskey|secretkey|signingkey|sessionkey|encryptionkey|masterkey|servicekey|hmackey|passphrase|clientsecret|apitoken|authtoken|accesstoken|refreshtoken|idtoken|sessionid|sessiontoken)$/.test(
-        seg
-      )
-    );
+    return true;
   };
+  // Disjoint separator (`[ \t,;}\])]+`) cannot match inside the value class (`[^\s,;}\])]`),
+  // guaranteeing linear-time matching with zero catastrophic backtracking while supporting both
+  // `key=value` and `key: value` intermediate fields and closing delimiters (`}`, `]`, `)`).
+  const INTERMEDIATE_FIELD_START_RE =
+    /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])]|[ \t]*:[ \t]*[^\s,;}\])])/;
   const STRUCTURED_TRAILING_KEY_RE =
-    /^[ \t]*(?:[,;}\])][ \t]*)*(?:[A-Za-z0-9_.-]+[ \t]*=[^\s,;}\])]+[ \t,;]*)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+    /^[ \t]*(?:[,;}\])][ \t]*)*(?:[A-Za-z0-9_.-]+(?:[ \t]*=[^=\s,;}\])][^\s,;}\])]*|[ \t]*:[ \t]*[^\s,;}\])]+)[ \t,;}\])]+)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
   const hasNextQuoteAfterSensitiveKey = (start: number): boolean => {
-    const scanLimit = Math.min(text.length, start + 4096);
+    // Match the exact first closing quote that `scanQuotedValue` would consume (no 4096 cap, no
+    // apostrophe skipping) so `isClosingDelimiterQuote` stays 1:1 with `scanQuotedValue`.
     let i = start;
-    while (i < scanLimit) {
+    while (i < text.length) {
       const c = text[i];
       if (c === '\\') {
         let bs = 0;
@@ -565,16 +575,9 @@ export function isClosingDelimiterQuote(
         continue;
       }
       if (c === quote && escapeDepth === 0) {
-        const isWordApostrophe =
-          quote === "'" &&
-          i > 0 &&
-          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
-          /[A-Za-z]/.test(text[i + 1] ?? '');
-        if (!isWordApostrophe) {
-          const prefix = text.slice(Math.max(start, i - 64), i);
-          const m = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
-          return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + 1 < text.length;
-        }
+        const prefix = text.slice(Math.max(start, i - 64), i);
+        const m = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+        return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + 1 < text.length;
       }
       i += 1;
     }
@@ -590,15 +593,13 @@ export function isClosingDelimiterQuote(
     const restOfLine = text.slice(afterQuote, lineEnd);
     return (
       INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
-      (/^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine) &&
-        hasNextQuoteAfterSensitiveKey(afterQuote))
+      (INTERMEDIATE_FIELD_START_RE.test(restOfLine) && hasNextQuoteAfterSensitiveKey(afterQuote))
     );
   }
   if (nextQuote.kind === 'capped') {
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      (/^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head) &&
-        hasNextQuoteAfterSensitiveKey(afterQuote)) ||
+      (INTERMEDIATE_FIELD_START_RE.test(head) && hasNextQuoteAfterSensitiveKey(afterQuote)) ||
       (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }

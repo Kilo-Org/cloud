@@ -3,10 +3,11 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import { gte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { relayWatches } from '../db/relay-sqlite-schema';
+import { relayRates, relayWatches } from '../db/relay-sqlite-schema';
 import { mintTicket, type LiveRole } from '../live/ticket';
 import type { Principal } from '../protocol';
 import { grant, newSessionID, personal, testEnv } from '../../test/helpers';
@@ -28,39 +29,55 @@ type Internals = {
   earliestSocketExpAt: number | null;
   earliestViewerExpAt: number | null;
   earliestReauthAt: number | null;
+  nextRateExpiryAt: number | null | undefined;
   saveAttachment(ws: WebSocket, state: TestAttachment): boolean;
   close(ws: WebSocket, state: TestAttachment, code: number, reason: string): void;
+  notifyWatch(ticket: unknown): Promise<void>;
+  schedule(): Promise<void>;
 };
 
 const sockets: WebSocket[] = [];
 const drains: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
-  for (const ws of sockets) {
-    if (ws.readyState < WebSocket.CLOSING) ws.close(1000, 'Test finished');
-  }
-  const closed = Promise.all(
-    sockets.map(
-      ws =>
-        new Promise<void>(resolve => {
-          if (ws.readyState === WebSocket.CLOSED) resolve();
-          else ws.addEventListener('close', () => resolve(), { once: true });
-        })
-    )
-  );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<void>(resolve => {
-    timer = setTimeout(resolve, 500);
-  });
+  let failure: unknown;
   try {
-    await Promise.race([closed, timeout]);
+    for (const ws of sockets) {
+      if (ws.readyState < WebSocket.CLOSING) ws.close(1000, 'Test finished');
+    }
+    const closed = Promise.all(
+      sockets.map(
+        ws =>
+          new Promise<void>(resolve => {
+            if (ws.readyState === WebSocket.CLOSED) resolve();
+            else ws.addEventListener('close', () => resolve(), { once: true });
+          })
+      )
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, 500);
+    });
+    try {
+      await Promise.race([closed, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    for (const drain of drains) {
+      try {
+        await drain();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+  } catch (error) {
+    failure ??= error;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    sockets.length = 0;
+    drains.length = 0;
+    vi.restoreAllMocks();
   }
-  for (const drain of drains) await drain();
-  sockets.length = 0;
-  drains.length = 0;
-  vi.restoreAllMocks();
+  if (failure !== undefined) throw failure;
 });
 
 async function setup() {
@@ -76,8 +93,11 @@ async function setup() {
     };
     drains.push(() =>
       runInDurableObject(stub, async () => {
-        await waitOnExecutionContext(deferred);
-        state.waitUntil = originalWaitUntil;
+        try {
+          await waitOnExecutionContext(deferred);
+        } finally {
+          state.waitUntil = originalWaitUntil;
+        }
       })
     );
   });
@@ -101,7 +121,7 @@ async function setup() {
     sockets.push(ws);
     return ws;
   }
-  return { principal, sessionID, stub, connect };
+  return { principal, sessionID, stub, connect, ticket };
 }
 
 function serverSockets(state: StateLike): [WebSocket, TestAttachment][] {
@@ -155,6 +175,7 @@ describe('SessionRelayDO dead socket fault isolation', () => {
       failAttachmentWrites(deadSocket);
       const healthySend = vi.spyOn(healthySocket, 'send');
       const db = drizzle(state.storage);
+      db.delete(relayRates).where(gte(relayRates.count, 0)).run();
       db.insert(relayWatches)
         .values({
           user_id: principal.userID,
@@ -175,15 +196,27 @@ describe('SessionRelayDO dead socket fault isolation', () => {
       expect(relay.watchRefreshAt).toBeGreaterThan(Date.now());
       expect(await state.storage.getAlarm()).toBe(exp * 1000);
 
-      // Repeated close on an already-closed attachment is a no-op without duplicate fanout.
+      // Repeated close on an already-closed attachment is a no-op without duplicate work.
+      const notifyWatch = vi.spyOn(relay, 'notifyWatch');
+      const deadlinesBefore = [
+        relay.earliestSocketExpAt,
+        relay.earliestViewerExpAt,
+        relay.earliestReauthAt,
+      ] as const;
       const callsBefore = healthySend.mock.calls.length;
       expect(() => relay.close(deadSocket, dead, 1011, 'Duplicate close')).not.toThrow();
       expect(healthySend.mock.calls.length).toBe(callsBefore);
+      expect(notifyWatch).not.toHaveBeenCalled();
+      expect([
+        relay.earliestSocketExpAt,
+        relay.earliestViewerExpAt,
+        relay.earliestReauthAt,
+      ]).toEqual(deadlinesBefore);
     });
   });
 
   it('closes and evicts a viewer whose subscribe attachment write fails and still schedules', async () => {
-    const { stub, connect } = await setup();
+    const { principal, sessionID, stub, connect } = await setup();
     await connect('viewer');
 
     await runInDurableObject(stub, async (instance, state) => {
@@ -191,6 +224,26 @@ describe('SessionRelayDO dead socket fault isolation', () => {
       const [ws, persisted] = serverSockets(state)[0] ?? [];
       if (!ws || !persisted) throw new Error('Missing viewer socket');
       const attachment = relay.attachments.get(ws) ?? persisted;
+      attachment.ticket.exp = Math.floor(Date.now() / 1000) + 3600;
+      expect(relay.saveAttachment(ws, attachment)).toBe(true);
+
+      const db = drizzle(state.storage);
+      db.delete(relayRates).where(gte(relayRates.count, 0)).run();
+      db.insert(relayWatches)
+        .values({
+          user_id: principal.userID,
+          tenant: principal.tenant,
+          session_id: sessionID,
+        })
+        .onConflictDoNothing()
+        .run();
+      relay.hasWatches = true;
+      relay.nextRateExpiryAt = null;
+      relay.watchRefreshAt = Date.now() + 75_000;
+      await relay.schedule();
+      const alarmBefore = await state.storage.getAlarm();
+      expect(alarmBefore).toBe(relay.watchRefreshAt);
+
       failAttachmentWrites(ws);
 
       await expect(
@@ -199,8 +252,37 @@ describe('SessionRelayDO dead socket fault isolation', () => {
 
       expect(attachment.closed).toBe(true);
       expect(relay.attachments.has(ws)).toBe(false);
-      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+      expect(relay.earliestSocketExpAt).toBeNull();
+      expect(relay.earliestViewerExpAt).toBeNull();
+      expect(relay.earliestReauthAt).toBeNull();
+      const rate = db.select({ window: relayRates.window }).from(relayRates).limit(1).get();
+      if (!rate) throw new Error('Missing viewer rate row');
+      const rateExpiry = (rate.window + 1) * 60_000;
+      expect(rateExpiry).not.toBe(alarmBefore);
+      expect(await state.storage.getAlarm()).toBe(rateExpiry);
     });
+  });
+
+  it('rejects a handshake with 503 when initial attachment persistence fails', async () => {
+    const { stub, ticket } = await setup();
+    const token = await ticket('viewer');
+    const failing = vi.spyOn(WebSocket.prototype, 'serializeAttachment').mockImplementation(() => {
+      throw new Error('Injected handshake attachment failure');
+    });
+    try {
+      const response = await stub.fetch(
+        new Request('https://example.test/', {
+          headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBeTruthy();
+      expect(await response.json()).toEqual({
+        error: { code: 'service_unavailable', message: 'Relay transport unavailable' },
+      });
+    } finally {
+      failing.mockRestore();
+    }
   });
 
   it('reports saveAttachment failure for closed sockets and keeps deadlines coherent', async () => {

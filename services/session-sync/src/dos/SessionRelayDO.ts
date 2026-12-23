@@ -169,8 +169,11 @@ export class SessionRelayDO extends DurableObject<Env> {
     const server = pair[1];
     const state: Attachment = { ticket, subscribed: false, reauthNotified: false, closed: false };
     this.ctx.acceptWebSocket(server);
-    if (!this.saveAttachment(server, state))
+    if (!this.saveAttachment(server, state)) {
       this.close(server, state, 1011, 'Transport unavailable');
+      await this.schedule();
+      return error(503, 'service_unavailable', 'Relay transport unavailable');
+    }
     if (!state.closed)
       this.control(server, 'hello', {
         seq: this.seq,

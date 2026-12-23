@@ -1514,17 +1514,56 @@ export type KiloSdkMessageHistory = z.infer<typeof kiloSdkMessageHistorySchema>;
  */
 export const MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES = 64;
 
-const utf8Encoder = new TextEncoder();
+const SAFE_JSON_ASCII_STRING = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value).slice(1, -1)`: the JSON-escaped
+ * string content without its surrounding quotes.
+ */
+export function jsonEscapedStringUtf8ByteLength(value: string): number {
+  if (SAFE_JSON_ASCII_STRING.test(value)) return value.length;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0c ||
+      code === 0x0d
+    ) {
+      bytes += 2;
+    } else if (code < 0x20) {
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 /**
  * True when a message identity fits the cursor id length. Ingest uses the same
  * rule so every stored identity can be encoded back into a cursor.
  */
 export function fitsKiloSdkMessagesCursorId(id: string): boolean {
-  return (
-    utf8Encoder.encode(JSON.stringify(id).slice(1, -1)).length <=
-    MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES
-  );
+  return jsonEscapedStringUtf8ByteLength(id) <= MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES;
 }
 
 /**

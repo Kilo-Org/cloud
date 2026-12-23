@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
 import { HyperdriveClient } from '../../src/rotation/hyperdrive';
 
 /** A config origin as the API returns it. */
@@ -45,6 +46,16 @@ function client(answers: (() => Response | Promise<Response>)[], seen: Seen[]): 
     }
   );
 }
+
+let stubServer: Server | null = null;
+
+afterEach(async () => {
+  const active = stubServer;
+  stubServer = null;
+  if (active === null) return;
+  active.closeAllConnections();
+  await new Promise<void>(resolve => active.close(() => resolve()));
+});
 
 describe('HyperdriveClient', () => {
   it('reads a config origin with the bearer token', async () => {
@@ -132,6 +143,154 @@ describe('HyperdriveClient', () => {
       detail: 'config origin holds fields the switch does not rebuild: access_client_id',
     });
     expect(seen.map(request => request.method)).toEqual(['GET']);
+  });
+
+  it('treats truncated, empty, errored, and timed-out 2xx answers as unreachable', async () => {
+    const failingBody = (name: string): Response => {
+      const error = new Error('body failed');
+      error.name = name;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(error);
+          },
+        }),
+        { status: 200 }
+      );
+    };
+    const cases: Array<{ label: string; answer: () => Response; detail: string }> = [
+      {
+        label: 'truncated JSON',
+        answer: () => new Response('{"success":true,"result":', { status: 200 }),
+        detail: 'config response truncated',
+      },
+      {
+        label: 'empty body',
+        answer: () => new Response('', { status: 200 }),
+        detail: 'config response truncated',
+      },
+      {
+        label: 'stream error',
+        answer: () => failingBody('Error'),
+        detail: 'cloudflare request failed',
+      },
+      {
+        label: 'mid-body timeout',
+        answer: () => failingBody('TimeoutError'),
+        detail: 'cloudflare request timed out',
+      },
+    ];
+    for (const fault of cases) {
+      expect(await client([fault.answer], []).read('c'), fault.label).toEqual({
+        status: 'unreachable',
+        detail: fault.detail,
+      });
+    }
+  });
+
+  it('treats a truncated verdict on the GET after the PATCH as unreachable', async () => {
+    expect(
+      await client(
+        [
+          () => Response.json({ success: true }),
+          () => new Response('{"success":true,"result":', { status: 200 }),
+        ],
+        []
+      ).switchLogin('c', ORIGIN, 'uts_app_b', 'password-1')
+    ).toEqual({ status: 'unreachable', detail: 'config response truncated' });
+  });
+
+  it('reports a request timeout separately from a generic transport failure', async () => {
+    const timeout = () => {
+      const error = new Error('The operation was aborted due to timeout');
+      error.name = 'TimeoutError';
+      return Promise.reject(error);
+    };
+    expect(await client([timeout], []).read('c')).toEqual({
+      status: 'unreachable',
+      detail: 'cloudflare request timed out',
+    });
+  });
+
+  it('ignores body cancel failures on an error answer and after a PATCH', async () => {
+    const locked = (status: number): Response => {
+      const response = new Response(new ReadableStream<Uint8Array>({}), { status });
+      // A locked body makes fetchWithTimeout return the response as-is and cancel() rejects.
+      void response.body?.getReader();
+      return response;
+    };
+    expect(await client([() => locked(503)], []).read('c')).toEqual({
+      status: 'unreachable',
+      detail: 'cloudflare GET answered 503',
+    });
+    expect(
+      await client([() => locked(200), () => configResponse('uts_app_b')], []).switchLogin(
+        'c',
+        ORIGIN,
+        'uts_app_b',
+        'password-1'
+      )
+    ).toEqual({ status: 'switched' });
+  });
+
+  it('classifies concurrent faults from a local HTTP stub without refusing valid configs', async () => {
+    const stub = createServer((request, response) => {
+      const path = new URL(request.url ?? '/', 'http://stub.test').pathname;
+      const scenario = decodeURIComponent(path.split('/').at(-1) ?? '');
+      switch (scenario) {
+        case '429':
+          response.writeHead(429);
+          response.end();
+          break;
+        case '502':
+          response.writeHead(502);
+          response.end();
+          break;
+        case 'truncated':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end('{"success":true,"result":');
+          break;
+        case 'stalled':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.write('{"success":true,');
+          break;
+        case 'reset':
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.write('{"success":true,', () => response.destroy());
+          break;
+        default:
+          response.writeHead(404);
+          response.end();
+      }
+    });
+    stubServer = stub;
+    await new Promise<void>(resolve => stub.listen(0, '127.0.0.1', resolve));
+    const address = stub.address();
+    if (address === null || typeof address === 'string') throw new Error('stub has no port');
+    const hyperdrive = new HyperdriveClient({
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      accountId: 'account-1',
+      token: async () => 'token-1',
+      timeoutMs: 50,
+    });
+    const cases = [
+      { id: '429', detail: 'cloudflare GET answered 429' },
+      { id: '502', detail: 'cloudflare GET answered 502' },
+      { id: 'truncated', detail: 'config response truncated' },
+      { id: 'stalled', detail: 'cloudflare request timed out' },
+      { id: 'reset', detail: 'cloudflare request failed' },
+    ] as const;
+    const results = await Promise.all(
+      cases.map(async fault => ({
+        id: fault.id,
+        result: await hyperdrive.read(fault.id),
+      }))
+    );
+    expect(Object.fromEntries(results.map(({ id, result }) => [id, result]))).toEqual(
+      Object.fromEntries(
+        cases.map(fault => [fault.id, { status: 'unreachable', detail: fault.detail }])
+      )
+    );
   });
 
   it('separates retryable from refused failures and keeps no body', async () => {

@@ -5,24 +5,19 @@ import { withCronRunLock } from '@/lib/cron-run-lock';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 import { runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 
-// Allow concurrent index DDL to finish or hit the database's 120s statement timeout.
-// Data copying still runs for at most its separate 50s start budget.
-export const maxDuration = 180;
+// Leave time after the 50s start budget for the last batch and the ETA query.
+export const maxDuration = 90;
+const RUN_LOCK_TTL_MS = (maxDuration + 10) * 1000;
 
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
   const telemetry = createBackfillTelemetry();
   try {
-    const run = await withCronRunLock('microdollar-usage-backfill', 190_000, () =>
+    const run = await withCronRunLock('microdollar-usage-backfill', RUN_LOCK_TTL_MS, () =>
       runUsageBackfill(db, telemetry)
     );
     const summary = run.locked ? { status: 'locked' } : run.value;
-    if ('stop' in summary && summary.stop === 'index_timeout') {
-      captureException(new Error('Usage v2 backfill index timed out; retry scheduled'), {
-        tags: { reason: summary.stop },
-      });
-    }
     const estimate =
       summary.status === 'budget' && 'scanned' in summary && typeof summary.scanned === 'number'
         ? await backfillEstimate(db, telemetry, summary.scanned)

@@ -23,15 +23,9 @@ import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
-import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 jest.mock('@/lib/replication-health', () => ({ collectReplicationHealth: jest.fn() }));
-const mockIndexAttempt = jest.fn();
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getRedisClient: async () => ({ set: mockIndexAttempt }),
-}));
 jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
   grantEntityCreditForCategory: jest.fn(async () => ({ success: true, message: 'ok' })),
 }));
@@ -58,7 +52,6 @@ async function runFinalBatch(scanned: number, inserted = scanned) {
 
 describe('backfillUsageBatch', () => {
   beforeEach(async () => {
-    mockIndexAttempt.mockReset().mockResolvedValue('OK');
     await cleanupDbForTest();
     await db.insert(microdollar_usage_v2_backfill).values({ end_at: end });
   });
@@ -535,165 +528,61 @@ describe('backfillUsageBatch', () => {
     };
   }
 
-  test('indexes one existing leaf per healthy tick before copying, even on a populated partition', async () => {
+  test('logs replication, vacuum and batch progress on the first healthy tick', async () => {
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
     await db.insert(microdollar_usage).values(usage());
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_12 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2098-12-01 00:00:00+00') TO ('2099-01-01 00:00:00+00')`);
-    try {
-      await db.execute(sql`INSERT INTO microdollar_usage_v2 (id, created_at, organization_numeric_id,
-        cost, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens)
-        VALUES (gen_random_uuid(), '2098-12-01 00:00:00+00', 123, 1, 0, 0, 0, 0)`);
-      const first = await runUsageBackfill(db);
-      expect(first).toMatchObject({
-        status: 'indexing',
-        action: 'create',
-        partition: 'microdollar_usage_v2_2098_12',
-      });
-      if (!('remaining' in first) || typeof first.remaining !== 'number') {
-        throw new Error('Expected index phase');
-      }
-      for (let remaining = first.remaining; remaining > 0; remaining--) {
-        expect(await runUsageBackfill(db)).toMatchObject({
-          status: 'indexing',
-          remaining: remaining - 1,
-        });
-      }
-      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
-        { scanned: 0, inserted: 0 },
-      ]);
-      const telemetry = createBackfillTelemetry();
-      const events = jest.spyOn(telemetry, 'log');
-      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
-        status: 'complete',
-        inserted: 1,
-      });
-      expect(events).toHaveBeenCalledWith(
-        'replication',
-        expect.objectContaining({
-          replicas: expect.arrayContaining([
-            expect.objectContaining({ replayDelaySeconds: 0.1, replayGapBytes: 0 }),
-          ]),
-        })
-      );
-      expect(events).toHaveBeenCalledWith(
-        'vacuum',
-        expect.objectContaining({
-          partitions: expect.arrayContaining([
-            expect.objectContaining({
-              partition: 'microdollar_usage_v2_2098_12',
-              insertsSinceVacuum: expect.any(Number),
-            }),
-          ]),
-        })
-      );
-      expect(events).toHaveBeenCalledWith(
-        'batch',
-        expect.objectContaining({
-          batch: 1,
-          scanned: 1,
-          inserted: 1,
-          metadataFallbacks: 1,
-          batchMs: expect.any(Number),
-          executionRowsPerSecond: expect.any(Number),
-        })
-      );
-      expect(telemetry.context).toMatchObject({
-        totalScanned: 1,
-        totalInserted: 1,
-        cursorAt: telemetry.context.endAt,
-      });
-      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(2);
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_12`);
-    }
-  }, 30_000);
-
-  test('honors a manual pause during the probe and retries cancelled builds after cooldown', async () => {
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_09 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2098-09-01 00:00:00+00') TO ('2098-10-01 00:00:00+00')`);
     const telemetry = createBackfillTelemetry();
-    const execute = jest.spyOn(db, 'execute');
-    const events = jest.spyOn(telemetry, 'log').mockImplementation(event => {
-      if (event === 'index_start') {
-        execute.mockRejectedValueOnce(Object.assign(new Error('Cancelled'), { code: '57014' }));
-      }
+    const events = jest.spyOn(telemetry, 'log');
+    expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+      status: 'complete',
+      inserted: 1,
     });
-    try {
-      jest
-        .mocked(collectReplicationHealth)
-        .mockImplementationOnce(async () => {
-          await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
-          return healthyReplicas();
-        })
-        .mockResolvedValue(healthyReplicas());
-      expect(await runUsageBackfill(db, telemetry)).toEqual({ status: 'paused' });
-      expect(events).not.toHaveBeenCalledWith('index_start', expect.anything());
-      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
-      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
-      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
-        status: 'unsafe',
-        stop: 'index_timeout',
-        code: '57014',
-      });
-      expect(mockIndexAttempt).toHaveBeenCalledWith(
-        'usage-backfill:index-attempt:v1:microdollar_usage_v2_2098_09:create',
-        '1',
-        { nx: true, ex: 600 }
-      );
-      mockIndexAttempt.mockResolvedValueOnce(null);
-      expect(await runUsageBackfill(db)).toMatchObject({ status: 'index_cooldown' });
-      expect(await runUsageBackfill(db)).toMatchObject({
-        status: 'indexing',
-        action: 'create',
-        partition: 'microdollar_usage_v2_2098_09',
-      });
-    } finally {
-      execute.mockRestore();
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_09`);
-    }
+    expect(events).toHaveBeenCalledWith(
+      'replication',
+      expect.objectContaining({
+        replicas: expect.arrayContaining([
+          expect.objectContaining({ replayDelaySeconds: 0.1, replayGapBytes: 0 }),
+        ]),
+      })
+    );
+    expect(events).toHaveBeenCalledWith(
+      'vacuum',
+      expect.objectContaining({
+        partitions: expect.arrayContaining([
+          expect.objectContaining({
+            partition: 'microdollar_usage_v2_2025_03',
+            insertsSinceVacuum: expect.any(Number),
+          }),
+        ]),
+      })
+    );
+    expect(events).toHaveBeenCalledWith(
+      'batch',
+      expect.objectContaining({
+        batch: 1,
+        scanned: 1,
+        inserted: 1,
+        metadataFallbacks: 1,
+        batchMs: expect.any(Number),
+        executionRowsPerSecond: expect.any(Number),
+      })
+    );
+    expect(telemetry.context).toMatchObject({
+      totalScanned: 1,
+      totalInserted: 1,
+      cursorAt: telemetry.context.endAt,
+    });
   });
 
-  test('honors an operator pause committed while reserving the index attempt', async () => {
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_08 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2098-08-01 00:00:00+00') TO ('2098-09-01 00:00:00+00')`);
-    try {
-      jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
-      mockIndexAttempt.mockImplementationOnce(async () => {
-        await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
-        return 'OK';
-      });
-      const telemetry = createBackfillTelemetry();
-      const events = jest.spyOn(telemetry, 'log');
-      expect(await runUsageBackfill(db, telemetry)).toEqual({ status: 'paused' });
-      expect(events).not.toHaveBeenCalledWith('index_start', expect.anything());
-      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_08`);
-    }
-  });
-
-  test('a competing index job yields; a conflicting index definition is not dropped', async () => {
-    await db.transaction(async tx => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended('usage_v2_organization_indexes', 0))`
-      );
-      expect(await prepareUsageOrganizationIndex(db)).toEqual({ status: 'busy' });
+  test('honors a manual pause committed during the health probe', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    jest.mocked(collectReplicationHealth).mockImplementationOnce(async () => {
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = true`);
+      return healthyReplicas();
     });
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_11 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2098-11-01 00:00:00+00') TO ('2098-12-01 00:00:00+00')`);
-    try {
-      await db.execute(
-        sql`CREATE INDEX microdollar_usage_v2_2098_11_org_numeric_created_at_idx ON microdollar_usage_v2_2098_11(cost)`
-      );
-      await expect(prepareUsageOrganizationIndex(db)).rejects.toThrow('Unexpected object');
-      const { rows } = await db.execute(
-        sql`SELECT to_regclass('public.microdollar_usage_v2_2098_11_org_numeric_created_at_idx') IS NOT NULL AS retained`
-      );
-      expect(rows).toEqual([{ retained: true }]);
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_11`);
-    }
+    expect(await runUsageBackfill(db)).toMatchObject({ status: 'paused', batches: 0 });
+    expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
   });
 
   test('estimates remaining work at the scheduled rate, not the burst SQL rate', async () => {
@@ -747,52 +636,7 @@ describe('backfillUsageBatch', () => {
     }
   });
 
-  test('cleans up an interrupted concurrent build before retrying it on a later tick', async () => {
-    const partition = 'microdollar_usage_v2_2098_10';
-    await db.execute(sql`CREATE TABLE microdollar_usage_v2_2098_10 PARTITION OF microdollar_usage_v2
-      FOR VALUES FROM ('2098-10-01 00:00:00+00') TO ('2098-11-01 00:00:00+00')`);
-    try {
-      await db.transaction(async tx => {
-        // Hold a writer open so PostgreSQL creates an invalid catalog entry but cannot
-        // finish the first concurrent scan before the build session times out.
-        await tx.execute(sql`LOCK TABLE microdollar_usage_v2_2098_10 IN ROW EXCLUSIVE MODE`);
-        const builder = await db.$client.connect();
-        try {
-          await builder.query(`SET statement_timeout = '500ms'`);
-          await expect(
-            builder.query(`CREATE INDEX CONCURRENTLY microdollar_usage_v2_2098_10_org_numeric_created_at_idx
-            ON public.microdollar_usage_v2_2098_10 (organization_numeric_id, created_at)
-            WHERE organization_numeric_id IS NOT NULL`)
-          ).rejects.toMatchObject({ code: '57014' });
-        } finally {
-          builder.release(true);
-        }
-      });
-      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
-        status: 'indexing',
-        action: 'discard_invalid',
-        partition,
-      });
-      expect(await prepareUsageOrganizationIndex(db)).toMatchObject({
-        status: 'indexing',
-        action: 'create',
-        partition,
-      });
-    } finally {
-      await db.execute(sql`DROP TABLE microdollar_usage_v2_2098_10`);
-    }
-  });
-
-  async function prepareAllIndexes() {
-    for (;;) {
-      const indexing = await prepareUsageOrganizationIndex(db);
-      if (!indexing) return;
-      expect(indexing.status).toBe('indexing');
-    }
-  }
-
   test('waits for a disabled replica to return before resuming automatically', async () => {
-    await prepareAllIndexes();
     const health = healthyReplicas();
     const disabledReplicas = [health.replicas[0].name];
     jest
@@ -824,7 +668,6 @@ describe('backfillUsageBatch', () => {
   test.each(['lag', 'backlog', 'missing'] as const)(
     'skips every unhealthy tick (%s) and copies on the first healthy tick',
     async reason => {
-      await prepareAllIndexes();
       await db.insert(microdollar_usage).values(usage());
       const health = healthyReplicas();
       const badHealth = structuredClone(health);
@@ -871,7 +714,6 @@ describe('backfillUsageBatch', () => {
   ])(
     'fails closed on $reason until replication recovers',
     async ({ unhealthy, mutate, replicaLog }) => {
-      await prepareAllIndexes();
       await db.insert(microdollar_usage).values(usage());
       const health = healthyReplicas();
       const badHealth = structuredClone(health);
@@ -903,7 +745,6 @@ describe('backfillUsageBatch', () => {
   );
 
   test('skips at the exact vacuum threshold and resumes once vacuum catches up', async () => {
-    await prepareAllIndexes();
     await db.insert(microdollar_usage).values(usage());
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
     const telemetry = createBackfillTelemetry();
@@ -949,7 +790,6 @@ describe('backfillUsageBatch', () => {
 
   test('continues copying just below the vacuum backpressure threshold', async () => {
     await db.insert(microdollar_usage).values(usage());
-    await prepareAllIndexes();
     jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
     const telemetry = createBackfillTelemetry();
     const events = jest.spyOn(telemetry, 'log');

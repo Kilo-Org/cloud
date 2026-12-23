@@ -57,10 +57,6 @@ afterEach(() => {
 });
 
 describe('GET /api/cron/microdollar-usage-backfill', () => {
-  it('keeps the run lock TTL above the function duration', () => {
-    expect(maxDuration).toBe(180);
-  });
-
   it.each([undefined, 'Bearer wrong', SEARCH_SECRET])(
     'rejects unauthorized requests without acquiring the lock or running',
     async authorization => {
@@ -116,22 +112,6 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
       expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
     }
   );
-
-  it('reports an index timeout with automatic retry', async () => {
-    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'unsafe', stop: 'index_timeout', code: '57014' };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
-    await GET(request(validAuthorization));
-    expect(captureException).toHaveBeenCalledTimes(1);
-    const [capturedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
-    expect(capturedError).toBeInstanceOf(Error);
-    if (capturedError instanceof Error) {
-      expect(capturedError.message).toBe('Usage v2 backfill index timed out; retry scheduled');
-    }
-    expect(options).toEqual({ tags: { reason: 'index_timeout' } });
-    expect(backfillEstimate).not.toHaveBeenCalled();
-    expect(lastLoggedEvent(logSpy)).toMatchObject(summary);
-  });
 
   it('does not alert on a non-stop summary', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});

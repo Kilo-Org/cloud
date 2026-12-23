@@ -860,6 +860,7 @@ async function handleMintRequest(
             memoizedAuthorityPorts(env, ctx, config, options).sso,
             {
               personalDomainSsoMode: config.personalDomainSsoMode,
+              waitUntil: ctx,
               primaryEmailLookup:
                 env.IDENTITY_STORE_REPLICA !== undefined
                   ? accountPrimaryEmailLookup(

@@ -118,6 +118,11 @@ export type BotKeyLookupStore = (
  * for a connect that never completes. So the deadline races the whole lookup instead.
  */
 export const PAT_LOOKUP_DEADLINE_MS = 5 * 1000;
+/**
+ * Upper bound on a direct (non-`waitUntil`) observe-mode personal-domain SSO probe, so slow or
+ * throwing Web/replica responses can never exhaust `PAT_LOOKUP_DEADLINE_MS` or return 503.
+ */
+export const PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS = 500;
 
 /**
  * How long a lookup holds its in-flight slot at most: twice its deadline. Workers cancels the work
@@ -548,7 +553,51 @@ export function patTargetKey(target: PatLookupTarget): string {
 export type PatLookupSsoOptions = {
   personalDomainSsoMode?: PersonalDomainSsoMode;
   primaryEmailLookup?: PatAccountEmailLookup;
+  /**
+   * When provided in `observe` mode, personal-domain SSO telemetry runs asynchronously in the
+   * background so personal PAT lookups never pay extra synchronous DB/HTTP latency or 503.
+   */
+  waitUntil?: WaitUntil;
+  /** Override for the bounded fail-open timeout used in direct (non-`waitUntil`) `observe` probes. */
+  observeTimeoutMs?: number;
 };
+
+/** Runs an `observe`-mode personal-domain SSO probe fail-open under a short deadline. */
+async function probeObserveDomainSso(
+  row: PatRow,
+  connection: string | null,
+  organization: string | null,
+  sessionSso: OrgAuthority | null | undefined,
+  ssoAuthority: SsoAuthority | undefined,
+  options: PatLookupSsoOptions
+): Promise<void> {
+  const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
+  const resolveDomain = async (): Promise<OrgAuthority | null | undefined> => {
+    let primaryEmail: string | null | undefined = row.primaryEmail;
+    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+      primaryEmail = await options.primaryEmailLookup(row.accountId, timeoutMs);
+    }
+    const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
+    if (domain === null) return null;
+    if (ssoAuthority === undefined) return undefined;
+    return await ssoAuthorityForDomain(ssoAuthority, domain);
+  };
+  let domainSso: OrgAuthority | null | undefined;
+  const timedOut = Promise.withResolvers<OrgAuthority>();
+  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
+  try {
+    domainSso = await Promise.race([resolveDomain(), timedOut.promise]);
+  } catch {
+    domainSso = { kind: 'unavailable' };
+  } finally {
+    clearTimeout(timer);
+  }
+  personalGrantSsoAllows(
+    { mode: 'observe', sessionSso, domainSso },
+    { connection, organization },
+    { flow: 'pat_lookup', clientKind: 'first_party', grantId: row.patId }
+  );
+}
 
 export async function lookupPatHash(
   hash: string,
@@ -571,39 +620,50 @@ export async function lookupPatHash(
       const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
       return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
     }
-    // Personal PAT (`orgId === null`): enforce original connection in all modes, and evaluate
-    // the account's primary-email domain SSO policy honoring `UTS_PERSONAL_DOMAIN_SSO_MODE`.
-    if (connection !== null && ssoAuthority === undefined) orgAuthorityUnavailable();
-    let primaryEmail: string | null | undefined = row.primaryEmail;
-    let emailLookupFailed = false;
-    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
-      try {
-        primaryEmail = await options.primaryEmailLookup(row.accountId, remainingMs);
-      } catch (error) {
-        if (mode === 'enforce') throw error;
-        emailLookupFailed = true;
+    // Personal PAT (`orgId === null`): always enforce a live original SSO connection synchronously.
+    let sessionSso: OrgAuthority | null = null;
+    if (connection !== null) {
+      if (ssoAuthority === undefined) orgAuthorityUnavailable();
+      sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+    }
+    if (!originalConnectionLive(sessionSso, { connection, organization })) return null;
+    // In `observe` mode, personal-domain SSO telemetry MUST stay 100% user-transparent: never
+    // block the PAT lookup response on a second DB query or an 18 s Web HTTP call that could
+    // exhaust `PAT_LOOKUP_DEADLINE_MS` and cause 503s. Run in `waitUntil` when available, or
+    // fail-open under a tight bounded timeout otherwise.
+    if (mode === 'observe') {
+      const needsProbe = row.primaryEmail !== undefined || options.primaryEmailLookup !== undefined;
+      if (needsProbe) {
+        const probe = probeObserveDomainSso(
+          row,
+          connection,
+          organization,
+          sessionSso,
+          ssoAuthority,
+          options
+        );
+        if (options.waitUntil !== undefined) {
+          options.waitUntil.waitUntil(probe.catch(() => undefined));
+        } else {
+          await probe;
+        }
       }
+      return row;
+    }
+    // `enforce` mode: evaluate primary-email domain SSO synchronously and fail closed.
+    let primaryEmail: string | null | undefined = row.primaryEmail;
+    if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+      primaryEmail = await options.primaryEmailLookup(row.accountId, remainingMs);
     }
     const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
-    let sessionSso: OrgAuthority | null | undefined;
-    let domainSso: OrgAuthority | null | undefined;
-    if (ssoAuthority === undefined) {
-      sessionSso = connection === null ? null : undefined;
-      domainSso = emailLookupFailed ? { kind: 'unavailable' } : domain === null ? null : undefined;
-    } else {
-      [sessionSso, domainSso] = await Promise.all([
-        connection === null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ssoAuthority, connection),
-        emailLookupFailed
-          ? Promise.resolve<OrgAuthority>({ kind: 'unavailable' })
-          : domain === null
-            ? Promise.resolve(null)
-            : ssoAuthorityForDomain(ssoAuthority, domain),
-      ]);
-    }
+    const domainSso: OrgAuthority | null | undefined =
+      domain === null
+        ? null
+        : ssoAuthority === undefined
+          ? undefined
+          : await ssoAuthorityForDomain(ssoAuthority, domain);
     return personalGrantSsoAllows(
-      { mode, sessionSso, domainSso },
+      { mode: 'enforce', sessionSso, domainSso },
       { connection, organization },
       { flow: 'pat_lookup', clientKind: 'first_party', grantId: row.patId }
     )

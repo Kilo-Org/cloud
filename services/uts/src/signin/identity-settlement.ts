@@ -4,12 +4,14 @@ import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
   auditEvents,
+  authorityHolds,
   browserSessions,
   emailCodes,
   passkeyCredentials,
   revocations,
   signInMethods,
   signInPendingSignups,
+  subjectOperations,
 } from '../db/schema';
 import { auditInsertRow } from '../audit/write';
 import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
@@ -124,51 +126,31 @@ export type SsoDecision = {
    * that organization's SSO only through its own WorkOS organization and connection.
    */
   domainAuthority?: OrgAuthority;
-  /**
-   * Optional post-lock domain SSO re-resolver, evaluated strictly after the account row lock so an
-   * `optional -> required` domain SSO flip cannot race with a prefetched `required: false` answer.
-   */
-  recheckDomainSso?: () => Promise<OrgAuthority>;
 };
 
 /**
- * Keeps the live `SsoAuthority` port associated with a prefetched `SsoDecision` off its enumerable
- * fields so callers and equality checks see only the plain decision shape while post-lock
- * settlement can re-resolve `required: false` against Web after acquiring the account lock.
+ * Pure DB-side authority fence derived from a prefetched `SsoDecision`, evaluated inside the
+ * post-lock `openBrowserSession` statement with zero outbound HTTP: refuses retryably if a
+ * prepared hold exists for the subject or if a newer organization authority operation committed
+ * past the prefetched `organizationAuthorityVersion` (e.g. an `optional -> required` SSO flip).
  */
-const decisionSsoPort = new WeakMap<SsoDecision, SsoAuthority>();
+export type SignInSsoFence = {
+  orgId?: string;
+  organizationAuthorityVersion?: number;
+};
 
-/**
- * Re-validates a prefetched `SsoDecision` strictly after locking the account row: verifies that
- * the account and primary-email domain match the prefetched decision, and when the prefetched
- * decision said `required: false`, re-resolves the live domain authority so a concurrent
- * `optional -> required` flip cannot admit a non-SSO sign-in.
- */
-export async function resolvePostLockSsoDecision(
-  sso: SsoDecision,
-  accountId: string,
-  email: string | null
-): Promise<{ required: boolean; domainAuthority: OrgAuthority | undefined }> {
-  const currentDomain = ssoDomain(email);
-  if (sso.checkedAccountId !== accountId || currentDomain !== sso.checkedDomain) {
-    throw authorityUnavailable();
+export function signInSsoFenceOf(sso: SsoDecision): SignInSsoFence {
+  if (
+    !sso.required &&
+    sso.domainAuthority?.kind === 'ok' &&
+    sso.domainAuthority.organizationAuthorityVersion !== undefined
+  ) {
+    return {
+      orgId: sso.domainAuthority.appOrganizationId,
+      organizationAuthorityVersion: sso.domainAuthority.organizationAuthorityVersion,
+    };
   }
-  if (sso.required || currentDomain === '') {
-    return { required: sso.required, domainAuthority: sso.domainAuthority };
-  }
-  const port = decisionSsoPort.get(sso);
-  const recheck =
-    sso.recheckDomainSso ??
-    (port === undefined ? undefined : () => ssoAuthorityForDomain(port, currentDomain));
-  if (recheck === undefined) {
-    return { required: false, domainAuthority: sso.domainAuthority };
-  }
-  const freshAuthority = await recheck();
-  if (freshAuthority.kind === 'unavailable') throw authorityUnavailable();
-  return {
-    required: requiresSsoAuthority(freshAuthority),
-    domainAuthority: freshAuthority,
-  };
+  return {};
 }
 
 /**
@@ -271,15 +253,12 @@ export async function ssoDecisionForAccount(
   if (domain === '' || account.email === null)
     return { checkedAccountId: account.id, checkedDomain: domain, required: false };
   const domainAuthority = await liveDomainAuthority(sso, account.email);
-  const required = requiresSsoAuthority(domainAuthority);
-  const decision: SsoDecision = {
+  return {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required,
+    required: requiresSsoAuthority(domainAuthority),
     domainAuthority,
   };
-  if (!required && sso !== null) decisionSsoPort.set(decision, sso);
-  return decision;
 }
 
 export async function ssoRequiredForSignIn(
@@ -321,7 +300,7 @@ export async function accountSignInDenied(
   }
 }
 
-export type BrowserSessionOptions = { touchMethodId?: string };
+export type BrowserSessionOptions = { touchMethodId?: string; ssoFence?: SignInSsoFence };
 
 export async function openBrowserSession(
   tx: UtsDb,
@@ -376,12 +355,21 @@ export async function openBrowserSession(
     country,
     city,
   });
-  // Every caller holds `lockAccount`, so this insert sees a revocation that committed while the
-  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
-  // session's `auth_time`, so the session would be born revoked: no row is inserted, every
-  // chained data-modifying CTE is gated on `inserted_session` and writes nothing, and the caller
-  // retries in a fresh transaction. Checking the account directly avoids a self-anti-join and a
-  // second round trip under the lock.
+  const orgFence =
+    options.ssoFence?.orgId !== undefined &&
+    options.ssoFence.organizationAuthorityVersion !== undefined
+      ? sql`
+        and not exists (
+          select 1 from ${subjectOperations} as so
+          where so.${col(subjectOperations.target)} = ${options.ssoFence.orgId}
+            and so.${col(subjectOperations.sourceVersion)} > ${String(options.ssoFence.organizationAuthorityVersion)}::bigint
+        )`
+      : sql``;
+  // Every caller holds `lockAccount`, so this separate statement takes a fresh READ COMMITTED
+  // snapshot strictly after the lock and sees any revocation, prepared authority hold, or newer
+  // organization authority operation (`optional -> required` SSO flip) that committed while the
+  // sign-in waited — with zero outbound HTTP inside the transaction. If any predicate excludes
+  // the row, every chained CTE writes nothing and the caller retries in a fresh transaction.
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     with inserted_session as (
       insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
@@ -401,6 +389,11 @@ export async function openBrowserSession(
             and r.${col(revocations.subjectId)} = a.${col(accounts.id)}
             and r.${col(revocations.revokedBefore)} >= now()
         )
+        and not exists (
+          select 1 from ${authorityHolds} as h
+          where h.${col(authorityHolds.subject)} = a.${col(accounts.id)}
+            and h.${col(authorityHolds.state)} = 'prepared'
+        )${orgFence}
       returning ${b.id}, ${b.authTime}
     )${touchedMethod},
     ${history},
@@ -543,16 +536,17 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  // Re-validate and re-resolve the prefetched domain SSO policy after acquiring the account lock:
-  // a concurrent mailbox move throws retryable, and a concurrent `optional -> required` domain
-  // SSO flip is observed live before opening a session.
-  const settledSso = await resolvePostLockSsoDecision(sso, accountId, known.email);
-  if (identity.provider === 'workos' && settledSso.required) {
+  // The policy decision was read before the lock. Verify the account and domain still match here;
+  // `openBrowserSession` below fences `uts.authority_holds` and any newer organization authority
+  // version (`subject_operations`) purely in SQL on a fresh post-lock snapshot (zero in-tx HTTP).
+  if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
+  if (identity.provider === 'workos' && sso.required) {
     // The account's primary domain requires SSO: only an identity from that organization's own
     // WorkOS organization and connection is its SSO. A WorkOS identity linked through another
     // organization's connection is not.
     if (
-      !proofMatches(settledSso.domainAuthority ?? { kind: 'absent' }, {
+      !proofMatches(sso.domainAuthority ?? { kind: 'absent' }, {
         connection: identity.connectionId,
         organization: identity.workosOrganizationId,
       })
@@ -561,12 +555,13 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  if (identity.provider !== 'workos' && settledSso.required) {
+  if (identity.provider !== 'workos' && sso.required) {
     await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
     return { outcome: 'sso_required' };
   }
   const accountCreated = false;
   const methodLinked = false;
+  const ssoFence = signInSsoFenceOf(sso);
   const session = await openBrowserSession(
     tx,
     input,
@@ -578,7 +573,10 @@ export async function signInWithMethod(
       methodLinked,
       ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
     },
-    known.touchLastUsedAt ? { touchMethodId: known.id } : {}
+    {
+      ...(known.touchLastUsedAt ? { touchMethodId: known.id } : {}),
+      ssoFence,
+    }
   );
 
   return {

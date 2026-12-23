@@ -1,5 +1,6 @@
 import type {
   BrowserInheritedMembership,
+  BrowserReadProxyMintTarget,
   BrowserRecoveryClearTarget,
   DeviceGrant,
   UtsEnvironment,
@@ -113,6 +114,13 @@ export type MintInput = HandleInput & {
    * instances still mint unbound tokens.
    */
   recoveryClear?: BrowserRecoveryClearTarget;
+  /**
+   * The internal-read-proxy mint target to bind into `decision_binding`
+   * (`internal-read-proxy:staff.manage` scope only). Optional because list/revoke calls share
+   * this scope without a mint binding and older Web instances still mint unbound tokens during
+   * the expand rollout.
+   */
+  readProxyMint?: BrowserReadProxyMintTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
   /**

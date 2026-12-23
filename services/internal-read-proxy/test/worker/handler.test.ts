@@ -4,6 +4,8 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  hashInternalReadProxyMintParams,
+  internalReadProxyMintBindingTarget,
 } from '@kilocode/sts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
@@ -1927,6 +1929,284 @@ describe('internal-read-proxy HTTP handler', () => {
         state.storage.kv.get(`feed_verified:${keepTok.summary.tokenId}`)
       )
     ).toBeUndefined();
+  });
+});
+
+describe('read_proxy_mint staff token decision_binding', () => {
+  function authDepsWithBinding(decisionBinding?: unknown, subject = 'admin-binding') {
+    const base = fakeAuthDeps({}, subject);
+    const verify = vi.mocked(base.verifier.verify);
+    const orig = verify.getMockImplementation();
+    verify.mockImplementation(async (input, route, ctx) => {
+      if (orig === undefined) throw new Error('expected fake verify implementation');
+      const res = await orig(input, route, ctx);
+      if (
+        res.ok &&
+        route.issuer === 'uts' &&
+        res.credential === 'access_token' &&
+        decisionBinding !== undefined
+      ) {
+        return {
+          ...res,
+          claims: { ...res.claims, decision_binding: decisionBinding },
+        };
+      }
+      return res;
+    });
+    return base;
+  }
+
+  async function postManage(
+    path: string,
+    body: Record<string, unknown>,
+    authDeps: AuthDeps
+  ): Promise<Response> {
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }),
+      env,
+      ctx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  }
+
+  it('mints when decision_binding matches exact service, ttlDays, allowedBuckets, and allowedGrants without warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r2BucketsBinding = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({
+          service: 'r2',
+          ttlDays: 1,
+          allowedBuckets: ['cloud-agent-runtime', 'kilocode-sessions'],
+        })),
+      };
+      const auth1 = authDepsWithBinding(r2BucketsBinding, 'admin-bind-exact-buckets');
+      // Reordered buckets canonicalize to the same params_hash and succeed.
+      const res1 = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensMint,
+        {
+          service: 'r2',
+          name: 'R2 Buckets',
+          ttlDays: 1,
+          permissionGeneration: 1,
+          allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'],
+        },
+        auth1
+      );
+      expect(res1.status).toBe(201);
+      expect(warn).not.toHaveBeenCalled();
+
+      const r2GrantsBinding = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({
+          service: 'r2',
+          ttlDays: 7,
+          allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: ['sessions/a/'] }],
+        })),
+      };
+      const auth2 = authDepsWithBinding(r2GrantsBinding, 'admin-bind-exact-grants');
+      const res2 = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensMint,
+        {
+          service: 'r2',
+          name: 'R2 Grants',
+          ttlDays: 7,
+          permissionGeneration: 1,
+          allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: ['sessions/a/'] }],
+        },
+        auth2
+      );
+      expect(res2.status).toBe(201);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects a bound token attempting to mint broader service, ttlDays, allowedBuckets, or allowedGrants with 403 decision_binding_mismatch', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const boundAxiom1d = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({ service: 'axiom', ttlDays: 1 })),
+      };
+      const boundR2OneBucket = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({
+          service: 'r2',
+          ttlDays: 1,
+          allowedBuckets: ['cloud-agent-runtime'],
+        })),
+      };
+      const boundR2PrefixGrant = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({
+          service: 'r2',
+          ttlDays: 7,
+          allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: ['sessions/a/'] }],
+        })),
+      };
+
+      const mismatches: Array<{
+        label: string;
+        binding: unknown;
+        body: Record<string, unknown>;
+      }> = [
+        {
+          label: 'broader service (axiom -> db)',
+          binding: boundAxiom1d,
+          body: { service: 'db', name: 'Escalated', ttlDays: 1, permissionGeneration: 1 },
+        },
+        {
+          label: 'longer ttlDays (1 -> 30)',
+          binding: boundAxiom1d,
+          body: { service: 'axiom', name: 'Escalated', ttlDays: 30, permissionGeneration: 1 },
+        },
+        {
+          label: 'broader allowedBuckets (adding sensitive bucket)',
+          binding: boundR2OneBucket,
+          body: {
+            service: 'r2',
+            name: 'Escalated',
+            ttlDays: 1,
+            permissionGeneration: 1,
+            allowedBuckets: ['cloud-agent-runtime', 'kilocode-sessions'],
+          },
+        },
+        {
+          label: 'broader allowedGrants (prefix -> whole bucket)',
+          binding: boundR2PrefixGrant,
+          body: {
+            service: 'r2',
+            name: 'Escalated',
+            ttlDays: 7,
+            permissionGeneration: 1,
+            allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [''] }],
+          },
+        },
+        {
+          label: 'switching allowedGrants to allowedBuckets',
+          binding: boundR2PrefixGrant,
+          body: {
+            service: 'r2',
+            name: 'Escalated',
+            ttlDays: 7,
+            permissionGeneration: 1,
+            allowedBuckets: ['kilocode-sessions'],
+          },
+        },
+        {
+          label: 'matching service/ttlDays with tampered params_hash',
+          binding: {
+            action: 'read_proxy_mint',
+            service: 'axiom',
+            ttl_days: 1,
+            params_hash: await hashInternalReadProxyMintParams({ service: 'db', ttlDays: 1 }),
+          },
+          body: { service: 'axiom', name: 'Tampered', ttlDays: 1, permissionGeneration: 1 },
+        },
+      ];
+
+      for (const { binding, body } of mismatches) {
+        const auth = authDepsWithBinding(binding, 'admin-bind-mismatch');
+        const res = await postManage(INTERNAL_READ_PROXY_PATHS.tokensMint, body, auth);
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({
+          status: 'forbidden',
+          reason: 'decision_binding_mismatch',
+        });
+        // Refused before calling Web eligibility or touching any ledger.
+        expect(auth.checkWebEligibility).not.toHaveBeenCalled();
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('refuses a read_proxy_mint-bound token on list and revoke routes with 403 decision_binding_mismatch', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const binding = {
+        action: 'read_proxy_mint' as const,
+        ...(await internalReadProxyMintBindingTarget({ service: 'db', ttlDays: 7 })),
+      };
+      const auth = authDepsWithBinding(binding, 'admin-bind-wrong-route');
+
+      const listRes = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensList,
+        { service: 'db' },
+        auth
+      );
+      expect(listRes.status).toBe(403);
+      expect(await listRes.json()).toEqual({
+        status: 'forbidden',
+        reason: 'decision_binding_mismatch',
+      });
+
+      const revokeRes = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensRevoke,
+        { tokenId: '11111111-1111-4111-8111-111111111111', service: 'db' },
+        auth
+      );
+      expect(revokeRes.status).toBe(403);
+      expect(await revokeRes.json()).toEqual({
+        status: 'forbidden',
+        reason: 'decision_binding_mismatch',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('dual-accepts an unbound staff token on mint during rollout with a structured warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const auth = fakeAuthDeps({}, 'admin-bind-unbound');
+      const res = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensMint,
+        { service: 'db', name: 'Rollout unbound', ttlDays: 7, permissionGeneration: 1 },
+        auth
+      );
+      expect(res.status).toBe(201);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'internal_read_proxy.mint.unbound_staff_token',
+          staffSessionId: 'sid-1',
+          service: 'db',
+          ttlDays: 7,
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects a malformed or wrong-action decision_binding on a staff token with 401 identity_rejected', async () => {
+    for (const badBinding of [
+      { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      { action: 'read_proxy_mint', service: 'db', ttl_days: 7, params_hash: 'not-hex' },
+    ]) {
+      const auth = authDepsWithBinding(badBinding, 'admin-bind-bad-claim');
+      const res = await postManage(
+        INTERNAL_READ_PROXY_PATHS.tokensMint,
+        { service: 'db', name: 'Bad claim', ttlDays: 7, permissionGeneration: 1 },
+        auth
+      );
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ status: 'identity_rejected' });
+      expect(auth.checkWebEligibility).not.toHaveBeenCalled();
+    }
   });
 });
 

@@ -1,4 +1,8 @@
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  InternalReadProxyMintBindingTargetSchema,
+  type InternalReadProxyMintBindingTarget,
+} from '@kilocode/sts-contracts';
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
@@ -69,6 +73,15 @@ export const BrowserRecoveryClearTargetSchema = z.strictObject({
   operation_id: z.uuid(),
 });
 export type BrowserRecoveryClearTarget = z.infer<typeof BrowserRecoveryClearTargetSchema>;
+
+/**
+ * The internal-read-proxy mint target an `internal-read-proxy:staff.manage` browser-session mint
+ * binds to: service, TTL days, and canonical SHA-256 hex digest of the mint parameters, JSON-
+ * encoded in the `read_proxy_mint` form field.
+ */
+export const UTS_BROWSER_READ_PROXY_MINT_PARAM = 'read_proxy_mint';
+export const BrowserReadProxyMintTargetSchema = InternalReadProxyMintBindingTargetSchema;
+export type BrowserReadProxyMintTarget = InternalReadProxyMintBindingTarget;
 
 /**
  * An effective membership in the organization named by the form's `org` field. The value is a

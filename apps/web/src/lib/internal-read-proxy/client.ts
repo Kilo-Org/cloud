@@ -6,8 +6,10 @@ import {
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  internalReadProxyMintBindingTarget,
   type InternalReadProxyListRequest,
   type InternalReadProxyManageResult,
+  type InternalReadProxyMintBindingTarget,
   type InternalReadProxyMintRequest,
   type InternalReadProxyRevokeRequest,
   type InternalReadProxyRevokeSubjectRequest,
@@ -187,12 +189,16 @@ async function postProxy(args: {
 async function postManage(
   ctx: StaffBrowserContext,
   path: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  readProxyMint?: InternalReadProxyMintBindingTarget
 ): Promise<InternalReadProxyManageResult> {
   const origin = proxyOrigin();
   const { workloadToken, staffToken } = await mintStaffCredentials(
     ctx,
-    { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+    {
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      ...(readProxyMint === undefined ? {} : { readProxyMint }),
+    },
     {
       mintWorkload: () => mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
       notConfigured: () =>
@@ -257,11 +263,12 @@ export function listInternalReadProxyTokens(
   return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensList, input);
 }
 
-export function mintInternalReadProxyToken(
+export async function mintInternalReadProxyToken(
   ctx: StaffBrowserContext,
   input: InternalReadProxyMintRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensMint, input);
+  const readProxyMint = await internalReadProxyMintBindingTarget(input);
+  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensMint, input, readProxyMint);
 }
 
 export function revokeInternalReadProxyToken(

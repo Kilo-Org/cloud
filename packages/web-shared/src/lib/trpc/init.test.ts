@@ -1,11 +1,23 @@
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromAuth: jest.fn(),
+  };
+});
+
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   adminProcedure,
   baseProcedure,
   createCallerFactory,
+  createTRPCContext,
   createTRPCRouter,
   requireStaffAuthority,
   type TRPCContext,
@@ -25,6 +37,45 @@ import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.se
 
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+
+describe('createTRPCContext resolvedAuth', () => {
+  afterEach(() => {
+    mockedGetUserFromAuth.mockReset();
+  });
+
+  test('reuses request-resolved auth without reading it again', async () => {
+    const user = defineTestUser({ id: 'user-resolved' });
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+      resolvedAuth: { user, authFailedResponse: null },
+    });
+
+    expect(context.user).toBe(user);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('ignores resolved auth when a UTS scope is set', async () => {
+    const resolvedUser = defineTestUser({ id: 'user-resolved' });
+    const verifiedUser = defineTestUser({ id: 'user-verified' });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: verifiedUser,
+      authFailedResponse: null,
+    });
+
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+      uts: { scope: 'kilo-api:profile.read' },
+      resolvedAuth: { user: resolvedUser, authFailedResponse: null },
+    });
+
+    expect(context.user).toBe(verifiedUser);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
+    );
+  });
+});
 
 const testRouter = createTRPCRouter({
   ping: adminProcedure.query(() => 'ok'),

@@ -265,6 +265,31 @@ it('redirects a cross-scope session to its owning organization with the anchor',
   });
 });
 
+it('forwards the request-resolved auth when authorizing the owning organization', async () => {
+  installRows({
+    scope: scopeRow({ organization_id: organizationId }),
+    metadata: loadedRow({ organization_id: organizationId }),
+  });
+  mockGetAuthorizedOrgContext.mockResolvedValue({ success: true });
+  const resolvedAuth = { user: { id: userId }, authFailedResponse: null } as never;
+
+  await expect(
+    redirectToSessionScope({
+      sessionId: kiloSessionId,
+      userId,
+      organizationId: null,
+      anchorMessageId: null,
+      resolvedAuth,
+    })
+  ).rejects.toThrow(
+    `NEXT_REDIRECT:/organizations/${organizationId}/cloud/chat?sessionId=${kiloSessionId}`
+  );
+  expect(mockGetAuthorizedOrgContext).toHaveBeenCalledWith(organizationId, undefined, {
+    surface: 'server-component',
+    resolvedAuth,
+  });
+});
+
 it('stays without seeding when the user cannot open the owning organization', async () => {
   installRows({
     scope: scopeRow({ organization_id: organizationId }),

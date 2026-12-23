@@ -147,20 +147,43 @@ export const RepositoryOverrideSection = memo(function RepositoryOverrideSection
   );
 });
 
-const RepositoryOverrideCardItem = memo(function RepositoryOverrideCardItem({
-  card,
-  inheritedModelSlug,
-  inheritedThinkingEffort,
-  models,
-  isLoadingModels,
-  councilAvailable,
-  branchEntryCount,
-  disabled,
-  onRemoveRepository,
-  onOverrideChange,
-  onBranchesChange,
-  onCouncilChange,
-}: {
+function sameOverrideValue(
+  left: RepositoryModelOverrideValue | null,
+  right: RepositoryModelOverrideValue | null
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.repoFullName === right.repoFullName &&
+    left.modelSlug === right.modelSlug &&
+    left.thinkingEffort === right.thinkingEffort
+  );
+}
+
+/**
+ * Parents rebuild the whole card list on every per-repository edit, so compare
+ * card values instead of object identities to let unchanged cards skip.
+ */
+function sameOverrideCard(
+  left: RepositoryOverrideCardState,
+  right: RepositoryOverrideCardState
+): boolean {
+  if (left === right) return true;
+  if (
+    left.repositoryId !== right.repositoryId ||
+    left.repoFullName !== right.repoFullName ||
+    left.availability !== right.availability ||
+    left.inScope !== right.inScope ||
+    left.councilEnabled !== right.councilEnabled ||
+    left.branches.length !== right.branches.length ||
+    !sameOverrideValue(left.override, right.override)
+  ) {
+    return false;
+  }
+  return left.branches.every((branch, index) => branch === right.branches[index]);
+}
+
+type RepositoryOverrideCardItemProps = {
   card: RepositoryOverrideCardState;
   inheritedModelSlug: string;
   inheritedThinkingEffort: string | null;
@@ -176,7 +199,22 @@ const RepositoryOverrideCardItem = memo(function RepositoryOverrideCardItem({
   ) => void;
   onBranchesChange: (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => void;
   onCouncilChange: (repositoryId: RepositoryId, enabled: boolean) => void;
-}) {
+};
+
+function RepositoryOverrideCardItemImpl({
+  card,
+  inheritedModelSlug,
+  inheritedThinkingEffort,
+  models,
+  isLoadingModels,
+  councilAvailable,
+  branchEntryCount,
+  disabled,
+  onRemoveRepository,
+  onOverrideChange,
+  onBranchesChange,
+  onCouncilChange,
+}: RepositoryOverrideCardItemProps) {
   const override = card.override;
   const overrideVariants = useMemo(
     () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
@@ -357,7 +395,32 @@ const RepositoryOverrideCardItem = memo(function RepositoryOverrideCardItem({
       )}
     </div>
   );
-});
+}
+
+const RepositoryOverrideCardItem = memo(
+  RepositoryOverrideCardItemImpl,
+  areRepositoryOverrideCardItemPropsEqual
+);
+
+function areRepositoryOverrideCardItemPropsEqual(
+  previous: RepositoryOverrideCardItemProps,
+  next: RepositoryOverrideCardItemProps
+): boolean {
+  return (
+    sameOverrideCard(previous.card, next.card) &&
+    previous.inheritedModelSlug === next.inheritedModelSlug &&
+    previous.inheritedThinkingEffort === next.inheritedThinkingEffort &&
+    previous.models === next.models &&
+    previous.isLoadingModels === next.isLoadingModels &&
+    previous.councilAvailable === next.councilAvailable &&
+    previous.branchEntryCount === next.branchEntryCount &&
+    previous.disabled === next.disabled &&
+    previous.onRemoveRepository === next.onRemoveRepository &&
+    previous.onOverrideChange === next.onOverrideChange &&
+    previous.onBranchesChange === next.onBranchesChange &&
+    previous.onCouncilChange === next.onCouncilChange
+  );
+}
 
 function AddRepositoryOverrideButton({
   repositories,

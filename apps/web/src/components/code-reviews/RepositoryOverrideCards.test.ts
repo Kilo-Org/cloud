@@ -383,16 +383,45 @@ describe('RepositoryOverrideSection', () => {
     const initial = snapshot(cardKeys);
     expect(initial).toEqual([1, 1, 1, 1, 1, 1]);
 
-    // The section rerenders because its add-control props changed, while every
-    // card keeps the same card object and stable handlers.
-    await render({ ...props, repositories: [...repositories, { id: 9, full_name: 'acme/z' }] });
+    // Real callers rebuild every card object when a setting changes, so equal
+    // values with fresh object identities must still skip.
+    const rebuild = (entry: RepositoryOverrideCardState): RepositoryOverrideCardState => ({
+      ...entry,
+      override: entry.override ? { ...entry.override } : null,
+      branches: [...entry.branches],
+    });
+    const rebuiltCards = initialCards.map(rebuild);
+    await render({
+      ...props,
+      cards: rebuiltCards,
+      repositories: [...repositories, { id: 9, full_name: 'acme/z' }],
+    });
     expect(snapshot(cardKeys)).toEqual(initial);
 
-    // Replacing one card rerenders only that card's subtree.
-    const updatedCards = [initialCards[0], card(2, 'acme/b', 'model-b2', ['b']), initialCards[2]];
+    // Replacing one card rerenders only that card's subtree even though every
+    // other card was rebuilt with a new object identity.
+    const updatedCards = [
+      rebuild(initialCards[0]),
+      card(2, 'acme/b', 'model-b2', ['b']),
+      rebuild(initialCards[2]),
+    ];
     await render({ ...props, cards: updatedCards });
     expect(snapshot(cardKeys)).toEqual([1, 1, 1, 2, 1, 1]);
     expect(renderCounts.get('model:model-b2')).toBe(1);
+
+    // A branches edit updates only the edited card when the entry count is unchanged.
+    const branchUpdatedCards = [
+      card(1, 'acme/a', 'model-a', ['a', 'release']),
+      rebuild(updatedCards[1]),
+      rebuild(updatedCards[2]),
+    ];
+    await render({ ...props, cards: branchUpdatedCards });
+    expect(renderCounts.get('model:model-a')).toBe(2);
+    expect(renderCounts.get('model:model-b2')).toBe(1);
+    expect(renderCounts.get('model:model-c')).toBe(1);
+    expect(renderCounts.get('model:model-b')).toBe(1);
+    expect(renderCounts.get('branches:a,release')).toBe(1);
+    expect(renderCounts.get('branches:b')).toBe(2);
   });
 
   it('skips re-executing the section when its props are unchanged', async () => {

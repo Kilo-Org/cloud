@@ -174,4 +174,46 @@ describe('FinishSignOutClient', () => {
     expect(assign.mock.calls).toEqual([[CALLBACK]]);
     expect(setItem).toHaveBeenCalledTimes(1);
   });
+
+  test('a 503 commit failure shows wait guidance, and the retry resumes the pinned receipt', async () => {
+    const receipt = 'r'.repeat(43);
+    await mount(false);
+    await answer(requests[0], Response.json({ status: 'prepared', receipt }));
+    expect(requests[1]?.body).toEqual({ action: 'commit', receipt });
+    await answer(
+      requests[1],
+      new Response('{}', { status: 503, headers: { 'retry-after': '30' } })
+    );
+
+    expect(container.textContent).toContain('Could not finish signing out');
+    expect(container.textContent).toContain('Wait 30 seconds, then try again.');
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+
+    const retry = [...container.querySelectorAll('button')].find(
+      button => button.textContent === 'Try again'
+    );
+    if (!retry) throw new Error('Expected a Try again button');
+    await act(async () => {
+      retry.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    expect(requests.map(request => request.body)).toEqual([
+      pendingPrepare,
+      { action: 'commit', receipt },
+      { action: 'commit', receipt },
+    ]);
+    await answer(requests[2], Response.json({ status: 'ended' }));
+    expect(assign.mock.calls).toEqual([[CALLBACK]]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  test('a 503 commit failure with Retry-After 1 uses the singular second guidance', async () => {
+    const receipt = 's'.repeat(43);
+    await mount(false);
+    await answer(requests[0], Response.json({ status: 'prepared', receipt }));
+    await answer(requests[1], new Response('{}', { status: 503, headers: { 'retry-after': '1' } }));
+    expect(container.textContent).toContain('Wait 1 second, then try again.');
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
 });

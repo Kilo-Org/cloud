@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationPlan,
+  OrganizationRole,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 
 type QueryOptions = { enabled?: boolean } & Record<string, unknown>;
 type QueryResult = { data?: unknown; isLoading: boolean; error: unknown };
@@ -92,7 +95,36 @@ describe('AuditLogsPage', () => {
     mockUseOrganizationWithMembers.mockClear();
   });
 
-  it('passes organization.plan from OrganizationByPageLayout to AuditLogsPage', async () => {
+  it.each(['teams', 'enterprise'] as const)(
+    'passes organization.plan (%s) from OrganizationByPageLayout to AuditLogsPage',
+    async plan => {
+      const { page } = await loadComponents();
+
+      const element = (await page({
+        params: Promise.resolve({ id: 'org-1' }),
+      })) as React.ReactElement<{
+        render: (args: {
+          role: OrganizationRole;
+          organization: { id: string; plan: OrganizationPlan };
+        }) => React.ReactNode;
+      }>;
+      const renderResult = element.props.render({
+        role: 'owner',
+        organization: { id: 'org-1', plan },
+      });
+
+      const child = renderResult as React.ReactElement<{
+        organizationId: string;
+        role: OrganizationRole;
+        organizationPlan: OrganizationPlan;
+      }>;
+      expect(child.props.organizationId).toBe('org-1');
+      expect(child.props.role).toBe('owner');
+      expect(child.props.organizationPlan).toBe(plan);
+    }
+  );
+
+  it('normalizes an unrecognized organization plan to a non-enterprise plan', async () => {
     const { page } = await loadComponents();
 
     const element = (await page({
@@ -100,22 +132,20 @@ describe('AuditLogsPage', () => {
     })) as React.ReactElement<{
       render: (args: {
         role: OrganizationRole;
-        organization: { id: string; plan: string };
+        organization: { id: string; plan: OrganizationPlan };
       }) => React.ReactNode;
     }>;
     const renderResult = element.props.render({
       role: 'owner',
-      organization: { id: 'org-1', plan: 'enterprise' },
+      organization: { id: 'org-1', plan: 'pro' as OrganizationPlan },
     });
 
     const child = renderResult as React.ReactElement<{
       organizationId: string;
       role: OrganizationRole;
-      organizationPlan: string;
+      organizationPlan: OrganizationPlan;
     }>;
-    expect(child.props.organizationId).toBe('org-1');
-    expect(child.props.role).toBe('owner');
-    expect(child.props.organizationPlan).toBe('enterprise');
+    expect(child.props.organizationPlan).toBe('teams');
   });
 
   it('enables audit log queries immediately for enterprise owners', async () => {
@@ -166,7 +196,7 @@ describe('AuditLogsPage', () => {
       React.createElement(AuditLogsPage, {
         organizationId: 'org-1',
         role: 'owner',
-        organizationPlan: 'pro',
+        organizationPlan: 'teams',
       })
     );
 

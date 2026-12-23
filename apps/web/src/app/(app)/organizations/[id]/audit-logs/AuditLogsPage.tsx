@@ -8,7 +8,10 @@ import {
   useAuditLogsPagination,
 } from '@/components/organizations/audit-logs/AuditLogsPagination';
 import { useAuditLogsFilters } from '@/components/organizations/audit-logs/useAuditLogsFilters';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationPlan,
+  OrganizationRole,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -18,7 +21,7 @@ import { useEffectiveOrganizationRole } from '@/components/organizations/Organiz
 type Props = {
   organizationId: string;
   role: OrganizationRole;
-  organizationPlan: string;
+  organizationPlan: OrganizationPlan;
 };
 
 export function AuditLogsPage({ organizationId, role, organizationPlan }: Props) {

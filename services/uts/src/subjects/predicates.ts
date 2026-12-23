@@ -1,3 +1,4 @@
+import { UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 
@@ -55,6 +56,22 @@ export function browserSessionLivenessSql(columns: {
     AND ${columns.idleExpiresAt} > now()
     AND ${columns.expiresAt} > now()
     AND ${subjectRevocationFenceSql(columns.accountId, columns.issuedAt)})`;
+}
+
+/**
+ * Organization bot-key liveness: not revoked, unexpired, and either active/kept or flagged within
+ * the keep grace window. The clock expression is a parameter so callers that read under a
+ * statement snapshot keep `now()` while post-lock re-checks keep `clock_timestamp()`.
+ */
+export function botKeyLivenessSql(
+  columns: { status: SQLWrapper; expiresAt: SQLWrapper; flaggedAt: SQLWrapper },
+  clock: SQLWrapper = sql`now()`
+): SQL<boolean> {
+  return sql<boolean>`(${columns.status} <> 'revoked'
+    and ${columns.expiresAt} > ${clock}
+    and (${columns.status} in ('active', 'kept')
+      or (${columns.status} = 'flagged'
+        and ${columns.flaggedAt} > ${clock} - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS}))))`;
 }
 
 /**

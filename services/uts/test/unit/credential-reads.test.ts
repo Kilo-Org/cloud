@@ -236,9 +236,10 @@ describe('readBotKeys', () => {
       LIVE_AUTHORITY
     );
 
-    const { sql, params } = compiled(state.selected[0]?.keys);
-    expect(sql).toContain('"org_bot_keys"."status" <> $');
-    expect(params).toContain('revoked');
+    const { sql } = compiled(state.selected[0]?.keys);
+    expect(sql).toContain('"uts"."org_bot_keys"."status" <> \'revoked\'');
+    expect(sql).toContain('"uts"."org_bot_keys"."expires_at" > now()');
+    expect(sql).toContain('"uts"."org_bot_keys"."status" in (\'active\', \'kept\')');
   });
 
   it('refuses a missing holder session without reading keys', async () => {

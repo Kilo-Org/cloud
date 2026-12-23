@@ -141,10 +141,10 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     const literalValue = `$(touch ${expansionMarker})`;
     const trustedBunOptions = '--preload=/home/worktree/.run/kilo-server-env-1/preload.cjs';
     const child = spawnGated(
-      '/bin/sh',
+      'bash',
       [
         '-c',
-        'hook=$(bash -c \'printf "%s" "${HOOK_ACTIVE-unset}"\'); printf "%s|%s|%s|%s|%s|%s" "$SAFE_VAR" "${BUN_OPTIONS-unset}" "${BASH_ENV-unset}" "${ENV-unset}" "${LITERAL-unset}" "$hook"',
+        'printf "%s|%s|%s|%s|%s|%s" "$SAFE_VAR" "${BUN_OPTIONS-unset}" "${BASH_ENV-unset}" "${ENV-unset}" "${LITERAL-unset}" "${HOOK_ACTIVE-unset}"',
       ],
       {
         stdio: 'pipe',
@@ -165,8 +165,12 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     );
 
     let stdout = '';
+    let stderr = '';
     child.stdout.on('data', chunk => {
       stdout += String(chunk);
+    });
+    child.stderr.on('data', chunk => {
+      stderr += String(chunk);
     });
     const closed = Promise.withResolvers<number | null>();
     child.once('error', closed.reject);
@@ -176,6 +180,7 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
     child.stdin.end();
 
     const code = await closed.promise;
+    expect(stderr).toBe('');
     expect(code).toBe(0);
     expect(stdout).toBe(
       `kept|${trustedBunOptions}|${trustedBashEnv}|${trustedEnv}|${literalValue}|yes`

@@ -30,6 +30,12 @@ export const WEBHOOK_MAX_SKEW_MS = 5 * 60 * 1000;
 /** A webhook body above this size is refused before any signature work. */
 export const WEBHOOK_MAX_BODY_BYTES = 64 * 1024;
 
+/**
+ * Bound on one RefresherDO RPC made while handling a manager webhook. A stalled refresher fails
+ * the delivery with a retryable 503 instead of holding the request open indefinitely.
+ */
+export const WEBHOOK_REFRESHER_DEADLINE_MS = 5_000;
+
 /** A bundle request body is `{ ifNoneMatch }`; anything above this is refused unread. */
 export const BUNDLE_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 

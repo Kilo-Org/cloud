@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, it, expect } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import {
+  getVercelModelIdsWithAliases,
   mapModelIdToVercel,
   mapResolvedModelIdToVercel,
   mapResolvedModelIdToVercelWithoutOverrides,
@@ -151,6 +152,22 @@ describe('versioned model IDs', () => {
     expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev', override)).toBe('typesafe/jev-1.13');
     expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev-1.13.0', override)).toBeUndefined();
   });
+});
+
+it('includes all effective aliases once without changing the preferred reverse mapping', () => {
+  const target = 'cohere/embed-v4.0';
+  const overrides = new Map([
+    ['vendor/first', target],
+    ['vendor/second', target],
+    ['cohere/embed-v4', 'vendor/other'],
+    ['qwen/embed', 'alibaba/embed'],
+  ]);
+  const models = new Set([target, 'alibaba/embed', 'typesafe-ai/jev-1.13.0']);
+  expect(getVercelModelIdsWithAliases(models, overrides)).toEqual(
+    new Set([...models, 'vendor/first', 'vendor/second', 'qwen/embed', 'typesafe/jev-1.13'])
+  );
+  expect(mapVercelModelIdToOpenRouter(target, overrides)).toBe('vendor/first');
+  expect(mapResolvedModelIdToVercel('cohere/embed-v4', overrides)).toBe('vendor/other');
 });
 
 describe('mapVercelModelIdToOpenRouter', () => {

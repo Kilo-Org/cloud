@@ -61,7 +61,11 @@ type Recorded = {
 
 /** The route over the real signer object, a recording store write and a recording publisher. */
 function deps(
-  overrides: { staff?: () => Promise<StaffCheck>; published?: 'published' | 'unpublished' } = {}
+  overrides: {
+    kid?: string;
+    staff?: () => Promise<StaffCheck>;
+    published?: 'published' | 'unpublished';
+  } = {}
 ) {
   const recorded: Recorded[] = [];
   const published: FeedEntry[][] = [];
@@ -70,7 +74,15 @@ function deps(
     published,
     deps: {
       callers: developmentServiceTokens,
-      staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
+      staff:
+        overrides.staff ??
+        (async () => ({
+          status: 'ok' as const,
+          ...STAFF,
+          ...(overrides.kid === undefined
+            ? {}
+            : { decisionBinding: { action: 'revoke_kid' as const, kid: overrides.kid } }),
+        })),
       removeKid: (kid: string) =>
         getSignerStub(env, config, SIGNER).removeKid(
           kid,
@@ -211,9 +223,10 @@ describe('the emergency key removal route', () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
+    const unknownKid = `uts-token-07-${'A'.repeat(43)}`;
     const unknown = await handleRevokeKid(
-      post(TOKEN, { kid: `uts-token-07-${'A'.repeat(43)}` }),
-      route
+      post(TOKEN, { kid: unknownKid }),
+      deps({ kid: unknownKid }).deps
     );
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({ error: 'unknown_kid' });
@@ -224,8 +237,8 @@ describe('the emergency key removal route', () => {
 
   it('removes the key, records the feed entry and publishes it; a repeat is idempotent', async () => {
     await resetSigner(SIGNER);
-    const { recorded, published, deps: route } = deps();
     const signed = await signToken();
+    const { recorded, published, deps: route } = deps({ kid: signed.kid });
     expect(signerOfTokenKid(signed.kid)).toBe(SIGNER);
 
     const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
@@ -260,7 +273,6 @@ describe('the emergency key removal route', () => {
 
   it('removes an ES384 OIDC key the same way, keeps its receipt out of signer-state, and leaves the token keys alone', async () => {
     await resetSigner(SIGNER);
-    const { recorded, published, deps: route } = deps();
     const stub = () => getSignerStub(env, config, SIGNER);
     const publishedKids = async () => {
       const keys = await stub().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
@@ -277,6 +289,7 @@ describe('the emergency key removal route', () => {
     const tokenKidsBefore = (await publishedKids()).filter(kid => signerOfTokenKid(kid) !== null);
     const before = await stored();
     const kid = before.oidc.current.kid;
+    const { recorded, published, deps: route } = deps({ kid });
     expect(signerOfOidcKid(kid)).toBe(SIGNER);
 
     const response = await handleRevokeKid(post(TOKEN, { kid }), route);
@@ -304,9 +317,10 @@ describe('the emergency key removal route', () => {
     expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
     expect(await stored()).toEqual(after);
 
+    const unknownOidcKid = `uts-oidc-07-${'A'.repeat(43)}`;
     const unknown = await handleRevokeKid(
-      post(TOKEN, { kid: `uts-oidc-07-${'A'.repeat(43)}` }),
-      route
+      post(TOKEN, { kid: unknownOidcKid }),
+      deps({ kid: unknownOidcKid }).deps
     );
     expect(unknown.status).toBe(404);
     expect(published).toHaveLength(2);
@@ -354,7 +368,10 @@ describe('the emergency key removal route', () => {
       expect((await freshRead()).kids).toContain(current.kid);
       await vi.waitFor(async () => expect(await storedHeld()).toContain(current.kid));
 
-      const response = await handleRevokeKid(post(TOKEN, { kid: current.kid }), deps().deps);
+      const response = await handleRevokeKid(
+        post(TOKEN, { kid: current.kid }),
+        deps({ kid: current.kid }).deps
+      );
       expect(response.status).toBe(200);
       expect(await storedHeld()).not.toContain(current.kid);
 
@@ -385,7 +402,6 @@ describe('the emergency key removal route', () => {
 
   it('answers 503 when a key-set shard did not drop a removed OIDC key, after the record and the publish', async () => {
     await resetSigner(SIGNER);
-    const { recorded, published, deps: route } = deps();
     const { current } = await runInDurableObject(
       getSignerStub(env, config, SIGNER),
       async (instance, state) => {
@@ -393,6 +409,7 @@ describe('the emergency key removal route', () => {
         return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
       }
     );
+    const { recorded, published, deps: route } = deps({ kid: current.kid });
     let doneBeforeEviction: number[] = [];
     const failed = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
       ...route,
@@ -419,7 +436,9 @@ describe('the emergency key removal route', () => {
     await resetSigner(SIGNER);
     const signed = await signToken();
     const { deps: route } = deps(
-      published === null ? {} : { published: published as 'unpublished' }
+      published === null
+        ? { kid: signed.kid }
+        : { kid: signed.kid, published: published as 'unpublished' }
     );
     const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), {
       ...route,
@@ -438,8 +457,8 @@ describe('the emergency key removal route', () => {
 
   it('reports a failure instead of success when the store write throws, after the key is removed', async () => {
     await resetSigner(SIGNER);
-    const { published, deps: route } = deps();
     const signed = await signToken();
+    const { published, deps: route } = deps({ kid: signed.kid });
     const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), {
       ...route,
       record: async () => {
@@ -453,7 +472,6 @@ describe('the emergency key removal route', () => {
 
   it('still evicts a removed OIDC key from key-set shards when the store write throws', async () => {
     await resetSigner(SIGNER);
-    const { deps: route } = deps();
     const { current } = await runInDurableObject(
       getSignerStub(env, config, SIGNER),
       async (instance, state) => {
@@ -461,6 +479,7 @@ describe('the emergency key removal route', () => {
         return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
       }
     );
+    const { deps: route } = deps({ kid: current.kid });
     const evicted: string[] = [];
     const response = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
       ...route,
@@ -501,7 +520,10 @@ describe('the emergency key removal route', () => {
       await verifier.verify(`Bearer ${signed.token}`, route, createExecutionContext())
     ).toMatchObject({ ok: true });
 
-    const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), deps().deps);
+    const response = await handleRevokeKid(
+      post(TOKEN, { kid: signed.kid }),
+      deps({ kid: signed.kid }).deps
+    );
     expect(response.status).toBe(200);
     const answer = RevokeKidAnswerSchema.parse(await response.json());
 
@@ -555,7 +577,11 @@ describe('the emergency key removal route', () => {
         ...route,
         staff: async () => {
           order.push('staff');
-          return { status: 'ok' as const, ...STAFF };
+          return {
+            status: 'ok' as const,
+            ...STAFF,
+            decisionBinding: { action: 'revoke_kid' as const, kid: signed.kid },
+          };
         },
       }
     );
@@ -634,25 +660,22 @@ describe('the emergency key removal route', () => {
     }
   });
 
-  it('dual-accepts an unbound staff token and warns with the kid, signer and staff session', async () => {
+  it('refuses an unbound staff token with 403 before removing, recording or publishing', async () => {
     await resetSigner(SIGNER);
     const signed = await signToken();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const { recorded, deps: route } = deps();
-      const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), route);
-      expect(response.status).toBe(200);
-      expect(recorded.map(row => row.kid)).toEqual([signed.kid]);
-      expect(warn).toHaveBeenCalledOnce();
-      const logged = JSON.parse(String(warn.mock.calls[0]?.[0]));
-      expect(logged).toEqual({
-        event: 'uts.keys.revoke_kid.unbound_staff_token',
-        kid: signed.kid,
-        signer: SIGNER,
-        staffSessionId: STAFF.sessionId,
-      });
-    } finally {
-      warn.mockRestore();
-    }
+    let removeCalls = 0;
+    const { recorded, published, deps: route } = deps();
+    const response = await handleRevokeKid(post(TOKEN, { kid: signed.kid }), {
+      ...route,
+      removeKid: async () => {
+        removeCalls += 1;
+        throw new Error('the signer must not be called for an unbound token');
+      },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'decision_binding_mismatch' });
+    expect(removeCalls).toBe(0);
+    expect(recorded).toEqual([]);
+    expect(published).toEqual([]);
   });
 });

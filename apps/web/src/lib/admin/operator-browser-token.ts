@@ -87,8 +87,7 @@ export async function mintOperatorBrowserToken(
     const binding = mint.claims.decision_binding;
     if (
       params.revokeKid !== undefined &&
-      binding !== undefined &&
-      (binding.action !== 'revoke_kid' || binding.kid !== params.revokeKid)
+      (binding === undefined || binding.action !== 'revoke_kid' || binding.kid !== params.revokeKid)
     ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
     }

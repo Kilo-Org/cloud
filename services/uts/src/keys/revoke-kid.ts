@@ -26,11 +26,9 @@ import type { KidRemoval } from './lifecycle';
  *   browser session after a passkey step-up, which proves a named staff account approved. The
  *   route checks the account against the staff list and re-reads the session's passkey freshness.
  *
- * A staff token can also carry a signed `decision_binding` for one exact removal (`revoke_kid`
- * and its target kid). A token that carries one removes only that exact kid: any other action or
- * kid refuses 403 before any write. A token with no binding still removes while the Web
- * confirmation UI migrates (dual-accept), but the route logs
- * `uts.keys.revoke_kid.unbound_staff_token` for every such call so the migration stays visible.
+ * The staff token must carry a signed `decision_binding` for the exact removal (`revoke_kid`
+ * and its target kid). Any missing binding, other action, or other kid refuses 403 before any
+ * write.
  *
  * An OIDC key also leaves every key-set shard's held keys, since relying parties read the key set
  * and never the feed: a shard would otherwise publish it for up to 24 hours of a signer failure.
@@ -69,10 +67,6 @@ function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));
 }
 
-function logWarning(event: string, fields: Record<string, unknown>): void {
-  console.warn(JSON.stringify({ event, ...fields }));
-}
-
 export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -93,23 +87,16 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   const { kid } = body.data;
   const signer = signerOfSignerKid(kid);
   if (signer === null) return jsonResponse({ error: 'invalid_request' }, 400);
-  // A bound staff token removes only the exact kid its approval named; refuse before any write.
-  // An unbound token proceeds (dual-accept) and leaves the warning that tracks remaining callers.
+  // Require a staff token bound to this exact kid; refuse missing or mismatched bindings before any write.
   const binding = staff.decisionBinding;
-  if (binding !== undefined && (binding.action !== 'revoke_kid' || binding.kid !== kid)) {
+  if (binding === undefined || binding.action !== 'revoke_kid' || binding.kid !== kid) {
     logFailure('uts.keys.revoke_kid.decision_binding_mismatch', {
       kid,
       signer,
       staffSessionId: staff.sessionId,
+      missing: binding === undefined,
     });
     return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
-  }
-  if (binding === undefined) {
-    logWarning('uts.keys.revoke_kid.unbound_staff_token', {
-      kid,
-      signer,
-      staffSessionId: staff.sessionId,
-    });
   }
 
   let removed: RemoveKidResult;

@@ -1335,6 +1335,7 @@ describe('passkey step-up', () => {
             scope: UTS_KEYS_REVOKE_KID_SCOPE,
             stepUp: true,
             orgId: null,
+            revokeKid: `uts-token-07-${'A'.repeat(43)}`,
           },
           null
         )
@@ -1420,6 +1421,7 @@ describe('passkey step-up', () => {
             scope: UTS_KEYS_REVOKE_KID_SCOPE,
             stepUp: true,
             orgId: null,
+            revokeKid: `uts-token-07-${'A'.repeat(43)}`,
           },
           null
         )

@@ -211,7 +211,8 @@ export async function mintBrowserToken(
     ) {
       return { outcome: 'step_up_required' };
     }
-    if (scope === UTS_KEYS_REVOKE_KID_SCOPE && input.revokeKid !== undefined) {
+    if (scope === UTS_KEYS_REVOKE_KID_SCOPE) {
+      if (input.revokeKid === undefined) return { outcome: 'step_up_required' };
       decisionBinding = { action: 'revoke_kid', kid: input.revokeKid };
     }
   }

@@ -574,7 +574,18 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
       if (isAudit(query)) return [];
       return undefined;
     });
-    return mintBrowserToken(db, { ...input, scope, stepUp: true }, null);
+    return mintBrowserToken(
+      db,
+      {
+        ...input,
+        scope,
+        stepUp: true,
+        ...(scope === 'uts:keys.revoke-kid'
+          ? { revokeKid: `uts-token-07-${'A'.repeat(43)}` }
+          : {}),
+      },
+      null
+    );
   }
 
   it('mints a step-up-gated staff scope only for its exact scope-bound purpose', async () => {

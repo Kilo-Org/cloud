@@ -204,6 +204,7 @@ import {
   isSessionNotFoundError,
   isTransientRuntimeError,
   sessionTrpcErrorCode,
+  throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
 function isSessionConflictError(err: unknown): boolean {
@@ -2303,9 +2304,9 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
-      signal?.throwIfAborted();
+      throwIfCallerAborted(signal);
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
-      signal?.throwIfAborted();
+      throwIfCallerAborted(signal);
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2350,9 +2351,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             ...(signal === undefined ? {} : { signal }),
           });
         } catch (error) {
-          // A caller that gave up is not an upstream failure: propagate its
-          // abort without logging a timeout or a defect.
-          if (signal?.aborted === true) throw error;
+          // A caller that gave up is not an upstream failure: answer its abort
+          // as a filtered client error without logging a timeout or a defect.
+          throwIfCallerAborted(signal, error);
           // A refusal from the credential helper already carries its own
           // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
           if (error instanceof TRPCError) throw error;
@@ -2559,7 +2560,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
       await assertCliSessionTenant(ctx, session.organization_id);
-      signal?.throwIfAborted();
+      throwIfCallerAborted(signal);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
@@ -2578,15 +2579,15 @@ export const cliSessionsV2Router = createTRPCRouter({
           : useUts
             ? () => readPersonalUtsSession(ctx, cloudAgentSessionId, signal)
             : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
+        throwIfCallerAborted(signal);
         try {
-          signal?.throwIfAborted();
           const runtimeRead = readRuntime();
           runtimeState =
             signal === undefined || useUts
               ? await runtimeRead
               : await untilAborted(runtimeRead, signal);
         } catch (error) {
-          if (signal?.aborted === true) throw error;
+          throwIfCallerAborted(signal, error);
           if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry

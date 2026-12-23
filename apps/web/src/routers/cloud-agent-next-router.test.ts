@@ -341,14 +341,17 @@ jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
-let createCaller: (ctx: {
-  user: User;
-  headersList?: Headers;
-  controlPlaneStartedAt?: number;
-  credential?: 'human_bearer';
-  deviceSessionId?: string;
-  cloudAgentAuthority?: CloudAgentAuthority;
-}) => {
+let createCaller: (
+  ctx: {
+    user: User;
+    headersList?: Headers;
+    controlPlaneStartedAt?: number;
+    credential?: 'human_bearer';
+    deviceSessionId?: string;
+    cloudAgentAuthority?: CloudAgentAuthority;
+  },
+  opts?: { signal?: AbortSignal }
+) => {
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getWakeup: (input: { sessionId: string }) => Promise<unknown>;
@@ -691,6 +694,23 @@ describe('cloudAgentNextRouter.getSessionMessagesPage', () => {
     await expect(createCaller({ user }).getSessionMessagesPage(input)).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
     });
+  });
+
+  it('answers a caller abort as CLIENT_CLOSED_REQUEST instead of leaking the raw abort', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    mockGetSessionMessagesPage.mockImplementationOnce(async () => {
+      controller.abort(abort);
+      throw abort;
+    });
+
+    const rejection = await createCaller({ user }, { signal: controller.signal })
+      .getSessionMessagesPage(input)
+      .catch(error => error);
+
+    expect(rejection).toBeInstanceOf(TRPCError);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as TRPCError).cause).toBe(abort);
   });
 });
 

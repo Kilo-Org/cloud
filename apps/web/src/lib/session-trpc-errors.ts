@@ -13,6 +13,25 @@ import {
 
 const MAPPED_READ_UNAVAILABLE = Symbol.for('kilocode.session-read-unavailable.mapped');
 
+/**
+ * The tRPC answer for a resolver whose caller already closed the request.
+ *
+ * A caller that gave up is not a defect in this control plane. tRPC wraps a
+ * non-TRPCError throw as INTERNAL_SERVER_ERROR, and the server Sentry
+ * `beforeSend` only drops 4xx codes, so a raw AbortError would file a defect
+ * on every cancelled read. `CLIENT_CLOSED_REQUEST` is the 4xx code for a
+ * closed caller, so there it stays filtered while the abort remains attached
+ * as the cause for local diagnostics.
+ */
+export function throwIfCallerAborted(signal: AbortSignal | undefined, cause?: unknown): void {
+  if (signal?.aborted !== true) return;
+  throw new TRPCError({
+    code: 'CLIENT_CLOSED_REQUEST',
+    message: 'Request cancelled by the caller',
+    cause: cause ?? signal.reason,
+  });
+}
+
 export function sessionReadUnavailableError(error: unknown): TRPCError | undefined {
   if (!(error instanceof TRPCClientError)) return undefined;
   const message = sessionReadUnavailableMessage(error);

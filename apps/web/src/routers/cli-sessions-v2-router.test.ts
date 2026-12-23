@@ -961,6 +961,37 @@ describe('cli-sessions-v2-router', () => {
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     });
 
+    it('answers a caller abort as CLIENT_CLOSED_REQUEST without logging an upstream failure', async () => {
+      const controller = new AbortController();
+      const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      fetchSessionMessagesPage.mockImplementationOnce(async () => {
+        controller.abort(abort);
+        throw abort;
+      });
+      try {
+        const caller = await createCallerForUser(regularUser.id, {
+          signal: controller.signal,
+        });
+
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(error => error);
+
+        expect(rejection).toBeInstanceOf(TRPCError);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+        expect((rejection as TRPCError).cause).toBe(abort);
+        expect(errorLog).not.toHaveBeenCalled();
+        expect(
+          log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+        ).toEqual([]);
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
+    });
+
     describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
       it.each(['credential', 'fetch_headers', 'response_body'] as const)(
         'recovers from a %s timeout without losing history',

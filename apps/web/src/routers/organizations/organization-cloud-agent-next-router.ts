@@ -183,6 +183,7 @@ import {
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
+  throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
 /**
@@ -1874,7 +1875,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
                 ),
         });
       } catch (error) {
-        if (signal?.aborted === true) throw error;
+        throwIfCallerAborted(signal, error);
         throw (
           organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
           sessionReadTrpcError(

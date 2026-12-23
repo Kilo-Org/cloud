@@ -177,6 +177,7 @@ import {
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
+  throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
 /**
@@ -1565,7 +1566,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
                   }),
         });
       } catch (error) {
-        if (signal?.aborted === true) throw error;
+        throwIfCallerAborted(signal, error);
         throw (
           sessionReadTrpcError(
             error,

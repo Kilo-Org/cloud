@@ -2,19 +2,10 @@
 import { useMemo } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { colorForIndex } from './colors';
-import { formatDollarsFromMicrodollars, formatMetric } from './format';
-import { formatLargeNumber } from '@/lib/utils';
+import { cn } from '@/lib/utils';
+import { breakdownShares, type CappedTotal } from './breakdown-total';
+import { PALETTE } from './colors';
+import { formatDollarsFromMicrodollars } from './format';
 import { BreakdownEmptyState } from './BreakdownEmptyState';
 import type { Dimension, PeriodOption, UsageBreakdown } from './types';
 
@@ -22,9 +13,15 @@ type BreakdownBarChartProps = {
   title: string;
   dimension: Dimension;
   data: UsageBreakdown | undefined;
+  /** Most rows the breakdown can return; also how many rows loading reserves. */
+  limit: number;
+  cappedTotal?: CappedTotal;
   loading: boolean;
-  metric: 'cost' | 'requests' | 'tokens';
   labelFor?: (value: string) => string;
+  /** Values the report is filtered to. */
+  selectedValues?: readonly string[];
+  /** Toggles a filter on the clicked value. */
+  onToggleValue?: (dimension: Dimension, value: string) => void;
   period?: PeriodOption;
   hasActiveFilters?: boolean;
   onExpandPeriod?: (nextPeriod: PeriodOption) => void;
@@ -34,48 +31,19 @@ type BreakdownBarChartProps = {
   onRetry?: () => void;
 };
 
-type BarDatum = {
-  key: string;
-  label: string;
-  value: number;
-  percentage: number;
-  color: string;
-};
-
-/**
- * One body height for loading and loaded states. The item count is unknown
- * until the breakdown resolves, so a height derived from it (as it was:
- * `min(420, max(180, items * 36 + 24))`) grew this card the moment the data
- * landed and pushed the summary and every card below it down. Empty and error
- * states render to their content height instead of reserving this slot.
- *
- * The body reserves the chart's tallest size (the old ceiling, 420px) rather
- * than its floor: a fixed 180px floor held the layout still but squashed a tall
- * breakdown into the short list's height. Reserving the ceiling keeps the tall
- * case at its full size and still never grows the card, because short lists
- * render inside the same slot.
- */
-const CHART_BODY_HEIGHT = 420;
-
-/** Approximate pixels per character for the 11px tick font. */
-const CHAR_PIXEL_WIDTH = 6.5;
-const LABEL_MIN_WIDTH = 120;
-const LABEL_MAX_WIDTH = 280;
-const LABEL_RIGHT_PADDING = 16;
-
-function formatBarValue(metric: 'cost' | 'requests' | 'tokens', value: number): string {
-  if (metric === 'cost') return formatDollarsFromMicrodollars(value);
-  if (metric === 'requests') return formatLargeNumber(value);
-  return formatMetric('tokens', value);
-}
+const ROW_CLASS =
+  'relative flex h-8 w-full items-center gap-3 overflow-hidden rounded px-2 text-left text-xs pointer-coarse:h-11';
 
 export function BreakdownBarChart({
   title,
   dimension,
   data,
+  limit,
+  cappedTotal,
   loading,
-  metric,
   labelFor,
+  selectedValues,
+  onToggleValue,
   period,
   hasActiveFilters,
   onExpandPeriod,
@@ -83,46 +51,62 @@ export function BreakdownBarChart({
   isError = false,
   onRetry,
 }: BreakdownBarChartProps) {
-  const items = useMemo<BarDatum[]>(() => {
-    const list = data?.breakdown ?? [];
-    if (list.length === 0) return [];
-    return list.map((item, i) => ({
+  const { items, total, remainder, max } = useMemo(() => {
+    const items = (data?.breakdown ?? []).map(item => ({
       key: item.key,
       label: labelFor ? labelFor(item.key) : item.label || item.key || '(unknown)',
       value: item.value,
-      percentage: item.percentage,
-      color: colorForIndex(i),
     }));
-  }, [data, labelFor]);
-
-  /** Size the Y-axis to fit the longest label so names aren't truncated. */
-  const yAxisWidth = useMemo(() => {
-    if (items.length === 0) return LABEL_MIN_WIDTH;
-    const longest = items.reduce((m, i) => Math.max(m, i.label.length), 0);
-    return Math.min(
-      LABEL_MAX_WIDTH,
-      Math.max(LABEL_MIN_WIDTH, Math.ceil(longest * CHAR_PIXEL_WIDTH) + LABEL_RIGHT_PADDING)
+    const { total, remainder } = breakdownShares(
+      items.map(item => item.value),
+      cappedTotal
     );
-  }, [items]);
+    return { items, total, remainder, max: Math.max(remainder, ...items.map(i => i.value)) };
+  }, [data, labelFor, cappedTotal]);
+
+  const rowContent = (label: string, value: number) => (
+    <>
+      <span
+        aria-hidden="true"
+        className="absolute inset-y-0 left-0 rounded opacity-25"
+        style={{ width: `${max > 0 ? (value / max) * 100 : 0}%`, backgroundColor: PALETTE[0] }}
+      />
+      <span className="relative min-w-0 flex-1 truncate font-medium" title={label}>
+        {label}
+      </span>
+      {total !== null && total > 0 && (
+        <span className="text-muted-foreground relative shrink-0 tabular-nums">
+          {((value / total) * 100).toFixed(1)}%
+        </span>
+      )}
+      <span className="relative shrink-0 font-mono tabular-nums">
+        {formatDollarsFromMicrodollars(value)}
+      </span>
+    </>
+  );
 
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">{title}</CardTitle>
+        <CardTitle className="text-base">
+          {title}
+          {cappedTotal !== undefined && (
+            <span className="text-muted-foreground ml-2 text-sm font-normal">
+              Top {items.length}
+            </span>
+          )}
+        </CardTitle>
       </CardHeader>
       <CardContent className="pt-3">
         {isError && data === undefined ? (
           <BreakdownEmptyState kind="error" dimension={dimension} onRetry={onRetry} />
         ) : loading ? (
-          <div
-            role="status"
-            aria-label={`Loading ${title}`}
-            style={{ height: CHART_BODY_HEIGHT }}
-            className="flex w-full flex-col justify-between py-1"
-          >
+          // Reserving the most rows the breakdown can return means the card never
+          // grows, and pushes nothing down, when the data arrives.
+          <div role="status" aria-label={`Loading ${title}`} className="flex flex-col gap-1">
             <span className="sr-only">Loading {title}…</span>
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-6 w-full" />
+            {Array.from({ length: limit }).map((_, i) => (
+              <Skeleton key={i} className="h-8 w-full pointer-coarse:h-11" />
             ))}
           </div>
         ) : items.length === 0 ? (
@@ -135,54 +119,38 @@ export function BreakdownBarChart({
             onClearFilters={onClearFilters}
           />
         ) : (
-          <div style={{ height: CHART_BODY_HEIGHT }} className="w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={items}
-                layout="vertical"
-                margin={{ top: 4, right: 8, bottom: 4, left: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
-                <XAxis
-                  type="number"
-                  stroke="currentColor"
-                  fontSize={11}
-                  tickFormatter={v => formatBarValue(metric, Number(v))}
-                />
-                <YAxis
-                  dataKey="label"
-                  type="category"
-                  stroke="currentColor"
-                  fontSize={11}
-                  width={yAxisWidth}
-                  tickMargin={8}
-                  tick={{ fill: 'currentColor' }}
-                  interval={0}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'rgba(17, 24, 39, 0.95)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: 6,
-                    fontSize: 12,
-                  }}
-                  itemStyle={{ color: 'rgba(255, 255, 255, 0.9)' }}
-                  labelStyle={{ color: 'rgba(255, 255, 255, 0.9)' }}
-                  cursor={{ fill: 'rgba(255, 255, 255, 0.04)' }}
-                  formatter={(value, _name, item) => {
-                    const raw = Number(value);
-                    const pct = (item?.payload as BarDatum | undefined)?.percentage ?? 0;
-                    return [`${formatBarValue(metric, raw)} (${pct.toFixed(1)}%)`];
-                  }}
-                />
-                <Bar dataKey="value" radius={[0, 4, 4, 0]} isAnimationActive={false}>
-                  {items.map(item => (
-                    <Cell key={item.key} fill={item.color} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          <ul className="flex flex-col gap-1">
+            {items.map(item => {
+              const selected = selectedValues?.includes(item.key) ?? false;
+              return (
+                <li key={item.key}>
+                  {onToggleValue && item.key ? (
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onToggleValue(dimension, item.key)}
+                      className={cn(
+                        ROW_CLASS,
+                        'hover:bg-surface-hover focus-visible:ring-ring cursor-pointer transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
+                        selected && 'ring-link ring-1'
+                      )}
+                    >
+                      {rowContent(item.label, item.value)}
+                    </button>
+                  ) : (
+                    <div className={ROW_CLASS}>{rowContent(item.label, item.value)}</div>
+                  )}
+                </li>
+              );
+            })}
+            {remainder > 0 && (
+              <li>
+                <div className={cn(ROW_CLASS, 'text-muted-foreground')}>
+                  {rowContent('Other', remainder)}
+                </div>
+              </li>
+            )}
+          </ul>
         )}
       </CardContent>
     </Card>

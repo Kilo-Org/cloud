@@ -33,6 +33,7 @@ const mockRefetchBenchmark = jest.fn();
 const mockRefetchTable = jest.fn();
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
+const mockLoadUsageExport = jest.fn();
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
 let mockDashboardFilters: MockFilters = mockEmptyFilters;
@@ -220,6 +221,7 @@ jest.mock('./hooks', () => {
       error: mockQueryErrors.benchmark,
       refetch: mockRefetchBenchmark,
     }),
+    useLoadUsageExport: () => mockLoadUsageExport,
     useUsageTable: () => ({
       ...query(),
       data: mockTableData,
@@ -241,6 +243,7 @@ jest.mock('./useUsageDashboardState', () => {
         costSource: 'market',
         chartMetric: 'cost',
         filters: mockDashboardFilters,
+        accountFilter: 'all',
         groupBy: mockDashboardGroupBy,
         personalView: 'personal-only',
         orgScope: 'org-1',
@@ -273,7 +276,6 @@ jest.mock('./ActiveKiloclawsTable', () => {
     ActiveKiloclawsTable: () => react.createElement('div', { 'data-active-kiloclaws': 'true' }),
   };
 });
-jest.mock('./AIAdoptionSummaryCard', () => ({ AIAdoptionSummaryCard: () => null }));
 jest.mock('./BenchmarkChargesCard', () => ({
   BenchmarkChargesCard: () => {
     mockPanelRenders.benchmark += 1;
@@ -283,7 +285,7 @@ jest.mock('./BenchmarkChargesCard', () => ({
 jest.mock('./BreakdownBarChart', () => ({
   BreakdownBarChart: ({ title }: { title: string }) => {
     if (title === 'Models') mockPanelRenders.models += 1;
-    else if (title === 'Top Projects') mockPanelRenders.projects += 1;
+    else if (title === 'Projects') mockPanelRenders.projects += 1;
     else if (title === 'Users') mockPanelRenders.users += 1;
     return null;
   },
@@ -304,9 +306,12 @@ jest.mock('./PrimaryChart', () => ({
 }));
 jest.mock('./RecommendationsView', () => ({ RecommendationsView: () => null }));
 jest.mock('./SummarySection', () => ({
-  SummarySection: () => {
+  SummarySection: ({ isError, onRetry }: { isError?: boolean; onRetry?: () => void }) => {
     mockPanelRenders.summary += 1;
-    return null;
+    const react = jest.requireActual('react');
+    return isError
+      ? react.createElement('button', { onClick: onRetry, 'data-summary-error': 'true' }, 'Retry')
+      : null;
   },
 }));
 jest.mock('./UsageAnalyticsSidebar', () => ({
@@ -379,6 +384,13 @@ const ORG_PROPS = {
   organizationPlan: 'teams' as const,
 };
 
+function failEveryQuery(error?: unknown) {
+  for (const key of Object.keys(mockErrors) as (keyof typeof mockErrors)[]) {
+    mockErrors[key] = true;
+    mockQueryErrors[key] = error;
+  }
+}
+
 beforeEach(() => {
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
@@ -446,8 +458,7 @@ describe('UsageAnalyticsDashboard error state', () => {
   });
 
   it('omits Try again when the blocking failure is non-retryable', () => {
-    mockErrors.summary = true;
-    mockQueryErrors.summary = { data: { code: 'UNAUTHORIZED' } };
+    failEveryQuery({ data: { code: 'UNAUTHORIZED' } });
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
@@ -455,18 +466,39 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('Try again');
   });
 
-  it('omits Try again when a fresh-load breakdown failure is non-retryable', () => {
+  it('keeps the panels that loaded when one query fails', () => {
     mockErrors.feature = true;
-    mockQueryErrors.feature = { data: { code: 'BAD_REQUEST' } };
+    mockErrors.summary = true;
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    expect(html).toContain('Usage data is unavailable');
-    expect(html).not.toContain('Try again');
+    expect(html).not.toContain('Usage data is unavailable');
+    expect(html).toContain('data-summary-error="true"');
+    expect(mockPanelRenders.features).toBe(1);
+    expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.timeseries).toBe(1);
+    expect(mockPanelRenders.table).toBe(1);
   });
 
-  it('keeps independent org panels visible when a usage report query fails', () => {
-    mockErrors.summary = true;
+  it.each([
+    { usageView: 'overview', isSupport: false, shown: true },
+    { usageView: 'ai-usage', isSupport: false, shown: false },
+    { usageView: 'ai-usage', isSupport: true, shown: true },
+  ] as const)(
+    'shows the enterprise adoption score on $usageView (support: $isSupport): $shown',
+    ({ usageView, isSupport, shown }) => {
+      mockDashboardUsageView = usageView;
+
+      const html = renderToStaticMarkup(
+        renderDashboard({ ...ORG_PROPS, organizationPlan: 'enterprise', isSupport })
+      );
+
+      expect(html.includes('data-ai-adoption-score="true"')).toBe(shown);
+    }
+  );
+
+  it('keeps independent org panels visible when the usage report fails', () => {
+    failEveryQuery();
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
@@ -669,7 +701,7 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   });
 
-  it('refetches only the errored usage queries when Try again is clicked', async () => {
+  it('refetches only the failed panel when it is retried', async () => {
     mockErrors.summary = true;
     mockErrors.timeseries = true;
 
@@ -697,16 +729,16 @@ describe('UsageAnalyticsDashboard error state', () => {
       act(() => {
         root.render(renderDashboard(ORG_PROPS));
       });
-      const retryButton = Array.from(document.querySelectorAll('button')).find(button =>
-        button.textContent?.includes('Try again')
+      const retryButton = Array.from(document.querySelectorAll('button')).find(
+        button => button.textContent === 'Retry'
       );
-      if (!retryButton) throw new Error('Try again button missing');
+      if (!retryButton) throw new Error('Retry button missing');
       act(() => {
         retryButton.dispatchEvent(new window.Event('click', { bubbles: true }));
       });
 
       expect(mockRefetchSummary).toHaveBeenCalledTimes(1);
-      expect(mockRefetchTimeseries).toHaveBeenCalledTimes(1);
+      expect(mockRefetchTimeseries).not.toHaveBeenCalled();
       expect(mockRefetchFeature).not.toHaveBeenCalled();
       expect(mockRefetchModel).not.toHaveBeenCalled();
       expect(mockRefetchProject).not.toHaveBeenCalled();

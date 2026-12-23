@@ -4400,6 +4400,14 @@
             "org-wide"
           ]
         },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
+          ]
+        },
         "features": {
           "maxItems": 500,
           "type": "array",
@@ -4679,6 +4687,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -4705,7 +4714,7 @@
       "metric",
       "limit"
     ],
-    "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes dimension metric limit"
+    "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes dimension metric limit"
   },
   "autoRoutingAnalytics.getDailySavings": {
     "path": "autoRoutingAnalytics.getDailySavings",
@@ -4753,6 +4762,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -4902,6 +4919,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -4920,7 +4938,7 @@
       "excludedinferenceproviders",
       "excludedprojects"
     ],
-    "searchBlob": "autoRoutingAnalytics.getDailySavings Estimate daily and cumulative Auto routing savings per UTC day, subtask and router, with hour coverage per day, the baselines used and the billed cost that has no estimate. Input: startDate and endDate (at most 93 days apart), the scope fields (organizationId, organizationIds, personalScope, viewAs) and the usage dimension filters and their excluded* forms. Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it. autoroutinganalytics getdailysavings startdate enddate organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+    "searchBlob": "autoRoutingAnalytics.getDailySavings Estimate daily and cumulative Auto routing savings per UTC day, subtask and router, with hour coverage per day, the baselines used and the billed cost that has no estimate. Input: startDate and endDate (at most 93 days apart), the scope fields (organizationId, organizationIds, personalScope, viewAs) and the usage dimension filters and their excluded* forms. Savings compare the billed cost of confirmed Auto answers with a baseline: the answer count times the average benchmark cost of the baseline model for the subtask and router, rounded to whole microdollars per answer, so totals can differ slightly from answers times the average cost. They are estimates, not billing. Negative savings and totals are kept. One current baseline, read from the previous 30 complete UTC days, applies to every day, so past days change when the baseline changes. The baseline is Kilo-wide: scope and filters narrow the answers and their billed cost, never the baseline. `kilo-auto/balanced` answers are estimated against the Efficient baseline, while the Auto/manual summary reports Balanced as unknown. Answers leave out classifier calls, BYOK, free usage, fallbacks and errors without output, so billed cost does not reconcile with Usage totals. Only hours built with the savings measures and compatible with the current general usage build are read; other hours, including live ones, are uncovered. A day with some uncovered hours is estimated over its covered hours and flagged `partial`, and a later rebuild can make a past day partial again. A day with no covered hour has null daily figures, never zero, while the cumulative figure carries over; it is null before data is available. Sales demo organizations read as empty. The baseline model name is present only for Kilo admins admitted as staff in a browser session; token callers, including MCP, and every other caller get the same figures without it. autoroutinganalytics getdailysavings startdate enddate organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
   "autoRoutingAnalytics.getSummary": {
     "path": "autoRoutingAnalytics.getSummary",
@@ -4985,6 +5003,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -5140,6 +5166,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -5159,7 +5186,7 @@
       "excludedinferenceproviders",
       "excludedprojects"
     ],
-    "searchBlob": "autoRoutingAnalytics.getSummary Get usage totals (cost, requests, errors, tokens, latency, distinct users), with cost, requests and errors (and figures derived from them) also split into Auto, manual, unknown and classifier usage, and distinct users for Auto, manual and unknown usage, to compare Auto routing with usage that recorded no Auto alias. Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads. autoroutinganalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+    "searchBlob": "autoRoutingAnalytics.getSummary Get usage totals (cost, requests, errors, tokens, latency, distinct users), with cost, requests and errors (and figures derived from them) also split into Auto, manual, unknown and classifier usage, and distinct users for Auto, manual and unknown usage, to compare Auto routing with usage that recorded no Auto alias. Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads. autoroutinganalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
   "autoRoutingAnalytics.getTable": {
     "path": "autoRoutingAnalytics.getTable",
@@ -5224,6 +5251,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -5498,6 +5533,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -5523,7 +5559,7 @@
       "groupby",
       "limit"
     ],
-    "searchBlob": "autoRoutingAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes groupBy limit"
+    "searchBlob": "autoRoutingAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes groupBy limit"
   },
   "autoRoutingAnalytics.getTimeseries": {
     "path": "autoRoutingAnalytics.getTimeseries",
@@ -5588,6 +5624,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -5869,6 +5913,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -5894,7 +5939,7 @@
       "metric",
       "splitby"
     ],
-    "searchBlob": "autoRoutingAnalytics.getTimeseries Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes metric splitBy"
+    "searchBlob": "autoRoutingAnalytics.getTimeseries Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes metric splitBy"
   },
   "awsCompute.getEnrollment": {
     "path": "awsCompute.getEnrollment",
@@ -48913,6 +48958,14 @@
             "org-wide"
           ]
         },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
+          ]
+        },
         "features": {
           "maxItems": 500,
           "type": "array",
@@ -49069,6 +49122,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -49088,7 +49142,7 @@
       "excludedprojects",
       "poollimit"
     ],
-    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
+    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
   },
   "usageAnalytics.getBreakdown": {
     "path": "usageAnalytics.getBreakdown",
@@ -49153,6 +49207,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -49338,6 +49400,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -49360,7 +49423,7 @@
       "metric",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
   },
   "usageAnalytics.getCoverage": {
     "path": "usageAnalytics.getCoverage",
@@ -49482,6 +49545,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -49637,6 +49708,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -49656,7 +49728,7 @@
       "excludedinferenceproviders",
       "excludedprojects"
     ],
-    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
   "usageAnalytics.getTable": {
     "path": "usageAnalytics.getTable",
@@ -49721,6 +49793,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -49900,6 +49980,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -49921,7 +50002,7 @@
       "groupby",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
+    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
   },
   "usageAnalytics.getTimeseries": {
     "path": "usageAnalytics.getTimeseries",
@@ -49986,6 +50067,14 @@
           "enum": [
             "self",
             "org-wide"
+          ]
+        },
+        "accountType": {
+          "description": "Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.",
+          "type": "string",
+          "enum": [
+            "people",
+            "bots"
           ]
         },
         "features": {
@@ -50172,6 +50261,7 @@
       "organizationids",
       "personalscope",
       "viewas",
+      "accounttype",
       "features",
       "models",
       "automodels",
@@ -50193,7 +50283,7 @@
       "metric",
       "splitby"
     ],
-    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
+    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas accounttype features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs accountType features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
   },
   "usageAnalytics.resolveOrgUsers": {
     "path": "usageAnalytics.resolveOrgUsers",

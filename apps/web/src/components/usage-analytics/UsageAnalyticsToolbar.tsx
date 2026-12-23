@@ -1,5 +1,4 @@
 'use client';
-import { useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -14,16 +13,14 @@ import { FilterGeneratorPopover } from './FilterGeneratorPopover';
 import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
 import {
+  ACCOUNT_FILTER_LABELS,
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
-  GRANULARITY_LABELS,
   PERIOD_LABELS,
-  metricLabelForCostSource,
+  type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
-  type Granularity,
-  type MetricKey,
   type PeriodOption,
 } from './types';
 import {
@@ -70,15 +67,10 @@ export function UsageAnalyticsToolbar({
   showUsageControls,
   coverage,
   granularity,
-  onGranularityChange,
-  granularityOptions,
+  accountFilter,
+  onAccountFilterChange,
   costSource,
   onCostSourceChange,
-  chartMetric,
-  onChartMetricChange,
-  metricOptions,
-  groupBy,
-  onGroupByChange,
   filters,
   activeFilters,
   onAddFilter,
@@ -97,20 +89,6 @@ export function UsageAnalyticsToolbar({
     pageOrganizationName,
     childOrganizations,
   });
-  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
-
-  const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
-    const opts: (Dimension | 'none')[] = [
-      'none',
-      'feature',
-      'model',
-      'mode',
-      'provider',
-      'project',
-    ];
-    if (isOrgWideView) opts.push('user');
-    return opts;
-  }, [isOrgWideView]);
 
   return (
     <section
@@ -179,23 +157,25 @@ export function UsageAnalyticsToolbar({
 
         {showUsageControls && (
           <>
-            <ToolbarField id="usage-toolbar-granularity" label="Granularity">
-              <Select
-                value={granularity}
-                onValueChange={v => onGranularityChange(v as Granularity)}
-              >
-                <SelectTrigger id="usage-toolbar-granularity" className={CONTROL_TRIGGER_CLASS}>
-                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {granularityOptions.map(g => (
-                    <SelectItem key={g} value={g}>
-                      {GRANULARITY_LABELS[g]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ToolbarField>
+            {isOrgWideView && (
+              <ToolbarField id="usage-toolbar-accounts" label="Accounts">
+                <Select
+                  value={accountFilter}
+                  onValueChange={v => onAccountFilterChange(v as AccountFilter)}
+                >
+                  <SelectTrigger id="usage-toolbar-accounts" className={CONTROL_TRIGGER_CLASS}>
+                    <SelectValue>{ACCOUNT_FILTER_LABELS[accountFilter]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(ACCOUNT_FILTER_LABELS) as AccountFilter[]).map(filter => (
+                      <SelectItem key={filter} value={filter}>
+                        {ACCOUNT_FILTER_LABELS[filter]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </ToolbarField>
+            )}
 
             <ToolbarField id="usage-toolbar-cost-basis" label="Cost Basis">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
@@ -206,36 +186,6 @@ export function UsageAnalyticsToolbar({
                   {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
                     <SelectItem key={source} value={source}>
                       {COST_SOURCE_LABELS[source]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ToolbarField>
-
-            <ToolbarField id="usage-toolbar-trend-metric" label="Trend Metric">
-              <Select value={chartMetric} onValueChange={v => onChartMetricChange(v as MetricKey)}>
-                <SelectTrigger id="usage-toolbar-trend-metric" className={CONTROL_TRIGGER_CLASS}>
-                  <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {metricOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {metricLabelForCostSource(o, costSource)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </ToolbarField>
-
-            <ToolbarField id="usage-toolbar-group-by" label="Group By">
-              <Select value={groupBy} onValueChange={v => onGroupByChange(v as Dimension | 'none')}>
-                <SelectTrigger id="usage-toolbar-group-by" className={CONTROL_TRIGGER_CLASS}>
-                  <SelectValue>{groupByLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {groupByOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -312,10 +262,9 @@ export function UsageAnalyticsMobileFilterBar({
   canViewAllOrgUsers,
   period,
   showUsageControls,
-  granularity,
+  isOrgWideView,
+  accountFilter,
   costSource,
-  chartMetric,
-  groupBy,
   activeFilters,
   onRemoveFilter,
   onClearAllFilters,
@@ -342,13 +291,9 @@ export function UsageAnalyticsMobileFilterBar({
   }
   summaryChips.push(`Period: ${PERIOD_LABELS[period]}`);
   if (showUsageControls) {
-    summaryChips.push(`Granularity: ${GRANULARITY_LABELS[granularity]}`);
     summaryChips.push(`Cost Basis: ${COST_SOURCE_LABELS[costSource]}`);
-    if (chartMetric !== 'cost') {
-      summaryChips.push(`Trend Metric: ${metricLabelForCostSource(chartMetric, costSource)}`);
-    }
-    if (groupBy !== 'none') {
-      summaryChips.push(`Group By: ${DIMENSION_LABELS[groupBy]}`);
+    if (isOrgWideView && accountFilter !== 'all') {
+      summaryChips.push(`Accounts: ${ACCOUNT_FILTER_LABELS[accountFilter]}`);
     }
   }
 

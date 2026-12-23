@@ -70,6 +70,38 @@ describe('SummarySection', () => {
     expect(html).not.toContain('42');
   });
 
+  it('marks the metric Trends shows and leaves Active Users unselectable', () => {
+    const html = renderToStaticMarkup(
+      createElement(SummarySection, {
+        summary: SUMMARY,
+        loading: false,
+        costSource: 'cost',
+        showActiveUsers: true,
+        selectedMetric: 'requests',
+        onSelectMetric: () => {},
+      })
+    );
+
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(html.match(/aria-pressed="false"/g)).toHaveLength(3);
+  });
+
+  it('shows an error instead of empty totals when the totals failed to load', () => {
+    const html = renderToStaticMarkup(
+      createElement(SummarySection, {
+        summary: undefined,
+        loading: false,
+        costSource: 'cost',
+        isError: true,
+        onRetry: () => {},
+      })
+    );
+
+    expect(html).toContain('Usage totals could not be loaded.');
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('—');
+  });
+
   it('renders em dashes for empty data', () => {
     const html = renderToStaticMarkup(
       createElement(SummarySection, {

@@ -1,10 +1,14 @@
-import { useMemo } from 'react';
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { useCallback, useMemo } from 'react';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
-import { commonFilters, type UsageQueryCommonArgs } from './usage-query-inputs';
+import {
+  commonFilters,
+  USAGE_TABLE_EXPORT_ROWS,
+  type UsageQueryCommonArgs,
+} from './usage-query-inputs';
 
 export { periodToDateRange, type DateRange } from './date-range';
 export { defaultGranularityForPeriod } from './dashboard-state';
@@ -269,6 +273,46 @@ export function useUsageTable(
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
+}
+
+const MAX_EXPORT_USER_LOOKUPS = 1_000;
+
+/**
+ * Loads the rows of a CSV export, up to `USAGE_TABLE_EXPORT_ROWS`, and the users
+ * they name that `isKnownUser` does not already cover.
+ */
+export function useLoadUsageExport(
+  args: CommonArgs & {
+    groupBy: Dimension[];
+    userOrganizationIds: string[];
+    isKnownUser: (userId: string) => boolean;
+  }
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useCallback(async () => {
+    const { rows } = await queryClient.query({
+      ...trpc.usageAnalytics.getTable.queryOptions(
+        { ...commonFilters(args), groupBy: args.groupBy, limit: USAGE_TABLE_EXPORT_ROWS },
+        USAGE_QUERY_TRPC_OPTIONS
+      ),
+      retry: shouldRetryUsageQuery,
+      staleTime: USAGE_STALE_TIME_MS,
+    });
+    const userIds = [...new Set(rows.flatMap(row => row.dimensions.user || []))]
+      .filter(id => !args.isKnownUser(id))
+      .slice(0, MAX_EXPORT_USER_LOOKUPS);
+    if (userIds.length === 0 || args.userOrganizationIds.length === 0) return { rows, users: [] };
+    const { users } = await queryClient.query({
+      ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
+        { organizationIds: args.userOrganizationIds, userIds },
+        USAGE_QUERY_TRPC_OPTIONS
+      ),
+      retry: shouldRetryUsageQuery,
+      staleTime: USAGE_STALE_TIME_MS,
+    });
+    return { rows, users };
+  }, [trpc, queryClient, args]);
 }
 
 export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {

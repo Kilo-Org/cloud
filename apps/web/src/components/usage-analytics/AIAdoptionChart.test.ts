@@ -269,9 +269,7 @@ describe('AIAdoptionChart hover behavior', () => {
     const container = mounted!.container;
 
     expect(mockDrawerState).toEqual({ open: false, metric: null });
-    const totalCard = container.querySelector(
-      '.ai-adoption-timeline .grid.grid-cols-4'
-    )?.firstElementChild;
+    const totalCard = container.querySelector('.ai-adoption-timeline .grid')?.firstElementChild;
     expect(totalCard).not.toBeNull();
     expect(reactProps(totalCard!).onClick).toBeUndefined();
 

@@ -1,8 +1,10 @@
 import { GranularitySchema, MetricSchema } from '@/routers/usage-analytics-schemas';
 import {
+  parseAccountFilter,
   parseCostSource,
   VALID_PERIODS,
   VALID_USAGE_VIEWS,
+  type AccountFilter,
   type CostSource,
   type Dimension,
   type Granularity,
@@ -18,6 +20,8 @@ export type DashboardState = {
   costSource: CostSource;
   chartMetric: MetricKey;
   filters: UsageFilters;
+  /** Only applies to organization-wide usage. */
+  accountFilter: AccountFilter;
   groupBy: Dimension | 'none';
   personalView: string;
   /**
@@ -263,6 +267,7 @@ export function parseDashboardStateFromParams(
     costSource,
     chartMetric,
     filters,
+    accountFilter: parseAccountFilter(params.get('accounts')),
     groupBy,
     personalView,
     orgScope,

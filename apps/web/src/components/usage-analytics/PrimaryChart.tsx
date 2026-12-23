@@ -12,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import { isDateOnlyString } from '@/lib/utils';
+import { UsagePanelError } from './UsagePanelError';
 import { OTHER_COLOR, colorForIndex as paletteColorForIndex } from './colors';
 import { formatMetric } from './format';
 import type { DateRange, UsageCoverage } from './hooks';
@@ -50,6 +51,12 @@ type PrimaryChartProps = {
   period: PeriodOption;
   /** Effective granularity of the fetched data. */
   granularity: Granularity;
+  /** Series the report is filtered to. */
+  selectedSeries?: readonly string[];
+  /** Toggles a filter on the clicked series. */
+  onToggleSeries?: (key: string) => void;
+  isError?: boolean;
+  onRetry?: () => void;
 };
 
 export function PrimaryChart({
@@ -63,6 +70,10 @@ export function PrimaryChart({
   seriesLabelFor,
   period,
   granularity,
+  selectedSeries,
+  onToggleSeries,
+  isError = false,
+  onRetry,
 }: PrimaryChartProps) {
   const { chartData, seriesKeys, otherCount } = useMemo(
     () => buildTrendData(data, metric, dateRange, coverage),
@@ -109,10 +120,21 @@ export function PrimaryChart({
     key === OTHER_KEY ? OTHER_COLOR : paletteColorForIndex(i);
 
   const hasSplit = seriesKeys.length > 1;
+  const hiddenCount = seriesKeys.includes(OTHER_KEY) ? 0 : otherCount;
+
+  if (isError && data === undefined) {
+    return <UsagePanelError message="Trends could not be loaded." onRetry={onRetry} />;
+  }
 
   return (
     <div className="flex flex-col gap-3">
-      {splitByLabel && <div className="text-muted-foreground text-xs">split by {splitByLabel}</div>}
+      {splitByLabel && (
+        <div className="text-muted-foreground text-xs">
+          Split by {splitByLabel}
+          {hiddenCount > 0 &&
+            `, showing ${seriesKeys.length} of ${seriesKeys.length + hiddenCount}`}
+        </div>
+      )}
       <div className="h-[300px] w-full">
         {loading ? (
           <Skeleton className="h-full w-full" />
@@ -186,16 +208,49 @@ export function PrimaryChart({
       {hasSplit && !loading && chartData.length > 0 && (
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           {seriesKeys.map((key, i) => (
-            <li key={key} className="flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-sm"
-                style={{ backgroundColor: colorForIndex(i, key) }}
+            <li key={key}>
+              <LegendItem
+                color={colorForIndex(i, key)}
+                label={labelForKey(key)}
+                selected={selectedSeries?.includes(key) ?? false}
+                onClick={
+                  onToggleSeries && key && key !== OTHER_KEY ? () => onToggleSeries(key) : undefined
+                }
               />
-              <span className="text-muted-foreground">{labelForKey(key)}</span>
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+function LegendItem({
+  color,
+  label,
+  selected,
+  onClick,
+}: {
+  color: string;
+  label: string;
+  selected: boolean;
+  onClick?: () => void;
+}) {
+  const content = (
+    <>
+      <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} />
+      <span className={selected ? 'text-foreground' : 'text-muted-foreground'}>{label}</span>
+    </>
+  );
+  if (!onClick) return <span className="flex items-center gap-1.5 px-1 py-0.5">{content}</span>;
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className="hover:bg-surface-hover focus-visible:ring-ring flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11"
+    >
+      {content}
+    </button>
   );
 }

@@ -33,6 +33,8 @@ type UsageTableBaseProps = {
   /** Shows skeleton rows instead of the data or the empty message. */
   loading?: boolean;
   headerContent?: React.ReactNode;
+  /** Shown under the title. */
+  description?: React.ReactNode;
   headerActions?: React.ReactNode;
   /** When true, column headers become clickable to toggle sort. */
   sortable?: boolean;
@@ -47,6 +49,7 @@ export function UsageTableBase({
   emptyMessage = 'No data available',
   loading = false,
   headerContent,
+  description,
   headerActions,
   sortable = false,
   defaultSort,
@@ -169,8 +172,11 @@ export function UsageTableBase({
     <Card>
       <CardHeader>
         {headerContent}
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-xl">{title}</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-xl">{title}</CardTitle>
+            {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
+          </div>
           {headerActions}
         </div>
       </CardHeader>
@@ -201,13 +207,28 @@ export function UsageTableBase({
                       key={column.key}
                       className={cn(
                         'text-muted-foreground px-2 py-3 text-xs font-medium tracking-wider uppercase sm:px-6',
-                        column.align === 'right' ? 'text-right' : 'text-left',
-                        columnSortable && 'hover:text-foreground cursor-pointer select-none'
+                        column.align === 'right' ? 'text-right' : 'text-left'
                       )}
-                      onClick={columnSortable ? () => toggleSort(column.key) : undefined}
+                      aria-sort={
+                        !columnSortable || sort?.key !== column.key
+                          ? undefined
+                          : sort.direction === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                      }
                     >
-                      {column.label}
-                      {renderSortIcon(column.key, columnSortable)}
+                      {columnSortable ? (
+                        <button
+                          type="button"
+                          className="hover:text-foreground focus-visible:ring-ring cursor-pointer rounded tracking-wider uppercase select-none focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11"
+                          onClick={() => toggleSort(column.key)}
+                        >
+                          {column.label}
+                          {renderSortIcon(column.key, columnSortable)}
+                        </button>
+                      ) : (
+                        column.label
+                      )}
                     </th>
                   );
                 })}

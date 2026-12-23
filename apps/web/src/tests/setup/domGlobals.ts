@@ -133,11 +133,24 @@ export function installLoopbackFetchGuard(
         throw blockedFetchError();
       }
       if (!isAllowedFetchHostname(parsed.hostname)) {
-        // Never log userinfo, query strings, or fragments: they can carry tokens or passwords.
-        throw blockedFetchError(`${parsed.origin}${parsed.pathname}`);
+        // Log origin only: userinfo, path segments, query strings, and fragments can carry tokens.
+        throw blockedFetchError(parsed.origin);
       }
     }
-    return nativeFetch.call(target, input, init);
+    return Promise.resolve(nativeFetch.call(target, input, init)).then(response => {
+      if (response && typeof response.url === 'string' && response.url.length > 0) {
+        let finalUrl: URL | undefined;
+        try {
+          finalUrl = new URL(response.url);
+        } catch {
+          // Ignore non-absolute synthetic mock response URLs.
+        }
+        if (finalUrl && !isAllowedFetchHostname(finalUrl.hostname)) {
+          throw blockedFetchError(finalUrl.origin);
+        }
+      }
+      return response;
+    });
   } as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
   Object.defineProperty(guarded, '__kilocodeLoopbackGuard', {
     value: true,

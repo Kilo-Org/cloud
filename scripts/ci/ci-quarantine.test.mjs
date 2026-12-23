@@ -30,8 +30,24 @@ export function validateQuarantineConfig(config, { now = Date.now() } = {}) {
         errors.push(`${label}.${field} must be a non-empty string`);
       }
     }
-    const addedAt = Date.parse(entry.addedAt);
-    const expiresAt = Date.parse(entry.expiresAt);
+    const parseStrictIsoUtc = value => {
+      if (typeof value !== 'string') return Number.NaN;
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?Z$/.exec(value);
+      if (!m) return Number.NaN;
+      const ms = Date.parse(value);
+      if (Number.isNaN(ms)) return Number.NaN;
+      const d = new Date(ms);
+      if (
+        d.getUTCFullYear() !== Number(m[1]) ||
+        d.getUTCMonth() + 1 !== Number(m[2]) ||
+        d.getUTCDate() !== Number(m[3])
+      ) {
+        return Number.NaN;
+      }
+      return ms;
+    };
+    const addedAt = parseStrictIsoUtc(entry.addedAt);
+    const expiresAt = parseStrictIsoUtc(entry.expiresAt);
     if (typeof entry.addedAt === 'string' && Number.isNaN(addedAt)) {
       errors.push(`${label}.addedAt must be a valid ISO date`);
     }

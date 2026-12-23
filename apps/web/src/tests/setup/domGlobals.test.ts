@@ -46,7 +46,7 @@ describe('loopback-only fetch guard', () => {
 
     expect(target.fetch).not.toBe(original);
     expect(() => target.fetch!('https://api.anthropic.com/v1/messages')).toThrow(
-      /Blocked external fetch to https:\/\/api\.anthropic\.com\/v1\/messages.*KILO_ALLOW_EXTERNAL_EGRESS=1/
+      /Blocked external fetch to https:\/\/api\.anthropic\.com.*KILO_ALLOW_EXTERNAL_EGRESS=1/
     );
     expect(() => target.fetch!(new Request('https://example.com/path'))).toThrow(
       /Blocked external fetch/
@@ -67,7 +67,8 @@ describe('loopback-only fetch guard', () => {
     } catch (error) {
       schemeRelativeMessage = (error as Error).message;
     }
-    expect(schemeRelativeMessage).toContain('Blocked external fetch to https://evil.com/path');
+    expect(schemeRelativeMessage).toContain('Blocked external fetch to https://evil.com');
+    expect(schemeRelativeMessage).not.toContain('/path');
     expect(schemeRelativeMessage).not.toContain('secret');
 
     const unrecognized = { notAUrl: true } as unknown as RequestInfo;
@@ -89,7 +90,8 @@ describe('loopback-only fetch guard', () => {
     } catch (error) {
       redactedMessage = (error as Error).message;
     }
-    expect(redactedMessage).toContain('https://api.example.com/v1');
+    expect(redactedMessage).toContain('https://api.example.com');
+    expect(redactedMessage).not.toContain('/v1');
     expect(redactedMessage).not.toContain('alice');
     expect(redactedMessage).not.toContain('demo-pw');
     expect(redactedMessage).not.toContain('demo-tok');

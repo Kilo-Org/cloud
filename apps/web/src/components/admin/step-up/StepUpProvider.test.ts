@@ -40,12 +40,15 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
     previous.set(name, globals[name]);
     globals[name] = name === 'window' ? window : name === 'document' ? document : window[name];
   }
+  const hadActEnv = 'IS_REACT_ACT_ENVIRONMENT' in globals;
+  const previousActEnv = globals.IS_REACT_ACT_ENVIRONMENT;
   globals.IS_REACT_ACT_ENVIRONMENT = true;
   return {
     container: document.getElementById('root') as HTMLElement,
     cleanup: () => {
       for (const [name, value] of previous) globals[name] = value;
-      delete globals.IS_REACT_ACT_ENVIRONMENT;
+      if (hadActEnv) globals.IS_REACT_ACT_ENVIRONMENT = previousActEnv;
+      else delete globals.IS_REACT_ACT_ENVIRONMENT;
     },
   };
 }

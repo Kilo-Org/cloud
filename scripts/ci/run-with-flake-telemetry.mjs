@@ -198,6 +198,27 @@ function relativeTestFile(filePath, root, env) {
   return clamp(pathToPosix(absoluteFile), MAX_FILE_CHARS);
 }
 
+const SECRET_SCRUB_PATTERNS = [
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
+  [/\b(authorization\s*[:=]\s*)([^\s"',;]+)/gi, '$1[REDACTED]'],
+  [
+    /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)\s*[:=]\s*)([^\s&"',;]+)/gi,
+    '$1[REDACTED]',
+  ],
+  [
+    /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,})/g,
+    '[REDACTED]',
+  ],
+];
+
+export function redactFlakeExcerpt(value) {
+  let scrubbed = stripAnsi(value);
+  for (const [pattern, replacement] of SECRET_SCRUB_PATTERNS) {
+    scrubbed = scrubbed.replace(pattern, replacement);
+  }
+  return scrubbed;
+}
+
 function errorTextOf(failedFile) {
   const messages = failedFile.assertions.flatMap(assertion =>
     Array.isArray(assertion.failureMessages)
@@ -205,7 +226,7 @@ function errorTextOf(failedFile) {
       : []
   );
   const raw = messages.length > 0 ? messages.join('\n') : failedFile.message;
-  return clamp(stripAnsi(raw).trim(), MAX_EXCERPT_CHARS);
+  return clamp(redactFlakeExcerpt(raw).trim(), MAX_EXCERPT_CHARS);
 }
 
 function testNameOf(failedFile, relativeFile) {
@@ -352,6 +373,11 @@ export async function emitFlakeTelemetry(
 }
 
 function exitCodeOf(result) {
+  if (result?.error) {
+    log(
+      `failed to spawn test runner: ${result.error instanceof Error ? result.error.message : String(result.error)}`
+    );
+  }
   if (typeof result?.status === 'number') return result.status;
   if (typeof result?.signal === 'string') {
     const signalNumber = osConstants.signals[result.signal];

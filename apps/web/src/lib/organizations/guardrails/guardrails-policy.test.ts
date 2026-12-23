@@ -521,6 +521,38 @@ describe('normalizeGuardrailConfig', () => {
     });
   });
 
+  it('keeps a stored floor when the range is invalid', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: 'not a range',
+        min_version: '1.2.3',
+      })
+    ).toMatchObject({
+      version_spec: 'not a range',
+      version_spec_invalid: true,
+      min_version: '1.2.3',
+    });
+  });
+
+  it('keeps a stored floor when the range admits no version', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: '>=5.0.0 <1.0.0',
+        min_version: '1.2.3',
+      })
+    ).toMatchObject({
+      version_spec: '>=5.0.0 <1.0.0',
+      version_spec_invalid: undefined,
+      min_version: '1.2.3',
+    });
+  });
+
   it('derives the minimum version from the range instead of a stale stored floor', () => {
     expect(
       normalizeGuardrailConfig({

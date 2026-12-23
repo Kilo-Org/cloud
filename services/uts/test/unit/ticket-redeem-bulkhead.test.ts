@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../../src/db/client';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../../src/sso-authority/ports';
 import type { RedeemTicketResult, TicketAccess, TicketStore } from '../../src/tickets/store';
 import {
   TICKET_REDEEM_AUTHORITY_MS,
@@ -126,6 +127,52 @@ describe('ticket redemption concurrency bulkhead', () => {
       limiter.leases.set(i, now - TICKET_REDEEM_LEASE_MS);
     }
     limiter.nextLease = TICKET_REDEEM_IN_FLIGHT_CAP;
+    const redeemStore = vi.fn(async () => redeemed);
+
+    await expect(redeem(deps(accessWith(redeemStore)), limiter, now)).resolves.toMatchObject({
+      status: 'redeemed',
+    });
+    expect(redeemStore).toHaveBeenCalledTimes(1);
+    expect(limiter.leases.size).toBe(0);
+  });
+
+  it('holds saturated leases through two store phases and two sequential authority calls', async () => {
+    const now = 100_000;
+    const expectedRedemptionLifetime =
+      2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) + 2 * AUTHORITY_CALL_DEADLINE_MS;
+    const limiter = saturated(now - expectedRedemptionLifetime);
+    const redeemStore = vi.fn(async () => redeemed);
+
+    await expect(redeem(deps(accessWith(redeemStore)), limiter, now)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(redeemStore).not.toHaveBeenCalled();
+    expect(limiter.leases.size).toBe(TICKET_REDEEM_IN_FLIGHT_CAP);
+  });
+
+  it('holds saturated leases one millisecond below the expected full lease window', async () => {
+    const now = 100_000;
+    const expectedLeaseWindow =
+      2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+      2 * AUTHORITY_CALL_DEADLINE_MS +
+      CONNECT_DEADLINE_MS;
+    const limiter = saturated(now - (expectedLeaseWindow - 1));
+    const redeemStore = vi.fn(async () => redeemed);
+
+    await expect(redeem(deps(accessWith(redeemStore)), limiter, now)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(redeemStore).not.toHaveBeenCalled();
+    expect(limiter.leases.size).toBe(TICKET_REDEEM_IN_FLIGHT_CAP);
+  });
+
+  it('prunes saturated leases at the exact expected full lease window before admission', async () => {
+    const now = 100_000;
+    const expectedLeaseWindow =
+      2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+      2 * AUTHORITY_CALL_DEADLINE_MS +
+      CONNECT_DEADLINE_MS;
+    const limiter = saturated(now - expectedLeaseWindow);
     const redeemStore = vi.fn(async () => redeemed);
 
     await expect(redeem(deps(accessWith(redeemStore)), limiter, now)).resolves.toMatchObject({

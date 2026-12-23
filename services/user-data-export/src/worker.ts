@@ -369,8 +369,10 @@ function isAsyncIterable<T>(value: Iterable<T> | AsyncIterable<T>): value is Asy
  * rather than splitting a line. Writer rejections propagate unchanged.
  *
  * `onProgress` is called after each successfully written chunk with the cumulative
- * record and byte counts that are now in the output. It lets a caller whose record
- * iterator fails partway through still report what it already wrote.
+ * record and byte counts that are now in the output. A record iterator that fails
+ * partway through has its already-read records flushed before the failure propagates,
+ * so no valid records buffered behind the bound are dropped, and the caller still
+ * reports only records that reached the output.
  */
 export async function writeExportRecords(
   records: Iterable<ExportRecord> | AsyncIterable<ExportRecord>,
@@ -388,10 +390,16 @@ export async function writeExportRecords(
   let bufferedRecords = 0;
   let flushedRecords = 0;
   let writtenBytes = 0;
+  let writerFailed = false;
   const flush = async () => {
     if (bufferedChars === 0) return;
     const bytes = encoder.encode(buffered);
-    await writer.write(bytes);
+    try {
+      await writer.write(bytes);
+    } catch (error) {
+      writerFailed = true;
+      throw error;
+    }
     writtenBytes += bytes.byteLength;
     flushedRecords += bufferedRecords;
     buffered = '';
@@ -399,32 +407,32 @@ export async function writeExportRecords(
     bufferedRecords = 0;
     options.onProgress?.({ recordCount: flushedRecords, bytesWritten: writtenBytes });
   };
-  if (isAsyncIterable(records)) {
-    for await (const record of records) {
-      const line = jsonLine(record);
-      if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
-        await flush();
-      }
-      buffered += line;
-      bufferedChars += line.length;
-      bufferedRecords += 1;
-      if (bufferedChars >= maxChunkChars) {
-        await flush();
-      }
+  const append = async (record: ExportRecord) => {
+    const line = jsonLine(record);
+    if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
+      await flush();
     }
-  } else {
-    for (const record of records) {
-      const line = jsonLine(record);
-      if (bufferedChars > 0 && bufferedChars + line.length > maxChunkChars) {
-        await flush();
-      }
-      buffered += line;
-      bufferedChars += line.length;
-      bufferedRecords += 1;
-      if (bufferedChars >= maxChunkChars) {
-        await flush();
-      }
+    buffered += line;
+    bufferedChars += line.length;
+    bufferedRecords += 1;
+    if (bufferedChars >= maxChunkChars) {
+      await flush();
     }
+  };
+  try {
+    if (isAsyncIterable(records)) {
+      for await (const record of records) await append(record);
+    } else {
+      for (const record of records) await append(record);
+    }
+  } catch (error) {
+    // A source iterator can fail after yielding records that are still buffered. They
+    // were read successfully, so flush them before reporting the source failure rather
+    // than silently dropping them; a writer rejection or terminal abort stays untouched.
+    if (!writerFailed && !(error instanceof TerminalExportError)) {
+      await flush();
+    }
+    throw error;
   }
   await flush();
   return writtenBytes;

@@ -1464,8 +1464,11 @@ describe('streamExportSources', () => {
     const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
     expect(result.failedSources).toEqual(['a']);
     expect(failed).toHaveBeenCalledWith('a', expect.any(Error));
+    expect(output).toContain('"a1"');
     expect(output).not.toContain('"a2"');
     expect(output).toContain('"b1"');
+    expect(result.recordCount).toBe(2);
+    expect(result.pageCount).toBe(2);
   });
 
   it('counts records flushed before a streaming page fails', async () => {
@@ -1813,7 +1816,7 @@ describe('writeExportRecords', () => {
     await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
   });
 
-  it('reports only flushed record counts when the source iterator fails', async () => {
+  it('flushes records read before the source iterator fails and reports them as written', async () => {
     const writer = collectingWriter();
     const progress: Array<{ recordCount: number; bytesWritten: number }> = [];
     const sourceFailure = new Error('row read failed');
@@ -1830,6 +1833,14 @@ describe('writeExportRecords', () => {
         onProgress: update => progress.push({ ...update }),
       })
     ).rejects.toBe(sourceFailure);
-    expect(progress).toEqual([{ recordCount: 1, bytesWritten: writer.chunks[0]?.byteLength ?? 0 }]);
+    expect(writer.chunks).toHaveLength(2);
+    const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(output).toBe(`${JSON.stringify(big)}\n${JSON.stringify(records[2])}\n`);
+    const firstBytes = writer.chunks[0]!.byteLength;
+    const secondBytes = writer.chunks[1]!.byteLength;
+    expect(progress).toEqual([
+      { recordCount: 1, bytesWritten: firstBytes },
+      { recordCount: 2, bytesWritten: firstBytes + secondBytes },
+    ]);
   });
 });

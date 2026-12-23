@@ -47,7 +47,8 @@ export async function ensureSchemaVersion(
 /**
  * The verified caller a GitHub App installation-token mint may belong to: a GitHub job, with the
  * run its limits count, or a Vercel or GCP workload, which names no run and holds read-only grants
- * counted against its hourly limit alone.
+ * counted against its hourly limit alone, except for the schema's pinned GCP workload exception,
+ * which may hold a capped write grant within the same hourly limit.
  */
 export const GithubAppTokenCallerSchema = z
   .strictObject({

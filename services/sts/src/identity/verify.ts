@@ -255,7 +255,11 @@ export type VerifyOutcome =
       attestationIat: number;
       /** The provider token's `jti` when present (used for single-use CI mint replay checks). */
       attestationJti?: string;
-      /** A GitHub token's `job_workflow_ref`, `run_id` and `run_attempt`, for the delivery row only; refusals omit them. */
+      /**
+       * A GitHub token's `job_workflow_ref`, `run_id` and `run_attempt`; refusals omit them. Feeds
+       * delivery and audit attribution, deploy-token and migration-role naming, per-run limits, and
+       * same-run revoke ownership checks.
+       */
       run: GithubRun | null;
     }
   | { status: 'denied'; reason: DeniedReason; subject?: VerifiedSubject }
@@ -414,8 +418,9 @@ function issuerClaims(payload: JWTPayload): IssuerClaims {
 const RUN_NUMBER = /^[0-9]{1,20}$/;
 
 /**
- * The run a verified GitHub token came from; bounded flat strings for the delivery row.
- * `BundleDO.getBundle` parses it, because RPC hands over whatever its caller sent.
+ * The run a verified GitHub token came from; bounded flat strings used for delivery and audit
+ * attribution, deploy-token and migration-role naming, per-run limits, and same-run revoke
+ * ownership checks. `BundleDO.getBundle` parses it, because RPC hands over whatever its caller sent.
  */
 export const GithubRunSchema = z.strictObject({
   jobWorkflowRef: JobWorkflowRefSchema,

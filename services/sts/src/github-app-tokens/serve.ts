@@ -38,13 +38,15 @@ export function recordGithubAppTokenDenial(
 
 /**
  * A GitHub App installation token for a verified caller: the policy must list at least one
- * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`, or on a production Vercel or GCP policy with strictly
- * read-only permissions). The caller may ask for a subset of one grant entry, never more and never a union
- * across entries. Then one object hop, bounded by
- * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
- * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
- * row.
+ * `github-app-token` grant (default deny). The loader admits one on a GitHub policy bound to a
+ * protected environment on `main`, or off `main` when the policy is pinned exactly to the grant's
+ * workload, repository, ids, environment, ref, workflow file, events, secrets and permissions.
+ * It also admits one on a production Vercel or GCP policy with strictly read-only permissions,
+ * except for the schema's pinned GCP workload exception, which is capped to its allowed write
+ * permissions. The caller may ask for a subset of one grant entry, never more and never a union
+ * across entries. Then one object hop, bounded by `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never
+ * retried (a creation may have made a token), which enforces the workload's limits, signs the App
+ * JWT, mints the token and commits its audit row.
  */
 export async function serveGithubAppToken(
   env: Env,

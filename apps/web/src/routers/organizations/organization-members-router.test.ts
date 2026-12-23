@@ -14,6 +14,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   admin_action_audit_logs,
+  cli_sessions_v2,
+  kiloclaw_instances,
   organization_audit_logs,
   organization_group_policy_settings,
   organization_invitations,
@@ -25,6 +27,7 @@ import {
   external_side_effect_outbox,
   passkey_credentials,
   session_step_up_proofs,
+  shared_cloud_agent_sessions,
   support_access_grant_events,
   support_access_grants,
   type User,
@@ -38,6 +41,7 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
+import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import {
   createAuditLog,
   createAuditLogs,
@@ -103,8 +107,17 @@ async function createOrganizationWithSeats(
   return organization;
 }
 
+const mockKiloClawDestroy = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockKiloClawDestroy })),
+}));
+
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
+  closeCloudAgentOrgStreams: jest.fn().mockResolvedValue(undefined),
 }));
 
 // Mock `updateUserRoleInOrganization` so the failed-role-update test can drive a
@@ -1219,6 +1232,174 @@ describe('organizations members trpc router', () => {
         })
       ).rejects.toThrow();
     });
+
+    it.each(['owner', 'admin', 'billing_manager'] as const)(
+      'revokes inherited-only child resources, streams, caches, and worker instances when downgrading %s to member',
+      async previousRole => {
+        const parentOwner = await insertTestUser({
+          google_user_email: `parent-downgrade-owner-${previousRole}-${crypto.randomUUID()}@example.com`,
+          google_user_name: 'Parent Downgrade Owner',
+        });
+        const target = await insertTestUser({
+          google_user_email: `parent-downgrade-target-${previousRole}-${crypto.randomUUID()}@example.com`,
+          google_user_name: 'Parent Downgrade Target',
+        });
+        const parent = await createOrganizationWithSeats(
+          `Downgrade Parent ${previousRole}`,
+          parentOwner.id
+        );
+        const inheritedChild = await createOrganization(
+          `Downgrade Inherited Child ${previousRole}`,
+          parentOwner.id
+        );
+        const retainedChild = await createOrganization(
+          `Downgrade Retained Child ${previousRole}`,
+          parentOwner.id
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id, require_seats: false })
+          .where(inArray(organizations.id, [inheritedChild.id, retainedChild.id]));
+        await addUserToOrganization(parent.id, target.id, previousRole);
+        await addUserToOrganization(retainedChild.id, target.id, 'member');
+
+        const [inheritedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: target.id,
+            sandbox_id: `downgrade-inherited-${crypto.randomUUID()}`,
+            organization_id: inheritedChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        const [retainedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: target.id,
+            sandbox_id: `downgrade-retained-${crypto.randomUUID()}`,
+            organization_id: retainedChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        const inheritedSessionId = `ses_${crypto.randomUUID()}`;
+        const retainedSessionId = `ses_${crypto.randomUUID()}`;
+        const inheritedPublicId = crypto.randomUUID();
+        const retainedPublicId = crypto.randomUUID();
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: inheritedSessionId,
+            kilo_user_id: target.id,
+            organization_id: inheritedChild.id,
+            public_id: inheritedPublicId,
+          },
+          {
+            session_id: retainedSessionId,
+            kilo_user_id: target.id,
+            organization_id: retainedChild.id,
+            public_id: retainedPublicId,
+          },
+        ]);
+        const inheritedShareId = crypto.randomUUID();
+        const retainedShareId = crypto.randomUUID();
+        await db.insert(shared_cloud_agent_sessions).values([
+          {
+            public_id: inheritedShareId,
+            kilo_user_id: target.id,
+            organization_id: inheritedChild.id,
+            session_id: inheritedSessionId,
+            cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+          },
+          {
+            public_id: retainedShareId,
+            kilo_user_id: target.id,
+            organization_id: retainedChild.id,
+            session_id: retainedSessionId,
+            cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+          },
+        ]);
+
+        jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+        jest.mocked(closeCloudAgentOrgStreams).mockClear();
+        mockKiloClawDestroy.mockClear();
+
+        try {
+          const caller = await createCallerForUser(parentOwner.id);
+          await caller.organizations.members.update({
+            organizationId: parent.id,
+            memberId: target.id,
+            role: 'member',
+          });
+
+          const [afterInheritedInstance] = await db
+            .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+            .from(kiloclaw_instances)
+            .where(eq(kiloclaw_instances.id, inheritedInstance.id));
+          const [afterRetainedInstance] = await db
+            .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+            .from(kiloclaw_instances)
+            .where(eq(kiloclaw_instances.id, retainedInstance.id));
+          expect(afterInheritedInstance?.destroyedAt).not.toBeNull();
+          expect(afterRetainedInstance?.destroyedAt).toBeNull();
+
+          const [afterInheritedSession] = await db
+            .select({ publicId: cli_sessions_v2.public_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, inheritedSessionId));
+          const [afterRetainedSession] = await db
+            .select({ publicId: cli_sessions_v2.public_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, retainedSessionId));
+          expect(afterInheritedSession?.publicId).toBeNull();
+          expect(afterRetainedSession?.publicId).toBe(retainedPublicId);
+
+          const [afterInheritedShare] = await db
+            .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+            .from(shared_cloud_agent_sessions)
+            .where(eq(shared_cloud_agent_sessions.public_id, inheritedShareId));
+          const [afterRetainedShare] = await db
+            .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+            .from(shared_cloud_agent_sessions)
+            .where(eq(shared_cloud_agent_sessions.public_id, retainedShareId));
+          expect(afterInheritedShare?.revokedAt).not.toBeNull();
+          expect(afterRetainedShare?.revokedAt).toBeNull();
+
+          expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+            target.id,
+            inheritedChild.id,
+            { allSessions: true }
+          );
+          expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+            target.id,
+            retainedChild.id,
+            expect.anything()
+          );
+          expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(target.id, inheritedChild.id);
+          expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(target.id, retainedChild.id);
+          expect(mockKiloClawDestroy).toHaveBeenCalledTimes(1);
+          expect(mockKiloClawDestroy).toHaveBeenCalledWith(target.id, inheritedInstance.id, {
+            reason: 'org_member_cleanup',
+            signal: expect.any(AbortSignal),
+          });
+        } finally {
+          await db
+            .delete(kiloclaw_instances)
+            .where(inArray(kiloclaw_instances.id, [inheritedInstance.id, retainedInstance.id]));
+          await db
+            .delete(shared_cloud_agent_sessions)
+            .where(
+              inArray(shared_cloud_agent_sessions.public_id, [inheritedShareId, retainedShareId])
+            );
+          await db
+            .delete(cli_sessions_v2)
+            .where(inArray(cli_sessions_v2.session_id, [inheritedSessionId, retainedSessionId]));
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: null })
+            .where(inArray(organizations.id, [inheritedChild.id, retainedChild.id]));
+          await db
+            .delete(organizations)
+            .where(inArray(organizations.id, [inheritedChild.id, retainedChild.id, parent.id]));
+        }
+      }
+    );
   });
 
   describe('setChildMemberships procedure', () => {

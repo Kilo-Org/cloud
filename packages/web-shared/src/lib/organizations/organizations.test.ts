@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
+  cli_sessions_v2,
+  kiloclaw_instances,
   organizations,
   organization_sso_domains,
   external_side_effect_outbox,
@@ -12,6 +14,7 @@ import {
   organization_membership_removals,
   organization_seats_purchases,
   organization_user_limits,
+  shared_cloud_agent_sessions,
   kilocode_users,
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -1713,9 +1716,102 @@ describe('Organizations', () => {
         await addUserToOrganization(directBillingChild.id, member.id, 'billing_manager');
         await addUserToOrganization(directAdminChild.id, member.id, 'admin');
 
+        const [revokedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: member.id,
+            sandbox_id: `billing-revoked-${randomUUID()}`,
+            organization_id: inheritedOnlyChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id, sandboxId: kiloclaw_instances.sandbox_id });
+        const [retainedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: member.id,
+            sandbox_id: `billing-retained-${randomUUID()}`,
+            organization_id: directMemberChild.id,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        const revokedSessionId = `ses_${randomUUID()}`;
+        const retainedSessionId = `ses_${randomUUID()}`;
+        const revokedPublicId = randomUUID();
+        const retainedPublicId = randomUUID();
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: revokedSessionId,
+            kilo_user_id: member.id,
+            organization_id: inheritedOnlyChild.id,
+            public_id: revokedPublicId,
+          },
+          {
+            session_id: retainedSessionId,
+            kilo_user_id: member.id,
+            organization_id: directMemberChild.id,
+            public_id: retainedPublicId,
+          },
+        ]);
+        const revokedShareId = randomUUID();
+        const retainedShareId = randomUUID();
+        await db.insert(shared_cloud_agent_sessions).values([
+          {
+            public_id: revokedShareId,
+            kilo_user_id: member.id,
+            organization_id: inheritedOnlyChild.id,
+            session_id: revokedSessionId,
+            cloud_agent_session_id: `workspace_${randomUUID()}`,
+          },
+          {
+            public_id: retainedShareId,
+            kilo_user_id: member.id,
+            organization_id: directMemberChild.id,
+            session_id: retainedSessionId,
+            cloud_agent_session_id: `workspace_${randomUUID()}`,
+          },
+        ]);
+
         await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
-          { success: true, updated: 'membership' }
+          {
+            success: true,
+            updated: 'membership',
+            revokedChildOrganizationIds: [inheritedOnlyChild.id],
+            destroyedInstances: [
+              { instanceId: revokedInstance.id, sandboxId: revokedInstance.sandboxId },
+            ],
+          }
         );
+
+        const [afterRevokedInstance] = await db
+          .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(eq(kiloclaw_instances.id, revokedInstance.id));
+        const [afterRetainedInstance] = await db
+          .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(eq(kiloclaw_instances.id, retainedInstance.id));
+        expect(afterRevokedInstance?.destroyedAt).not.toBeNull();
+        expect(afterRetainedInstance?.destroyedAt).toBeNull();
+
+        const [afterRevokedSession] = await db
+          .select({ publicId: cli_sessions_v2.public_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, revokedSessionId));
+        const [afterRetainedSession] = await db
+          .select({ publicId: cli_sessions_v2.public_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, retainedSessionId));
+        expect(afterRevokedSession?.publicId).toBeNull();
+        expect(afterRetainedSession?.publicId).toBe(retainedPublicId);
+
+        const [afterRevokedShare] = await db
+          .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+          .from(shared_cloud_agent_sessions)
+          .where(eq(shared_cloud_agent_sessions.public_id, revokedShareId));
+        const [afterRetainedShare] = await db
+          .select({ revokedAt: shared_cloud_agent_sessions.revoked_at })
+          .from(shared_cloud_agent_sessions)
+          .where(eq(shared_cloud_agent_sessions.public_id, retainedShareId));
+        expect(afterRevokedShare?.revokedAt).not.toBeNull();
+        expect(afterRetainedShare?.revokedAt).toBeNull();
 
         const expectedChildEvents = [
           { orgId: inheritedOnlyChild.id, change: 'removed' as const },
@@ -1845,7 +1941,12 @@ describe('Organizations', () => {
           .values({ stream: 'user', subject: member.id, source_version: 50, hold_required: true });
 
         await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
-          { success: true, updated: 'membership' }
+          {
+            success: true,
+            updated: 'membership',
+            revokedChildOrganizationIds: [child.id],
+            destroyedInstances: [],
+          }
         );
 
         expect(await roleOf(parent.id, member.id)).toBe('member');

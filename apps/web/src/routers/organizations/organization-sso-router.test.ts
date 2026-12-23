@@ -941,8 +941,8 @@ describe('organization SSO router', () => {
       'denies a Kilo admin holding only the %s role in the organization',
       async role => {
         const roleSlug = role.replaceAll('_', '-');
-        const existingDomain = `non-manage-${roleSlug}-${crypto.randomUUID()}.example.com`;
-        const addedDomain = `non-manage-add-${roleSlug}-${crypto.randomUUID()}.example.com`;
+        const existingDomain = `nm-${roleSlug}-${crypto.randomUUID().slice(0, 8)}.example.com`;
+        const addedDomain = `nm-add-${roleSlug}-${crypto.randomUUID().slice(0, 8)}.example.com`;
         const staffMember = await createEligibleDomainAdmin(existingDomain);
         const target = await createSsoOrganization(
           `Non-Manage ${role} Domain Organization`,

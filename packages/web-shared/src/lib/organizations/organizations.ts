@@ -38,6 +38,7 @@ import {
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
+  kiloclaw_instances,
   kilocode_users,
   organization_default_policy_links,
   organization_group_memberships,
@@ -51,6 +52,7 @@ import {
   organization_user_usage,
   organizations,
   provider_oauth_attempts,
+  shared_cloud_agent_sessions,
   external_side_effect_outbox,
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -1052,6 +1054,8 @@ export async function updateUserRoleInOrganization(
 ): Promise<{
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
+  revokedChildOrganizationIds?: Organization['id'][];
+  destroyedInstances?: { instanceId: string; sandboxId: string }[];
 }> {
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
@@ -1223,6 +1227,8 @@ export async function updateUserRoleInOrganization(
   ): Promise<{
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
+    revokedChildOrganizationIds?: Organization['id'][];
+    destroyedInstances?: { instanceId: string; sandboxId: string }[];
   }> => {
     const member = await readLockedMember(tx);
     if (options?.authorization && !member) {
@@ -1235,15 +1241,64 @@ export async function updateUserRoleInOrganization(
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
       const demotedMember = demotion(member);
-      if (demotedMember && held) held.push(...(await demotionEvents(tx, demotedMember)));
-      else if (demotedMember) {
-        await enqueueMembershipRemoved(tx, demotedMember.removal);
-        for (const child of await childDemotions(tx, demotedMember)) {
-          await enqueueMembershipRemoved(tx, child);
+      let revokedChildOrganizationIds: Organization['id'][] = [];
+      let destroyedInstances: { instanceId: string; sandboxId: string }[] = [];
+      if (demotedMember) {
+        const childRemovals = await childDemotions(tx, demotedMember);
+        revokedChildOrganizationIds = childRemovals
+          .filter(child => child.change === 'removed')
+          .map(child => child.organizationId);
+        if (revokedChildOrganizationIds.length > 0) {
+          destroyedInstances = await tx
+            .update(kiloclaw_instances)
+            .set({ destroyed_at: new Date().toISOString() })
+            .where(
+              and(
+                eq(kiloclaw_instances.user_id, userId),
+                inArray(kiloclaw_instances.organization_id, revokedChildOrganizationIds),
+                isNull(kiloclaw_instances.destroyed_at)
+              )
+            )
+            .returning({
+              instanceId: kiloclaw_instances.id,
+              sandboxId: kiloclaw_instances.sandbox_id,
+            });
+          await tx
+            .update(cli_sessions_v2)
+            .set({ public_id: null })
+            .where(
+              and(
+                eq(cli_sessions_v2.kilo_user_id, userId),
+                inArray(cli_sessions_v2.organization_id, revokedChildOrganizationIds)
+              )
+            );
+          await tx
+            .update(shared_cloud_agent_sessions)
+            .set({ revoked_at: sql`now()` })
+            .where(
+              and(
+                eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+                inArray(shared_cloud_agent_sessions.organization_id, revokedChildOrganizationIds),
+                isNull(shared_cloud_agent_sessions.revoked_at)
+              )
+            );
+        }
+        if (held) {
+          held.push(...(await demotionEvents(tx, demotedMember, childRemovals)));
+        } else {
+          await enqueueMembershipRemoved(tx, demotedMember.removal);
+          for (const child of childRemovals) {
+            await enqueueMembershipRemoved(tx, child);
+          }
         }
       }
       await options?.afterUpdate?.(tx);
-      return successResult({ updated: 'membership' as const });
+      return successResult({
+        updated: 'membership' as const,
+        ...(revokedChildOrganizationIds.length > 0
+          ? { revokedChildOrganizationIds, destroyedInstances }
+          : {}),
+      });
     }
 
     const [user] = await tx

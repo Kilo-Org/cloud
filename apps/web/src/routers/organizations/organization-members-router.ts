@@ -2,6 +2,7 @@ import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-co
 
 import {
   cleanupRemovedMemberInstances,
+  invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
@@ -529,6 +530,26 @@ export const organizationsMembersRouter = createTRPCRouter({
           });
           if (!updateResult.success) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Failed to update user role' });
+          }
+
+          const revokedChildOrganizationIds = updateResult.revokedChildOrganizationIds ?? [];
+          if (revokedChildOrganizationIds.length > 0) {
+            const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
+            await Promise.all(
+              revokedChildOrganizationIds.map(childOrganizationId =>
+                limitPostCommitInvalidation(() =>
+                  invalidateMemberSessionAccess(childOrganizationId, memberId)
+                )
+              )
+            );
+            await cleanupRemovedMemberInstances(
+              memberId,
+              organizationId,
+              updateResult.destroyedInstances ?? []
+            );
+            await runAfterResponse(async () => {
+              await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
+            });
           }
 
           if (dailyUsageLimitUsd !== undefined) {

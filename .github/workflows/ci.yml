@@ -394,6 +394,8 @@ jobs:
           scripts/ci/check-cache-key.test.mjs
           scripts/ci/check-uts-migrations-needed.test.mjs
           scripts/ci/cancel-destroyed-merge-group.test.mjs
+          scripts/ci/run-with-flake-telemetry.test.mjs
+          scripts/ci/ci-quarantine.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -1101,11 +1103,11 @@ jobs:
           if [ "$WEB_TEST_MODE" = "related" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
             if [ ${#related_files[@]} -gt 0 ]; then
-              pnpm --filter web test --findRelatedTests "${related_files[@]}" --passWithNoTests
+              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
             fi
           fi
-          pnpm --filter web test --shard="$SHARD/6"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/6"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.

@@ -22,9 +22,11 @@ const mockRegister = (
   jest.requireMock('@/lib/trpc/step-up-link') as { registerStepUpHandler: jest.Mock }
 ).registerStepUpHandler;
 let StepUpProvider!: typeof ProviderComponent;
-let mounted: { root: Root; container: HTMLElement } | undefined;
+let mounted: { root: Root; container: HTMLElement; cleanup: () => void } | undefined;
 
-function installDom() {
+const DOM_GLOBALS = ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element'];
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
   const requireFromHere = createRequire(__filename);
   const { parseHTML } = requireFromHere('linkedom') as {
     parseHTML: (html: string) => { window: Record<string, any>; document: Document };
@@ -32,19 +34,27 @@ function installDom() {
   const { window, document } = parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
-  const globals = globalThis as Record<string, unknown>;
-  globals.window = window;
-  globals.document = document;
-  globals.navigator = window.navigator;
-  globals.HTMLElement = window.HTMLElement;
-  globals.Node = window.Node;
-  globals.Element = window.Element;
-  return document.getElementById('root') as HTMLElement;
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of DOM_GLOBALS) {
+    previous.set(name, globals[name]);
+    globals[name] = name === 'window' ? window : name === 'document' ? document : window[name];
+  }
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  return {
+    container: document.getElementById('root') as HTMLElement,
+    cleanup: () => {
+      for (const [name, value] of previous) globals[name] = value;
+      delete globals.IS_REACT_ACT_ENVIRONMENT;
+    },
+  };
 }
 
 function render(active: boolean) {
-  const container = mounted?.container ?? installDom();
-  const root = mounted?.root ?? createRoot(container);
+  const unique = mounted
+    ? { container: mounted.container, cleanup: mounted.cleanup }
+    : installDom();
+  const root = mounted?.root ?? createRoot(unique.container);
   act(() => {
     root.render(
       React.createElement(StepUpProvider, {
@@ -53,7 +63,7 @@ function render(active: boolean) {
       })
     );
   });
-  mounted = { root, container };
+  mounted = { root, container: unique.container, cleanup: unique.cleanup };
 }
 
 beforeAll(async () => {
@@ -61,9 +71,13 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  if (mounted) await act(async () => mounted!.root.unmount());
-  mounted = undefined;
-  mockRegister.mockClear();
+  try {
+    if (mounted) await act(async () => mounted!.root.unmount());
+  } finally {
+    mounted?.cleanup();
+    mounted = undefined;
+    mockRegister.mockClear();
+  }
 });
 
 describe('StepUpProvider', () => {
@@ -78,7 +92,10 @@ describe('StepUpProvider', () => {
     const handler = mockRegister.mock.calls.at(-1)?.[0] as
       | ((requirement: { code: 'MFA_REQUIRED' }) => Promise<boolean>)
       | undefined;
-    const pending = handler?.({ code: 'MFA_REQUIRED' });
+    let pending: Promise<boolean> | undefined;
+    act(() => {
+      pending = handler?.({ code: 'MFA_REQUIRED' });
+    });
     expect(pending).toBeDefined();
 
     render(false);
@@ -91,8 +108,13 @@ describe('StepUpProvider', () => {
     expect(mockRegister).toHaveBeenCalledWith(expect.any(Function));
     expect(mounted!.container.textContent).toContain('dialog');
 
-    await act(async () => mounted!.root.unmount());
-    expect(mockRegister).toHaveBeenLastCalledWith(null);
+    const { root, cleanup } = mounted!;
     mounted = undefined;
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      cleanup();
+    }
+    expect(mockRegister).toHaveBeenLastCalledWith(null);
   });
 });

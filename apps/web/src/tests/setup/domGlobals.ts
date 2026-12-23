@@ -55,3 +55,97 @@ if (typeof globalThis.getComputedStyle === 'undefined') {
 if (typeof globalThis.AsyncLocalStorage === 'undefined') {
   globalThis.AsyncLocalStorage = AsyncLocalStorage;
 }
+
+/**
+ * CI tests must not open real connections to public hosts: an unmocked fetch
+ * hangs until the test timeout instead of naming the offending URL. Loopback
+ * and reserved test domains stay reachable so local servers and fake KMS/usage
+ * stubs keep working. Tests that install their own `globalThis.fetch` mock
+ * after setup naturally bypass this guard.
+ */
+const LOOPBACK_HOSTNAMES: Record<string, true> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '::1': true,
+};
+const RESERVED_TEST_SUFFIXES = ['.invalid', '.test', '.example.test'];
+
+export function isAllowedFetchHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, '');
+  const host =
+    normalized.startsWith('[') && normalized.endsWith(']') ? normalized.slice(1, -1) : normalized;
+  if (LOOPBACK_HOSTNAMES[host] === true) return true;
+  return RESERVED_TEST_SUFFIXES.some(suffix => host.endsWith(suffix));
+}
+
+type FetchInputTarget =
+  | { kind: 'relative'; path: string }
+  | { kind: 'url'; raw: string }
+  | { kind: 'unrecognized' };
+
+function fetchInputTarget(input: unknown): FetchInputTarget {
+  if (typeof input === 'string') {
+    if (input.startsWith('/') && !input.startsWith('//')) {
+      return { kind: 'relative', path: input };
+    }
+    return { kind: 'url', raw: input };
+  }
+  if (input instanceof URL) return { kind: 'url', raw: input.href };
+  if (typeof input === 'object' && input !== null && 'url' in input) {
+    const url = input.url;
+    if (typeof url === 'string') return { kind: 'url', raw: url };
+  }
+  return { kind: 'unrecognized' };
+}
+
+function blockedFetchError(url?: string): Error {
+  const detail = url ? ` to ${url}` : ' (unrecognized input)';
+  return new Error(
+    `Blocked external fetch${detail} during CI tests. Mock fetch or set KILO_ALLOW_EXTERNAL_EGRESS=1 to allow public network access.`
+  );
+}
+
+type FetchGuardTarget = { fetch?: typeof fetch };
+
+export function installLoopbackFetchGuard(
+  target: FetchGuardTarget = globalThis,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): void {
+  if (env.CI !== 'true' || env.KILO_ALLOW_EXTERNAL_EGRESS === '1') return;
+  const nativeFetch = target.fetch;
+  if (typeof nativeFetch !== 'function') return;
+  const marked = nativeFetch as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
+  if (marked.__kilocodeLoopbackGuard === true) return;
+
+  const guarded = function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const targetInput = fetchInputTarget(input);
+    if (targetInput.kind === 'unrecognized') {
+      throw blockedFetchError();
+    }
+    if (targetInput.kind === 'url') {
+      let parsed: URL;
+      try {
+        // Scheme-relative inputs are remote URLs, not relative paths.
+        parsed = targetInput.raw.startsWith('//')
+          ? new URL(`https:${targetInput.raw}`)
+          : new URL(targetInput.raw);
+      } catch {
+        throw blockedFetchError();
+      }
+      if (!isAllowedFetchHostname(parsed.hostname)) {
+        // Never log userinfo, query strings, or fragments: they can carry tokens or passwords.
+        throw blockedFetchError(`${parsed.origin}${parsed.pathname}`);
+      }
+    }
+    return nativeFetch.call(target, input, init);
+  } as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
+  Object.defineProperty(guarded, '__kilocodeLoopbackGuard', {
+    value: true,
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+  target.fetch = guarded;
+}
+
+installLoopbackFetchGuard();

@@ -47,6 +47,8 @@ export const wiringSuites = [
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/check-uts-migrations-needed.test.mjs',
   'scripts/ci/cancel-destroyed-merge-group.test.mjs',
+  'scripts/ci/run-with-flake-telemetry.test.mjs',
+  'scripts/ci/ci-quarantine.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

@@ -83,6 +83,7 @@
     ".github/workflows/**",
     ".github/actions/**",
     "scripts/**",
+    "config/ci-quarantine.json",
     "services/cloud-agent-next/scripts/**",
     "services/usage-ingest/scripts/provision-queues.mjs",
     "**/wrangler*.json",

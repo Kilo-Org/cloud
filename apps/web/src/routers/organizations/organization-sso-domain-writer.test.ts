@@ -139,6 +139,7 @@ async function releaseLocks(blocker: Client, commit = true): Promise<void> {
 describe('SSO domain authority writer contract', () => {
   let admin: User;
   const createdOrganizationIds: string[] = [];
+  const createdUserIds: string[] = [];
 
   beforeAll(async () => {
     admin = await insertTestUser({
@@ -161,6 +162,12 @@ describe('SSO domain authority writer contract', () => {
         .delete(admin_action_audit_logs)
         .where(eq(admin_action_audit_logs.target_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
+    }
+    if (createdUserIds.length > 0) {
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.kilo_user_id, createdUserIds));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
     }
   });
 
@@ -189,6 +196,11 @@ describe('SSO domain authority writer contract', () => {
     const caller = await createSessionCallerForUser(admin.id);
     const releasedDomain = `released-${suffix}.test`;
     const organization = await seedOrganization('Release', releasedDomain);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
 
     const blocker = await holdSsoDomainLocks([releasedDomain]);
     let pending: Promise<unknown> | undefined;
@@ -213,9 +225,19 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('queues an absent-to-claim write behind the unowned domain key', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
     const domain = `unowned-${suffix}.test`;
+    const claimOwner = await insertTestUser({
+      google_user_email: `sso-domain-claim-${suffix}@${domain}`,
+      is_admin: true,
+    });
+    createdUserIds.push(claimOwner.id);
     const organization = await seedOrganization('Claim', null);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: claimOwner.id,
+      role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(claimOwner.id);
 
     const blocker = await holdSsoDomainLocks([domain]);
     let pending: Promise<unknown> | undefined;
@@ -246,6 +268,11 @@ describe('SSO domain authority writer contract', () => {
     const first = `first-${suffix}.test`;
     const second = `second-${suffix}.test`;
     const organization = await seedOrganization('Multiple domains', first);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
 
     await caller.organizations.sso.addSsoDomain({
       organizationId: organization.id,
@@ -874,6 +901,11 @@ describe('SSO domain authority writer contract', () => {
     const takenDomain = `taken-${suffix}.test`;
     const organization = await seedOrganization('Refused Add', retainedDomain);
     const claimant = await seedOrganization('Taken Claimant', takenDomain);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
 
     await expect(
       caller.organizations.sso.addSsoDomain({

@@ -18,7 +18,11 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  canManageOrganization,
+  canManageOrganizationBilling,
+} from '@kilocode/app-shared/organizations';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -1054,23 +1058,50 @@ export async function updateUserRoleInOrganization(
     eq(organization_memberships.kilo_user_id, userId)
   );
   const actor = userAuthorityActor(options?.authorization?.actorId, 'organization-membership');
-  /** Losing the owner or admin role, read from the locked previous role, never a promotion. */
+  type DemotionPlan = {
+    removal: MembershipRemoval;
+    previousHasParentAccess: boolean;
+    lostManage: boolean;
+    lostBilling: boolean;
+    lostParentAccess: boolean;
+  };
+  /**
+   * Losing managing, billing, or parent-access authority, read from the locked
+   * previous role, never a promotion or lateral `owner -> admin`.
+   */
   const demotion = (
     member: { role: OrganizationRole; orgId: string } | undefined
-  ): MembershipRemoval | undefined =>
-    member && canManageOrganization(member.role) && !canManageOrganization(role)
-      ? { subject: userId, organizationId: member.orgId, change: 'demoted', actor }
-      : undefined;
+  ): DemotionPlan | undefined => {
+    if (!member) return undefined;
+    const previousHasParentAccess = ORGANIZATION_PARENT_ACCESS_ROLES.some(
+      allowed => allowed === member.role
+    );
+    const nextHasParentAccess = ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role);
+    const lostManage = canManageOrganization(member.role) && !canManageOrganization(role);
+    const lostBilling =
+      canManageOrganizationBilling(member.role) && !canManageOrganizationBilling(role);
+    const lostParentAccess = previousHasParentAccess && !nextHasParentAccess;
+    if (!lostManage && !lostBilling && !lostParentAccess) return undefined;
+    return {
+      removal: { subject: userId, organizationId: member.orgId, change: 'demoted', actor },
+      previousHasParentAccess,
+      lostManage,
+      lostBilling,
+      lostParentAccess,
+    };
+  };
   /**
    * Child organizations whose effective authority fell with this demotion: a
-   * parent owner/admin role grants child-tenant credential management, so
-   * losing it must emit a removal for every live child where the user holds
-   * no direct managing role of their own. Direct roles are preserved.
+   * parent role in `ORGANIZATION_PARENT_ACCESS_ROLES` grants inherited child
+   * access. Losing parent access without a direct child role revokes child
+   * membership (`removed`); losing managing or billing authority while keeping
+   * child access emits `demoted` unless a direct child role preserves it.
    */
   const childDemotions = async (
     tx: DrizzleTransaction,
-    parentRemoval: MembershipRemoval
+    demotedMember: DemotionPlan
   ): Promise<MembershipRemoval[]> => {
+    if (!demotedMember.previousHasParentAccess) return [];
     const children = await tx
       .select({ id: organizations.id, directRole: organization_memberships.role })
       .from(organizations)
@@ -1083,28 +1114,45 @@ export async function updateUserRoleInOrganization(
       )
       .where(
         and(
-          eq(organizations.parent_organization_id, parentRemoval.organizationId),
+          eq(organizations.parent_organization_id, demotedMember.removal.organizationId),
           isNull(organizations.deleted_at)
         )
-      );
-    return children
-      .filter(child => !(child.directRole && canManageOrganization(child.directRole)))
-      .map(child => ({
-        subject: userId,
-        organizationId: child.id,
-        change: 'demoted' as const,
-        actor,
-      }));
+      )
+      .orderBy(organizations.id);
+    const removals: MembershipRemoval[] = [];
+    for (const child of children) {
+      if (child.directRole === null) {
+        removals.push({
+          subject: userId,
+          organizationId: child.id,
+          change: demotedMember.lostParentAccess ? 'removed' : 'demoted',
+          actor,
+        });
+      } else if (
+        (demotedMember.lostManage && !canManageOrganization(child.directRole)) ||
+        (demotedMember.lostBilling && !canManageOrganizationBilling(child.directRole))
+      ) {
+        removals.push({
+          subject: userId,
+          organizationId: child.id,
+          change: 'demoted',
+          actor,
+        });
+      }
+    }
+    return removals;
   };
   const demotionEvents = async (
     tx: DrizzleTransaction,
-    removal: MembershipRemoval
-  ): Promise<UserAuthorityEvent[]> => [
-    await membershipRemovedEvent(tx, removal),
-    ...(await Promise.all(
-      (await childDemotions(tx, removal)).map(child => membershipRemovedEvent(tx, child))
-    )),
-  ];
+    demotedMember: DemotionPlan,
+    precomputedChildren?: readonly MembershipRemoval[]
+  ): Promise<UserAuthorityEvent[]> => {
+    const children = precomputedChildren ?? (await childDemotions(tx, demotedMember));
+    return [
+      await membershipRemovedEvent(tx, demotedMember.removal),
+      ...(await Promise.all(children.map(child => membershipRemovedEvent(tx, child)))),
+    ];
+  };
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
@@ -1186,11 +1234,11 @@ export async function updateUserRoleInOrganization(
       .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
-      const removal = demotion(member);
-      if (removal && held) held.push(...(await demotionEvents(tx, removal)));
-      else if (removal) {
-        await enqueueMembershipRemoved(tx, removal);
-        for (const child of await childDemotions(tx, removal)) {
+      const demotedMember = demotion(member);
+      if (demotedMember && held) held.push(...(await demotionEvents(tx, demotedMember)));
+      else if (demotedMember) {
+        await enqueueMembershipRemoved(tx, demotedMember.removal);
+        for (const child of await childDemotions(tx, demotedMember)) {
           await enqueueMembershipRemoved(tx, child);
         }
       }
@@ -1252,18 +1300,18 @@ export async function updateUserRoleInOrganization(
       subject: userId,
       async plan(tx) {
         const member = await readLockedMember(tx);
-        const removal = demotion(member);
-        if (!member || !removal) return null;
-        const childRemovals = await childDemotions(tx, removal);
+        const demotedMember = demotion(member);
+        if (!member || !demotedMember) return null;
+        const childRemovals = await childDemotions(tx, demotedMember);
         return {
           mutation: [
             'membership-demoted',
             member.orgId,
             member.role,
             role,
-            ...childRemovals.map(child => child.organizationId),
+            ...childRemovals.map(child => `${child.organizationId}:${child.change}`),
           ],
-          effects: await demotionEvents(tx, removal),
+          effects: await demotionEvents(tx, demotedMember, childRemovals),
         };
       },
       async apply(tx) {

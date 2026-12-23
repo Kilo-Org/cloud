@@ -1510,6 +1510,7 @@ describe('Organizations', () => {
         ['admin', 'member'],
         ['owner', 'billing_manager'],
         ['admin', 'billing_manager'],
+        ['billing_manager', 'member'],
       ])('membership-removed: %s -> %s records one demoted event', async (from, to) => {
         const { owner, member, organization } = await memberWithRole(from);
 
@@ -1533,8 +1534,12 @@ describe('Organizations', () => {
 
       test.each<[OrganizationRole, OrganizationRole]>([
         ['member', 'member'],
+        ['member', 'billing_manager'],
         ['member', 'admin'],
         ['owner', 'admin'],
+        ['billing_manager', 'billing_manager'],
+        ['billing_manager', 'admin'],
+        ['billing_manager', 'owner'],
       ])('membership-removed: %s -> %s records no event', async (from, to) => {
         const { member, organization } = await memberWithRole(from);
 
@@ -1685,6 +1690,202 @@ describe('Organizations', () => {
 
         expect(await roleOf(organization.id, member.id)).toBe('admin');
         await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: billing_manager -> member emits parent demotion and child removal/demotion events according to direct child roles', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const inheritedOnlyChild = await createOrganization('Inherited Only Child', owner.id);
+        const directMemberChild = await createOrganization('Direct Member Child', owner.id);
+        const directBillingChild = await createOrganization('Direct Billing Child', owner.id);
+        const directAdminChild = await createOrganization('Direct Admin Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(
+            inArray(organizations.id, [
+              inheritedOnlyChild.id,
+              directMemberChild.id,
+              directBillingChild.id,
+              directAdminChild.id,
+            ])
+          );
+        await addUserToOrganization(directMemberChild.id, member.id, 'member');
+        await addUserToOrganization(directBillingChild.id, member.id, 'billing_manager');
+        await addUserToOrganization(directAdminChild.id, member.id, 'admin');
+
+        await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        const expectedChildEvents = [
+          { orgId: inheritedOnlyChild.id, change: 'removed' as const },
+          { orgId: directMemberChild.id, change: 'demoted' as const },
+        ].sort((a, b) => (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0));
+
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: parent.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+          ...expectedChildEvents.map(({ orgId, change }) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change,
+              notify: [owner.id],
+            },
+          })),
+        ]);
+      });
+
+      test('membership-removed: owner -> member revokes inherited-only child while owner -> billing_manager demotes it', async () => {
+        const first = await memberWithRole('owner');
+        const revokedChild = await createOrganization('Owner To Member Child', first.owner.id);
+        const retainedBillingChild = await createOrganization(
+          'Owner To Member Direct Billing Child',
+          first.owner.id
+        );
+        const retainedAdminChild = await createOrganization(
+          'Owner To Member Direct Admin Child',
+          first.owner.id
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: first.organization.id })
+          .where(
+            inArray(organizations.id, [
+              revokedChild.id,
+              retainedBillingChild.id,
+              retainedAdminChild.id,
+            ])
+          );
+        await addUserToOrganization(retainedBillingChild.id, first.member.id, 'billing_manager');
+        await addUserToOrganization(retainedAdminChild.id, first.member.id, 'admin');
+
+        await updateUserRoleInOrganization(first.organization.id, first.member.id, 'member');
+
+        const firstChildEvents = [
+          { orgId: revokedChild.id, change: 'removed' as const },
+          { orgId: retainedBillingChild.id, change: 'demoted' as const },
+        ].sort((a, b) => (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0));
+        await expect(authorityRows(first.member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: first.organization.id,
+              change: 'demoted',
+              notify: [first.owner.id],
+            },
+          },
+          ...firstChildEvents.map(({ orgId, change }) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: orgId,
+              change,
+              notify: [first.owner.id],
+            },
+          })),
+        ]);
+
+        const second = await memberWithRole('owner');
+        const keptInheritedChild = await createOrganization(
+          'Owner To Billing Child',
+          second.owner.id
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: second.organization.id })
+          .where(eq(organizations.id, keptInheritedChild.id));
+
+        await updateUserRoleInOrganization(
+          second.organization.id,
+          second.member.id,
+          'billing_manager'
+        );
+
+        await expect(authorityRows(second.member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: second.organization.id,
+              change: 'demoted',
+              notify: [second.owner.id],
+            },
+          },
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: keptInheritedChild.id,
+              change: 'demoted',
+              notify: [second.owner.id],
+            },
+          },
+        ]);
+      });
+
+      test('membership-removed: an enrolled billing_manager -> member commits parent demotion and inherited child removal under one prepared hold', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const child = await createOrganization('Held Billing Manager Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 50, hold_required: true });
+
+        await expect(updateUserRoleInOrganization(parent.id, member.id, 'member')).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(parent.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, member.id));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: member.id,
+          predecessor_version: 50,
+          effects: [
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: parent.id,
+                change: 'demoted',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 51,
+              },
+            },
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: child.id,
+                change: 'removed',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 52,
+              },
+            },
+          ],
+        });
       });
     });
   });

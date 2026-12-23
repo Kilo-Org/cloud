@@ -745,6 +745,53 @@ describe('removeUserFromOrganization', () => {
     ]);
   });
 
+  test('records a demotion on a retained direct-member child and removal on an inherited-only child when removing a parent billing_manager', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const parent = await createOrganization('Billing manager parent', owner.id);
+    const inheritedOnlyChild = await createChild('Billing inherited child', parent.id, owner.id);
+    const retainedMemberChild = await createChild('Billing retained member child', parent.id, owner.id);
+    const retainedBillingChild = await createChild(
+      'Billing retained billing child',
+      parent.id,
+      owner.id
+    );
+    await addUserToOrganization(parent.id, member.id, 'billing_manager');
+    await addUserToOrganization(retainedMemberChild.id, member.id, 'member');
+    await addUserToOrganization(retainedBillingChild.id, member.id, 'billing_manager');
+
+    await withAuthority(() => removeUserFromOrganization(parent.id, member.id, owner.id));
+
+    const expectedChildren = [
+      { orgId: inheritedOnlyChild.id, change: 'removed' as const },
+      { orgId: retainedMemberChild.id, change: 'demoted' as const },
+    ].sort((a, b) => (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0));
+
+    await expect(authorityRows(member.id)).resolves.toEqual([
+      {
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: parent.id,
+          change: 'removed',
+          notify: [owner.id],
+        },
+      },
+      ...expectedChildren.map(({ orgId, change }) => ({
+        stream: 'user',
+        kind: 'membership-removed',
+        body: {
+          actor: `user:${owner.id}`,
+          org_id: orgId,
+          change,
+          notify: [owner.id],
+        },
+      })),
+    ]);
+  });
+
   test('does not revoke inherited child resources when removing a plain parent member', async () => {
     const owner = await insertTestUser();
     const member = await insertTestUser();

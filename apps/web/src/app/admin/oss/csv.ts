@@ -19,26 +19,55 @@ const CREDITS_PATTERN = /^\d+(?:\.\d+)?$/;
 const TIER_PATTERN = /^[1-3]$/;
 
 const GITHUB_HEADER_PATTERN =
-  /^(?:github(?: (?:url|repo|repository))?|(?:repo|repository)(?: url)?|url)$/;
+  /^(?:git ?hub(?: ?(?:repository|repo))?(?: ?url)?|(?:repository|repo)(?: ?url)?|url)$/;
 const EMAIL_HEADER_PATTERN = /^(?:[a-z0-9]+ )*email(?: (?:address|id))?$/;
-const CREDITS_HEADER_PATTERN = /^(?:monthly )?credits?(?: (?:dollars?|usd))?$/;
-const TIER_HEADER_PATTERN = /^(?:oss |sponsorship )?tier$/;
+const CREDITS_HEADER_PATTERN =
+  /^(?:monthly )?(?:(?:credits? )?amount|credits?)(?: (?:dollars?|usd))?$/;
+const TIER_HEADER_PATTERN = /^(?:oss |sponsorship )?tier(?: (?:[0-9]+|or|to))*$/;
+const EMAIL_HEADER_STOPWORDS = new Set([
+  'a',
+  'an',
+  'are',
+  'be',
+  'been',
+  'being',
+  'is',
+  'it',
+  'its',
+  'no',
+  'not',
+  'that',
+  'the',
+  'these',
+  'this',
+  'those',
+  'was',
+  'were',
+]);
 
 function normalizeHeader(value: string): string {
   return value
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .replace(/\be mail\b/g, 'email');
 }
 
+function isEmailHeader(header: string): boolean {
+  if (!EMAIL_HEADER_PATTERN.test(header)) return false;
+  return header.split(' ').every(token => !EMAIL_HEADER_STOPWORDS.has(token));
+}
+
 function isHeaderRecord(fields: string[]): boolean {
   if (fields.length !== 4) return false;
+  if (fields.some(field => field.includes('@'))) return false;
+  if (extractRepoName(fields[0]) !== null) return false;
   const [github, email, credits, tier] = fields.map(normalizeHeader);
   return (
     GITHUB_HEADER_PATTERN.test(github) &&
-    EMAIL_HEADER_PATTERN.test(email) &&
+    isEmailHeader(email) &&
     CREDITS_HEADER_PATTERN.test(credits) &&
     TIER_HEADER_PATTERN.test(tier)
   );

@@ -4,6 +4,7 @@ import { isValidEmail } from '@/lib/email-validation';
 function normalizeHeader(value: string): string {
   return value
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
@@ -11,14 +12,45 @@ function normalizeHeader(value: string): string {
 }
 
 const EMAIL_HEADER_PATTERN = /^(?:[a-z0-9]+ )*email(?: (?:address|id))?$/;
+const EMAIL_HEADER_STOPWORDS = new Set([
+  'a',
+  'an',
+  'are',
+  'be',
+  'been',
+  'being',
+  'is',
+  'it',
+  'its',
+  'no',
+  'not',
+  'that',
+  'the',
+  'these',
+  'this',
+  'those',
+  'was',
+  'were',
+]);
+const EMAIL_HEADERS = ['email', 'email address', 'email id'];
+
+function isEmailHeader(header: string): boolean {
+  if (!EMAIL_HEADER_PATTERN.test(header)) return false;
+  return header.split(' ').every(token => !EMAIL_HEADER_STOPWORDS.has(token));
+}
+
+function isHeaderRecord(fields: string[]): boolean {
+  if (fields.some(field => field.includes('@'))) return false;
+  return findEmailColumn(fields) !== -1;
+}
 
 function findEmailColumn(headers: string[]): number {
   const normalized = headers.map(normalizeHeader);
-  for (const preferred of ['email', 'email address', 'email id']) {
+  for (const preferred of EMAIL_HEADERS) {
     const index = normalized.indexOf(preferred);
     if (index !== -1) return index;
   }
-  return normalized.findIndex(header => EMAIL_HEADER_PATTERN.test(header));
+  return normalized.findIndex(header => isEmailHeader(header));
 }
 
 export function parseCsvEmails(text: string): { emails: string[]; skippedLines: string[] } {
@@ -65,8 +97,9 @@ export function parseCsvEmails(text: string): { emails: string[]; skippedLines: 
   };
 
   if (firstRecord.fields.length > 1) {
-    const looksLikeHeader = !firstRecord.fields.some(field => field.includes('@'));
-    const emailColumn = looksLikeHeader ? findEmailColumn(firstRecord.fields) : -1;
+    const emailColumn = isHeaderRecord(firstRecord.fields)
+      ? findEmailColumn(firstRecord.fields)
+      : -1;
     if (emailColumn === -1) {
       return {
         emails: [],
@@ -81,7 +114,7 @@ export function parseCsvEmails(text: string): { emails: string[]; skippedLines: 
       addEmail(email, record.lineNumber, record.rawLine, email);
     }
   } else {
-    const hasHeader = normalizeHeader(firstRecord.fields[0]) === 'email';
+    const hasHeader = EMAIL_HEADERS.includes(normalizeHeader(firstRecord.fields[0]));
     for (const record of records.slice(hasHeader ? 1 : 0)) {
       if (record.fields.length !== 1) {
         skippedLines.push(

@@ -11,12 +11,12 @@ describe('parseCsvEmails', () => {
   it('resolves only the email header column and ignores @ values in earlier columns', () => {
     const csv = [
       'name,email,notes',
-      'attacker@evil.example,victim@example.com,ok',
-      'evil@example.com,second@example.com,yes',
+      'first@example.org,alice@example.com,ok',
+      'second@example.org,bob@example.com,yes',
     ].join('\n');
 
     const result = parseCsvEmails(csv);
-    expect(result.emails).toEqual(['victim@example.com', 'second@example.com']);
+    expect(result.emails).toEqual(['alice@example.com', 'bob@example.com']);
     expect(result.skippedLines).toEqual([]);
   });
 
@@ -56,6 +56,66 @@ describe('parseCsvEmails', () => {
     expect(result.skippedLines[0]).toMatch(/Missing email column/);
   });
 
+  it('fails closed when a headerless row has a value resembling an email header', () => {
+    for (const csv of [
+      'not an email,100\nbob@example.com,200\n',
+      'not an email,active\nbob@example.com,active\n',
+      'not an email,$100\nbob@example.com,$200\n',
+    ]) {
+      const result = parseCsvEmails(csv);
+      expect(result.emails).toEqual([]);
+      expect(result.skippedLines).toHaveLength(1);
+      expect(result.skippedLines[0]).toMatch(/Missing email column/);
+    }
+  });
+
+  it('accepts header rows with empty and numeric cells around the email column', () => {
+    const cases: Array<[string, string]> = [
+      ['name,email,\nAlice,alice@example.com,\n', 'alice@example.com'],
+      [',name,email\n1,Alice,alice@example.com\n', 'alice@example.com'],
+      ['email,,notes\nalice@example.com,,ok\n', 'alice@example.com'],
+      ['email,2025,2026\nalice@example.com,10,20\n', 'alice@example.com'],
+    ];
+
+    for (const [csv, expected] of cases) {
+      const result = parseCsvEmails(csv);
+      expect(result.emails).toEqual([expected]);
+      expect(result.skippedLines).toEqual([]);
+    }
+  });
+
+  it('selects an email column over columns whose names contain email', () => {
+    const cases: Array<[string, string]> = [
+      ['email_verified,user_email\nfalse,alice@example.com\n', 'alice@example.com'],
+      ['email_opt_in,contact_email\ntrue,bob@example.com\n', 'bob@example.com'],
+    ];
+
+    for (const [csv, expected] of cases) {
+      const result = parseCsvEmails(csv);
+      expect(result.emails).toEqual([expected]);
+      expect(result.skippedLines).toEqual([]);
+    }
+  });
+
+  it('reports a missing email column when no header cell names an email column', () => {
+    const result = parseCsvEmails('email_opt_in,name\ntrue,Alice\n');
+    expect(result.emails).toEqual([]);
+    expect(result.skippedLines).toHaveLength(1);
+    expect(result.skippedLines[0]).toMatch(/Missing email column/);
+  });
+
+  it('recognizes camelCase email headers', () => {
+    const result = parseCsvEmails('emailAddress,notes\nalice@example.com,ok\n');
+    expect(result.emails).toEqual(['alice@example.com']);
+    expect(result.skippedLines).toEqual([]);
+  });
+
+  it('recognizes a single-column Email Address header', () => {
+    const result = parseCsvEmails('Email Address\nalice@example.com\n');
+    expect(result.emails).toEqual(['alice@example.com']);
+    expect(result.skippedLines).toEqual([]);
+  });
+
   it('prefers an explicit email header over a looser matching column', () => {
     const csv = 'secondary_email,email_address\nfirst@example.com,second@example.com\n';
     const result = parseCsvEmails(csv);
@@ -64,7 +124,7 @@ describe('parseCsvEmails', () => {
   });
 
   it('rejects quoted-newline fields instead of emitting extra rows', () => {
-    const csv = 'email,notes\n"attacker@evil.example\nvictim@example.com",ok\n';
+    const csv = 'email,notes\n"first@example.org\nsecond@example.com",ok\n';
     const result = parseCsvEmails(csv);
     expect(result.emails).toEqual([]);
     expect(result.skippedLines).toHaveLength(1);

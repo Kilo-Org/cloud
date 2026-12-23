@@ -53,6 +53,61 @@ describe('parseCsv', () => {
     expect(result.skippedRows).toEqual([]);
   });
 
+  it('recognizes camelCase header labels', () => {
+    const csv = [
+      'githubUrl,emailAddress,creditsDollars,tier',
+      'https://github.com/owner/repo,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toEqual([]);
+  });
+
+  it('does not treat a row with an email metadata header as a header', () => {
+    const csv = [
+      'github,email_verified,credits,tier',
+      'https://github.com/owner/repo,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toHaveLength(1);
+    expect(result.skippedRows[0].reason).toMatch(/Invalid GitHub URL/);
+  });
+
+  it('recognizes legacy header labels', () => {
+    const csv = [
+      'GitHub Repository URL,Organization Email,Credit Amount,Tier (1-3)',
+      'https://github.com/owner/repo,alice@example.com,100,1',
+    ].join('\n');
+
+    const result = parseCsv(csv);
+    expect(result.rows).toEqual([
+      {
+        githubUrl: 'https://github.com/owner/repo',
+        email: 'alice@example.com',
+        creditsDollars: 100,
+        tier: 1,
+      },
+    ]);
+    expect(result.skippedRows).toEqual([]);
+  });
+
   it('recognizes header labels with punctuation and mixed case', () => {
     const csv = [
       'GitHub URL,Email Address,"Credits ($)",Tier',
@@ -112,10 +167,10 @@ describe('parseCsv', () => {
     expect(result.skippedRows[0].reason).toMatch(/Invalid email/);
   });
 
-  it('rejects quoted-newline fields that would forge extra rows', () => {
+  it('rejects quoted-newline fields instead of emitting extra rows', () => {
     const csv =
       'github,email,credits,tier\n' +
-      '"https://github.com/a/b\nhttps://github.com/evil/x,c@example.com,10000,3",x@example.com,1,1\n';
+      '"https://github.com/a/b\nhttps://github.com/other/x,c@example.com,10000,3",x@example.com,1,1\n';
 
     const result = parseCsv(csv);
     expect(result.rows).toEqual([]);

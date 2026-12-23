@@ -41,9 +41,9 @@ describe('parseCsvRecords', () => {
   });
 
   it('keeps quoted newlines inside a single field instead of splitting records', () => {
-    const records = parseCsvRecords('email,notes\n"a@example.com\nforged@example.com",ok\n');
+    const records = parseCsvRecords('email,notes\n"a@example.com\nb@example.com",ok\n');
     expect(records).toHaveLength(2);
-    expect(records[1].fields).toEqual(['a@example.com\nforged@example.com', 'ok']);
+    expect(records[1].fields).toEqual(['a@example.com\nb@example.com', 'ok']);
   });
 
   it.each([

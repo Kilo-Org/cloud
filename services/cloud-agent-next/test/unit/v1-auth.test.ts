@@ -203,10 +203,10 @@ async function credentialFor(kind: 'UTS' | 'PAT'): Promise<string> {
   return kind === 'UTS' ? interactive() : (await personalAccessToken()).token;
 }
 
-async function organizationCredential(kind: 'UTS' | 'PAT'): Promise<string> {
+async function organizationCredential(kind: 'UTS' | 'PAT', orgId = ORG_ID): Promise<string> {
   return kind === 'UTS'
-    ? await interactive(ORG_ID)
-    : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    ? await interactive(orgId)
+    : (await personalAccessToken({ org: orgId, ssoOrg: 'workos-own' })).token;
 }
 
 beforeEach(async () => {
@@ -702,6 +702,114 @@ it.each(['UTS', 'PAT'] as const)(
 );
 
 it.each(['UTS', 'PAT'] as const)(
+  'does not let an older expired %s organization lookup remove its pending replacement',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let releaseOlder!: () => void;
+    let releaseReplacement!: () => void;
+    let releaseCoalescedAccount!: () => void;
+    const olderGate = new Promise<void>(resolve => {
+      releaseOlder = resolve;
+    });
+    const replacementGate = new Promise<void>(resolve => {
+      releaseReplacement = resolve;
+    });
+    const coalescedAccountGate = new Promise<void>(resolve => {
+      releaseCoalescedAccount = resolve;
+    });
+    let signalOrgLookup!: () => void;
+    const orgLookupReached = new Promise<void>(resolve => {
+      signalOrgLookup = resolve;
+    });
+    let accessLookups = 0;
+    let extraLookups = 0;
+    try {
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      clearOrgRevalidationCache();
+      mocks.access.mockImplementation(async (_db, params: { organizationId: string }) => {
+        if (params.organizationId !== ORG_ID) throw new Error('Unexpected organization lookup');
+        accessLookups += 1;
+        if (accessLookups === 1) {
+          await olderGate;
+          return 'admitted';
+        }
+        if (accessLookups === 2) {
+          await replacementGate;
+          return 'not_member';
+        }
+        extraLookups += 1;
+        return 'admitted';
+      });
+
+      const older = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(accessLookups).toBe(1));
+
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS);
+      const replacement = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      ).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(accessLookups).toBe(2));
+
+      releaseOlder();
+      expect(await older).toBe(true);
+
+      clock.mockReturnValue(
+        start + REVALIDATION_INFLIGHT_TTL_MS + ACCOUNT_REVALIDATION_CACHE_TTL_MS + 1
+      );
+      const pepperCallsBefore = mocks.pepper.mock.calls.length;
+      mocks.pepper.mockImplementationOnce(async () => {
+        await coalescedAccountGate;
+        return { pepper: 'fixture-pepper', blocked: false };
+      });
+      const coalescedPrincipal = {
+        ...auth.principal,
+        get orgId() {
+          signalOrgLookup();
+          return auth.principal.orgId;
+        },
+      };
+      const coalesced = revalidatePreviewCredential(
+        env,
+        coalescedPrincipal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      ).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(pepperCallsBefore + 1));
+      releaseCoalescedAccount();
+      await orgLookupReached;
+      expect(extraLookups).toBe(0);
+      expect(accessLookups).toBe(2);
+
+      releaseReplacement();
+      expect(await replacement).toMatchObject({ status: 403 });
+      expect(await coalesced).toMatchObject({ status: 403 });
+      expect(extraLookups).toBe(0);
+      expect(accessLookups).toBe(2);
+    } finally {
+      releaseOlder();
+      releaseReplacement();
+      releaseCoalescedAccount();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
   'reuses the held %s revocation feed for non-fresh preview revalidation',
   async kind => {
     const input = await credentialFor(kind);
@@ -994,6 +1102,107 @@ it.each(['UTS', 'PAT'] as const)(
       expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
     } finally {
       release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'isolates an unrelated organization cache and in-flight lookup from a denial',
+  async kind => {
+    const otherOrg = crypto.randomUUID();
+    const inputA = await organizationCredential(kind, ORG_ID);
+    const inputB = await organizationCredential(kind, otherOrg);
+    const authA = await admit(inputA, ORG_ID);
+    const authB = await admit(inputB, otherOrg);
+    if (!authA || !authB) throw new Error('Missing authorization');
+    let aLookups = 0;
+    let bLookups = 0;
+    let releaseB!: () => void;
+    let releaseCoalescedAccount!: () => void;
+    const bGate = new Promise<void>(resolve => {
+      releaseB = resolve;
+    });
+    const coalescedAccountGate = new Promise<void>(resolve => {
+      releaseCoalescedAccount = resolve;
+    });
+    let signalOrgLookup!: () => void;
+    const orgLookupReached = new Promise<void>(resolve => {
+      signalOrgLookup = resolve;
+    });
+    mocks.access.mockImplementation(async (_db, params: { organizationId: string }) => {
+      if (params.organizationId === ORG_ID) {
+        aLookups += 1;
+        return 'not_member';
+      }
+      if (params.organizationId !== otherOrg) throw new Error('Unexpected organization lookup');
+      bLookups += 1;
+      if (bLookups === 1) await bGate;
+      return 'admitted';
+    });
+    try {
+      const bPending = revalidatePreviewCredential(
+        env,
+        authB.principal,
+        authB.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(bLookups).toBe(1));
+
+      await expect(
+        revalidatePreviewCredential(env, authA.principal, authA.previewCredential, ctx)
+      ).rejects.toMatchObject({ status: 403 });
+      expect(aLookups).toBe(1);
+
+      clearAccountRevalidationCache();
+      const pepperCallsBefore = mocks.pepper.mock.calls.length;
+      mocks.pepper.mockImplementationOnce(async () => {
+        await coalescedAccountGate;
+        return { pepper: 'fixture-pepper', blocked: false };
+      });
+      const bCoalescedPrincipal = {
+        ...authB.principal,
+        get orgId() {
+          signalOrgLookup();
+          return authB.principal.orgId;
+        },
+      };
+      const bCoalesced = revalidatePreviewCredential(
+        env,
+        bCoalescedPrincipal,
+        authB.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(pepperCallsBefore + 1));
+      releaseCoalescedAccount();
+      await orgLookupReached;
+      expect(bLookups).toBe(1);
+
+      releaseB();
+      expect(await Promise.all([bPending, bCoalesced])).toEqual([true, true]);
+      expect(bLookups).toBe(1);
+
+      expect(
+        await revalidatePreviewCredential(env, authB.principal, authB.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(bLookups).toBe(1);
+
+      await expect(
+        revalidatePreviewCredential(env, authA.principal, authA.previewCredential, ctx)
+      ).rejects.toMatchObject({ status: 403 });
+      expect(aLookups).toBe(2);
+      expect(
+        await revalidatePreviewCredential(env, authB.principal, authB.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(bLookups).toBe(1);
+    } finally {
+      releaseB();
+      releaseCoalescedAccount();
     }
   }
 );

@@ -112,6 +112,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { connectionModels } from '@/lib/byok/connection-models';
+import { getOrBuildByokSupportedModels } from '@/lib/byok/supported-models-cache';
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import {
   createAiSdkProvider,
@@ -526,7 +527,7 @@ function modelLabels(providers: ModelsByProvider) {
   );
 }
 
-async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
+async function buildCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: ModelsByProvider = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
@@ -546,7 +547,7 @@ async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   return result;
 }
 
-async function fetchSupportedModels(): Promise<ModelsByProvider> {
+async function buildSupportedModels(): Promise<ModelsByProvider> {
   const [vercelModelMetadata, openRouterModelMetadata] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getOpenRouterModelsMetadataFromDatabase(),
@@ -661,6 +662,14 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   }
 
   return result;
+}
+
+async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
+  return getOrBuildByokSupportedModels('catalog', buildCatalogModeSupportedModels);
+}
+
+async function fetchSupportedModels(): Promise<ModelsByProvider> {
+  return getOrBuildByokSupportedModels('standard', buildSupportedModels);
 }
 
 export const byokRouter = createTRPCRouter({

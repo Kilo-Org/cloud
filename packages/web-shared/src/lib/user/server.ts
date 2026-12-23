@@ -2755,19 +2755,31 @@ export async function userOrRedirect(
   return auth.user;
 }
 
+/**
+ * Resolves the request's auth once and enforces the same sign-in / blocked
+ * account redirects as {@link getUserFromAuthOrRedirect}. Server components
+ * that also build a tRPC context reuse the resolved auth and headers so the
+ * request does not repeat browser-session or user/SSO lookups.
+ */
+export async function getUserAuthOrRedirect(
+  loggedOutRedirectUrl = '/users/sign_in'
+): Promise<{ auth: Extract<GetAuthResponse, { user: User }>; headersList: Headers }> {
+  const headersList = await headers();
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders: headersList,
+  });
+  await userOrRedirect(auth, loggedOutRedirectUrl, { requestHeaders: headersList });
+  if (!auth.user) throw new Error('userOrRedirect returned without a user');
+  return { auth, headersList };
+}
+
 export async function getUserFromAuthOrRedirect(
   loggedOutRedirectUrl = '/users/sign_in'
 ): Promise<User> {
-  const requestHeaders = await headers();
-  return userOrRedirect(
-    await getUserFromAuth({
-      adminOnly: false,
-      DANGEROUS_allowBlockedUsers: true,
-      requestHeaders,
-    }),
-    loggedOutRedirectUrl,
-    { requestHeaders }
-  );
+  const { auth } = await getUserAuthOrRedirect(loggedOutRedirectUrl);
+  return auth.user;
 }
 
 export async function signInUrlWithCallbackPath(): Promise<string> {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -28,9 +28,13 @@ const OPENAI_STATUS_DATA = { state: 'disconnected' };
 const CLAUDE_STATUS_DATA = { state: 'not_connected' };
 const FALLBACK_DATA = { enabled: false };
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(redirect?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockGetUserAuthOrRedirect = jest.fn<
+  (redirect?: string) => Promise<{
+    auth: { user: { id: string }; authFailedResponse: null };
+    headersList: Headers;
+  }>
+>();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockPersonalBYOKPageClient = jest.fn(() => null);
 const mockByokListQueryOptions = jest.fn((_input: unknown) => ({
@@ -90,7 +94,7 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+  getUserAuthOrRedirect: mockGetUserAuthOrRedirect,
 }));
 jest.mock('./PersonalBYOKPageClient', () => ({
   PersonalBYOKPageClient: mockPersonalBYOKPageClient,
@@ -102,6 +106,19 @@ type PageElement = React.ReactElement<PageElementProps>;
 function collectElements(node: React.ReactNode): PageElement[] {
   if (!React.isValidElement<PageElementProps>(node)) return [];
   return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
+}
+
+function findPrefetchContent(page: React.ReactNode): PageElement {
+  const content = collectElements(page).find(
+    element => typeof element.type === 'function' && 'auth' in element.props
+  );
+  if (!content) throw new Error('missing Suspense-wrapped prefetch content');
+  return content;
+}
+
+async function renderPrefetchContent(content: PageElement): Promise<React.ReactNode> {
+  const component = content.type as (props: PageElementProps) => Promise<React.ReactNode>;
+  return await component(content.props);
 }
 
 function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
@@ -119,46 +136,62 @@ async function loadPage() {
 }
 
 describe('PersonalBYOKPage prefetch', () => {
+  const auth = { user: { id: 'user-1' }, authFailedResponse: null } as const;
+  const headersList = new Headers({ cookie: 'session=test' });
+
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetUserAuthOrRedirect.mockResolvedValue({ auth, headersList });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds keys, connections, and fallback so the loaded page paints first', async () => {
+  it('streams prefetch inside Suspense and reuses the resolved auth and headers', async () => {
     const PersonalBYOKPage = await loadPage();
     const page = await PersonalBYOKPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith();
+    expect(mockGetUserAuthOrRedirect).toHaveBeenCalledWith();
+    // The page shell must return before the prefetch starts so slow backend
+    // queries do not block initial SSR HTML delivery.
+    expect(page.type).toBe(Suspense);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+
+    const content = findPrefetchContent(page);
+    const rendered = await renderPrefetchContent(content);
+
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ auth, headersList });
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
     expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith({});
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
-    expect(hydratedQueryData(page, ['byok', 'list', {}])).toEqual(LIST_DATA);
-    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
-    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toEqual(
+    expect(hydratedQueryData(rendered, ['byok', 'list', {}])).toEqual(LIST_DATA);
+    expect(hydratedQueryData(rendered, ['byok', 'supported-models'])).toEqual(
+      SUPPORTED_MODELS_DATA
+    );
+    expect(hydratedQueryData(rendered, ['byok', 'catalog-mode-supported-models'])).toEqual(
       CATALOG_MODELS_DATA
     );
-    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBe(
+    expect(hydratedQueryData(rendered, ['byok', 'private-providers-enabled', {}])).toBe(
       PRIVATE_PROVIDERS_ENABLED_DATA
     );
-    expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
+    expect(hydratedQueryData(rendered, ['openAiChatGpt', 'status', {}])).toEqual(
+      OPENAI_STATUS_DATA
+    );
     expect(
-      hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
+      hydratedQueryData(rendered, ['claudeBilling', 'status', { organizationId: undefined }])
     ).toEqual(CLAUDE_STATUS_DATA);
     expect(
-      hydratedQueryData(page, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
+      hydratedQueryData(rendered, ['byok', 'getKiloCreditsFallback', { organizationId: undefined }])
     ).toEqual(FALLBACK_DATA);
-    expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
-      true
-    );
+    expect(
+      collectElements(rendered).some(element => element.type === mockPersonalBYOKPageClient)
+    ).toBe(true);
   });
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetUserAuthOrRedirect.mockRejectedValue(redirectSentinel);
     const PersonalBYOKPage = await loadPage();
 
     await expect(PersonalBYOKPage()).rejects.toBe(redirectSentinel);
@@ -169,12 +202,13 @@ describe('PersonalBYOKPage prefetch', () => {
     mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
     const PersonalBYOKPage = await loadPage();
     const page = await PersonalBYOKPage();
+    const rendered = await renderPrefetchContent(findPrefetchContent(page));
 
     expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
-    expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
-      true
-    );
-    expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+    expect(
+      collectElements(rendered).some(element => element.type === mockPersonalBYOKPageClient)
+    ).toBe(true);
+    expect(hydratedQueryData(rendered, ['byok', 'list', {}])).toBeUndefined();
   });
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
@@ -183,12 +217,13 @@ describe('PersonalBYOKPage prefetch', () => {
       mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
       const PersonalBYOKPage = await loadPage();
       const page = await PersonalBYOKPage();
+      const rendered = await renderPrefetchContent(findPrefetchContent(page));
 
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(
-        collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)
+        collectElements(rendered).some(element => element.type === mockPersonalBYOKPageClient)
       ).toBe(true);
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(rendered, ['byok', 'list', {}])).toBeUndefined();
     }
   );
 
@@ -203,19 +238,21 @@ describe('PersonalBYOKPage prefetch', () => {
           })
       );
       const PersonalBYOKPage = await loadPage();
-      const pagePromise = PersonalBYOKPage();
+      const page = await PersonalBYOKPage();
+      const content = findPrefetchContent(page);
+      const renderedPromise = renderPrefetchContent(content);
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const page = await pagePromise;
+      const rendered = await renderedPromise;
       resolveContext({ user: { id: 'user-1' } });
       await jest.advanceTimersByTimeAsync(0);
 
       expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['byok', 'list', {}])).toBeUndefined();
+      expect(hydratedQueryData(rendered, ['byok', 'list', {}])).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }

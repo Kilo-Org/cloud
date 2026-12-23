@@ -39,6 +39,7 @@ import {
 } from '@/lib/byok/private-provider-models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
 import { parseIsoTimestamp } from '@/lib/providers/sync-state';
+import { invalidateByokSupportedModelsCache } from '@/lib/byok/supported-models-cache';
 
 const SOURCE_CONCURRENCY = 4;
 const PROVIDER_MODELS_CONCURRENCY = 3;
@@ -338,6 +339,7 @@ export async function refreshMetadataCache() {
     ...staleModelEndpointsEntries.flat(),
   ];
   warnAboutStaleEntries(staleEntries);
+  invalidateByokSupportedModelsCache();
 
   const sum = (counts: number[]) => counts.reduce((total, count) => total + count, 0);
   return {

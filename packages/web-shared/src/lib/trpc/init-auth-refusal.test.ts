@@ -441,3 +441,34 @@ describe('createTRPCContext revoked-account admission', () => {
     );
   });
 });
+
+describe('createTRPCContext pre-resolved auth reuse', () => {
+  test('uses the supplied auth and headers without repeating auth reads', async () => {
+    const headersList = new Headers({ cookie: 'session=test' });
+    const user = { id: 'user-1', blocked_at: null, blocked_reason: null };
+    const auth = { user, authFailedResponse: null } as never;
+
+    const context = (await createTRPCContext({ auth, headersList })) as {
+      user: { id: string };
+      headersList?: Headers;
+    };
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context.user).toBe(user);
+    expect(context.headersList).toBe(headersList);
+  });
+
+  test('refuses a pre-resolved auth that carries a blocked account', async () => {
+    const headersList = new Headers();
+    const auth = {
+      user: { id: 'user-1', blocked_at: new Date().toISOString(), blocked_reason: 'abuse' },
+      authFailedResponse: null,
+    } as never;
+
+    const error = await caught(createTRPCContext({ auth, headersList }));
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+});

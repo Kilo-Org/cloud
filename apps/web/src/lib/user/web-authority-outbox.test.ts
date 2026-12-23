@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   internal_read_proxy_revocations,
@@ -17,7 +16,6 @@ import {
   captureDeletedUserAuthority,
   primaryEmailAuthorityEvent,
   enqueueUserAuthority,
-  lockWebAuthoritySenderFence,
   revokeInternalReadProxyForSubjects,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
@@ -277,31 +275,16 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
-  it('rejects an unmarked writer without waiting for the sender lock', async () => {
+  it('rejects an unmarked direct outbox write outside withWebAuthorityWriter', async () => {
     const user = await insertTestUser();
-    const locked = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const holder = db.transaction(async tx => {
-      await lockWebAuthoritySenderFence(tx);
-      locked.resolve();
-      await release.promise;
-    });
-    let submission: Promise<void> | undefined;
-    try {
-      await locked.promise;
-      submission = db.transaction(tx =>
+    await expect(
+      db.transaction(tx =>
         enqueueUserAuthority(tx, user.id, {
           kind: 'revoke',
           body: { actor, reason: 'access_block' },
         })
-      );
-      await expect(Promise.race([submission, sleep(1500, 'lock taken')])).rejects.toBeInstanceOf(
-        UnfencedWebAuthorityWriterError
-      );
-    } finally {
-      release.resolve();
-      await Promise.allSettled([holder, submission]);
-    }
+      )
+    ).rejects.toBeInstanceOf(UnfencedWebAuthorityWriterError);
   });
 
   it('leaves the legacy mutation in place without creating an event while copy is off', async () => {

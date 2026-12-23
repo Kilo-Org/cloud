@@ -177,7 +177,8 @@ function operation(
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
-const STREAM_REVALIDATION_MS = 30_000;
+export const STREAM_REVALIDATION_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Starts a lookup immediately while turning a synchronous throw into a rejection. */
 async function lookup<T>(start: () => T | Promise<T>): Promise<T> {
@@ -411,16 +412,18 @@ function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boole
   };
 }
 
-function bindStream(
+export function bindStream(
   response: Response,
-  expiresAt: number,
-  active: () => Promise<boolean>
+  expiresAt: number | undefined,
+  active: () => Promise<boolean>,
+  recheckIntervalMs = FEED_REFRESH_AFTER_MS
 ): Response {
   if (!response.ok || !response.body) return response;
+  const deadline = expiresAt ?? Number.POSITIVE_INFINITY;
   const reader: ReadableStreamDefaultReader<unknown> = response.body.getReader();
   let stopped = false;
-  let expiry: ReturnType<typeof setTimeout>;
-  let recheck: ReturnType<typeof setTimeout>;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let recheck: ReturnType<typeof setTimeout> | undefined;
   let recheckInFlight: Promise<boolean> | undefined;
   let lastRecheckAt = Date.now();
   let recheckFailed = false;
@@ -435,7 +438,7 @@ function bindStream(
   function throttledActive(): Promise<boolean> {
     if (recheckFailed) return Promise.resolve(false);
     if (recheckInFlight !== undefined) return recheckInFlight;
-    if (Date.now() - lastRecheckAt < FEED_REFRESH_AFTER_MS) return Promise.resolve(true);
+    if (Date.now() - lastRecheckAt < recheckIntervalMs) return Promise.resolve(true);
     lastRecheckAt = Date.now();
     recheckInFlight = active()
       .catch(() => false)
@@ -455,18 +458,27 @@ function bindStream(
           const close = () => {
             if (stop()) controller.close();
           };
-          const check = async () => {
-            if (!(await throttledActive())) close();
-            if (!stopped) recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
+          const armExpiry = () => {
+            if (stopped || !Number.isFinite(deadline)) return;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              close();
+              return;
+            }
+            expiry = setTimeout(armExpiry, Math.min(remaining, MAX_TIMEOUT_MS));
           };
-          expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()));
-          recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
+          const check = async () => {
+            if (Date.now() >= deadline || !(await throttledActive())) close();
+            if (!stopped) recheck = setTimeout(check, recheckIntervalMs);
+          };
+          armExpiry();
+          if (!stopped) recheck = setTimeout(check, recheckIntervalMs);
         },
         async pull(controller) {
           try {
             const result = await reader.read();
             if (stopped) return;
-            if (result.done || Date.now() >= expiresAt || !(await throttledActive())) {
+            if (result.done || Date.now() >= deadline || !(await throttledActive())) {
               if (stop()) controller.close();
             } else if (!stopped) {
               if (!(result.value instanceof Uint8Array))

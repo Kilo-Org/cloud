@@ -6,7 +6,7 @@ on:
   # dispatch. Avoids per-push workflow_run fan-in cancelling queued deploy runs
   # under high merge throughput while deploying the latest CI-green main batch.
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '3-59/10 * * * *'
   workflow_dispatch:
 
 permissions:

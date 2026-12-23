@@ -824,7 +824,7 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
       undefined,
       `${name} must not trigger per-push workflow_run fan-in`
     );
-    assert.deepEqual(deployment.on.schedule, [{ cron: '*/10 * * * *' }]);
+    assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);

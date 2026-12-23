@@ -647,7 +647,10 @@ describe('balance-validation', () => {
     });
 
     describe('local HTTP stub fault injection', () => {
-      const LOCAL_TIMEOUT_MS = 80;
+      // Give loopback header delivery enough headroom on loaded CI runners so
+      // stalled-body tests observe the timeout during body consumption rather
+      // than failing earlier during the fetch itself.
+      const LOCAL_TIMEOUT_MS = 200;
       const STUB_FAULTS = [
         'redirect',
         'stalled_headers',

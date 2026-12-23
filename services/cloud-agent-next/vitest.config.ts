@@ -68,8 +68,12 @@ const webSharedAliases = [
     '../../packages/web-shared/src/lib/observability/answer-budget-error.ts',
   ],
   [
-    '@kilocode/web-shared/lib/production-secret-names',
-    '../../packages/web-shared/src/lib/production-secret-names.ts',
+    '@kilocode/web-shared/lib/ai-gateway/production-secret-names',
+    '../../packages/web-shared/src/lib/ai-gateway/production-secret-names.ts',
+  ],
+  [
+    '@kilocode/web-shared/lib/ai-gateway/report-window',
+    '../../packages/web-shared/src/lib/ai-gateway/report-window.ts',
   ],
   ['@kilocode/web-shared/lib/read-replicas', '../../packages/web-shared/src/lib/read-replicas.ts'],
   ['@kilocode/web-shared/lib/server-secret', '../../packages/web-shared/src/lib/server-secret.ts'],

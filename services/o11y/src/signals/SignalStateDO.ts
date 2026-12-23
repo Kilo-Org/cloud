@@ -28,7 +28,6 @@ import {
   signalRefusalKeys,
   signalRunLease,
   signalServedRoutes,
-  usageIngestHealth,
 } from './sqlite-schema';
 import {
   EXTRA_REFUSAL_SOURCE_IDS,
@@ -66,6 +65,7 @@ export {
 export const SIGNAL_RUN_LEASE_MS = 4 * 60 * 1000;
 const BASELINE_ROW_ID = 1;
 const LEASE_ROW_ID = 1;
+const USAGE_HEALTH_KEY = 'usage-ingest-health';
 
 export type SignalRunLease =
   | { status: 'acquired'; runId: string; expiresAtMs: number }
@@ -132,8 +132,8 @@ export class SignalStateDO extends DurableObject<Env> {
   }
 
   private usageHealthState() {
-    const row = this.db.select().from(usageIngestHealth).get();
-    return row ? UsageHealthStateSchema.parse(JSON.parse(row.state)) : null;
+    const snapshot = this.ctx.storage.kv.get(USAGE_HEALTH_KEY);
+    return snapshot === undefined ? null : UsageHealthStateSchema.parse(snapshot);
   }
 
   readUsageHealth() {
@@ -144,12 +144,7 @@ export class SignalStateDO extends DurableObject<Env> {
     const current = this.usageHealthState();
     const next = observeUsageHealth(current, sample, Date.now());
     if (!next || next === current) return;
-    const state = JSON.stringify(UsageHealthStateSchema.parse(next));
-    this.db
-      .insert(usageIngestHealth)
-      .values({ id: 1, state })
-      .onConflictDoUpdate({ target: usageIngestHealth.id, set: { state } })
-      .run();
+    this.ctx.storage.kv.put(USAGE_HEALTH_KEY, UsageHealthStateSchema.parse(next));
     if (next.latest.hold !== current?.latest.hold) {
       console.info({ event: 'usage_ingest_health', ...next.latest });
     }

@@ -668,7 +668,7 @@ A falling count alone does not establish accounting reconciliation.
 The temporary `microdollar_usage_v2` copier yields to live LLM ingestion. The
 o11y cron reuses the native EU queue reading above, independent of Slack success,
 alert thresholds and cooldowns. A background task stores the current and previous
-minute's health in `SignalStateDO`. Only o11y advances this state. The web cron
+minute's health under one key in the existing `SignalStateDO`. Only o11y advances this state. The web cron
 reads it via `GET /alerting/usage-ingest-health` (existing `o11y:alerting.read`
 scope) before copying and at the existing 20-second safety probes, or sooner if
 the reading expires. It ends the run on the first unsafe probe; a committed or
@@ -704,8 +704,8 @@ in-flight page isn't reversed. No billing request or queue consumer calls the gu
   readings. Recovery permits the next eligible run only at the saved pace. The
   operator's Enable/pause switch, replication and vacuum gates still apply.
 
-Rollout: the normal o11y deployment applies an additive SQLite migration on first
-access. Verify `usage_ingest_health` transitions and the web
+Rollout: o11y starts publishing on its next normal deployment. No migration or
+new binding is needed. Verify `usage_ingest_health` transitions and the web
 `microdollar_usage_backfill` `ingest` and `summary` events (`stop`, `ageMs`,
 `backlog`, `writer`, `healthySinceMs`, `recovered`). Count transitions in o11y;
 several web probes can see the same `recovered` snapshot. Web can deploy first: it

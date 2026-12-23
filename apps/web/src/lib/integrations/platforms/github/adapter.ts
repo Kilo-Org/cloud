@@ -2624,18 +2624,22 @@ export type MergeHeadContent =
   // The heads a review of the merge head can cover: every merge head on its first-parent chain, then
   // the branch commit the chain ends on, all sharing an identical git tree.
   | Readonly<{ kind: 'review_content'; shas: readonly string[] }>
-  // A merge that changes the tree relative to its first parent, takes code from outside the base
-  // branch, has an unexpected parent count, or has a chain that cannot be read.
+  // A merge that changes the tree relative to its first parent, advances the merge-base beyond its
+  // first parent (e.g. `git merge -s ours`), takes code from outside the base branch, has an
+  // unexpected parent count, or has a chain that cannot be read.
   | Readonly<{ kind: 'unreviewed_content' }>;
 
 /**
  * Resolves what a synchronize head carries. A head that stacks two-parent merges of
- * the base branch without changing its tree carries the exact tree of the branch
- * commit its first-parent chain ends on, so the chain names the heads a review of
- * any of them covers. Any merge whose tree differs from its first parent (including
- * an evil merge or a merge bringing new changes from base), whose tree SHA is
- * missing, whose parent count is not 2, or whose second parent is not base content
- * returns `unreviewed_content` so it falls through to a review instead of a skip.
+ * base commits already reachable from its first parent without changing its tree
+ * carries the exact tree and merge-base of the branch commit its first-parent chain
+ * ends on, so the chain names the heads a review of any of them covers. Any merge
+ * whose tree differs from its first parent (including an evil merge or a merge
+ * bringing new changes from base), whose second parent is not already an ancestor
+ * of its first parent (preventing `git merge -s ours` from silently reverting base
+ * commits), whose tree SHA is missing, whose parent count is not 2, or whose second
+ * parent is not base content returns `unreviewed_content` so it falls through to a
+ * review instead of a skip.
  */
 export async function resolveMergeHeadContent(args: {
   appType: GitHubAppType;
@@ -2700,14 +2704,22 @@ export async function resolveMergeHeadContent(args: {
         });
         return { kind: 'unreviewed_content' };
       }
-      // oxlint-disable-next-line no-await-in-loop -- The comparison decides whether this merge is base content.
-      const comparison = await octokit.repos.compareCommits({
-        owner: args.owner,
-        repo: args.repo,
-        base: args.baseSha,
-        head: secondParent.sha,
-      });
-      if (comparison.data.status !== 'behind' && comparison.data.status !== 'identical') {
+      // oxlint-disable-next-line no-await-in-loop -- Both comparisons decide whether this merge is a no-op base merge.
+      const [baseComparison, parentComparison] = await Promise.all([
+        octokit.repos.compareCommits({
+          owner: args.owner,
+          repo: args.repo,
+          base: args.baseSha,
+          head: secondParent.sha,
+        }),
+        octokit.repos.compareCommits({
+          owner: args.owner,
+          repo: args.repo,
+          base: firstParent.sha,
+          head: secondParent.sha,
+        }),
+      ]);
+      if (baseComparison.data.status !== 'behind' && baseComparison.data.status !== 'identical') {
         logExceptInTest(
           '[resolveMergeHeadContent] Merge takes content from outside the base branch',
           {
@@ -2715,7 +2727,24 @@ export async function resolveMergeHeadContent(args: {
             repo: args.repo,
             sha: current.substring(0, 8),
             secondParent: secondParent.sha.substring(0, 8),
-            status: comparison.data.status,
+            status: baseComparison.data.status,
+          }
+        );
+        return { kind: 'unreviewed_content' };
+      }
+      if (
+        parentComparison.data.status !== 'behind' &&
+        parentComparison.data.status !== 'identical'
+      ) {
+        logExceptInTest(
+          '[resolveMergeHeadContent] Merge advances merge-base beyond first parent without tree changes',
+          {
+            owner: args.owner,
+            repo: args.repo,
+            sha: current.substring(0, 8),
+            firstParent: firstParent.sha.substring(0, 8),
+            secondParent: secondParent.sha.substring(0, 8),
+            status: parentComparison.data.status,
           }
         );
         return { kind: 'unreviewed_content' };

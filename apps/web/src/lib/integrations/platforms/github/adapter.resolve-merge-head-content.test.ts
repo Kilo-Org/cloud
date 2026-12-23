@@ -88,6 +88,12 @@ describe('resolveMergeHeadContent', () => {
       owner: 'acme',
       repo: 'widgets',
     });
+    expect(mockCompareCommits).toHaveBeenCalledWith({
+      base: 'content-sha',
+      head: 'base-parent',
+      owner: 'acme',
+      repo: 'widgets',
+    });
   });
 
   it('keeps the whole chain of stacked base-branch merges', async () => {
@@ -102,6 +108,18 @@ describe('resolveMergeHeadContent', () => {
     expect(content).toEqual({
       kind: 'review_content',
       shas: ['head-sha', 'first-merge', 'content-sha'],
+    });
+    expect(mockCompareCommits).toHaveBeenCalledWith({
+      base: 'first-merge',
+      head: 'base-parent-2',
+      owner: 'acme',
+      repo: 'widgets',
+    });
+    expect(mockCompareCommits).toHaveBeenCalledWith({
+      base: 'content-sha',
+      head: 'base-parent-1',
+      owner: 'acme',
+      repo: 'widgets',
     });
   });
 
@@ -132,6 +150,40 @@ describe('resolveMergeHeadContent', () => {
       { 'head-sha': 'evil-tree-sha', 'content-sha': 'clean-tree-sha' }
     );
     mockCompareCommits.mockResolvedValue({ data: { status: 'identical' } });
+
+    const content = await resolveMergeHeadContent(baseArgs);
+
+    expect(content).toEqual({ kind: 'unreviewed_content' });
+  });
+
+  it.each(['diverged', 'ahead'] as const)(
+    'reports unreviewed content on git merge -s ours when second parent is %s relative to first parent',
+    async parentStatus => {
+      commitGraph({ 'head-sha': ['content-sha', 'base-parent'], 'content-sha': ['older-sha'] });
+      mockCompareCommits.mockImplementation(async ({ base }: { base: string }) => ({
+        data: { status: base === 'base-sha' ? 'identical' : parentStatus },
+      }));
+
+      const content = await resolveMergeHeadContent(baseArgs);
+
+      expect(content).toEqual({ kind: 'unreviewed_content' });
+    }
+  );
+
+  it('reports unreviewed content on a stacked git merge -s ours chain', async () => {
+    commitGraph({
+      'head-sha': ['first-merge', 'base-parent-2'],
+      'first-merge': ['content-sha', 'base-parent-1'],
+      'content-sha': ['older-sha'],
+    });
+    mockCompareCommits.mockImplementation(
+      async ({ base, head }: { base: string; head: string }) => {
+        if (base === 'content-sha' && head === 'base-parent-1') {
+          return { data: { status: 'diverged' } };
+        }
+        return { data: { status: 'behind' } };
+      }
+    );
 
     const content = await resolveMergeHeadContent(baseArgs);
 

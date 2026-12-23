@@ -159,7 +159,7 @@ describe('new authentication', () => {
       endpoints: WORKOS_ENDPOINTS,
     };
     const url = (reauthenticate: boolean) =>
-      workosAuthorizationUrl(sso, REDIRECT, 'state-value', 'conn_1', { reauthenticate });
+      workosAuthorizationUrl(sso, REDIRECT, FLOW, 'conn_1', { reauthenticate });
     expect(url(true).searchParams.get('prompt')).toBe('login');
     expect(url(false).searchParams.has('prompt')).toBe(false);
   });
@@ -430,14 +430,18 @@ function testSpec(overrides: Partial<OidcSpec> = {}): OidcSpec {
   };
 }
 
-async function idToken(claims: Record<string, unknown>, audience: string | string[] = 'client-1') {
+async function idToken(
+  claims: Record<string, unknown>,
+  audience: string | string[] = 'client-1',
+  { key = signingKey, kid = 'idp-key', issuedAt = Math.floor(Date.now() / 1000) } = {}
+) {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: 'RS256', kid: 'idp-key' })
+    .setProtectedHeader({ alg: 'RS256', kid })
     .setIssuer(ISSUER)
     .setAudience(audience)
-    .setIssuedAt()
-    .setExpirationTime('5m')
-    .sign(signingKey);
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + 300)
+    .sign(key);
 }
 
 function oidcStandIn(spec: OidcSpec, token: string, tokenStatus = 200) {
@@ -792,6 +796,72 @@ describe('OpenID Connect identity', () => {
       apple: 'required',
       gitlab: 'required',
       linkedin: 'if_present',
+    });
+  });
+
+  it('refuses a bad signature, a wrong audience and an expired token, with a cold or cached key set', async () => {
+    const stranger = await generateKeyPair('RS256');
+    const cases: [string, string][] = [
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', { key: stranger.privateKey }),
+        'id_token_ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+      ],
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'another-client'),
+        'id_token_ERR_JWT_CLAIM_VALIDATION_FAILED',
+      ],
+      [
+        await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', {
+          issuedAt: Math.floor(Date.now() / 1000) - 600,
+        }),
+        'id_token_ERR_JWT_EXPIRED',
+      ],
+    ];
+    for (const [token, reason] of cases) {
+      const spec = testSpec();
+      const calls = oidcStandIn(spec, token);
+      for (const keySet of ['cold', 'cached']) {
+        expect(await providerIdentity(spec, secret, callback), `${reason} ${keySet}`).toEqual({
+          status: 'failed',
+          failure: { kind: 'refused', reason },
+        });
+      }
+      expect(calls.filter(call => call.url === spec.endpoints.jwks)).toHaveLength(1);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('retries a key that rotated in during the refresh cooldown, and accepts it after', async () => {
+    const spec = testSpec();
+    const rotated = await generateKeyPair('RS256', { extractable: true });
+    const rotatedJwk = { ...(await exportJWK(rotated.publicKey)), kid: 'idp-key-2', alg: 'RS256' };
+    const before = await idToken({ sub: 'u', nonce: 'n-1' });
+    const after = await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', {
+      key: rotated.privateKey,
+      kid: 'idp-key-2',
+    });
+    let keys: JWK[] = [publicJwk];
+    const calls = standIn({ [spec.endpoints.jwks]: () => Response.json({ keys }) });
+    await verifyIdToken(spec, 'client-1', before);
+
+    keys = [publicJwk, rotatedJwk];
+    await expect(verifyIdToken(spec, 'client-1', after)).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_refresh_cooldown', retryAfterSeconds: 30 },
+    });
+    expect(calls).toHaveLength(1);
+
+    const later = Date.now() + 31_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    expect(await verifyIdToken(spec, 'client-1', after)).toMatchObject({ sub: 'u' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('refuses a key that a freshly fetched key set does not hold', async () => {
+    const spec = testSpec();
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, 'client-1', { kid: 'unknown' }));
+    expect(await providerIdentity(spec, secret, callback)).toEqual({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'id_token_ERR_JWKS_NO_MATCHING_KEY' },
     });
   });
 
@@ -1739,7 +1809,7 @@ describe('OpenID Connect JWKS fault injection', () => {
     expect(await providerIdentity(spec, secret, callback)).toMatchObject({ status: 'ok' });
     expect(proxy.jwksCalls()).toBe(1);
     await expect(verifyIdToken(spec, 'client-1', rotatedToken)).rejects.toMatchObject({
-      failure: { kind: 'refused', reason: 'id_token_ERR_JWKS_NO_MATCHING_KEY' },
+      failure: { kind: 'retryable', reason: 'jwks_refresh_cooldown', retryAfterSeconds: 30 },
     });
     expect(proxy.jwksCalls()).toBe(1);
     now += 31_000;
@@ -1868,6 +1938,29 @@ describe('GitHub and Discord identity', () => {
 });
 
 describe('WorkOS profile', () => {
+  it('sends the PKCE S256 challenge and the named connection to WorkOS', () => {
+    const { sso } = readSignInConfig(
+      signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_1', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+      config
+    );
+    if (sso.status !== 'on') throw new Error('expected SSO on');
+    const redirect = 'http://localhost:8800/signin/sso/callback';
+    const url = workosAuthorizationUrl(sso, redirect, FLOW, 'conn_1', {
+      loginHint: 'person@corp.example',
+    });
+    expect(url.origin + url.pathname).toBe('https://api.workos.com/sso/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      response_type: 'code',
+      client_id: 'client_1',
+      redirect_uri: redirect,
+      state: 'state-value',
+      code_challenge: 'challenge-value',
+      code_challenge_method: 'S256',
+      connection: 'conn_1',
+      login_hint: 'person@corp.example',
+    });
+  });
+
   it('buys the profile with the API key and never counts its address as proof', async () => {
     const calls = standIn({
       'https://workos.test/sso/token': () =>
@@ -1882,7 +1975,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {
@@ -1898,6 +1991,7 @@ describe('WorkOS profile', () => {
       client_secret: 'sk_test',
       grant_type: 'authorization_code',
       code: 'c',
+      code_verifier: 'v',
     });
   });
 
@@ -1921,7 +2015,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {
@@ -1959,7 +2053,7 @@ describe('WorkOS profile', () => {
         }),
     });
     expect(
-      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c', 'v')
     ).toEqual({
       status: 'ok',
       identity: {

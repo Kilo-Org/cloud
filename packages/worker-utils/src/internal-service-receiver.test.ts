@@ -10,7 +10,6 @@ import { resetInternalAuthObservation } from './internal-auth-observation';
 import {
   createInternalRpcReceiver,
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalReceiverEnv,
   type InternalRpcRouteContract,
   type InternalRouteContract,
@@ -61,9 +60,8 @@ async function token(
     .sign(signingKey);
 }
 
-function env(mode?: string): InternalReceiverEnv {
+function env(): InternalReceiverEnv {
   return {
-    INTERNAL_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: ORIGIN,
   };
@@ -71,15 +69,6 @@ function env(mode?: string): InternalReceiverEnv {
 
 function request(headers: Record<string, string>): Request {
   return new Request(`${ORIGIN}/internal/v1/dispatch`, { method: 'POST', headers });
-}
-
-/** The Worker's legacy check: admits exactly the shared secret. */
-function legacyFor(req: Request) {
-  return vi.fn(async () =>
-    req.headers.get(ROUTE.legacyHeader) === SECRET
-      ? null
-      : Response.json({ error: 'Unauthorized' }, { status: 401 })
-  );
 }
 
 const options = { waitUntil: () => {} };
@@ -338,61 +327,21 @@ describe('internal RPC receiver', () => {
   });
 });
 
-describe('legacy-only (and unset)', () => {
-  it.each([undefined, '', 'legacy-only'])('runs the legacy check unchanged for %j', async mode => {
-    const bearer = await token();
-    const req = request({ [ROUTE.legacyHeader]: SECRET, authorization: `Bearer ${bearer}` });
-    const legacy = legacyFor(req);
-    expect(await receiver().admit(req, env(mode), ROUTE, legacy, options)).toBeNull();
-    expect(legacy).toHaveBeenCalledOnce();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    const bad = request({ [ROUTE.legacyHeader]: 'wrong' });
-    const refused = await receiver().admit(bad, env(mode), ROUTE, legacyFor(bad), options);
-    expect(refused?.status).toBe(401);
-  });
-
-  it('builds nothing and reads no STS setting', async () => {
-    const req = request({ [ROUTE.legacyHeader]: SECRET });
-    const result = await receiver().admit(req, {}, ROUTE, legacyFor(req), options);
-    expect(result).toBeNull();
-    expect(receiver().protectedResourceMetadata({})).toBeNull();
-  });
-});
-
-describe('closed set', () => {
-  it('refuses an unknown mode with 500', async () => {
-    const req = request({ [ROUTE.legacyHeader]: SECRET });
-    const legacy = legacyFor(req);
-    expect((await receiver().admit(req, env('sts'), ROUTE, legacy, options))?.status).toBe(500);
-    expect(legacy).not.toHaveBeenCalled();
-  });
-
-  it('refuses everything when disabled', async () => {
-    const req = request({ [ROUTE.legacyHeader]: SECRET });
-    const legacy = legacyFor(req);
-    expect((await receiver().admit(req, env('disabled'), ROUTE, legacy, options))?.status).toBe(
-      401
-    );
-    expect(legacy).not.toHaveBeenCalled();
-  });
-
+describe('configuration', () => {
   it('answers 500 for an STS request without a valid STS environment or origin', async () => {
     const req = request({ authorization: `Bearer ${await token()}` });
-    const noEnv = { ...env('legacy-and-sts'), STS_ENVIRONMENT: undefined };
-    expect((await receiver().admit(req, noEnv, ROUTE, legacyFor(req), options))?.status).toBe(500);
-    const httpOrigin = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: 'http://x.test' };
-    expect((await receiver().admit(req, httpOrigin, ROUTE, legacyFor(req), options))?.status).toBe(
-      500
-    );
+    const noEnv = { ...env(), STS_ENVIRONMENT: undefined };
+    expect((await receiver().admitSts(req, noEnv, ROUTE, options))?.status).toBe(500);
+    const httpOrigin = { ...env(), STS_RESOURCE_ORIGIN: 'http://x.test' };
+    expect((await receiver().admitSts(req, httpOrigin, ROUTE, options))?.status).toBe(500);
   });
 
   it('accepts a loopback http origin in any configured environment', async () => {
-    const loopback = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8825' };
+    const loopback = { ...env(), STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8825' };
     const req = request({ authorization: `Bearer ${await token()}` });
-    expect(await receiver().admit(req, loopback, ROUTE, legacyFor(req), options)).toBeNull();
+    expect(await receiver().admitSts(req, loopback, ROUTE, options)).toBeNull();
 
-    const metadata = receiver().protectedResourceMetadata(loopback);
+    const metadata = receiver().stsProtectedResourceMetadata(loopback);
     expect(metadata?.status).toBe(200);
     expect(await metadata?.json()).toMatchObject({
       resource: 'http://127.0.0.1:8825',
@@ -441,19 +390,10 @@ describe('closed set', () => {
   });
 });
 
-describe('legacy-and-sts', () => {
-  it('accepts the legacy secret alone', async () => {
-    const req = request({ [ROUTE.legacyHeader]: SECRET });
-    const legacy = legacyFor(req);
-    expect(await receiver().admit(req, env('legacy-and-sts'), ROUTE, legacy, options)).toBeNull();
-    expect(legacy).toHaveBeenCalledOnce();
-  });
-
+describe('admitSts', () => {
   it('accepts an STS token alone and logs one sts admission line', async () => {
     const req = request({ authorization: `Bearer ${await token()}` });
-    const legacy = legacyFor(req);
-    expect(await receiver().admit(req, env('legacy-and-sts'), ROUTE, legacy, options)).toBeNull();
-    expect(legacy).not.toHaveBeenCalled();
+    expect(await receiver().admitSts(req, env(), ROUTE, options)).toBeNull();
     expect(stsLines()).toEqual([
       expect.objectContaining({
         event: 'kilo_internal_auth',
@@ -471,34 +411,26 @@ describe('legacy-and-sts', () => {
       authorization: `Bearer ${await token()}`,
       [ROUTE.legacyHeader]: SECRET,
     });
-    const legacy = legacyFor(req);
-    const result = await receiver().admit(req, env('legacy-and-sts'), ROUTE, legacy, options);
+    const result = await receiver().admitSts(req, env(), ROUTE, options);
     expect(result?.status).toBe(400);
-    expect(legacy).not.toHaveBeenCalled();
     expect(stsLines()).toEqual([]);
   });
 
-  it('refuses a malformed token and never retries it as legacy', async () => {
+  it('refuses a malformed token', async () => {
     const req = request({ authorization: 'Bearer not-a-jwt' });
-    const legacy = legacyFor(req);
-    const result = await receiver().admit(req, env('legacy-and-sts'), ROUTE, legacy, options);
+    const result = await receiver().admitSts(req, env(), ROUTE, options);
     expect(result?.status).toBe(401);
-    expect(legacy).not.toHaveBeenCalled();
   });
-});
 
-describe('sts-only', () => {
   it('refuses the legacy secret', async () => {
     const req = request({ [ROUTE.legacyHeader]: SECRET });
-    const legacy = legacyFor(req);
-    const result = await receiver().admit(req, env('sts-only'), ROUTE, legacy, options);
+    const result = await receiver().admitSts(req, env(), ROUTE, options);
     expect(result?.status).toBe(401);
-    expect(legacy).not.toHaveBeenCalled();
   });
 
   it('accepts a valid STS token', async () => {
     const req = request({ authorization: `Bearer ${await token()}` });
-    expect(await receiver().admit(req, env('sts-only'), ROUTE, legacyFor(req), options)).toBeNull();
+    expect(await receiver().admitSts(req, env(), ROUTE, options)).toBeNull();
   });
 
   it.each([
@@ -512,11 +444,9 @@ describe('sts-only', () => {
     ['wrong environment', { env: 'development' }],
   ])('refuses a token with the %s', async (_name, overrides) => {
     const req = request({ authorization: `Bearer ${await token(overrides)}` });
-    const legacy = legacyFor(req);
-    const result = await receiver().admit(req, env('sts-only'), ROUTE, legacy, options);
+    const result = await receiver().admitSts(req, env(), ROUTE, options);
     expect(result?.status).toBeGreaterThanOrEqual(401);
     expect(result?.status).toBeLessThan(500);
-    expect(legacy).not.toHaveBeenCalled();
     expect(stsLines()).toEqual([]);
   });
 
@@ -544,7 +474,7 @@ describe('sts-only', () => {
       routes: [route],
     });
     const local = {
-      ...env('sts-only'),
+      ...env(),
       WORKER_ENV: 'development',
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: localIssuer,
@@ -567,32 +497,14 @@ describe('sts-only', () => {
     // ...and a deployed receiver never admits the local driver.
     const deployedWeb = await token();
     const deployedWebRequest = request({ authorization: `Bearer ${deployedWeb}` });
-    expect(
-      await r.admit(
-        deployedWebRequest,
-        env('sts-only'),
-        route,
-        legacyFor(deployedWebRequest),
-        options
-      )
-    ).toBeNull();
+    expect(await r.admitSts(deployedWebRequest, env(), route, options)).toBeNull();
     const deployedDriver = await token({
       sub: 'service:dev-stack',
       client_id: 'dev-stack',
       req: 'dev-stack',
     });
     const deployedDriverRequest = request({ authorization: `Bearer ${deployedDriver}` });
-    expect(
-      (
-        await r.admit(
-          deployedDriverRequest,
-          env('sts-only'),
-          route,
-          legacyFor(deployedDriverRequest),
-          options
-        )
-      )?.status
-    ).toBe(403);
+    expect((await r.admitSts(deployedDriverRequest, env(), route, options))?.status).toBe(403);
   });
 
   it('refuses a workload the route does not list', async () => {
@@ -602,7 +514,7 @@ describe('sts-only', () => {
       req: 'kilo-chat',
     });
     const req = request({ authorization: `Bearer ${other}` });
-    const result = await receiver().admit(req, env('sts-only'), ROUTE, legacyFor(req), options);
+    const result = await receiver().admitSts(req, env(), ROUTE, options);
     expect(result?.status).toBe(403);
     expect(stsLines()).toEqual([]);
   });
@@ -619,10 +531,8 @@ describe('logs', () => {
       { authorization: `Bearer ${bearer}`, [ROUTE.legacyHeader]: SECRET },
       { [ROUTE.legacyHeader]: SECRET },
     ]) {
-      for (const mode of ['legacy-and-sts', 'sts-only']) {
-        const req = request(headers);
-        await r.admit(req, env(mode), ROUTE, legacyFor(req), options);
-      }
+      const req = request(headers);
+      await r.admitSts(req, env(), ROUTE, options);
     }
     const all = logs.join('\n');
     expect(logs.length).toBeGreaterThan(0);
@@ -632,34 +542,10 @@ describe('logs', () => {
   });
 });
 
-describe('internalCredentialAcceptance', () => {
-  it.each([
-    { mode: undefined, expected: { legacy: false, sts: true } },
-    { mode: '', expected: { legacy: false, sts: true } },
-    { mode: 'legacy-only', expected: { legacy: false, sts: true } },
-    { mode: 'legacy-and-sts', expected: { legacy: false, sts: true } },
-    { mode: 'sts-only', expected: { legacy: false, sts: true } },
-    { mode: 'disabled', expected: { legacy: false, sts: false } },
-  ])('pins $mode to STS in production', ({ mode, expected }) => {
-    expect(internalCredentialAcceptance(mode, { production: true })).toEqual(expected);
-  });
-
-  it('refuses a value outside the closed set in production, never a default', () => {
-    expect(internalCredentialAcceptance('both', { production: true })).toBeNull();
-  });
-
-  it('leaves a non-production deployment to its selector', () => {
-    expect(internalCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(internalCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(internalCredentialAcceptance('legacy-and-sts')).toEqual({ legacy: true, sts: true });
-    expect(internalCredentialAcceptance('both')).toBeNull();
-  });
-});
-
 describe('protected-resource metadata', () => {
-  it('lists the origin, issuer and scopes only in an STS mode', async () => {
-    expect(receiver().protectedResourceMetadata(env('legacy-only'))).toBeNull();
-    const response = receiver().protectedResourceMetadata(env('legacy-and-sts'));
+  it('lists the origin, issuer and scopes when STS settings are valid', async () => {
+    expect(receiver().stsProtectedResourceMetadata({})).toBeNull();
+    const response = receiver().stsProtectedResourceMetadata(env());
     expect(await response?.json()).toEqual({
       resource: ORIGIN,
       authorization_servers: [ISSUER],
@@ -672,7 +558,7 @@ describe('protected-resource metadata', () => {
     const r = receiver();
     expect(r.metadataPath).toBe('/.well-known/oauth-protected-resource');
     const req = request({ authorization: 'Bearer not-a-jwt' });
-    const refused = await r.admit(req, env('sts-only'), ROUTE, legacyFor(req), options);
+    const refused = await r.admitSts(req, env(), ROUTE, options);
     expect(refused?.headers.get('www-authenticate')).toContain(
       `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`
     );
@@ -687,23 +573,23 @@ describe('protected-resource metadata', () => {
     });
     const pathMetadata = `${ORIGIN}/.well-known/oauth-protected-resource/internal`;
     expect(r.metadataPath).toBe('/.well-known/oauth-protected-resource/internal');
-    expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toEqual({
+    expect(await r.stsProtectedResourceMetadata(env())?.json()).toEqual({
       resource: `${ORIGIN}/internal`,
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: [ROUTE.scope],
     });
-    expect(r.protectedResourceMetadata(env('legacy-only'))).toBeNull();
+    expect(r.stsProtectedResourceMetadata({})).toBeNull();
 
     const malformed = request({ authorization: 'Bearer not-a-jwt' });
-    const refused = await r.admit(malformed, env('sts-only'), ROUTE, legacyFor(malformed), options);
+    const refused = await r.admitSts(malformed, env(), ROUTE, options);
     expect(refused?.status).toBe(401);
     expect(refused?.headers.get('www-authenticate')).toContain(
       `resource_metadata="${pathMetadata}"`
     );
 
     const mixed = request({ authorization: 'Bearer x', [ROUTE.legacyHeader]: SECRET });
-    const twice = await r.admit(mixed, env('legacy-and-sts'), ROUTE, legacyFor(mixed), options);
+    const twice = await r.admitSts(mixed, env(), ROUTE, options);
     expect(twice?.status).toBe(400);
     expect(twice?.headers.get('www-authenticate')).toContain(`resource_metadata="${pathMetadata}"`);
   });
@@ -717,7 +603,7 @@ describe('protected-resource metadata', () => {
         routes: [ROUTE],
         authorizationHeader: header,
       });
-      expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toMatchObject({
+      expect(await r.stsProtectedResourceMetadata(env())?.json()).toMatchObject({
         bearer_methods_supported: ['header'],
       });
     }
@@ -730,7 +616,7 @@ describe('protected-resource metadata', () => {
       routes: [ROUTE],
       authorizationHeader: 'X-Internal-Token',
     });
-    const metadata = await r.protectedResourceMetadata(env('legacy-and-sts'))?.json();
+    const metadata = await r.stsProtectedResourceMetadata(env())?.json();
     expect(metadata).toMatchObject({
       resource: ORIGIN,
       authorization_servers: [ISSUER],
@@ -742,17 +628,13 @@ describe('protected-resource metadata', () => {
   it('advertises an explicit scope list instead of the receiver defaults', async () => {
     const r = receiver();
     expect(
-      await r
-        .stsProtectedResourceMetadata(env('sts-only'), { scopes: ['custom:only.scope'] })
-        ?.json()
+      await r.stsProtectedResourceMetadata(env(), { scopes: ['custom:only.scope'] })?.json()
     ).toMatchObject({ scopes_supported: ['custom:only.scope'] });
     expect(
-      await r
-        .protectedResourceMetadata(env('sts-only'), { scopes: ['a:first', 'a:second'] })
-        ?.json()
+      await r.stsProtectedResourceMetadata(env(), { scopes: ['a:first', 'a:second'] })?.json()
     ).toMatchObject({ scopes_supported: ['a:first', 'a:second'] });
     // Without the option the receiver's own list still answers.
-    expect(await r.stsProtectedResourceMetadata(env('sts-only'))?.json()).toMatchObject({
+    expect(await r.stsProtectedResourceMetadata(env())?.json()).toMatchObject({
       scopes_supported: [ROUTE.scope],
     });
   });
@@ -764,7 +646,7 @@ describe('protected-resource metadata', () => {
       routes: [ROUTE],
       extraScopes: ['webhook:execution.callback'],
     });
-    expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toMatchObject({
+    expect(await r.stsProtectedResourceMetadata(env())?.json()).toMatchObject({
       scopes_supported: [ROUTE.scope, 'webhook:execution.callback'],
     });
   });
@@ -776,16 +658,16 @@ describe('protected-resource metadata', () => {
       routes: [ROUTE],
       resourceOrigins: { production: 'https://notifications.example.test' },
     });
-    const fixed = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: undefined };
+    const fixed = { ...env(), STS_RESOURCE_ORIGIN: undefined };
 
-    expect(await r.protectedResourceMetadata(fixed)?.json()).toEqual({
+    expect(await r.stsProtectedResourceMetadata(fixed)?.json()).toEqual({
       resource: 'https://notifications.example.test',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: [ROUTE.scope],
     });
     const req = request({ authorization: `Bearer ${await token()}` });
-    expect(await r.admit(req, fixed, ROUTE, legacyFor(req), options)).toBeNull();
+    expect(await r.admitSts(req, fixed, ROUTE, options)).toBeNull();
   });
 
   it('refuses a fixed-origin receiver with no origin for its environment', async () => {
@@ -795,11 +677,11 @@ describe('protected-resource metadata', () => {
       routes: [ROUTE],
       resourceOrigins: { development: 'http://localhost:8804' },
     });
-    const production = { ...env('sts-only'), STS_RESOURCE_ORIGIN: undefined };
+    const production = { ...env(), STS_RESOURCE_ORIGIN: undefined };
 
-    expect(r.protectedResourceMetadata(production)).toBeNull();
+    expect(r.stsProtectedResourceMetadata(production)).toBeNull();
     const req = request({ authorization: 'Bearer not-a-jwt' });
-    expect((await r.admit(req, production, ROUTE, legacyFor(req), options))?.status).toBe(500);
+    expect((await r.admitSts(req, production, ROUTE, options))?.status).toBe(500);
   });
 
   it('names the local origin for the loopback issuer a local run serves', async () => {
@@ -811,7 +693,7 @@ describe('protected-resource metadata', () => {
       localOrigin: 'http://localhost:8804',
     });
     const local = {
-      ...env('legacy-and-sts'),
+      ...env(),
       STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: undefined,
       STS_ISSUER: LOCAL_STS_ISSUER,
@@ -823,45 +705,14 @@ describe('protected-resource metadata', () => {
         : new Response(null, { status: 404 });
     });
 
-    expect(await r.protectedResourceMetadata(local)?.json()).toMatchObject({
+    expect(await r.stsProtectedResourceMetadata(local)?.json()).toMatchObject({
       resource: 'http://localhost:8804',
       authorization_servers: [LOCAL_STS_ISSUER],
     });
     const req = request({
       authorization: `Bearer ${await token({ iss: LOCAL_STS_ISSUER, env: 'development' })}`,
     });
-    expect(await r.admit(req, local, ROUTE, legacyFor(req), options)).toBeNull();
-  });
-
-  it('pins a production receiver to STS whatever the selector says', async () => {
-    const r = createInternalServiceReceiver({
-      receiver: 'notifications',
-      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
-      routes: [ROUTE],
-      production: receiverEnv => receiverEnv.WORKER_ENV === 'production',
-    });
-    const production = { ...env('legacy-only'), WORKER_ENV: 'production' };
-    const legacy = request({ [ROUTE.legacyHeader]: SECRET });
-
-    expect((await r.admit(legacy, production, ROUTE, legacyFor(legacy), options))?.status).toBe(
-      401
-    );
-    expect(await r.protectedResourceMetadata(production)?.json()).toMatchObject({
-      resource: ORIGIN,
-      authorization_servers: [ISSUER],
-    });
-
-    // A non-production deployment keeps its selector.
-    const local = { ...env('legacy-only'), WORKER_ENV: 'development' };
-    const localLegacy = request({ [ROUTE.legacyHeader]: SECRET });
-    expect(await r.admit(localLegacy, local, ROUTE, legacyFor(localLegacy), options)).toBeNull();
-
-    // An explicit disable still refuses every request in production.
-    const disabled = { ...env('disabled'), WORKER_ENV: 'production' };
-    const refused = request({ [ROUTE.legacyHeader]: SECRET });
-    expect(await r.admit(refused, disabled, ROUTE, legacyFor(refused), options)).toMatchObject({
-      status: 401,
-    });
+    expect(await r.admitSts(req, local, ROUTE, options)).toBeNull();
   });
 
   describe('routes without a legacy header', () => {

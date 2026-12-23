@@ -808,3 +808,79 @@ it('publishes a Web bot retirement only when its pending installation link is ve
   expect(published).toEqual([id, id]);
   expect(await exchange(id, installation)).toMatchObject({ outcome: 'invalid_grant' });
 });
+
+it('refuses work-source findRoot, derive, and exchange after the original WorkOS SSO connection is disabled (personal and optional-SSO org)', async () => {
+  const store = workSources(
+    db.url('uts_app_a'),
+    { waitUntil: () => undefined },
+    authorityFixture.ports
+  );
+  for (const orgMode of ['personal', 'optional'] as const) {
+    const account = await insertAccount(owner);
+    const ssoOrg = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrganizationId = `org_${randomUUID()}`;
+    authorityFixture.policy(ssoOrg, 'optional');
+    const { selectedSsoActivation } = authorityFixture.connection(ssoOrg, {
+      workosConnectionId: connection,
+      workosOrganizationId,
+    });
+    authorityFixture.domain(ssoOrg, `${ssoOrg.slice(0, 8)}.example.test`);
+    if (orgMode === 'optional') await membership(account, ssoOrg, 'owner');
+    const { hash, session } = await browserAuthority(account);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+           selected_sso_activation = $4
+       WHERE id = $1`,
+      [session, connection, workosOrganizationId, selectedSsoActivation]
+    );
+    const rootSource: typeof review = {
+      ...review,
+      kind: 'root',
+      org: orgMode === 'optional' ? ssoOrg : null,
+      target: `review-root:${orgMode}:${randomUUID()}`,
+    };
+    const childSource: typeof review = {
+      ...review,
+      kind: 'installation',
+      org: orgMode === 'optional' ? ssoOrg : null,
+      target: `review-child:${orgMode}:${randomUUID()}`,
+    };
+    const rule = ruleOf(review.actor, 'installation', review.scope);
+    const root = await enrolled(hash, rootSource);
+    const child = await store.derive({
+      environment,
+      grantId: root,
+      actor: review.actor,
+      rule,
+      target: childSource.target,
+    });
+    expect(child).not.toBeNull();
+    expect(await store.findRoot({ environment, grantId: root, actor: review.actor, rule })).toEqual(
+      {
+        target: rootSource.target,
+        org_id: rootSource.org,
+      }
+    );
+    expect(await exchange(child!, childSource, null, true)).toMatchObject({ outcome: 'issued' });
+
+    authorityFixture.connectionStatus(connection, 'inactive');
+
+    expect(
+      await store.findRoot({ environment, grantId: root, actor: review.actor, rule })
+    ).toBeNull();
+    expect(
+      await store.derive({
+        environment,
+        grantId: root,
+        actor: review.actor,
+        rule,
+        target: `review-child-after:${randomUUID()}`,
+      })
+    ).toBeNull();
+    expect(await exchange(child!, childSource, null, true)).toMatchObject({
+      outcome: 'invalid_grant',
+    });
+  }
+});

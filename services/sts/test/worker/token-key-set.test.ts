@@ -199,6 +199,20 @@ const malformedShardKeys: ReadonlyArray<readonly [string, ShardKey]> = [
 ];
 
 describe('token key-set object', () => {
+  it('omits a newly revoked key from a stored document for the old caller list', async () => {
+    const [revoked, ...remaining] = await read();
+    if (revoked === undefined || remaining.length === 0) throw new Error('missing shard keys');
+
+    const result = await runInDurableObject(keySet(), (_instance, state) =>
+      new TokenKeySetDO(state, {
+        ...env,
+        TOKEN_SIGNING_KIDS_REVOKED: revoked.kid,
+      }).read([])
+    );
+    expect(result).toMatchObject({ status: 'ok', keys: remaining });
+    expect(await storedLists()).toEqual(['']);
+  });
+
   it('serves the same key set as the per-shard read, with public fields only', async () => {
     const before = await perShardKeys([]);
     expect(before).toHaveLength(TOKEN_SIGNER_SHARDS);

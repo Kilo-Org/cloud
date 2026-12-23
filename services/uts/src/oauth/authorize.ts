@@ -147,7 +147,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 const MAX_NONCE_LENGTH = 512;
 
 /**
- * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age=0` or an
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create`, `max_age` or an
  * `acr_values` step-up stays usable.
  */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
@@ -155,6 +155,7 @@ const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
 const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
 const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
+const OIDC_MAX_AGE_PURPOSE = 'uts.oidc.max_age.v1';
 
 const OidcReauthStampSchema = z.strictObject({
   clientId: z.string().min(1),
@@ -168,7 +169,7 @@ async function readOidcReauthStamp(
   clientId: string,
   codeChallenge: string,
   nowMs: number,
-  purpose: string = OIDC_REAUTH_PURPOSE
+  purpose: string
 ): Promise<number | null> {
   const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
   if (raw === null) return null;
@@ -197,7 +198,7 @@ async function oidcReauthSetCookie(
   clientId: string,
   codeChallenge: string,
   freshAfterMs: number,
-  purpose: string = OIDC_REAUTH_PURPOSE
+  purpose: string
 ): Promise<string> {
   const sealed = await sealContinuation(
     key,
@@ -760,6 +761,7 @@ async function authorize(
   let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
+  let idTokenAlgUnserved = false;
   /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
   let unserved: { error: OAuthErrorCode; description: string } | null = null;
   if (identity.kind === 'first_party') {
@@ -881,6 +883,7 @@ async function authorize(
       name: record.name,
       redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
+    idTokenAlgUnserved = record.idTokenAlgUnserved === true;
   } else if (webClient?.kind === 'confidential_web') {
     const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
     if (resolution.status === 'required') {
@@ -1012,6 +1015,12 @@ async function authorize(
   const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
+  }
+  if (oidcRequested && idTokenAlgUnserved) {
+    return refuse(
+      'invalid_scope',
+      'OpenID Connect scopes need an id_token_signed_response_alg of ML-DSA-87 or ES384'
+    );
   }
   if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
     return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');
@@ -1182,11 +1191,15 @@ async function authorize(
   let clearOidcReauth = false;
   let resolvedReauthFreshAfterMs: number | null = null;
   /**
-   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age=0` and `acr_values`
+   * The fresh-after stamp shared by `prompt=login`, `prompt=create`, `max_age` and `acr_values`
    * step-up: a sealed cookie bound to this client, challenge and purpose, or a fresh stamp sealed
    * into a cookie attached to an interaction response. A combined request reads and seals once.
+   * The purpose also names a positive `max_age`, so a stamp of another prompt or another `max_age`
+   * under the same challenge never relaxes this one.
    */
-  const reauthFreshAfterMs = async (nowMs: number, purpose: string): Promise<number | Response> => {
+  let reauthPurpose = OIDC_REAUTH_PURPOSE;
+  const reauthFreshAfterMs = async (nowMs: number): Promise<number | Response> => {
+    const purpose = reauthPurpose;
     if (resolvedReauthFreshAfterMs !== null) return resolvedReauthFreshAfterMs;
     const sealKey = deps.sealKey;
     if (sealKey?.status !== 'on') {
@@ -1257,6 +1270,9 @@ async function authorize(
     const promptNone = prompts.includes('none');
     const promptCreate = prompts.includes('create');
     const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
+    if (promptCreate) reauthPurpose = OIDC_CREATE_REAUTH_PURPOSE;
+    else if (!wantsLogin && maxAge !== null) reauthPurpose = OIDC_MAX_AGE_PURPOSE;
+    if (maxAge !== null && maxAge > 0) reauthPurpose = `${reauthPurpose}:${maxAge}`;
     let oidcFreshAfterMs: number | undefined;
     // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
     if (wantsLogin && pushed === null) {
@@ -1269,16 +1285,22 @@ async function authorize(
         // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer sign-in passes.
-        const freshAfter = await reauthFreshAfterMs(
-          nowMs,
-          promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
-        );
+        const freshAfter = await reauthFreshAfterMs(nowMs);
         if (freshAfter instanceof Response) return freshAfter;
         oidcFreshAfterMs = freshAfter;
       }
     }
-    if (maxAge !== null && maxAge > 0) {
-      oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
+    // A login already demanded at the stamp is newer than any `max_age` cutoff of that moment.
+    if (!wantsLogin && maxAge !== null) {
+      oidcFreshAfterMs = Math.max(0, nowMs - maxAge * 1000);
+      if (!promptNone && pushed === null && deps.sealKey?.status === 'on') {
+        // The cutoff moves on while the user reads the consent page, so a sign-in newer than the
+        // sealed stamp of this request's first page counts too. The earlier of the two decides: a
+        // session still within `max_age` never signs in again because of the stamp.
+        const freshAfter = await reauthFreshAfterMs(nowMs);
+        if (freshAfter instanceof Response) return freshAfter;
+        oidcFreshAfterMs = Math.min(oidcFreshAfterMs, freshAfter);
+      }
     }
     oidc = {
       promptNone,
@@ -1320,10 +1342,7 @@ async function authorize(
     if (oidc?.promptNone === true) {
       stepUp = { acr: requiredAcr, afterMs: nowMs };
     } else {
-      const freshAfter = await reauthFreshAfterMs(
-        nowMs,
-        oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE
-      );
+      const freshAfter = await reauthFreshAfterMs(nowMs);
       if (freshAfter instanceof Response) return freshAfter;
       stepUp = { acr: requiredAcr, afterMs: freshAfter };
     }
@@ -1505,7 +1524,10 @@ async function authorize(
       ? decision.response
       : withSetCookie(decision.response, oidcReauthCookieToSet);
   }
-  if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'denied') {
+    const denied = fail('access_denied', 'the user denied the request');
+    return clearOidcReauth ? withSetCookie(denied, clearOidcReauthCookie()) : denied;
+  }
   if (decision.status === 'refused') {
     if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
     if (

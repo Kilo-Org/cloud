@@ -25,6 +25,8 @@ dynamic:
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
       # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
       - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+      # `r2_buckets` binding (`kilo-bench-prod`) in ingest/wrangler.jsonc.
+      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
       # routes[].zone_name in both wrangler.jsonc files; Zone Read resolves the name to a zone id.
       - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
       - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }

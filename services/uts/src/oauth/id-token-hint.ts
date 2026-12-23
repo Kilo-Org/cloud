@@ -1,18 +1,19 @@
-import { UTS_ID_TOKEN_JWT_TYPE, UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { UTS_ID_TOKEN_JWT_TYPE, UtsSignerKidSchema } from '@kilocode/uts-contracts';
 import { compactVerify, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { type AccessTokenKeys, importKeyCached } from '../account/bearer';
 import type { UtsConfig } from '../env';
-import { isUtsSigningAlg } from '../keys/ed25519';
+import { isIdTokenSigningAlg } from '../keys/ed25519';
 
 /**
  * The `id_token_hint` of an end-session request (OIDC RP-Initiated Logout 1.0 section 2) or of an
  * authorization request (OIDC Core 3.1.2.1): the OP must validate that it issued the ID Token. UTS
- * checks the token is a compact JWS with a signer `alg`, `typ: JWT` and a `uts-token-` kid of the
- * signer key set, that the signature verifies under that key, and that `iss` is this environment's
- * issuer. The specification asks the OP to accept an ID Token whose `exp` has passed, which is
- * often the only one the RP holds, so time is not checked. The hint names the client (`aud`) and
- * the user (`sub`); nothing else is read from it.
+ * checks the token is a compact JWS with `typ: JWT` and a `uts-token-` (`ML-DSA-87` or `EdDSA`) or
+ * `uts-oidc-` (`ES384`) kid of the signer key set, that its `alg` is that key's and the signature
+ * verifies under it, and that `iss` is this environment's issuer. The specification asks the OP to
+ * accept an ID Token whose `exp` has passed, which is often the only one the RP holds, so time is
+ * not checked. The hint names the client (`aud`) and the user (`sub`); nothing else is read from
+ * it.
  *
  * A well-formed token `kid` the key set no longer holds is `retired`, not `invalid`: an RP may
  * keep an ID Token past its signing key's 70-minute retirement window, and its user must still be
@@ -49,8 +50,8 @@ export async function verifyIdTokenHint(
   } catch {
     return { status: 'invalid' };
   }
-  const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (!isUtsSigningAlg(header.alg) || header.typ !== UTS_ID_TOKEN_JWT_TYPE || !kid.success) {
+  const kid = UtsSignerKidSchema.safeParse(header.kid);
+  if (!isIdTokenSigningAlg(header.alg) || header.typ !== UTS_ID_TOKEN_JWT_TYPE || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);

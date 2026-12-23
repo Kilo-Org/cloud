@@ -1,3 +1,5 @@
+# Protected-main Desktop Preview track uploads source maps to the same Sentry org and project as
+# Stable, so DESKTOP_SENTRY_AUTH_TOKEN intentionally resolves from the canonical /shared row.
 workload: ci-kilo-desktop-sentry-preview
 environments: [production]
 identity:
@@ -14,4 +16,3 @@ identity:
     - Kilo-Org/kilo-desktop/.github/workflows/publish_sentry_sts.yml@refs/heads/main
   events: [schedule, workflow_dispatch]
 secrets: [DESKTOP_SENTRY_AUTH_TOKEN]
-localOnlySecrets: [DESKTOP_SENTRY_AUTH_TOKEN]

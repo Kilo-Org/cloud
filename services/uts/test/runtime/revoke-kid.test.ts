@@ -1,21 +1,36 @@
-import { createExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   RevokeKidAnswerSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  signerOfOidcKid,
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import { describe, expect, it, vi } from 'vitest';
 import { developmentServiceTokens } from '../../src/dev';
-import { getSignerStub } from '../../src/dos/stubs';
+import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
+import { getKeySetShardStub, getSignerStub } from '../../src/dos/stubs';
 import { handleRevokeKid } from '../../src/keys/revoke-kid';
-import type { KidRemoval } from '../../src/keys/lifecycle';
+import {
+  OIDC_ES384_STATE_KEY,
+  OidcEs384StateSchema,
+  type KidRemoval,
+} from '../../src/keys/lifecycle';
 import { KID_REVOCATION_MIN_LIFETIME_MS } from '../../src/keys/revoke-store';
 import type { StaffCheck } from '../../src/operator/staff';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { claims, keySet, resetSigner, utsFeed, fixtureRpcAuth } from './support';
+import { evictOidcKidFromShards, SIGNER_KEYS_COPY_MS } from '../../src/signer-keys';
+import {
+  claims,
+  keySet,
+  resetKeySetShards,
+  resetSigner,
+  restartSigner,
+  utsFeed,
+  fixtureRpcAuth,
+} from './support';
 import { config, env } from './test-env';
 
 /**
@@ -61,6 +76,8 @@ function deps(
           kid,
           fixtureRpcAuth('signer', 'removeKid', SIGNER)
         ),
+      evictOidcKid: (kid: string) =>
+        evictOidcKidFromShards(env, config, createExecutionContext(), kid),
       record: async (kid: string, removal: KidRemoval, staff: typeof STAFF) => {
         recorded.push({ kid, removal, staff });
         const entry: FeedEntry = {
@@ -241,6 +258,160 @@ describe('the emergency key removal route', () => {
     expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
   });
 
+  it('removes an ES384 OIDC key the same way, keeps its receipt out of signer-state, and leaves the token keys alone', async () => {
+    await resetSigner(SIGNER);
+    const { recorded, published, deps: route } = deps();
+    const stub = () => getSignerStub(env, config, SIGNER);
+    const publishedKids = async () => {
+      const keys = await stub().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER), {
+        oidcAlgs: true,
+      });
+      if (keys.status !== 'ok') throw new Error(`signer answered ${keys.status}`);
+      return keys.keys.map(key => key.kid);
+    };
+    const stored = () =>
+      runInDurableObject(stub(), async (_instance, state) => ({
+        token: await state.storage.get('signer-state'),
+        oidc: OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY)),
+      }));
+    const tokenKidsBefore = (await publishedKids()).filter(kid => signerOfTokenKid(kid) !== null);
+    const before = await stored();
+    const kid = before.oidc.current.kid;
+    expect(signerOfOidcKid(kid)).toBe(SIGNER);
+
+    const response = await handleRevokeKid(post(TOKEN, { kid }), route);
+    expect(response.status).toBe(200);
+    const answer = RevokeKidAnswerSchema.parse(await response.json());
+    expect(answer).toMatchObject({ kid, signer: SIGNER });
+    expect(recorded.map(row => row.kid)).toEqual([kid]);
+    expect(published).toEqual([[expect.objectContaining({ kind: 'kid', id: kid })]]);
+
+    // The published next key signs at once, and a new next key follows it.
+    const after = await stored();
+    expect(after.oidc.current.kid).toBe(before.oidc.next.kid);
+    expect(await publishedKids()).toEqual([
+      ...tokenKidsBefore,
+      after.oidc.current.kid,
+      after.oidc.next.kid,
+    ]);
+    expect(after.oidc.removed).toEqual([recorded[0]?.removal]);
+    expect(after.token).toEqual(before.token);
+
+    // A retry, also after a restart, answers the stored receipt and changes nothing.
+    await restartSigner(SIGNER);
+    const repeat = await handleRevokeKid(post(TOKEN, { kid }), route);
+    expect(repeat.status).toBe(200);
+    expect(RevokeKidAnswerSchema.parse(await repeat.json())).toEqual(answer);
+    expect(await stored()).toEqual(after);
+
+    const unknown = await handleRevokeKid(
+      post(TOKEN, { kid: `uts-oidc-07-${'A'.repeat(43)}` }),
+      route
+    );
+    expect(unknown.status).toBe(404);
+    expect(published).toHaveLength(2);
+  });
+
+  it('never publishes a removed OIDC key again from held storage while its signer fails', async () => {
+    await resetSigner(SIGNER);
+    await resetKeySetShards();
+    const SHARD = 0;
+    const shard = () => getKeySetShardStub(env, config, SHARD);
+    const heldKey = `held-oidc-keys:${SIGNER}`;
+    const storedHeld = () =>
+      runInDurableObject(shard(), async (_instance, state) =>
+        JSON.stringify(await state.storage.get(heldKey))
+      );
+    let ahead = 0;
+    /** The signer's entry of a new read, past the shard's copy, and whether it is a held one. */
+    const freshRead = () =>
+      runInDurableObject(shard(), async (instance: UtsKeySetDO) => {
+        ahead += SIGNER_KEYS_COPY_MS + 1_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ahead);
+        try {
+          const read = await instance.signerKeys({ oidcAlgs: true });
+          if (read.status !== 'ok') throw new Error(`shard answered ${read.status}`);
+          const entry = read.answer.signers[SIGNER];
+          if (entry?.status !== 'ok') throw new Error('the shard has no keys for the signer');
+          return {
+            kids: entry.keys.map(key => key.kid),
+            held: read.answer.heldSigners?.includes(SIGNER) ?? false,
+            evicted: read.answer.evictedOidcKids,
+          };
+        } finally {
+          clock.mockRestore();
+        }
+      });
+    const { current, next } = await runInDurableObject(
+      getSignerStub(env, config, SIGNER),
+      async (instance, state) => {
+        await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+        return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
+      }
+    );
+
+    try {
+      expect((await freshRead()).kids).toContain(current.kid);
+      await vi.waitFor(async () => expect(await storedHeld()).toContain(current.kid));
+
+      const response = await handleRevokeKid(post(TOKEN, { kid: current.kid }), deps().deps);
+      expect(response.status).toBe(200);
+      expect(await storedHeld()).not.toContain(current.kid);
+
+      // The signer now refuses to load, so the shard stands in its held keys.
+      await runInDurableObject(getSignerStub(env, config, SIGNER), (_instance, state) =>
+        state.storage.put('signer-state', { broken: true })
+      );
+      await restartSigner(SIGNER);
+      const warm = await freshRead();
+      expect(warm.held).toBe(true);
+      expect(warm.evicted).toContain(current.kid);
+      expect(warm.kids).toContain(next.kid);
+      expect(warm.kids).not.toContain(current.kid);
+
+      await resetKeySetShards();
+      const restarted = await freshRead();
+      expect(restarted.held).toBe(true);
+      expect(restarted.evicted).toContain(current.kid);
+      expect(restarted.kids).toContain(next.kid);
+      expect(restarted.kids).not.toContain(current.kid);
+    } finally {
+      await resetSigner(SIGNER);
+      // Its held keys carry read times ahead of the clock, which would outrank later reads.
+      await runInDurableObject(shard(), (_instance, state) => state.storage.deleteAll());
+      await resetKeySetShards();
+    }
+  });
+
+  it('answers 503 when a key-set shard did not drop a removed OIDC key, after the record and the publish', async () => {
+    await resetSigner(SIGNER);
+    const { recorded, published, deps: route } = deps();
+    const { current } = await runInDurableObject(
+      getSignerStub(env, config, SIGNER),
+      async (instance, state) => {
+        await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+        return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
+      }
+    );
+    let doneBeforeEviction: number[] = [];
+    const failed = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
+      ...route,
+      evictOidcKid: async () => {
+        // A shard that hangs here can no longer hold back the audit row or the feed entry.
+        doneBeforeEviction = [recorded.length, published.length];
+        throw new Error('shard 3: unavailable');
+      },
+    });
+    expect(doneBeforeEviction).toEqual([1, 1]);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get('Retry-After')).toBe('5');
+    expect(recorded.map(row => row.kid)).toEqual([current.kid]);
+    expect(published).toHaveLength(1);
+
+    const retried = await handleRevokeKid(post(TOKEN, { kid: current.kid }), route);
+    expect(retried.status).toBe(200);
+  });
+
   it.each([
     ['the signer call throws', null],
     ['no feed object confirmed the publish', 'unpublished'],
@@ -278,6 +449,31 @@ describe('the emergency key removal route', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('5');
     expect(published).toEqual([]);
+  });
+
+  it('still evicts a removed OIDC key from key-set shards when the store write throws', async () => {
+    await resetSigner(SIGNER);
+    const { deps: route } = deps();
+    const { current } = await runInDurableObject(
+      getSignerStub(env, config, SIGNER),
+      async (instance, state) => {
+        await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+        return OidcEs384StateSchema.parse(await state.storage.get(OIDC_ES384_STATE_KEY));
+      }
+    );
+    const evicted: string[] = [];
+    const response = await handleRevokeKid(post(TOKEN, { kid: current.kid }), {
+      ...route,
+      record: async () => {
+        throw new Error('connection reset');
+      },
+      evictOidcKid: async kid => {
+        evicted.push(kid);
+      },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(evicted).toEqual([current.kid]);
   });
 
   it('makes a verifier that holds the old key set reject the removed kid', async () => {

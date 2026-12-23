@@ -108,6 +108,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     repositoryOwnerId: '201822503',
     environment: 'automation',
     refs: ['refs/heads/v2'],
+    requireRefProtected: true,
     jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
     events: ['push'],
     environments: ['production'],
@@ -466,6 +467,8 @@ type PinnedPolicy = {
   repositoryOwnerId: string;
   environment: string;
   refs: readonly string[];
+  /** Absent: `identity.requireRefProtected` is not pinned. */
+  requireRefProtected?: true;
   jobWorkflowRefs: readonly string[];
   events: readonly string[];
   /** Absent: `identity.callerWorkflowRefs` is not pinned. */
@@ -513,6 +516,8 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
       identity.repositoryOwnerId === pin.repositoryOwnerId &&
       identity.environment === pin.environment &&
       sameList(identity.refs, pin.refs) &&
+      (pin.requireRefProtected === undefined ||
+        identity.requireRefProtected === pin.requireRefProtected) &&
       sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
       sameList(identity.events, pin.events) &&
       identity.jobWorkflowEvents === undefined &&
@@ -635,6 +640,13 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    */
   permissionGroupsByScript: z
     .record(CloudflareDeployScriptSchema, z.array(CloudflareIdSchema))
+    .optional(),
+  /** When set, narrows `zones` for every tagged script with an effective zone-scoped group. */
+  zonesByScript: z
+    .record(
+      CloudflareDeployScriptSchema,
+      z.array(CloudflareIdSchema).min(1).max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    )
     .optional(),
   allowAllScripts: z.literal(true).optional(),
   intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
@@ -1761,6 +1773,43 @@ function cloudflareDeployProblems(
       }
     }
   }
+  const { zonesByScript } = entry;
+  if (zonesByScript !== undefined) {
+    for (const [script, zones] of Object.entries(zonesByScript)) {
+      if (!(scriptTags !== undefined && Object.hasOwn(scriptTags, script))) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zonesByScript names ${script}, which scriptTags does not list`
+        );
+      }
+      if (hasDuplicates(zones)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zonesByScript for ${script} lists a zone twice`
+        );
+      }
+      for (const zone of zones) {
+        if (!entry.zones.includes(zone)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zonesByScript for ${script} names zone ${zone}, which zones does not list`
+          );
+        }
+      }
+    }
+    const zoneGroupIds = entry.permissionGroups
+      .filter(group => group.scope === 'zone')
+      .map(group => group.id);
+    const byScript = entry.permissionGroupsByScript;
+    for (const script of Object.keys(scriptTags ?? {})) {
+      const hasZoneGroup =
+        byScript !== undefined && Object.hasOwn(byScript, script)
+          ? zoneGroupIds.some(id => byScript[script].includes(id))
+          : zoneGroupIds.length > 0;
+      if (hasZoneGroup !== Object.hasOwn(zonesByScript, script)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zonesByScript must map ${script} only if it has a zone-scoped permission group`
+        );
+      }
+    }
+  }
   if (hasDuplicates(entry.intendedRoutes)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);
   }
@@ -2074,6 +2123,15 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
         'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
       );
     }
+    if (
+      (identity.repository === 'Kilo-Org/kilocode' ||
+        identity.repository === 'Kilo-Org/kilocode-landing') &&
+      identity.requireRefProtected !== true
+    ) {
+      problems.push(
+        'a kilocode GitHub policy that grants production requires identity.requireRefProtected: true'
+      );
+    }
     const pinnedException = matchesPinnedPolicy(policy, identity);
     if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
       problems.push(
@@ -2083,28 +2141,6 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   }
   if (policy.audiences.length > 0 && identity.environment === undefined) {
     problems.push('a github-oidc policy that grants tokens must bind identity.environment');
-  }
-  return problems;
-}
-
-/**
- * Rules a policy served in one STS environment must meet when its GitHub identity binds the
- * preview environment, whatever its case: every granted secret resolves from its own workload
- * folder, and no alias targets /shared.
- */
-function previewProblems(policy: Policy, identity: GithubIdentity): string[] {
-  if (identity.environment?.toLowerCase() !== 'preview') return [];
-  const problems: string[] = [];
-  const localOnly = new Set(policy.localOnlySecrets ?? []);
-  for (const name of policy.secrets) {
-    if (!localOnly.has(name)) {
-      problems.push(
-        `a preview github-oidc policy must list granted secret ${name} in localOnlySecrets`
-      );
-    }
-  }
-  if (Object.keys(policy.aliases ?? {}).length > 0) {
-    problems.push('a preview github-oidc policy cannot declare aliases into /shared');
   }
   return problems;
 }
@@ -2131,37 +2167,29 @@ export function policyFileProblems(
   }
   for (const environment of STS_ENVIRONMENTS) {
     const grants = policy.environmentGrants[environment];
-    if (grants !== undefined) {
-      if (!policy.environments.includes(environment)) {
-        problems.push(
-          `environmentGrants.${environment} names an environment the policy does not list`
-        );
-      }
-      if (
-        grants.audiences.length +
-          grants.scopes.length +
-          grants.secrets.length +
-          grants.dynamic.length +
-          (grants.localOnlySecrets?.length ?? 0) ===
-          0 &&
-        Object.keys(grants.aliases ?? {}).length === 0
-      ) {
-        problems.push(`environmentGrants.${environment} grants nothing`);
-      }
-      const effective = effectivePolicy(policy, environment);
-      const effectiveProblems = appliedPolicyProblems(effective, registry, pins);
-      if (effective.identity.kind === 'github-oidc') {
-        effectiveProblems.push(...previewProblems(effective, effective.identity));
-      }
-      for (const problem of effectiveProblems) {
-        if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
-      }
-    } else if (policy.environments.includes(environment)) {
-      const effective = effectivePolicy(policy, environment);
-      if (effective.identity.kind !== 'github-oidc') continue;
-      for (const problem of previewProblems(effective, effective.identity)) {
-        if (!problems.includes(problem)) problems.push(problem);
-      }
+    if (grants === undefined) continue;
+    if (!policy.environments.includes(environment)) {
+      problems.push(
+        `environmentGrants.${environment} names an environment the policy does not list`
+      );
+    }
+    if (
+      grants.audiences.length +
+        grants.scopes.length +
+        grants.secrets.length +
+        grants.dynamic.length +
+        (grants.localOnlySecrets?.length ?? 0) ===
+        0 &&
+      Object.keys(grants.aliases ?? {}).length === 0
+    ) {
+      problems.push(`environmentGrants.${environment} grants nothing`);
+    }
+    for (const problem of appliedPolicyProblems(
+      effectivePolicy(policy, environment),
+      registry,
+      pins
+    )) {
+      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
     }
   }
   return problems;

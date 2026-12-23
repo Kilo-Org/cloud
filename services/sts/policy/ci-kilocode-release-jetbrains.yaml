@@ -13,6 +13,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: release-jetbrains
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/publish-jetbrains.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/publish-jetbrains-bundled.yml@refs/heads/main

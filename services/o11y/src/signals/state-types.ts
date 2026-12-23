@@ -31,10 +31,15 @@ export type DeploymentRecord = {
   startedAtMs: number | null;
   priorDeploymentId: string | null;
 };
-export type SignalBaselineRecord = {
+export type RefusalBaselineRecord = {
   startedAtMs: number;
   backfilledFromMs: number;
   backfillFailures: number;
+};
+
+export type SignalBaselineRecord = RefusalBaselineRecord & {
+  /** Start of the last UTC hour whose invariant check completed; null until one does. */
+  lastInvariantCompletedHourMs: number | null;
 };
 
 /** The refusal telemetry sources, each with its own baseline and backfill progress. */
@@ -69,7 +74,7 @@ export const REFUSAL_SOURCE_BASELINE_ROW_IDS: Readonly<Record<RefusalSourceId, n
 export type SignalStateSnapshot = {
   baseline: SignalBaselineRecord | null;
   /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
-  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
+  sourceBaselines?: Partial<Record<RefusalSourceId, RefusalBaselineRecord>>;
   episodes: StoredEpisodeRecord[];
   servedRoutes: ServedRouteRecord[];
   refusalKeys: RefusalKeyRecord[];

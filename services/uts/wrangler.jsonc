@@ -137,6 +137,8 @@
     // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
     // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
     "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
+    "UTS_MCP_ORG_PENDING_INTERACTIONS_MODE": "on",
+    "UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE": "on",
   },
   "durable_objects": {
     "bindings": [

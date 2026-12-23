@@ -63,6 +63,7 @@ import {
   REFUSAL_KEY_RETENTION_MS,
   SERVED_ROUTE_RETENTION_MS,
   type DeploymentRecord,
+  type RefusalBaselineRecord,
   type RefusalKeySighting,
   type RefusalSourceId,
   type ServedRouteSighting,
@@ -652,7 +653,7 @@ export type ReplaySignalRunCommit = {
   nowMs: number;
   baseline: SignalBaselineRecord;
   /** Per-source baselines for the additional refusal sources; `vercel` is `baseline`. */
-  sourceBaselines?: Partial<Record<RefusalSourceId, SignalBaselineRecord>>;
+  sourceBaselines?: Partial<Record<RefusalSourceId, RefusalBaselineRecord>>;
   episodes: StoredEpisodeRecord[];
   servedSightings: ServedRouteSighting[];
   refusalSightings: RefusalKeySighting[];
@@ -679,7 +680,7 @@ function isStale(stored: number | null, next: number): boolean {
  */
 export function createReplaySignalState(): ReplaySignalState {
   let baseline: SignalBaselineRecord | null = null;
-  const sourceBaselines: Partial<Record<RefusalSourceId, SignalBaselineRecord>> = {};
+  const sourceBaselines: Partial<Record<RefusalSourceId, RefusalBaselineRecord>> = {};
   const episodes = new Map<string, { record: StoredEpisodeRecord; updatedAtMs: number }>();
   const served = new Map<
     string,

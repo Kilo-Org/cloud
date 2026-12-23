@@ -43,27 +43,83 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR web source changes select related web test mode while merge_group and push select full 6 shards', () => {
-  const prOut = evaluateFilters({
-    changedFiles: ['apps/web/src/routers/user-router.ts'],
-    baseValid: true,
-    eventName: 'pull_request',
-  });
-  assert.equal(prOut.kilocode_backend, 'true');
-  assert.equal(prOut.test_scripts, 'false');
-  assert.equal(prOut.web_test_mode, 'related');
-  assert.equal(prOut.web_test_shards, '[1]');
-  assert.deepEqual(JSON.parse(prOut.web_test_files), ['apps/web/src/routers/user-router.ts']);
-
-  for (const eventName of ['merge_group', 'push']) {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 6 shards', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
       baseValid: true,
       eventName,
     });
-    assert.equal(out.web_test_mode, 'full', eventName);
-    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]', eventName);
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.test_scripts, 'false', eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_shards, '[1]', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), ['apps/web/src/routers/user-router.ts']);
   }
+
+  const push = evaluateFilters({
+    changedFiles: ['apps/web/src/routers/user-router.ts'],
+    baseValid: true,
+    eventName: 'push',
+  });
+  assert.equal(push.web_test_mode, 'full');
+  assert.equal(push.web_test_shards, '[1,2,3,4,5,6]');
+});
+
+test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
+  const cases = [
+    ['a migration', ['apps/web/src/lib/utils.ts', 'packages/db/src/migrations/0001_new.sql']],
+    ['a root manifest', ['apps/web/src/lib/utils.ts', 'package.json']],
+    ['the lockfile', ['apps/web/src/lib/utils.ts', 'pnpm-lock.yaml']],
+    ['a global workflow', ['apps/web/src/lib/utils.ts', '.github/workflows/ci.yml']],
+    ['web jest config', ['apps/web/src/lib/utils.ts', 'apps/web/jest.config.ts']],
+    ['a test setup file', ['apps/web/src/lib/utils.ts', 'apps/web/src/tests/setup/workerSetup.ts']],
+    [
+      'another workspace',
+      ['apps/web/src/lib/utils.ts', 'services/cloud-agent-next/src/shared/preview-port.ts'],
+    ],
+    [
+      'more than 30 files',
+      Array.from({ length: 31 }, (_, index) => `apps/web/src/lib/file-${index}.ts`),
+    ],
+  ];
+  for (const [label, changedFiles] of cases) {
+    const out = evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
+    assert.equal(out.web_test_mode, 'full', label);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]', label);
+    assert.deepEqual(JSON.parse(out.web_test_files), [], label);
+  }
+
+  const invalidBase = evaluateFilters({
+    changedFiles: ['apps/web/src/lib/utils.ts'],
+    baseValid: false,
+    eventName: 'merge_group',
+  });
+  assert.equal(invalidBase.web_test_mode, 'full');
+  assert.equal(invalidBase.web_test_shards, '[1,2,3,4,5,6]');
+
+  const empty = evaluateFilters({
+    changedFiles: [],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(empty.web_test_mode, 'full');
+
+  const docsOnly = evaluateFilters({
+    changedFiles: ['docs/notes.md'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(docsOnly.web_test_mode, 'full');
+
+  const neutralPlusWeb = evaluateFilters({
+    changedFiles: ['apps/web/src/lib/utils.ts', 'docs/notes.md'],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(neutralPlusWeb.web_test_mode, 'related');
+  assert.equal(neutralPlusWeb.web_test_shards, '[1]');
+  assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), ['apps/web/src/lib/utils.ts']);
 });
 
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {

@@ -29,6 +29,7 @@ jobs:
     outputs:
       main_reused: ${{ steps.main_reuse.outputs.reused }}
       kwf_reused: ${{ steps.kwf_receipt.outputs.reused }}
+      kwf_verified_scopes: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
       kilocode_backend: ${{ steps.filters.outputs.kilocode_backend }}
       cloud_agent_next: ${{ steps.filters.outputs.cloud_agent_next }}
       harness_sdk: ${{ steps.filters.outputs.harness_sdk }}
@@ -112,6 +113,39 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      # On PRs opened by the pinned KWF publisher app, verify the signed
+      # Kwf-Verified commit trailer through the GitHub API and expose the
+      # verified scopes. Any changed verifier or workflow fails closed to no
+      # scopes; merge_group and push runs never take this path.
+      - name: Verify KWF verified commit scopes on PR
+        id: kwf_verified
+        if: github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.user.login == 'kilo-kwf-publisher[bot]' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && github.event.pull_request.base.ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^2 > /dev/null 2>&1 ||
+            ! changed=$(git diff --name-only HEAD^1 HEAD -- scripts/ci/ .github/workflows/ci.yml) ||
+            [ -n "$changed" ]; then
+            echo '{"verified":false,"scopes":[],"reason":"verifier-or-workflow-changed"}'
+            echo "scopes=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          merge_head=$(git rev-parse HEAD^2)
+          merge_base=$(git rev-parse HEAD^1)
+          if [ "$merge_head" != "$PR_HEAD_SHA" ] || [ -z "$merge_base" ]; then
+            echo '{"verified":false,"scopes":[],"reason":"merge-parent-mismatch"}'
+            echo "scopes=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          res=$(PR_BASE_SHA="$merge_base" node scripts/ci/verify-kwf-verified-pr.mjs)
+          echo "$res"
+          echo "scopes=$(jq -c 'if .verified == true then .scopes // [] else [] end' <<< "$res")" >> "$GITHUB_OUTPUT"
+
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
       # stale base.sha drift), merge_group.base_sha on merge_group, and
@@ -168,6 +202,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
           CLOUD_AGENT_NEXT_CHANGED: ${{ steps.filters.outputs.cloud_agent_next }}
+          KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
           if [ "$SKIP_HEAVY" = "true" ]; then
             empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
@@ -191,8 +226,23 @@ jobs:
           if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && jq -e '.dirs | index("apps/extension") != null' <<< "$affected" >/dev/null; then
             groups=$(jq -c '{typecheck_groups: ((.typecheck_groups + ["trpc"]) | unique), lint_groups: ((.lint_groups + ["trpc"]) | unique)}' <<< "$groups")
           fi
+          # A KWF-verified PR commit covering both static scopes skips the
+          # shared trpc-checks job through empty group lists, so its `if` stays
+          # exactly the "either group selects trpc" predicate.
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] &&
+            jq -e 'index("package.json#typecheck") != null and index("package.json#lint") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+            groups=$(jq -c '{typecheck_groups: [], lint_groups: []}' <<< "$groups")
+          fi
           typecheck_groups_non_trpc=$(jq -c '[.typecheck_groups[] | select(. != "trpc")]' <<< "$groups")
           lint_groups_non_trpc=$(jq -c '[.lint_groups[] | select(. != "trpc")]' <<< "$groups")
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            if jq -e 'index("package.json#typecheck") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+              typecheck_groups_non_trpc='[]'
+            fi
+            if jq -e 'index("package.json#lint") != null' <<< "$KWF_VERIFIED_SCOPES" >/dev/null; then
+              lint_groups_non_trpc='[]'
+            fi
+          fi
           cloud_agent_next_parts=$(jq -c --arg changed "$CLOUD_AGENT_NEXT_CHANGED" '
             ["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"] as $all |
             if $changed == "true" or (.packages | index("cloud-agent-next")) then $all
@@ -389,6 +439,7 @@ jobs:
           scripts/ci/resolve-base-sha.test.mjs
           scripts/ci/verify-main-tree-reuse.test.mjs
           scripts/ci/verify-kwf-receipt.test.mjs
+          scripts/ci/verify-kwf-verified-pr.test.mjs
           scripts/ci/match-path-filters.test.mjs
           scripts/pnpm-store-node-cache.test.mjs
           scripts/ci/check-cache-key.test.mjs
@@ -948,7 +999,9 @@ jobs:
   # starts with the run on every PR and merge-queue entry.
   format-check:
     needs: changes
-    if: needs.changes.outputs.main_reused != 'true'
+    if: >-
+      needs.changes.outputs.main_reused != 'true' &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#format:check'))
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -1013,9 +1066,12 @@ jobs:
   web-test:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
-      contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
+        contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
     name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/6)', matrix.shard) }}
     strategy:
       fail-fast: false
@@ -1029,6 +1085,9 @@ jobs:
         image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          # Ephemeral tmpfs database for tests: skip fsync/WAL writes and background vacuuming,
+          # and keep a buffer pool that fits beside three Jest workers on a 4-vCPU runner.
+          POSTGRES_INITDB_ARGS: '-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c shared_buffers=256MB'
         options: >-
           --tmpfs /var/lib/postgresql/data
           --health-cmd pg_isready
@@ -1065,8 +1124,9 @@ jobs:
       POSTGRES_CONNECT_TIMEOUT: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
-      # The medium runner has 4 vCPUs; one Jest worker per vCPU saturates it.
-      JEST_MAX_WORKERS: 4
+      # The medium runner has 4 vCPUs; keep one vCPU free for Postgres, Redis and SRH so Jest
+      # workers do not starve their database and hit 5s timeouts.
+      JEST_MAX_WORKERS: 3
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
@@ -1237,8 +1297,11 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'package.json#web:dependency-cycle-check'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
@@ -1315,8 +1378,11 @@ jobs:
   build:
     needs: changes
     if: >-
-      needs.changes.outputs.kilocode_backend == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      (
+        needs.changes.outputs.kilocode_backend == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
+      ) &&
+      !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#build'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:

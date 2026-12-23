@@ -53,6 +53,9 @@ async function clients(
     SESSION_INGEST_WORKER_URL: options.url ?? ORIGIN,
     STS_URL: process.env.STS_URL,
   }));
+  const { resetStsServiceTokenClientsForTest } =
+    await import('@kilocode/web-shared/lib/sts-service-tokens');
+  resetStsServiceTokenClientsForTest();
   // The sender resolves its deployment policy on import, so each scenario must load it after setting config.
   const { listActiveSessions } = await import('./active-sessions-list');
   const { notifyCliSessionRenamed, queueWorkspaceUpdates } =
@@ -100,87 +103,43 @@ afterEach(() => {
   jest.dontMock('@kilocode/web-shared/lib/config.server');
 });
 
-it.each(['legacy', 'sts'])(
-  'sends workspace updates with the exact credentials in %s mode',
-  async mode => {
-    const { queueWorkspaceUpdates } = await clients(
-      mode === 'legacy' ? { env: 'preview', target: 'staging' } : {}
-    );
-    fetchMock.mockResolvedValueOnce(Response.json({ delivered: 1 }));
-    const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
-    queueWorkspaceUpdates({ userId: USER_ID, organizationId: null }, worktreeIds);
-    const callback = mockAfter.mock.calls[0]?.[0];
-    if (!callback) throw new Error('Expected a scheduled workspace notification');
-    await callback();
-    expect(fetchMock).toHaveBeenCalledWith(
-      `${ORIGIN}/api/workspaces/notify`,
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ organizationId: null, worktreeIds }),
-      })
-    );
-    const [call] = fetchMock.mock.calls;
-    expect(Object.fromEntries(new Headers(call?.[1]?.headers))).toEqual({
-      authorization: `Bearer ${fixtureUserAssertion}`,
-      'content-type': 'application/json',
-      ...(mode === 'sts'
-        ? { 'x-kilo-service-authorization': `Bearer ${fixtureServiceToken}` }
-        : {}),
-    });
-    if (mode === 'sts') {
-      expect(mockGetToken).toHaveBeenCalledWith(
-        { audience: 'session-ingest', scope: 'session-ingest:workspace-updates.notify' },
-        expect.anything()
-      );
-    } else {
-      expect(mockGetToken).not.toHaveBeenCalled();
-    }
-  }
-);
-
-it('keeps the legacy user proof outside production', async () => {
-  const client = await clients({ url: ORIGIN, env: 'preview', target: 'staging' });
-  fetchMock
-    .mockResolvedValueOnce(Response.json({ sessions: [] }))
-    .mockResolvedValueOnce(Response.json({ delivered: true }));
-  await expect(client.list()).resolves.toEqual({ sessions: [] });
-  await expect(client.rename()).resolves.toEqual({ delivered: true });
-  expect(mockSignUser.mock.calls).toEqual([
-    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-  ]);
-  expect(mockSignPurposeLabelled.mock.calls).toEqual([
-    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-  ]);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-  const [list, rename] = fetchMock.mock.calls;
-  expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
-  expect(list?.[1]?.body).toBeUndefined();
-  expect(list?.[1]?.method).toBeUndefined();
-  expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
-  expect(rename?.[1]?.method).toBe('POST');
-  expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed', organization_id: null }));
-  expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
-  expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(
-    `Bearer ${fixtureUserAssertion}`
+it.each([
+  { url: ORIGIN, local: false, issuer: STS_ISSUERS.production },
+  { url: 'http://localhost:8821', local: true, issuer: STS_ISSUERS.development },
+])('sends workspace updates with STS and user credentials to $url', async options => {
+  const { queueWorkspaceUpdates } = await clients(options);
+  fetchMock.mockResolvedValueOnce(Response.json({ delivered: 1 }));
+  const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
+  queueWorkspaceUpdates({ userId: USER_ID, organizationId: null }, worktreeIds);
+  const callback = mockAfter.mock.calls[0]?.[0];
+  if (!callback) throw new Error('Expected a scheduled workspace notification');
+  await callback();
+  expect(fetchMock).toHaveBeenCalledWith(
+    `${options.url}/api/workspaces/notify`,
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ organizationId: null, worktreeIds }),
+      redirect: 'error',
+    })
   );
-  expect(new Headers(rename?.[1]?.headers).get('authorization')).toBe(
-    `Bearer ${fixturePurposeAssertion}`
+  const [call] = fetchMock.mock.calls;
+  expect(Object.fromEntries(new Headers(call?.[1]?.headers))).toEqual({
+    authorization: `Bearer ${fixtureUserAssertion}`,
+    'content-type': 'application/json',
+    'x-kilo-service-authorization': `Bearer ${fixtureServiceToken}`,
+  });
+  expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(options.issuer);
+  expect(mockGetToken).toHaveBeenCalledWith(
+    { audience: 'session-ingest', scope: 'session-ingest:workspace-updates.notify' },
+    expect.anything()
   );
-  for (const call of [list, rename]) {
-    const headers = new Headers(call?.[1]?.headers);
-    expect(headers.has('x-internal-secret')).toBe(false);
-    expect(headers.get('x-kilo-service-authorization')).toBeNull();
-  }
-  // The roster read is an eligible connect-retry call and therefore refuses
-  // redirects; the rename notify path is not eligible and keeps its previous
-  // redirect behavior.
-  expect(list?.[1]?.redirect).toBe('error');
-  expect(rename?.[1]?.redirect).toBeUndefined();
-  expect(mockCreateTokens).not.toHaveBeenCalled();
 });
 
-it('sends route-specific STS credentials in confirmed production', async () => {
-  const client = await clients({ url: ORIGIN });
+it.each([
+  { url: ORIGIN, local: false, issuer: STS_ISSUERS.production },
+  { url: 'http://localhost:8821', local: true, issuer: STS_ISSUERS.development },
+])('sends route-specific STS credentials to $url', async options => {
+  const client = await clients(options);
   fetchMock
     .mockResolvedValueOnce(Response.json({ sessions: [] }))
     .mockResolvedValueOnce(Response.json({ delivered: true }));
@@ -194,19 +153,31 @@ it('sends route-specific STS credentials in confirmed production', async () => {
   ]);
   expect(fetchMock).toHaveBeenCalledTimes(2);
   const [list, rename] = fetchMock.mock.calls;
-  expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
-  expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  expect(list?.[0]).toBe(`${options.url}/api/sessions/active`);
+  expect(rename?.[0]).toBe(`${options.url}/api/session/${SESSION_ID}/rename-notify`);
   for (const call of [list, rename]) {
     const headers = new Headers(call?.[1]?.headers);
     expect(headers.has('x-internal-secret')).toBe(false);
     expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
     expect(call?.[1]?.redirect).toBe('error');
   }
-  expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+  expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(options.issuer);
   expect(mockGetToken.mock.calls.map(([request]) => request)).toEqual([
     { audience: 'session-ingest', scope: 'session-ingest:active-sessions.read' },
     { audience: 'session-ingest', scope: 'session-ingest:session-rename.notify' },
   ]);
+});
+
+it('refuses preview deployments instead of falling back to user-only legacy sends', async () => {
+  const client = await clients({ url: ORIGIN, env: 'preview', target: 'staging' });
+  await expect(client.list()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  await expect(client.rename()).rejects.toThrow('sts_production_only');
+  await expect(client.renameScoped()).rejects.toThrow('sts_production_only');
+  expect(mockCreateTokens).not.toHaveBeenCalled();
+  expect(mockGetToken).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(mockSignPurposeLabelled).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -246,32 +217,20 @@ it.each([
   expect(init?.redirect).toBe('error');
 });
 
-it('refuses the scoped browser bearer when the rename sender is not sts', async () => {
-  const client = await clients({
-    env: 'preview',
-    target: 'staging',
-  });
-
-  await expect(client.renameScoped()).rejects.toThrow('requires STS');
-  expect(mockGetToken).not.toHaveBeenCalled();
-  expect(mockSignUser).not.toHaveBeenCalled();
-  expect(fetchMock).not.toHaveBeenCalled();
-});
-
-it('refuses a production sender without a destination instead of answering the legacy empty list', async () => {
-  const switched = await clients({ url: '' });
-  await expect(switched.list()).rejects.toThrow('SESSION_INGEST_WORKER_URL');
+it('refuses a production sender without a destination instead of answering an empty list', async () => {
+  const production = await clients({ url: '' });
+  await expect(production.list()).rejects.toThrow('SESSION_INGEST_WORKER_URL');
   expect(mockGetToken).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 
-  // The legacy credential keeps its historical answer for an unconfigured source.
-  const legacy = await clients({
+  // Non-production deployments without Session Ingest configured keep the empty-list fallback.
+  const nonProd = await clients({
     url: '',
     env: 'preview',
     target: 'staging',
   });
-  await expect(legacy.list()).resolves.toEqual({ sessions: [] });
+  await expect(nonProd.list()).resolves.toEqual({ sessions: [] });
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

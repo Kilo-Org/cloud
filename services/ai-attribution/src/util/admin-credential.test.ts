@@ -122,15 +122,24 @@ describe('environment', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps development on legacy-only: an STS bearer alone is refused', async () => {
-    const response = await call(
-      env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' }),
-      '/admin/attribution-events',
-      { authorization: `Bearer ${await token()}` }
-    );
-    expect(response.status).toBe(401);
+  it('requires STS in development too: the legacy secret alone is refused', async () => {
+    const devEnv = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' });
+    const legacy = await call(devEnv, '/admin/attribution-events', {
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(legacy.status).toBe(401);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect((await call(env({ ENVIRONMENT: 'development' }), METADATA_PATH)).status).toBe(404);
+
+    const prodBearerOnDev = await call(devEnv, '/admin/attribution-events', {
+      authorization: `Bearer ${await token()}`,
+    });
+    expect(prodBearerOnDev.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const unmapped = await call(devEnv, '/admin/unknown', {
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(unmapped.status).toBe(401);
   });
 
   it('stands in front of every admin route the worker serves', () => {
@@ -333,15 +342,30 @@ describe('sts-only', () => {
   });
 });
 
-it('keeps development on the legacy secret', async () => {
+it('admits a valid development STS token when development configures STS, and fails closed without STS config', async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) {
+      return Response.json(signer.jwks);
+    }
+    return new Response(null, { status: 404 });
+  });
   const configured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' });
+  const devBearer = await token({ iss: STS_ISSUERS.development, env: 'development' });
+  const valid = await call(configured, READ, { authorization: `Bearer ${devBearer}` });
   const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
-  const wrong = await call(configured, READ, { 'X-Admin-Secret': 'not-the-secret' });
   const metadata = await call(configured, METADATA_PATH);
-  expect(legacy.status).toBe(200);
-  expect(wrong.status).toBe(401);
-  expect(metadata.status).toBe(404);
-  expect(fetchMock).not.toHaveBeenCalled();
+  expect(valid.status).toBe(200);
+  expect(legacy.status).toBe(401);
+  expect(metadata.status).toBe(200);
+  expect(await metadata.json()).toMatchObject({
+    resource: ORIGIN,
+    authorization_servers: [STS_ISSUERS.development],
+  });
+
+  const unconfigured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: undefined });
+  expect((await call(unconfigured, READ, { 'X-Admin-Secret': LEGACY_SECRET })).status).toBe(500);
+  expect((await call(unconfigured, METADATA_PATH)).status).toBe(404);
 });
 
 it('fails closed on every credential when the deployment environment does not match the STS environment', async () => {

@@ -107,9 +107,6 @@ export const RELAY_RETRY_MS = 60 * 1000;
 /** Relayed audit rows stay this long, so a lost queue message can be sent again (design 8.5). */
 export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Per-minute 304 counters stay this long. */
-export const DELIVERY_COUNTER_RETENTION_MS = 24 * 60 * 60 * 1000;
-
 /** A Durable Object deletes rows past retention at most this often. */
 export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 

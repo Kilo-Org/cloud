@@ -870,6 +870,7 @@ describe('lazy policy index', () => {
       repository: 'Kilo-Org/kilocode',
       environment: 'release-keys',
       ref: 'refs/heads/main',
+      ref_protected: 'true',
       event_name: 'workflow_dispatch',
       job_workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
       workflow_ref: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',

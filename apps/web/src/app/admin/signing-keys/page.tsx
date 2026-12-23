@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { KeyRound, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
-import { ADMIN_SIGNING_KEYS_PATH, UtsTokenKidSchema } from '@kilocode/uts-contracts';
+import { ADMIN_SIGNING_KEYS_PATH, UtsSignerKidSchema } from '@kilocode/uts-contracts';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
@@ -29,6 +29,9 @@ type RevokeResult = {
 };
 
 function resultMessage(result: RevokeResult): string {
+  if (result.kid.startsWith('uts-oidc-')) {
+    return `Removed ${result.kid} from signer ${result.signer} and the key set. OIDC clients stop trusting it when they next fetch the key set.`;
+  }
   return `Removed ${result.kid} from signer ${result.signer}. Verifiers reject tokens it signed until ${new Date(result.revokeUntil).toLocaleString()}.`;
 }
 
@@ -82,8 +85,8 @@ export default function AdminSigningKeysPage() {
     event.preventDefault();
     const trimmedKid = kid.trim();
     const trimmedReason = reason.trim();
-    if (!UtsTokenKidSchema.safeParse(trimmedKid).success) {
-      setValidationError('Enter the full UTS token signing-key id.');
+    if (!UtsSignerKidSchema.safeParse(trimmedKid).success) {
+      setValidationError('Enter the full id of a UTS token or OIDC signing key.');
       return;
     }
     if (trimmedReason.length === 0 || trimmedReason.length > MAX_REASON_LENGTH) {
@@ -109,8 +112,9 @@ export default function AdminSigningKeysPage() {
             UTS Signing Keys
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Remove a UTS token signing key immediately. Removal takes effect as the revocation feed
-            rebuilds; every verifier rejects tokens signed by the removed key.
+            Remove a UTS token or OIDC signing key immediately. Kilo verifiers reject tokens signed
+            by a removed token key as the revocation feed rebuilds. OIDC clients do not read that
+            feed: they drop a removed OIDC key when they next fetch the key set.
           </p>
         </div>
 
@@ -198,7 +202,7 @@ export default function AdminSigningKeysPage() {
                     id="signing-key-kid"
                     value={kid}
                     onChange={event => setKid(event.target.value)}
-                    placeholder="uts-token-03-…"
+                    placeholder="uts-token-03-… or uts-oidc-03-…"
                     autoComplete="off"
                     spellCheck={false}
                     disabled={revoke.isPending}

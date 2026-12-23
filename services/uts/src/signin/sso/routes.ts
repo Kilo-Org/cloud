@@ -61,10 +61,10 @@ export async function startSso(
       clearDeviceCode: deviceRenewal !== null,
       failureReturnTo,
     },
-    ({ state }, connection) =>
+    (flow, connection) =>
       connection === null
         ? null
-        : workosAuthorizationUrl(sso, redirectUri, state, connection, {
+        : workosAuthorizationUrl(sso, redirectUri, flow, connection, {
             loginHint: email,
             reauthenticate: requiresReauthentication(returnTo),
           })
@@ -206,7 +206,7 @@ export async function handleSsoRequest(
       recovery
     );
   }
-  return await finishFlow(request, methods, 'workos', params.get('state'), () =>
-    workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code)
+  return await finishFlow(request, methods, 'workos', params.get('state'), ({ verifier }) =>
+    workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code, verifier)
   );
 }

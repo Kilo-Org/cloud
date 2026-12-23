@@ -198,7 +198,8 @@ export async function handleWebClientToken(
   request: Request,
   grantType: string,
   params: Params,
-  deps: WebClientDeps
+  deps: WebClientDeps,
+  authenticated: () => void = () => undefined
 ): Promise<Response | null> {
   try {
     const keys = await deps.keys();
@@ -220,6 +221,7 @@ export async function handleWebClientToken(
     if (auth.status === 'refused') {
       return oauthError('invalid_client', 400, 'client authentication failed');
     }
+    authenticated();
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
         if (

@@ -116,10 +116,8 @@ export type CrudDoResult =
   | { ok: true; request: SecretChangeRequestView; fullyApproved?: boolean }
   | { ok: false; reason: SecretCrudRefusalReason };
 
-type StoredChangeRow = SecretChangeRow & { settlementAuthRequired: boolean };
-
-function fromStored(row: StoredRow): StoredChangeRow {
-  const change = Object.fromEntries(
+function fromStored(row: StoredRow): SecretChangeRow {
+  return Object.fromEntries(
     SECRET_CHANGE_FIELD_NAMES.map(field => [
       field,
       field === 'status'
@@ -129,18 +127,11 @@ function fromStored(row: StoredRow): StoredChangeRow {
         : row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow],
     ])
   ) as unknown as SecretChangeRow;
-  return {
-    ...change,
-    settlementAuthRequired:
-      row.settlement_auth_attempt_id !== null &&
-      row.settlement_auth_attempt_id === row.claim_attempt_id,
-  };
 }
 
 const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => `'${status}'`).join(
   ', '
 )})`;
-const LEGACY_EXECUTED_READBACK_WINDOW_MS = 60_000;
 
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   dev_read: true,
@@ -293,7 +284,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     );
   }
 
-  #get(id: string): StoredChangeRow | null {
+  #get(id: string): SecretChangeRow | null {
     const rows = this.ctx.storage.sql
       .exec<StoredRow>('SELECT * FROM secret_change_requests WHERE id = ?', id)
       .toArray();
@@ -1218,17 +1209,10 @@ export class SecretCrudDO extends DurableObject<Env> {
   /**
    * Returns the target row of a request for preview and settlement readback, or refuses.
    *
-   * A defined `staffSub` must be a current CRUD staff member/super-admin; when CRUD is
-   * disabled/frozen or the caller is not staff, this refuses with `not_configured` or
-   * `not_staff` respectively. A staff caller other than the requester receives the row
-   * with `slotTokenHash` and `claimAttemptId` redacted to `null`.
-   *
-   * The legacy omitted-`staffSub` path (used by pre-subject settlement) returns `null`
-   * when the row requires settlement auth, when CRUD is disabled/frozen, when the
-   * requester is no longer staff (or CRUD staff authorization is otherwise refused, e.g.
-   * `not_configured`), or when the row is neither `executing` nor `executed` within
-   * `LEGACY_EXECUTED_READBACK_WINDOW_MS` (60 seconds, based on `updatedAt`); otherwise it
-   * returns the unredacted row.
+   * `staffSub` must be a current CRUD staff member/super-admin; when CRUD is disabled/frozen or
+   * the caller is not staff, this refuses with `not_configured` or `not_staff` respectively. A
+   * staff caller other than the requester receives the row with `slotTokenHash` and
+   * `claimAttemptId` redacted to `null`.
    */
   async target(
     params: {
@@ -1241,23 +1225,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (await this.#capabilityRefused('target', capability)) {
       return { reason: 'not_configured' };
     }
-    const reason = params.staffSub === undefined ? null : this.#staffRefusal(params.staffSub);
+    const reason = this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
     return await this.#serialized(async () => {
       const row = this.#get(params.requestId);
       if (row === null) return null;
-      if (params.staffSub === undefined) {
-        if (row.settlementAuthRequired || this.#staffRefusal(row.requesterSub) !== null) {
-          return null;
-        }
-        if (row.status !== 'executing') {
-          if (row.status !== 'executed') return null;
-          const age = Date.now() - row.updatedAt;
-          if (age < 0 || age > LEGACY_EXECUTED_READBACK_WINDOW_MS) return null;
-        }
-      }
       const current = await this.#refresh(row, params.now);
-      return params.staffSub !== undefined && params.staffSub !== row.requesterSub
+      return params.staffSub !== row.requesterSub
         ? { ...current, slotTokenHash: null, claimAttemptId: null }
         : current;
     });
@@ -1276,27 +1250,15 @@ export class SecretCrudDO extends DurableObject<Env> {
       return { ok: false, reason: 'not_configured' };
     }
     // The manager already applied the mutation; access changes must not erase its audit.
-    if (params.requesterSub === undefined && this.#crudDisabled()) {
-      return { ok: false, reason: 'not_configured' };
-    }
     return await this.#serialized(async () => {
       const row = this.#get(params.requestId);
       if (row === null) return { ok: false, reason: 'not_found' };
-      if (params.requesterSub === undefined) {
-        if (row.settlementAuthRequired) return { ok: false, reason: 'not_staff' };
-        const reason = this.#staffRefusal(row.requesterSub);
-        if (reason !== null) return { ok: false, reason };
-      } else if (params.requesterSub !== row.requesterSub) {
+      if (params.requesterSub !== row.requesterSub) {
         return { ok: false, reason: 'not_requester' };
       }
       // An authenticated owning-requester retry of the exact execution that already committed
       // is idempotent: no storage write and no duplicate executed audit event.
-      if (
-        row.status === 'executed' &&
-        params.requesterSub !== undefined &&
-        params.requesterSub === row.requesterSub &&
-        row.infisicalVersion === params.infisicalVersion
-      ) {
+      if (row.status === 'executed' && row.infisicalVersion === params.infisicalVersion) {
         return { ok: true, request: toView(row) };
       }
       if (row.status !== 'executing') {
@@ -1346,22 +1308,14 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   async #settlementRow(params: {
     requestId: string;
-    requesterSub?: string;
+    requesterSub: string;
     now: number;
   }): Promise<SecretChangeRow | { reason: SecretCrudRefusalReason }> {
-    // A legacy Worker can drain its own claim, but cannot settle one from the new protocol.
-    if (this.#crudDisabled()) return { reason: 'not_configured' };
-    if (params.requesterSub !== undefined) {
-      const reason = this.#staffRefusal(params.requesterSub);
-      if (reason !== null) return { reason };
-    }
+    const reason = this.#staffRefusal(params.requesterSub);
+    if (reason !== null) return { reason };
     const row = this.#get(params.requestId);
     if (row === null) return { reason: 'not_found' };
-    if (params.requesterSub === undefined) {
-      if (row.status !== 'executing' || row.settlementAuthRequired) return { reason: 'not_staff' };
-      const reason = this.#staffRefusal(row.requesterSub);
-      if (reason !== null) return { reason };
-    } else if (row.requesterSub !== params.requesterSub) {
+    if (row.requesterSub !== params.requesterSub) {
       return { reason: 'not_requester' };
     }
     return this.#refresh(row, params.now);

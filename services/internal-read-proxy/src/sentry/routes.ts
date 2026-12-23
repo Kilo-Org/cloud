@@ -207,7 +207,11 @@ export function sentryRoutes(
           // Organization issue search accepts project slugs and uses `limit`, not `per_page`.
           {
             segments: [...ORGANIZATION, 'issues'],
-            query: { ...body, collapse: ['unhandled'] },
+            query: {
+              ...body,
+              project: body.project ?? INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
+              collapse: ['unhandled'],
+            },
           },
           projections.Issue,
           'issues',

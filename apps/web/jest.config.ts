@@ -86,6 +86,8 @@ const config: Config = {
 
   // Parallel execution configuration
   maxWorkers: process.env.JEST_MAX_WORKERS ? process.env.JEST_MAX_WORKERS : '50%',
+  // Recycle workers whose heap exceeds the cap so one heavy suite cannot exhaust the shard.
+  workerIdleMemoryLimit: '768MB',
 
   globalSetup: '<rootDir>/src/tests/setup/globalSetup.ts',
   setupFiles: ['<rootDir>/src/tests/setup/domGlobals.ts'],
@@ -94,40 +96,48 @@ const config: Config = {
   silent: process.env.JEST_SILENT === 'true',
 };
 
+// withBlacksmith owns the testSequencer and rejects a config that names one. Install the timing
+// sequencer after wrapping; in GITHUB_ACTIONS it extends Blacksmith's sequencer so selection
+// recording stays intact while --shard uses deterministic duration-weighted partitions.
+const testSequencer = '<rootDir>/src/tests/setup/timing-sequencer.cjs';
+
 export default useBlacksmithTestSelection
-  ? withBlacksmith(config, {
-      dependencies: {
-        // Globs resolve from repository root: map network-backed DB migrations,
-        // per-worker DB partition provisioners (run once per worker, so later
-        // tests do not enter their functions), CI service/env definitions, test
-        // bootstrap files, and pnpm patches that runtime tracking cannot see.
-        '**': [
-          'packages/db/src/migrations/**',
-          'packages/db/src/schema.ts',
-          'packages/db/src/usage-rollup.ts',
-          'apps/web/src/lib/factory/migrations/**',
-          'apps/web/src/lib/usage-partitions.ts',
-          'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
-          'apps/web/src/app/globals.css',
-          'apps/web/public/.well-known/**',
-          'apps/web/src/tests/setup/**',
-          'apps/web/.env',
-          'apps/web/.env.test',
-          'apps/web/vercel.json',
-          '.env.local.example',
-          '.kilo/skills/kilo-mcp/SKILL.md',
-          'config/env/local.yaml',
-          'docs/factory-operations.md',
-          'packages/usage-contracts/routing-metadata.md',
-          'packages/web-shared/src/emails/**',
-          'services/*/wrangler.jsonc',
-          'services/kiloclaw/controller/src/agent-id-corpus.json',
-          'tools/admin-audit/**',
-          'services/kilo-mcp/catalog.json',
-          'services/kiloclaw-billing/.dev.vars.example',
-          '.github/workflows/ci.yml',
-          'patches/**',
-        ],
-      },
-    })
-  : config;
+  ? {
+      ...withBlacksmith(config, {
+        dependencies: {
+          // Globs resolve from repository root: map network-backed DB migrations,
+          // per-worker DB partition provisioners (run once per worker, so later
+          // tests do not enter their functions), CI service/env definitions, test
+          // bootstrap files, and pnpm patches that runtime tracking cannot see.
+          '**': [
+            'packages/db/src/migrations/**',
+            'packages/db/src/schema.ts',
+            'packages/db/src/usage-rollup.ts',
+            'apps/web/src/lib/factory/migrations/**',
+            'apps/web/src/lib/usage-partitions.ts',
+            'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
+            'apps/web/src/app/globals.css',
+            'apps/web/public/.well-known/**',
+            'apps/web/src/tests/setup/**',
+            'apps/web/.env',
+            'apps/web/.env.test',
+            'apps/web/vercel.json',
+            '.env.local.example',
+            '.kilo/skills/kilo-mcp/SKILL.md',
+            'config/env/local.yaml',
+            'docs/factory-operations.md',
+            'packages/usage-contracts/routing-metadata.md',
+            'packages/web-shared/src/emails/**',
+            'services/*/wrangler.jsonc',
+            'services/kiloclaw/controller/src/agent-id-corpus.json',
+            'tools/admin-audit/**',
+            'services/kilo-mcp/catalog.json',
+            'services/kiloclaw-billing/.dev.vars.example',
+            '.github/workflows/ci.yml',
+            'patches/**',
+          ],
+        },
+      }),
+      testSequencer,
+    }
+  : { ...config, testSequencer };

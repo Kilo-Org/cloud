@@ -1493,7 +1493,7 @@ describe('secret-crud distributed resilience', () => {
     await runInDurableObject(stub, async instance => {
       await expect(
         Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: 7 }])
-      ).resolves.toEqual({ ok: false, reason: 'not_staff' });
+      ).resolves.toEqual({ ok: false, reason: 'not_requester' });
     });
   });
 });

@@ -21,11 +21,21 @@ jest.mock('./dos/AttributionTracker.do', () => {
   };
 });
 
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 import type { HonoContext } from './ai-attribution.worker';
 import { AttributionTrackerDO } from './dos/AttributionTracker.do';
 import type { AttributionsMetadataSelect } from './db/sqlite-schema';
+import { ADMIN_READ_ROUTE, AI_ATTRIBUTION_STS_AUDIENCE } from './util/admin-credential';
 
-const ADMIN_SECRET = 'test-admin-secret';
+const ISSUER = STS_ISSUERS.production;
+const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+const ORIGIN = 'https://ai-attribution.kiloapps.io';
 const TARGET = { organization_id: 'org-1', project_id: 'project-1', file_path: 'src/index.ts' };
 
 type QueryResults = unknown[];
@@ -68,8 +78,9 @@ function metadata(branch: string, id: number): AttributionsMetadataSelect {
 
 const env = () =>
   ({
-    ENVIRONMENT: 'development',
-    ADMIN_SECRET: { get: async () => ADMIN_SECRET },
+    ENVIRONMENT: 'production',
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
   }) as unknown as HonoContext['Bindings'];
 
 describe('AttributionTrackerDO reads', () => {
@@ -130,13 +141,42 @@ describe('AttributionTrackerDO reads', () => {
 });
 
 describe('admin attribution routes', () => {
+  let signer: TestSigner;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
   const request = async (path: string) => {
     const { default: app } = await import('./ai-attribution.worker');
-    return app.request(path, { headers: { 'X-Admin-Secret': ADMIN_SECRET } }, env());
+    const bearer = await signToken(
+      signer,
+      serviceClaims({
+        issuer: ISSUER,
+        workload: 'web',
+        audience: AI_ATTRIBUTION_STS_AUDIENCE,
+        scope: ADMIN_READ_ROUTE.scope,
+      })
+    );
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    };
+    return app.request(path, { headers: { authorization: `Bearer ${bearer}` } }, env(), ctx);
   };
 
   beforeEach(() => {
     mockTracker = undefined;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === JWKS_URL) return Response.json(signer.jwks);
+      return new Response(null, { status: 404 });
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('serves stored hash strings as they are stored', async () => {

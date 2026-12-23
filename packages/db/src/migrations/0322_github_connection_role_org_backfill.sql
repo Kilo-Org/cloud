@@ -35,9 +35,30 @@ WITH candidate AS (
     AND pi.integration_type = 'app'
     AND pi.github_connection_role IS NULL
     AND pi.owned_by_organization_id IS NOT NULL
+    AND pi.owned_by_user_id IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM organizations o
+      WHERE o.id = pi.owned_by_organization_id
+        AND o.deleted_at IS NULL
+    )
     AND pi.platform_installation_id ~ '^[1-9][0-9]*$'
     AND (pi.github_app_type IN ('standard', 'lite') OR pi.github_app_type IS NULL)
-    AND NOT (COALESCE(pi.metadata, '{}'::jsonb) ? 'github_dedup')
+    AND NOT (COALESCE(pi.metadata, '{}'::jsonb) ?| ARRAY['github_dedup', 'pending_approval'])
+    AND (
+      NOT (COALESCE(pi.metadata, '{}'::jsonb) ? 'completed_installation')
+      OR NOT EXISTS (
+        SELECT 1
+        FROM platform_integrations competing
+        WHERE competing.id <> pi.id
+          AND competing.platform = 'github'
+          AND competing.integration_type = 'app'
+          AND competing.platform_installation_id = pi.platform_installation_id
+          AND COALESCE(competing.github_app_type, 'standard') =
+            COALESCE(pi.github_app_type, 'standard')
+          AND NOT (COALESCE(competing.metadata, '{}'::jsonb) ? 'github_dedup')
+      )
+    )
     AND pi.integration_status = 'active'
     AND pi.suspended_at IS NULL
     AND pi.auth_invalid_at IS NULL
@@ -45,7 +66,8 @@ WITH candidate AS (
     AND NOT EXISTS (
       SELECT 1
       FROM platform_integrations claimed
-      WHERE claimed.github_connection_role = 'workflow'
+      WHERE claimed.platform = 'github'
+        AND claimed.github_connection_role IN ('workflow', 'agent_only')
         AND claimed.platform_installation_id = pi.platform_installation_id
         AND COALESCE(claimed.github_app_type, 'standard') =
           COALESCE(pi.github_app_type, 'standard')
@@ -55,15 +77,32 @@ WITH candidate AS (
       OR NOT EXISTS (
         SELECT 1
         FROM platform_integrations claimed
-        WHERE claimed.github_connection_role = 'workflow'
+        WHERE claimed.platform = 'github'
+          AND claimed.github_connection_role IN ('workflow', 'agent_only')
           AND claimed.github_installation_id = pi.github_installation_id
       )
     )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM platform_integrations personal
+      WHERE personal.platform = 'github'
+        AND personal.integration_type = 'app'
+        AND personal.owned_by_user_id IS NOT NULL
+        AND personal.owned_by_organization_id IS NULL
+        AND personal.platform_installation_id = pi.platform_installation_id
+        AND COALESCE(personal.github_app_type, 'standard') =
+          COALESCE(pi.github_app_type, 'standard')
+        AND NOT (COALESCE(personal.metadata, '{}'::jsonb) ? 'github_dedup')
+        AND personal.integration_status = 'active'
+        AND personal.suspended_at IS NULL
+        AND personal.auth_invalid_at IS NULL
+        AND personal.github_disconnected_at IS NULL
+    )
     AND (
       -- The linked canonical installation, when there is one, must be the
-      -- active record for this exact installation identity: the Security sync
-      -- Worker joins the canonical row through github_installation_id and
-      -- requires it to name platform_installation_id.
+      -- active exclusive record for this exact installation identity: the
+      -- Security sync Worker joins the canonical row through
+      -- github_installation_id and requires it to name platform_installation_id.
       EXISTS (
         SELECT 1
         FROM github_app_installations installation
@@ -71,7 +110,9 @@ WITH candidate AS (
           AND installation.installation_id = pi.platform_installation_id
           AND installation.github_app_type = COALESCE(pi.github_app_type, 'standard')
           AND installation.lifecycle_state = 'active'
+          AND installation.sharing_mode = 'exclusive'
           AND installation.suspended_at IS NULL
+          AND installation.auth_invalid_at IS NULL
           AND installation.deleted_at IS NULL
       )
       -- Otherwise the association is a legacy row that was never canonicalized,

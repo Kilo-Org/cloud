@@ -53,6 +53,7 @@ const canonicalClaimAliasName = 'canonical_claim';
 type ConnectionRelation = {
   readonly id: AnyColumn;
   readonly platform: AnyColumn;
+  readonly owned_by_user_id: AnyColumn;
   readonly owned_by_organization_id: AnyColumn;
   readonly github_connection_role: AnyColumn;
   readonly github_installation_id: AnyColumn;
@@ -134,7 +135,7 @@ export function organizationWorkflowGitHubConnectionSql(): SQL {
           FROM ${aliasedRelationSql(claimingAliasName)}
           WHERE ${claiming.id} <> ${platform_integrations.id}
             AND ${claiming.platform} = 'github'
-            AND ${claiming.github_connection_role} = 'workflow'
+            AND ${claiming.github_connection_role} IN ('workflow', 'agent_only')
             AND ${claiming.platform_installation_id} =
               ${platform_integrations.platform_installation_id}
             AND COALESCE(${claiming.github_app_type}, 'standard') =
@@ -147,7 +148,7 @@ export function organizationWorkflowGitHubConnectionSql(): SQL {
             FROM ${aliasedRelationSql(canonicalClaimAliasName)}
             WHERE ${canonicalClaim.id} <> ${platform_integrations.id}
               AND ${canonicalClaim.platform} = 'github'
-              AND ${canonicalClaim.github_connection_role} = 'workflow'
+              AND ${canonicalClaim.github_connection_role} IN ('workflow', 'agent_only')
               AND ${canonicalClaim.github_installation_id} =
                 ${platform_integrations.github_installation_id}
           )
@@ -218,6 +219,13 @@ function aliasedRelationSql(aliasName: string): SQL {
 function eligibleRolelessOrganizationGitHubAppSql(connection: ConnectionRelation): SQL {
   return sql`(
     ${organizationGitHubAppSql(connection)}
+    AND ${connection.owned_by_user_id} IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM organizations org
+      WHERE org.id = ${connection.owned_by_organization_id}
+        AND org.deleted_at IS NULL
+    )
     AND ${connection.github_connection_role} IS NULL
     AND ${connection.integration_type} = 'app'
     AND ${connection.platform_installation_id} ~ '^[1-9][0-9]*$'
@@ -226,7 +234,7 @@ function eligibleRolelessOrganizationGitHubAppSql(connection: ConnectionRelation
     AND ${connection.suspended_at} IS NULL
     AND ${connection.auth_invalid_at} IS NULL
     AND ${connection.github_disconnected_at} IS NULL
-    AND NOT (COALESCE(${connection.metadata}, '{}'::jsonb) ? 'github_dedup')
+    AND NOT (COALESCE(${connection.metadata}, '{}'::jsonb) ?| ARRAY['github_dedup', 'pending_approval'])
     AND (
       EXISTS (
         SELECT 1
@@ -236,6 +244,7 @@ function eligibleRolelessOrganizationGitHubAppSql(connection: ConnectionRelation
           AND canonical.github_app_type =
             COALESCE(${connection.github_app_type}, 'standard')
           AND canonical.lifecycle_state = 'active'
+          AND canonical.sharing_mode = 'exclusive'
           AND canonical.suspended_at IS NULL
           AND canonical.deleted_at IS NULL
           AND canonical.auth_invalid_at IS NULL

@@ -45,7 +45,9 @@ import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
 import { writeSubjectRevocationCutoff } from './revocation-cutoff';
 import {
+  revokeServiceAccountBotKeys,
   revokeServiceAccountCredentials,
+  writeServiceAccountBotKeyRevocations,
   writeServiceAccountRevocations,
   type RevokedServiceAccountCredentials,
 } from './service-account';
@@ -790,6 +792,24 @@ async function applyUnheld(
       .limit(1);
     if (deleted && operation === 'unblock')
       return { outcome: 'refused', error: UTS_REFUSAL_ACCOUNT_DELETED };
+    if (!deleted && isServiceAccountUserId(subject) && operation === 'revoke-api-credentials') {
+      const revokedKeys = await revokeServiceAccountBotKeys(tx, subject);
+      await writeServiceAccountBotKeyRevocations(
+        tx,
+        subject,
+        revokedKeys,
+        'staff_api_reset',
+        input.environment
+      );
+      const changed = revokedKeys.length > 0;
+      if (changed)
+        await audit(tx, input, 'api_credentials.revoked', 6003, 4, {
+          revokedBotKeys: revokedKeys.length,
+        });
+      const feedEntries = await feedEntriesOfTransaction(tx);
+      await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+      return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
+    }
     if (
       !deleted &&
       isServiceAccountUserId(subject) &&
@@ -992,8 +1012,20 @@ async function applyUnheld(
       classUid = 6003;
       activityId = 4;
       const count = await revokePats(tx, subject, 'staff_api_reset');
-      counts = { pats: count };
-      changed = count > 0;
+      let revokedBotKeys = 0;
+      if (isServiceAccountUserId(subject)) {
+        const revokedKeys = await revokeServiceAccountBotKeys(tx, subject);
+        await writeServiceAccountBotKeyRevocations(
+          tx,
+          subject,
+          revokedKeys,
+          'staff_api_reset',
+          input.environment
+        );
+        revokedBotKeys = revokedKeys.length;
+      }
+      counts = { pats: count, ...(revokedBotKeys === 0 ? {} : { revokedBotKeys }) };
+      changed = count > 0 || revokedBotKeys > 0;
       break;
     }
   }

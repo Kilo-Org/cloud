@@ -232,9 +232,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #manager: InfisicalClient;
   readonly #github: GithubAppTokens;
   readonly #alarm: AlarmTracker;
-  /** Slots this instance is creating, mapped to the alarm each pre-armed before `#create`. */
+  /**
+   * Slots this instance is creating, mapped to the crash-recovery alarm each pre-armed before
+   * `#create` (the mint budget deadline plus the relay delay, so a crash before the final
+   * reschedule cannot relay a slow mint's audit row early).
+   */
   readonly #creating = new Map<number, number>();
-  /** True while `alarm()` runs, so the handler reschedules through `replaceAt`. */
+  /** True while `alarm()` runs, so cold-start and mint recovery leave rescheduling to it. */
   #servicingAlarm = false;
   /** True when a scheduling failure left work without a durable alarm to recover. */
   #alarmRecoveryNeeded = false;
@@ -536,7 +540,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       })
       .returning({ slot: schema.githubAppToken.slot })
       .get();
-    const preArmAt = callStartedAt + RELAY_DELAY_MS;
+    // The crash-recovery wake sits after the latest audit append a mint inside its budget can
+    // make, plus the relay delay; the normal path reschedules earlier from the actual finish.
+    const preArmAt = deadline + RELAY_DELAY_MS;
     this.#creating.set(slot, preArmAt);
     try {
       try {
@@ -1318,7 +1324,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         .run();
       this.#audit.pruneIfDue(now);
       try {
-        await this.#scheduleAlarm(Date.now(), failed, true);
+        await this.#scheduleAlarm(Date.now(), failed);
         this.#alarmRecoveryNeeded = false;
       } catch (error) {
         this.#alarmRecoveryNeeded = true;
@@ -1332,7 +1338,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   /** Schedules the next alarm; a storage failure is logged and retried by the next call. */
   async #tryScheduleAlarm(now: number, failed: boolean): Promise<void> {
     try {
-      await this.#scheduleAlarm(now, failed, false);
+      await this.#scheduleAlarm(now, failed);
       this.#alarmRecoveryNeeded = false;
     } catch (error) {
       this.#alarmRecoveryNeeded = true;
@@ -1342,7 +1348,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     }
   }
 
-  async #scheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
+  async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
     // A failed mint row no audit row follows still needs an alarm at its prune deadline; the audit
     // log has none of its own then.
     const oldest = this.#db
@@ -1378,7 +1384,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     ].filter((at): at is number => at !== null);
     if (candidates.length === 0) return;
     const target = Math.max(Math.min(...candidates), now + 1_000);
-    if (afterAlarm) await this.#alarm.replaceAt(target);
-    else await this.#alarm.scheduleAt(target);
+    // From the alarm handler too, only bring an earlier concurrent alarm forward, never push it
+    // back: a mint finishing while the handler awaits relay or revocation may have scheduled
+    // its own wake sooner than this handler's later target.
+    await this.#alarm.scheduleAt(target);
   }
 }

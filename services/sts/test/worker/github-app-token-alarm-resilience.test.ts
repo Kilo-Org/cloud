@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { STALE_ALARM_GRACE_MS } from '../../src/audit/log';
 import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
+  GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   MINTING_FOLDER,
@@ -99,6 +100,7 @@ type Fakes = {
   deleteAnswers: DeleteAnswer[];
   deleteStatus: number;
   onCreate: (() => Promise<void>) | null;
+  onDelete: (() => Promise<void>) | null;
 };
 
 /** Local GitHub and manager stub; faults are scripted per test and never leave the test isolate. */
@@ -109,6 +111,7 @@ function installFakes(pem: string): Fakes {
     deleteAnswers: [],
     deleteStatus: 204,
     onCreate: null,
+    onDelete: null,
   };
   let serial = 0;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -172,6 +175,7 @@ function installFakes(pem: string): Fakes {
       });
     }
     if (url.pathname === '/installation/token' && method === 'DELETE') {
+      await fakes.onDelete?.();
       const answer = fakes.deleteAnswers.shift();
       if (answer !== undefined && 'transportError' in answer) {
         throw new TypeError('seeded transport failure');
@@ -257,9 +261,9 @@ it('pre-arms the alarm before GitHub token creation and keeps it across a mid-mi
     };
     await instance.mint(await mintRequest()).catch(() => undefined);
   }).catch(() => undefined);
-  expect(duringCreate).toBe(start + RELAY_DELAY_MS);
+  expect(duringCreate).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
   const afterCrash = await coldStartAlarm();
-  expect(afterCrash).toBe(start + RELAY_DELAY_MS);
+  expect(afterCrash).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
 });
 
 it.each(['audit', 'sealed', 'token-row'] as const)(
@@ -404,10 +408,47 @@ it('keeps an in-flight mint pre-arm when an alarm runs concurrently', async () =
     const finalAlarm = await state.storage.getAlarm();
     return { preArm, afterAlarm, minted, finalAlarm };
   });
-  expect(observed.preArm).toBe(start + RELAY_DELAY_MS);
-  expect(observed.afterAlarm).toBe(start + RELAY_DELAY_MS);
+  expect(observed.preArm).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
+  expect(observed.afterAlarm).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
   expect(observed.minted.status).toBe('minted');
   expect(observed.finalAlarm).toBe(start + RELAY_DELAY_MS);
+});
+
+it('does not push back an alarm a mint schedules while an alarm is awaiting revocation', async () => {
+  const start = 1_800_065_000_000;
+  // The alarm due from the initial mint runs at its scheduled wake, before the periodic
+  // revocation check the mint also seeded.
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  await mintToken();
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const deleteEntered = Promise.withResolvers<void>();
+  const releaseDelete = Promise.withResolvers<void>();
+  fakes.onDelete = async () => {
+    deleteEntered.resolve();
+    await releaseDelete.promise;
+  };
+  vi.setSystemTime(mid);
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const alarmPromise = instance.alarm();
+    await deleteEntered.promise;
+    // The concurrent mint finishes and schedules its own wake while the handler is still
+    // awaiting the revocation call.
+    GithubAppTokenDO.policyIndexOverride = policyIndex;
+    const minted = await instance.mint(await mintRequest());
+    const mintAlarm = await state.storage.getAlarm();
+    vi.setSystemTime(mid + 20_000);
+    releaseDelete.resolve();
+    await alarmPromise;
+    const finalAlarm = await state.storage.getAlarm();
+    return { minted, mintAlarm, finalAlarm };
+  });
+  expect(observed.minted.status).toBe('minted');
+  expect(observed.mintAlarm).toBe(mid + RELAY_DELAY_MS);
+  expect(observed.finalAlarm).toBe(mid + RELAY_DELAY_MS);
 });
 
 it('still returns an audited minted token when finally scheduling fails and re-arms on the next denied mint', async () => {
@@ -418,20 +459,22 @@ it('still returns an audited minted token when finally scheduling fails and re-a
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const observed = await runInDurableObject(stub(), async (instance, state) => {
     const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
-    let firstSet = true;
+    let failAfterCreate = false;
+    let finallySetAlarmAttempts = 0;
     const setAlarm = vi.spyOn(state.storage, 'setAlarm').mockImplementation(async value => {
-      if (firstSet) {
-        firstSet = false;
-        await originalSetAlarm(value);
-        return;
+      if (failAfterCreate) {
+        finallySetAlarmAttempts += 1;
+        throw new Error('seeded setAlarm failure');
       }
-      throw new Error('seeded setAlarm failure');
+      await originalSetAlarm(value);
     });
     fakes.onCreate = async () => {
-      // Model a concurrent alarm clearing AlarmTracker and losing the stored alarm before the
-      // mint's finally schedules; every later setAlarm attempt fails transiently.
+      // Model a concurrent alarm that succeeds and clears AlarmTracker before the mint's
+      // finally schedules, then lose the stored alarm: only the finally attempt fails.
       await state.storage.deleteAlarm();
-      await instance.alarm().catch(() => undefined);
+      await instance.alarm();
+      await state.storage.deleteAlarm();
+      failAfterCreate = true;
     };
     try {
       const minted = await instance.mint(await mintRequest());
@@ -442,13 +485,14 @@ it('still returns an audited minted token when finally scheduling fails and re-a
       const tokenState = state.storage.sql
         .exec<{ state: string }>('SELECT state FROM github_app_token')
         .toArray()[0]?.state;
-      return { minted, alarm, auditCount, tokenState };
+      return { minted, alarm, auditCount, tokenState, finallySetAlarmAttempts };
     } finally {
       setAlarm.mockRestore();
     }
   });
   expect(observed.minted.status).toBe('minted');
   expect(observed.alarm).toBeNull();
+  expect(observed.finallySetAlarmAttempts).toBe(1);
   expect(observed.auditCount).toBe(1);
   expect(observed.tokenState).toBe('minted');
 
@@ -480,17 +524,29 @@ it('preserves a 502-triggered revocation backoff across a cold restart and retri
   expect(afterFault.backoff).toEqual({ until: start + 60_000, consecutiveFailures: 1 });
   expect(afterFault.sealed).toBe(3);
 
+  vi.setSystemTime(start + 60_001);
+  fakes.deleteAnswers.push({ status: 502 }, { status: 502 }, { status: 502 });
+  await runDurableObjectAlarm(stub());
+  const afterSecondFault = await runInDurableObject(stub(), async (_instance, state) => ({
+    backoff: state.storage.kv.get('github-token-revoke-backoff'),
+    sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+  }));
+  expect(afterSecondFault).toEqual({
+    backoff: { until: start + 180_001, consecutiveFailures: 2 },
+    sealed: 3,
+  });
+
   await runInDurableObject(stub(), async (_instance, state) => {
     await state.storage.deleteAlarm();
   });
-  expect(await coldStartAlarm()).toBe(start + 60_000);
+  expect(await coldStartAlarm()).toBe(start + 180_001);
 
-  vi.setSystemTime(start + 60_001);
+  vi.setSystemTime(start + 180_002);
   await runDurableObjectAlarm(stub());
   const recovered = await runInDurableObject(stub(), async (_instance, state) => ({
     backoff: state.storage.kv.get('github-token-revoke-backoff'),
     sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
   }));
   expect(recovered).toEqual({ backoff: undefined, sealed: 0 });
-  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(6);
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(9);
 });

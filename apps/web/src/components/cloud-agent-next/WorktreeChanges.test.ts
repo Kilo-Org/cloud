@@ -142,7 +142,17 @@ function installDom() {
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
   const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const name of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'self']) {
+  for (const name of [
+    'React',
+    'IS_REACT_ACT_ENVIRONMENT',
+    'window',
+    'document',
+    'HTMLElement',
+    'Element',
+    'Node',
+    'Event',
+    'self',
+  ]) {
     previous.set(name, Object.getOwnPropertyDescriptor(globals, name));
   }
   const replacements = {

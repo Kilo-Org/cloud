@@ -1705,6 +1705,7 @@ export default function CloudChatPage({
     branch: headerBranch,
     gitUrl: fetchedSessionData?.gitUrl,
     refreshToken: stackRefreshToken,
+    worktreeChangesOpen: changesViewOpen,
     openSession,
   });
   const sessionActions = (
@@ -2396,6 +2397,7 @@ export default function CloudChatPage({
                                   cloudAgentSessionId={workspaceCloudSessionId ?? undefined}
                                   organizationId={organizationId}
                                   worktreeId={selectedWorktreeId ?? undefined}
+                                  worktreeChangesOpen={changesViewOpen}
                                   repository={composerRepository}
                                   branch={composerBranch}
                                   environmentName={environment?.name}

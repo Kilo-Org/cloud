@@ -381,9 +381,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       }
       beginAuthenticatedOwner();
       // Blank the glanceable surface synchronously, before the first await, so
-      // widgets/activities never outlive the session.
+      // widgets/activities and live SSH sessions never outlive grant retirement.
       writeSignedOutSnapshotAndEnd();
       clearAccountBoundPendingDeepLink();
+      setActiveSshAccountUserId(null);
+      const sshTeardown = clearSshSessions();
       try {
         reportAuthBranch({ cause });
         captureEvent(LOGOUT_EVENT);
@@ -407,7 +409,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         beginAuthenticatedOwner();
         setAuthEpoch(currentAuthEpoch());
         setCurrentDeepLinkUserId(null);
-        setActiveSshAccountUserId(null);
         try {
           await Promise.allSettled([
             // The next sign-in can belong to a different account.
@@ -425,7 +426,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearChatsForSignOut(readCachedUserId(queryClient)),
-            clearSshSessions(),
+            sshTeardown,
             clearRecentPrs(),
             clearViewedFiles(),
             clearSessionAttentionForSignOut(),

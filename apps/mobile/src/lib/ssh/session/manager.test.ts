@@ -4,7 +4,7 @@ import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import { type SshHost } from '../hosts';
 import { closeSession, endShell, openSession, resumeSshSessions } from './manager';
-import { setActiveSshAccountUserId } from './owner';
+import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
@@ -78,10 +78,11 @@ const HOST: SshHost = {
   lastConnectedAt: null,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
   setActiveSshAccountUserId('user-a');
+  await clearSshSessionOwner();
   state.secureStore.clear();
   state.live.clear();
   clearSessions();

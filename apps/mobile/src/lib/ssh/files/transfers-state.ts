@@ -35,7 +35,7 @@ export type TransferCall = Readonly<{
   localUri: string;
 }>;
 
-export type TransferJob = { controller: AbortController };
+type TransferJob = { controller: AbortController };
 
 export const transfers = new Map<string, SshTransfer>();
 export const jobs = new Map<string, TransferJob>();

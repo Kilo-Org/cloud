@@ -4,16 +4,18 @@ import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 /**
  * Tracks which authenticated account owns live native SSH sessions.
  *
- * Three distinct pieces of state live here:
- * - `activeAccountUserId`: the user currently signed into the app (updated on
- *   auth restore, sign-in, and sign-out).
+ * - `activeAccountUserId`: the user currently signed into the app.
  * - `preRuntimeOwnerState`: the persisted owner read from SecureStore before
  *   this JavaScript runtime ever overwrites {@link SSH_SESSION_OWNER_KEY}.
- *   Rehydration checks this value so an early `openSession()` by an incoming
- *   account cannot clobber the previous account's persisted owner before
- *   initial rehydration verifies surviving native sockets.
+ * - `preRuntimeVerified`: stays `false` until initial rehydration finishes
+ *   verifying or disconnecting pre-runtime native sessions (or an explicit
+ *   account-boundary clear runs). While `false`, new-account writes to
+ *   {@link SSH_SESSION_OWNER_KEY} are deferred in memory so a crash/reload
+ *   before rehydration completes can never relabel another account's surviving
+ *   native sockets.
  * - `currentOwnerState`: the authoritative owner for this runtime, mirrored to
- *   SecureStore under {@link SSH_SESSION_OWNER_KEY} in FIFO order.
+ *   SecureStore once `preRuntimeVerified` is `true` (or when the pre-runtime
+ *   owner already matches `userId`).
  */
 
 type OwnerState =
@@ -23,6 +25,7 @@ type OwnerState =
 let activeAccountUserId: string | null = null;
 let preRuntimeOwnerState: OwnerState = { kind: 'unknown' };
 let preRuntimeLoad: Promise<string | null> | null = null;
+let preRuntimeVerified = false;
 let currentOwnerState: OwnerState = { kind: 'unknown' };
 let ownerMutationVersion = 0;
 let mirrorTail: Promise<void> = Promise.resolve();
@@ -41,6 +44,10 @@ function readPreRuntimeState(): OwnerState {
 
 function readCurrentState(): OwnerState {
   return currentOwnerState;
+}
+
+function isPreRuntimeVerified(): boolean {
+  return preRuntimeVerified;
 }
 
 /** Updates the currently signed-in account id used to stamp new SSH sessions. */
@@ -109,11 +116,17 @@ function ensurePreRuntimeOwnerLoaded(): Promise<string | null> {
 }
 
 async function writeOwnerMirror(userId: string, version: number): Promise<void> {
-  // Latch any pre-runtime persisted owner before overwriting the SecureStore
-  // key so initial rehydration never mistakes a new account's write for the
-  // owner of surviving pre-reload native sessions.
   await ensurePreRuntimeOwnerLoaded();
   if (version !== ownerMutationVersion || !isProtectedDataAvailable()) {
+    return;
+  }
+  const preRuntime = readPreRuntimeState();
+  // Never overwrite SSH_SESSION_OWNER_KEY with an incoming account's id before
+  // initial rehydration has verified/disconnected surviving pre-runtime native
+  // sessions, unless the persisted owner already matches this exact user.
+  const canPersist =
+    isPreRuntimeVerified() || (preRuntime.kind === 'known' && preRuntime.userId === userId);
+  if (!canPersist) {
     return;
   }
   try {
@@ -122,9 +135,6 @@ async function writeOwnerMirror(userId: string, version: number): Promise<void> 
     if (version !== ownerMutationVersion || !isProtectedDataAvailable()) {
       return;
     }
-    // If the pre-runtime read failed or was skipped, fail closed before
-    // overwriting the SecureStore key so rehydration never treats this
-    // runtime's write as the pre-runtime owner of surviving native sessions.
     if (readPreRuntimeState().kind === 'unknown') {
       preRuntimeOwnerState = { kind: 'known', userId: null };
     }
@@ -150,12 +160,13 @@ async function deleteOwnerMirror(): Promise<void> {
 
 /**
  * Records `userId` as the owner of live native SSH sessions opened in this
- * runtime. Passing `null` or an empty value clears ownership instead.
+ * runtime. Durable persistence is deferred until pre-runtime ownership is
+ * verified when an unverified or different pre-runtime owner may exist.
  */
 export function recordSshSessionOwner(userId: string | null | undefined): Promise<void> {
   const normalized = normalizeUserId(userId);
   if (normalized === null) {
-    return clearSshSessionOwner();
+    return clearCurrentSshSessionOwner();
   }
   ownerMutationVersion += 1;
   const version = ownerMutationVersion;
@@ -164,15 +175,48 @@ export function recordSshSessionOwner(userId: string | null | undefined): Promis
 }
 
 /**
- * Clears both the live and pre-runtime SSH session owner synchronously in
- * memory and deletes the durable mirror in FIFO order so an in-flight write can
- * never outlive a clear.
+ * Clears the current runtime's SSH session owner (e.g. when the user closes
+ * their last live session) without discarding `preRuntimeOwnerState` if
+ * initial rehydration has not finished verifying pre-runtime sessions yet.
+ */
+export function clearCurrentSshSessionOwner(): Promise<void> {
+  ownerMutationVersion += 1;
+  currentOwnerState = { kind: 'known', userId: null };
+  if (!isPreRuntimeVerified()) {
+    return Promise.resolve();
+  }
+  return chainMirror(deleteOwnerMirror);
+}
+
+/**
+ * Clears both the live and pre-runtime SSH session owner synchronously at an
+ * account boundary and deletes the durable mirror in FIFO order so an
+ * in-flight write can never outlive a clear.
  */
 export function clearSshSessionOwner(): Promise<void> {
   ownerMutationVersion += 1;
+  preRuntimeVerified = true;
   preRuntimeOwnerState = { kind: 'known', userId: null };
   currentOwnerState = { kind: 'known', userId: null };
   return chainMirror(deleteOwnerMirror);
+}
+
+/**
+ * Marks initial pre-runtime ownership verification/teardown complete and
+ * flushes any deferred current-runtime owner write or delete to SecureStore.
+ */
+export function markPreRuntimeSshOwnerVerified(): Promise<void> {
+  preRuntimeVerified = true;
+  const current = readCurrentState();
+  if (current.kind !== 'known') {
+    return Promise.resolve();
+  }
+  const version = ownerMutationVersion;
+  if (current.userId === null) {
+    return chainMirror(deleteOwnerMirror);
+  }
+  const targetUserId = current.userId;
+  return chainMirror(() => writeOwnerMirror(targetUserId, version));
 }
 
 /**
@@ -181,22 +225,5 @@ export function clearSshSessionOwner(): Promise<void> {
  * in this runtime, and fails closed (`null`) if absent, cleared, or unreadable.
  */
 export function readPreRuntimeSshSessionOwner(): Promise<string | null> {
-  return ensurePreRuntimeOwnerLoaded();
-}
-
-/**
- * Reads the current runtime's SSH session owner, falling back to the durable
- * SecureStore mirror on a fresh runtime before any local write or clear.
- */
-export async function readSshSessionOwner(): Promise<string | null> {
-  const initial = readCurrentState();
-  if (initial.kind === 'known') {
-    return initial.userId;
-  }
-  await mirrorTail;
-  const afterMirror = readCurrentState();
-  if (afterMirror.kind === 'known') {
-    return afterMirror.userId;
-  }
   return ensurePreRuntimeOwnerLoaded();
 }

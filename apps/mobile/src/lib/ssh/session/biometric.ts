@@ -9,8 +9,6 @@ import {
   setPendingKeyAccess,
 } from './biometric-state';
 
-export { resetKeyAccess };
-
 /**
  * The device-auth gate in front of a stored SSH key.
  *

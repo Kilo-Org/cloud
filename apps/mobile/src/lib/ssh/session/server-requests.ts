@@ -136,13 +136,17 @@ async function recordDecision(
   pending: SshHostKeyAwaiting,
   decision: SshHostKeyDecision
 ): Promise<void> {
-  if (decision === 'cancel') {
+  if (decision === 'cancel' || !stillOpen(entry)) {
     await answerHostKey(pending.requestId, false);
     return;
   }
   if (decision === 'save') {
     try {
       const db = await sshDatabase();
+      if (!stillOpen(entry)) {
+        await answerHostKey(pending.requestId, false);
+        return;
+      }
       if (findKnownHost(db, pending.hostPattern, pending.algorithm) === null) {
         trustHostKey(db, {
           hostPattern: pending.hostPattern,
@@ -155,6 +159,10 @@ async function recordDecision(
       // The connection is still trusted for its own lifetime; the next one asks
       // again because nothing was stored.
     }
+  }
+  if (!stillOpen(entry)) {
+    await answerHostKey(pending.requestId, false);
+    return;
   }
   setPhase(entry, { kind: 'connecting', attempt: entry.attempt });
   await answerHostKey(pending.requestId, true);

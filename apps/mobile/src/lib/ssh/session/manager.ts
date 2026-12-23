@@ -17,7 +17,11 @@ import {
   disconnectSequentially,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
-import { clearSshSessionOwner, getActiveSshAccountUserId, recordSshSessionOwner } from './owner';
+import {
+  clearCurrentSshSessionOwner,
+  getActiveSshAccountUserId,
+  recordSshSessionOwner,
+} from './owner';
 import {
   answerPrompts,
   handleDisconnect,
@@ -98,7 +102,7 @@ export async function closeSession(id: string): Promise<void> {
   dropSession(id);
   forgetIdleNotify(id);
   if (live.size === 0) {
-    void clearSshSessionOwner();
+    void clearCurrentSshSessionOwner();
   }
   await resetSessionForwards(id);
   try {
@@ -159,7 +163,7 @@ export function decideHostKey(id: string, decision: SshHostKeyDecision): void {
     return;
   }
   entry.hostKey = null;
-  respondToHostKey(entry, pending, decision);
+  respondToHostKey(entry, pending, stillOpen(entry) ? decision : 'cancel');
 }
 
 /** Supplies the password the connection is waiting on, for the host that asked. */
@@ -191,6 +195,10 @@ export function submitPrompts(id: string, answers: string[] | null): void {
     return;
   }
   entry.prompts = null;
+  if (!stillOpen(entry)) {
+    answerPrompts(pending.requestId, null);
+    return;
+  }
   setPhase(entry, { kind: 'connecting', attempt: entry.attempt });
   answerPrompts(pending.requestId, answers);
 }

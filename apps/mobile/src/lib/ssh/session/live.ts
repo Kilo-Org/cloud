@@ -1,5 +1,4 @@
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { type SshHost } from '../hosts';
 import { patchSession } from './session-store';
@@ -38,9 +37,13 @@ export type LiveSession = {
 /** The sessions with a screen somewhere in the app, by the id that screen holds. */
 export const live = new Map<string, LiveSession>();
 
-/** Whether the session still has a screen: closing it forgets the entry. */
+/**
+ * Whether the session still belongs to the active auth epoch and has a screen.
+ * Deliberately does not check `isSignOutActive()` so disconnect/close events
+ * remain handled if a sign-out rolls back before bumping the auth epoch.
+ */
 export function stillOpen(entry: LiveSession): boolean {
-  return live.get(entry.id) === entry && !isSignOutActive() && isCurrentAuthEpoch(entry.authEpoch);
+  return live.get(entry.id) === entry && isCurrentAuthEpoch(entry.authEpoch);
 }
 
 export function setPhase(entry: LiveSession, phase: SshSessionPhase): void {

@@ -13,6 +13,7 @@ import {
   closeShellQuietlySync,
   disconnectNativeSessions,
   disconnectSequentially,
+  drainInFlightConnects,
   enqueueSshClear,
   rejectHostKeyQuietlySync,
 } from './native-teardown';
@@ -116,19 +117,22 @@ async function disconnectTrackedAndRegistry(
     }
   }
 
+  const seen = new Set<string>();
   const disconnected = new Set<string>();
   await Promise.all(
     tracked.map(async item => {
       const uniqueChain: string[] = [];
       for (const nativeId of item.nativeChain) {
-        if (!disconnected.has(nativeId)) {
-          disconnected.add(nativeId);
+        if (!seen.has(nativeId)) {
+          seen.add(nativeId);
           uniqueChain.push(nativeId);
         }
       }
-      await disconnectSequentially(ssh, uniqueChain);
+      await disconnectSequentially(ssh, uniqueChain, disconnected);
     })
   );
+
+  await drainInFlightConnects();
 
   // Sweep the native registry to disconnect any sessions or forwards that were
   // not tracked in JS (e.g. surviving a JS reload, unmatched hosts, or a

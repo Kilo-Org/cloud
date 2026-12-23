@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   secureStore: new Map<string, string>(),
   listSessionsGate: null as Promise<SessionInfo[]> | null,
   dbGate: null as Promise<Record<string, never>> | null,
+  onDbOpen: null as (() => void) | null,
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
   closeSftp: vi.fn<(sftpId: string) => Promise<void>>(),
@@ -87,7 +88,10 @@ vi.mock('../native', () => ({
 }));
 
 vi.mock('../store', () => ({
-  sshDatabase: () => state.dbGate ?? Promise.resolve({}),
+  sshDatabase: () => {
+    state.onDbOpen?.();
+    return state.dbGate ?? Promise.resolve({});
+  },
 }));
 vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
 vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
@@ -106,6 +110,7 @@ beforeEach(() => {
   state.secureStore.clear();
   state.listSessionsGate = null;
   state.dbGate = null;
+  state.onDbOpen = null;
   state.disconnect.mockResolvedValue(undefined);
   state.closeShell.mockImplementation(() => undefined);
   state.closeSftp.mockResolvedValue(undefined);
@@ -294,7 +299,11 @@ describe('rehydrating after a reload', () => {
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     state.sessions = [nativeSession()];
     const dbGate = Promise.withResolvers<Record<string, never>>();
+    const dbEntered = Promise.withResolvers<undefined>();
     state.dbGate = dbGate.promise;
+    state.onDbOpen = () => {
+      dbEntered.resolve(undefined);
+    };
     const { bumpAuthEpoch, currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
     const store = await import('./session-store');
     const { live } = await import('./live');
@@ -303,6 +312,7 @@ describe('rehydrating after a reload', () => {
     const epochBeforeSignOut = currentAuthEpoch();
     const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch: epochBeforeSignOut });
 
+    await dbEntered.promise;
     bumpAuthEpoch();
     dbGate.resolve({});
     const result = await pending;

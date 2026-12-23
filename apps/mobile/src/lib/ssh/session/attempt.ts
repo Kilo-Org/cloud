@@ -1,10 +1,10 @@
 import { SSH_ERROR_CODES } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
-import { type ConnectOptions, type SshAuth } from '../../../../modules/kilo-ssh/src';
 
 import { type SshReconnectOutcome } from '@kilocode/app-shared/analytics';
 
 import { i18n } from '@/i18n';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { trackSshConnectFailed, trackSshConnectSucceeded, trackSshReconnect } from '../analytics';
 import { type SshDatabase } from '../database';
@@ -20,7 +20,7 @@ import { MAX_RECONNECT_ATTEMPTS, reconnectDelayMs } from './backoff';
 import { requireKeyAccess, waitForForeground } from './biometric';
 import { disconnectAll, releaseShell } from './connection';
 import { clearTimer, type LiveSession, setPhase, stillOpen } from './live';
-import { closeShellQuietlySync, waitForSshClear } from './native-teardown';
+import { closeShellQuietlySync, trackInFlightConnect, waitForSshClear } from './native-teardown';
 import { passwordFor } from './password';
 import { patchSession, sessionById } from './session-store';
 import { isRetryableReason, type SshCloseReason } from './types';
@@ -43,6 +43,12 @@ type FailOptions = Readonly<{
   origin?: 'connect' | 'session';
 }>;
 
+async function abandonOpened(entry: LiveSession, opened: readonly string[]): Promise<void> {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  await disconnectAll(opened);
+}
+
 /**
  * Opens the hop chain outermost-first, each hop reaching the next through the
  * one before it. Returns false when the chain stopped short.
@@ -63,7 +69,7 @@ async function openChain(
     return false;
   }
   entry.connectAttemptId = newId();
-  const options: ConnectOptions = {
+  const options: SshPackage.ConnectOptions = {
     // Only the session the person opened carries its row's id: a jump hop's
     // connection has no screen of its own, so a reload must not adopt it.
     appSessionId: hops.length === 1 ? entry.id : '',
@@ -74,17 +80,23 @@ async function openChain(
     auth,
   };
   try {
-    const nativeSessionId =
-      via === null ? await ssh.connect(options) : await ssh.connectVia(via, options);
+    const nativeSessionId = await trackInFlightConnect(
+      via === null ? ssh.connect(options) : ssh.connectVia(via, options)
+    );
     entry.connectAttemptId = null;
     opened.push(nativeSessionId);
-    if (!stillOpen(entry)) {
-      await disconnectAll(opened);
+    if (hops.length > 1) {
+      entry.jumpSessionIds = [...opened];
+    } else {
+      entry.nativeSessionId = nativeSessionId;
+    }
+    if (!stillOpen(entry) || isSignOutActive()) {
+      await abandonOpened(entry, opened);
       return false;
     }
     return await openChain(opening, hops.slice(1), nativeSessionId);
   } catch (error) {
-    await disconnectAll(opened);
+    await abandonOpened(entry, opened);
     fail(entry, reasonOf(error), { hop });
     return false;
   }
@@ -97,7 +109,7 @@ async function openChain(
  * session retries, asks for an answer, or closes.
  */
 export async function attempt(entry: LiveSession): Promise<void> {
-  if (!stillOpen(entry)) {
+  if (!stillOpen(entry) || isSignOutActive()) {
     return;
   }
   clearTimer(entry);
@@ -109,16 +121,12 @@ export async function attempt(entry: LiveSession): Promise<void> {
   try {
     const db = await sshDatabase();
     const host = getHost(db, entry.host.id);
-    if (host === null) {
+    const chain = host === null ? null : hopChain(db, host);
+    if (host === null || chain === null) {
       fail(entry, 'host-missing');
       return;
     }
     entry.host = host;
-    const chain = hopChain(db, host);
-    if (chain === null) {
-      fail(entry, 'host-missing');
-      return;
-    }
     if (reconnecting && chain.some(hop => hop.authMethod === 'key')) {
       const foreground = waitForForeground(cancellation.signal);
       if (foreground !== null && !(await foreground)) {
@@ -133,7 +141,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
 
     const ssh = await sshPackage();
     await waitForSshClear();
-    if (!stillOpen(entry)) {
+    if (!stillOpen(entry) || isSignOutActive()) {
       return;
     }
     if (!(await openChain({ entry, db, ssh, opened }, chain, null))) {
@@ -145,12 +153,10 @@ export async function attempt(entry: LiveSession): Promise<void> {
       fail(entry, 'Protocol');
       return;
     }
-    entry.jumpSessionIds = opened.slice(0, -1);
-    entry.nativeSessionId = targetSessionId;
     patchSession(entry.id, { nativeSessionId: targetSessionId });
 
     const shellId = await ssh.openShell(targetSessionId, { term: TERMINAL_TYPE });
-    if (!stillOpen(entry)) {
+    if (!stillOpen(entry) || isSignOutActive()) {
       closeShellQuietlySync(ssh, shellId);
       await disconnectAll(opened);
       return;
@@ -215,11 +221,7 @@ export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOp
     return;
   }
   setPhase(entry, { kind: 'closed', reason, retryable: isRetryableReason(reason) });
-  if (origin === 'session') {
-    finishReconnect(entry, 'failed');
-    return;
-  }
-  if (entry.reconnecting) {
+  if (origin === 'session' || entry.reconnecting) {
     finishReconnect(entry, 'failed');
     return;
   }
@@ -266,7 +268,7 @@ async function authFor(
   entry: LiveSession,
   db: SshDatabase,
   host: SshHost
-): Promise<SshAuth | null> {
+): Promise<SshPackage.SshAuth | null> {
   if (host.authMethod === 'password') {
     const password = passwordFor(host, entry.passwords);
     if (password === null) {

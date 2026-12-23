@@ -12,7 +12,11 @@ import { forgetIdleNotify } from './idle-notify';
 import { live } from './live';
 import { ensureSshEvents } from './manager';
 import { disconnectNativeSessions, enqueueSshClear, waitForSshClear } from './native-teardown';
-import { clearSshSessionOwner, readPreRuntimeSshSessionOwner } from './owner';
+import {
+  clearSshSessionOwner,
+  markPreRuntimeSshOwnerVerified,
+  readPreRuntimeSshSessionOwner,
+} from './owner';
 import {
   type ForwardTarget,
   nativeTarget,
@@ -34,7 +38,7 @@ export type Rehydration = {
   readonly unmatched: number;
 };
 
-export type RehydrateOptions = Readonly<{
+type RehydrateOptions = Readonly<{
   /**
    * Currently signed-in user id. Native sessions are only adopted when their
    * persisted owner matches this id; missing or mismatched ownership fails
@@ -150,10 +154,8 @@ async function adoptRegistrySessions(
 
   const currentEpochNativeIds = new Set<string>();
   const currentEpochAppIds = new Set<string>();
-  let hasCurrentEpochLive = false;
   for (const entry of live.values()) {
     if (entry.authEpoch === authEpoch) {
-      hasCurrentEpochLive = true;
       currentEpochAppIds.add(entry.id);
       if (entry.nativeSessionId !== null) {
         currentEpochNativeIds.add(entry.nativeSessionId);
@@ -182,7 +184,6 @@ async function adoptRegistrySessions(
       // to a signed-out session. Serialize disconnection onto the shared clear
       // barrier so new attempts and subsequent rehydration passes wait for it.
       const foreignIds = new Set(untrackedSessions.map(session => session.sessionId));
-      const clearOwner = hasCurrentEpochLive ? Promise.resolve() : clearSshSessionOwner();
       await enqueueSshClear(async () => {
         try {
           const ssh = await sshPackage();
@@ -190,7 +191,15 @@ async function adoptRegistrySessions(
         } catch {
           // Build without native SSH module: nothing native exists to disconnect.
         }
-        await clearOwner;
+        if (!isRehydrationCurrent(authEpoch)) {
+          return;
+        }
+        // Recompute after awaits so a session opened by the incoming account
+        // while checking/disconnecting foreign sessions keeps its owner mirror.
+        const hasCurrentEpochLive = [...live.values()].some(
+          entry => entry.authEpoch === authEpoch
+        );
+        await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
       });
       if (!isRehydrationCurrent(authEpoch)) {
         return NOTHING;
@@ -210,6 +219,11 @@ async function adoptRegistrySessions(
         unmatched: 0,
       };
     }
+  }
+
+  await markPreRuntimeSshOwnerVerified();
+  if (!isRehydrationCurrent(authEpoch)) {
+    return NOTHING;
   }
 
   const alive = new Set(registry.sessions.map(session => session.sessionId));

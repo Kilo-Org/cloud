@@ -22,6 +22,7 @@ const hoisted = vi.hoisted(() => {
     setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -57,7 +58,7 @@ vi.mock('@/lib/auth/uts-login', () => ({
 vi.mock('@/lib/analytics/posthog', () => ({
   captureEvent: vi.fn(),
   discardPostHog: vi.fn(() => Promise.resolve(undefined)),
-  flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
+  flushLastPostHogEvent: hoisted.flushLastPostHogEvent,
   LOGOUT_EVENT: 'logout',
 }));
 vi.mock('@/lib/chat/sign-out', () => ({
@@ -221,6 +222,7 @@ beforeEach(() => {
     }
   );
   hoisted.retireMobileGrant.mockResolvedValue(undefined);
+  hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -299,6 +301,27 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
     expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
     expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
+  });
+
+  it('starts SSH session teardown before awaiting optional analytics flush on sign-out', async () => {
+    const auth = await mount();
+    const flushGate = Promise.withResolvers<undefined>();
+    const flushStarted = Promise.withResolvers<undefined>();
+    hoisted.flushLastPostHogEvent.mockImplementationOnce(() => {
+      flushStarted.resolve(undefined);
+      return flushGate.promise;
+    });
+
+    const signingOut = auth.signOut();
+    await flushStarted.promise;
+
+    expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
+
+    await act(async () => {
+      flushGate.resolve(undefined);
+      await signingOut;
+    });
   });
 
   it('fences an old-account selection save during a direct account switch', async () => {

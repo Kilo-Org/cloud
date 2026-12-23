@@ -40,6 +40,8 @@ const state = vi.hoisted(() => ({
   forwards: [] as ForwardInfo[],
   secureStore: new Map<string, string>(),
   failNextGetItem: false,
+  getItemGate: null as Promise<string | null> | null,
+  onGetItem: null as (() => void) | null,
   listSessionsGate: null as Promise<SessionInfo[]> | null,
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
@@ -51,6 +53,12 @@ vi.mock('../../../../modules/kilo-ssh/src', () => ({}));
 
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn((key: string) => {
+    state.onGetItem?.();
+    if (state.getItemGate !== null) {
+      const gate = state.getItemGate;
+      state.getItemGate = null;
+      return gate;
+    }
     if (state.failNextGetItem) {
       state.failNextGetItem = false;
       return Promise.reject(new Error('keychain read error'));
@@ -96,6 +104,8 @@ beforeEach(() => {
   state.forwards = [];
   state.secureStore.clear();
   state.failNextGetItem = false;
+  state.getItemGate = null;
+  state.onGetItem = null;
   state.listSessionsGate = null;
   state.disconnect.mockResolvedValue(undefined);
   state.closeShell.mockImplementation(() => undefined);
@@ -112,10 +122,10 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     const { live } = await import('./live');
     const { rehydrateSshSessions } = await import('./rehydrate');
 
-    // Incoming account opens a session and persists its own owner before
-    // initial rehydration inspects the native registry.
+    // Incoming account records ownership before initial rehydration verifies
+    // the native registry: durable SecureStore must NOT overwrite 'user-a' yet.
     await recordSshSessionOwner('user-b');
-    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
 
     const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
 
@@ -123,6 +133,7 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     expect(store.sessionList()).toEqual([]);
     expect(live.size).toBe(0);
     expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
+    expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
   });
 
   it('fails closed when an incoming account records ownership while rehydration awaits the registry over an absent owner', async () => {
@@ -253,17 +264,61 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     const store = await import('./session-store');
     const { rehydrateSshSessions } = await import('./rehydrate');
 
-    // Initial read fails during recordSshSessionOwner, then setItemAsync writes
-    // 'user-b'. Pre-runtime ownership must freeze to null (fail-closed) rather
-    // than letting a later read observe 'user-b' as the pre-runtime owner.
+    // Initial read fails during recordSshSessionOwner; durable SecureStore
+    // stays untouched ('user-a') until rehydration verifies pre-runtime ownership.
     await recordSshSessionOwner('user-b');
-    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
-    expect(await readPreRuntimeSshSessionOwner()).toBeNull();
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(await readPreRuntimeSshSessionOwner()).toBe('user-a');
 
     const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
 
     expect(result.adopted).toBe(0);
     expect(store.sessionList()).toEqual([]);
     expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
+  });
+
+  it('preserves and flushes incoming account ownership when opened during pre-runtime owner read', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'user-a-native', appSessionId: 'user-a-app' })];
+    const readGate = Promise.withResolvers<string | null>();
+    const readStarted = Promise.withResolvers<undefined>();
+    state.getItemGate = readGate.promise;
+    state.onGetItem = () => {
+      readStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { recordSshSessionOwner } = await import('./owner');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    const authEpoch = currentAuthEpoch();
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-b', authEpoch });
+    await readStarted.promise;
+
+    // User B opens a new live session while rehydration awaits SecureStore.
+    live.set('user-b-app', {
+      id: 'user-b-app',
+      authEpoch,
+      host: HOST,
+      nativeSessionId: null,
+      attempt: 1,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: true,
+      attemptAbort: null,
+      connectAttemptId: null,
+    });
+    const recordPromise = recordSshSessionOwner('user-b');
+    readGate.resolve('user-a');
+    await Promise.all([pending, recordPromise]);
+
+    expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
   });
 });

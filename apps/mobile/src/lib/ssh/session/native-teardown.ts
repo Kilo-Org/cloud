@@ -6,6 +6,7 @@ type SessionInfo = SshPackage.SessionInfo;
 
 let activeClear: Promise<void> | null = null;
 let activeClearId = 0;
+const inFlightConnects = new Set<Promise<unknown>>();
 
 /**
  * Serializes an SSH teardown pass onto the active clear barrier so new
@@ -18,9 +19,7 @@ export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
   const clearId = activeClearId;
   const run: Promise<void> = (async () => {
     try {
-      if (previous !== null) {
-        await previous;
-      }
+      await (previous ?? Promise.resolve());
       try {
         await task();
       } catch {
@@ -34,6 +33,42 @@ export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
   })();
   activeClear = run;
   return run;
+}
+
+/**
+ * Tracks an in-flight native `connect` / `connectVia` promise so teardown can
+ * wait (bounded) for it to settle before sweeping the native registry.
+ */
+export function trackInFlightConnect<T>(promise: Promise<T>): Promise<T> {
+  inFlightConnects.add(promise);
+  const untrack = async (): Promise<void> => {
+    try {
+      await promise;
+    } catch {
+      // Rejection is handled by the caller awaiting `promise`.
+    } finally {
+      inFlightConnects.delete(promise);
+    }
+  };
+  void untrack();
+  return promise;
+}
+
+/** Waits up to `timeoutMs` for tracked in-flight native connect attempts to settle. */
+export async function drainInFlightConnects(timeoutMs = 2000): Promise<void> {
+  if (inFlightConnects.size === 0) {
+    return;
+  }
+  const pending = Promise.allSettled([...inFlightConnects]);
+  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+  const timerId = setTimeout(() => {
+    resolve(undefined);
+  }, timeoutMs);
+  try {
+    await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timerId);
+  }
 }
 
 /** Waits for any in-flight SSH teardown pass to finish before reading or opening native sessions. */
@@ -108,11 +143,13 @@ export function cancelPromptsQuietlySync(ssh: SshModule, requestId: string): voi
   }
 }
 
-export async function disconnectQuietly(ssh: SshModule, sessionId: string): Promise<void> {
+export async function disconnectQuietly(ssh: SshModule, sessionId: string): Promise<boolean> {
   try {
     await ssh.disconnect(sessionId);
+    return true;
   } catch {
     // Connection already gone or native disconnect failed; never stop remaining cleanup.
+    return false;
   }
 }
 
@@ -120,14 +157,17 @@ export async function disconnectQuietly(ssh: SshModule, sessionId: string): Prom
 export async function disconnectSequentially(
   ssh: SshModule,
   sessionIds: readonly string[],
+  succeeded?: Set<string>,
   index = 0
 ): Promise<void> {
   const sessionId = sessionIds[index];
   if (sessionId === undefined) {
     return;
   }
-  await disconnectQuietly(ssh, sessionId);
-  await disconnectSequentially(ssh, sessionIds, index + 1);
+  if (await disconnectQuietly(ssh, sessionId)) {
+    succeeded?.add(sessionId);
+  }
+  await disconnectSequentially(ssh, sessionIds, succeeded, index + 1);
 }
 
 async function closeSftpQuietly(ssh: SshModule, sftpId: string): Promise<void> {

@@ -145,7 +145,7 @@ import { clearIdleNotify, setIdleNotify } from '@/lib/ssh/session/idle-notify';
 import { live, type LiveSession } from '@/lib/ssh/session/live';
 import {
   clearSshSessionOwner,
-  readSshSessionOwner,
+  readPreRuntimeSshSessionOwner,
   recordSshSessionOwner,
 } from '@/lib/ssh/session/owner';
 import {
@@ -154,7 +154,7 @@ import {
   sessionList,
   writeSession,
 } from '@/lib/ssh/session/session-store';
-import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
+import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import {
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -697,7 +697,7 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('surviving-sftp');
     expect(sshNativeMock.stopForwardById).toHaveBeenCalledWith('surviving-fwd');
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('surviving-native');
-    expect(await readSshSessionOwner()).toBeNull();
+    expect(await readPreRuntimeSshSessionOwner()).toBeNull();
     expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
   });
 });
@@ -970,7 +970,7 @@ describe('clearSessionScopedState', () => {
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-inner');
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('hop-outer');
       expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-untracked');
-      expect(await readSshSessionOwner()).toBeNull();
+      expect(await readPreRuntimeSshSessionOwner()).toBeNull();
       expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledWith(SSH_SESSION_OWNER_KEY);
     } finally {
       vi.useRealTimers();
@@ -1053,6 +1053,19 @@ describe('clearSessionScopedState', () => {
         ? Promise.reject(new Error('native disconnect failed'))
         : Promise.resolve()
     );
+    sshNativeMock.listSessions.mockResolvedValueOnce([
+      {
+        sessionId: 'native-failing',
+        appSessionId: 's1',
+        viaSessionId: null,
+        host: 's1.test',
+        port: 22,
+        username: 'alice',
+        shellIds: ['shell-retry'],
+        sftpIds: ['sftp-retry'],
+        forwardIds: [],
+      },
+    ]);
 
     expect(() => {
       clearSessionScopedState();
@@ -1064,8 +1077,29 @@ describe('clearSessionScopedState', () => {
     expect(sessionList()).toEqual([]);
     expect(sshNativeMock.answerHostKey).toHaveBeenCalledWith('hk-failing', false);
     expect(sshNativeMock.answerPrompts).toHaveBeenCalledWith('prompt-after-failing-hk', null);
-    expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-failing');
+    expect(
+      sshNativeMock.disconnect.mock.calls.filter(([id]) => id === 'native-failing')
+    ).toHaveLength(2);
+    expect(sshNativeMock.closeSftp).toHaveBeenCalledWith('sftp-retry');
     expect(sshNativeMock.disconnect).toHaveBeenCalledWith('native-ok');
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
+  it('drains in-flight native connect attempts before sweeping the registry', async () => {
+    const inFlight = Promise.withResolvers<string>();
+    void trackInFlightConnect(inFlight.promise);
+    let connectSettledBeforeSweep = false;
+    sshNativeMock.listSessions.mockImplementationOnce(() => {
+      connectSettledBeforeSweep = true;
+      return Promise.resolve([]);
+    });
+
+    clearSessionScopedState();
+    await Promise.resolve();
+    expect(connectSettledBeforeSweep).toBe(false);
+
+    inFlight.resolve('late-native-session');
+    await waitForSshClear();
+    expect(connectSettledBeforeSweep).toBe(true);
   });
 });

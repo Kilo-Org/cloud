@@ -6,7 +6,12 @@ import {
 } from '../../../../modules/kilo-ssh/src';
 import { fail } from './attempt';
 import { type LiveSession } from './live';
-import { handleDisconnect, handleHostKey, handlePrompts } from './server-requests';
+import {
+  handleDisconnect,
+  handleHostKey,
+  handlePrompts,
+  respondToHostKey,
+} from './server-requests';
 
 type ConnectingSession = Pick<
   LiveSession,
@@ -231,5 +236,34 @@ describe('disconnect notices', () => {
     handleDisconnect({ sessionId: 'native-attempt-1', reason: 'ChannelClosed' });
 
     expect(vi.mocked(fail)).toHaveBeenCalledWith(entry, 'disconnected', { origin: 'session' });
+  });
+});
+
+describe('host-key decision teardown safety', () => {
+  it('rejects without trusting when the session closes while opening sshDatabase', async () => {
+    const { trustHostKey } = await import('../known-hosts');
+    const entry = connect('attempt-1') as LiveSession;
+    const dbGate = Promise.withResolvers<Record<string, never>>();
+    state.sshDatabase.mockReturnValueOnce(dbGate.promise);
+    state.stillOpen.mockReturnValueOnce(true).mockReturnValue(false);
+
+    respondToHostKey(
+      entry,
+      {
+        requestId: 'hk-race',
+        hostPattern: 'prod.test',
+        algorithm: 'ssh-ed25519',
+        publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+        fingerprintSha256: 'SHA256:test',
+        knownFingerprintSha256: null,
+      },
+      'save'
+    );
+    dbGate.resolve({});
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-race', false);
+    });
+    expect(trustHostKey).not.toHaveBeenCalled();
   });
 });

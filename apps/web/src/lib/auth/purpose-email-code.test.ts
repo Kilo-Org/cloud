@@ -27,7 +27,9 @@ function lastExecutedQuery() {
 }
 
 describe('cleanupExpiredMagicLinkTokens', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
 
   test('deletes expired tokens globally in indexed bounded batches without RETURNING', async () => {
     mockExecute.mockResolvedValueOnce({ rowCount: 3 } as never);
@@ -41,6 +43,7 @@ describe('cleanupExpiredMagicLinkTokens', () => {
       expect(mockExecute).toHaveBeenCalledTimes(1);
       const { sql, params } = lastExecutedQuery();
       expect(sql).toContain('DELETE FROM "magic_link_tokens"');
+      expect(sql).toContain('token_hash = ANY (ARRAY(');
       expect(sql).toContain('expires_at <');
       expect(sql).toContain('ORDER BY expires_at ASC');
       expect(sql).toContain('LIMIT');

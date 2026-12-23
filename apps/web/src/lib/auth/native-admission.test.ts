@@ -2367,7 +2367,9 @@ describe('dev sentinel', () => {
 // ── Cleanup ────────────────────────────────────────────────────────────────
 
 describe('cleanupExpiredAdmissionChallenges', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
 
   function lastExecutedQuery() {
     const query = jest.mocked(db.execute).mock.calls.at(-1)?.[0] as unknown as SQL;
@@ -2384,6 +2386,7 @@ describe('cleanupExpiredAdmissionChallenges', () => {
     expect(db.delete).not.toHaveBeenCalled();
     const { sql, params } = lastExecutedQuery();
     expect(sql).toContain('DELETE FROM "native_admission_challenges"');
+    expect(sql).toContain('challenge = ANY (ARRAY(');
     expect(sql).toContain('expires_at <');
     expect(sql).toContain('ORDER BY expires_at ASC');
     expect(sql).toContain('LIMIT');

@@ -1166,13 +1166,13 @@ export async function cleanupExpiredAdmissionChallenges(): Promise<number> {
   for (let batch = 0; batch < ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES; batch += 1) {
     const result = await db.execute(sql`
       DELETE FROM ${native_admission_challenges}
-      WHERE challenge IN (
+      WHERE challenge = ANY (ARRAY(
         SELECT challenge FROM ${native_admission_challenges}
         WHERE expires_at < ${cutoff}::timestamptz
         ORDER BY expires_at ASC
         LIMIT ${ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE}
         FOR UPDATE SKIP LOCKED
-      )
+      ))
     `);
     const batchDeleted = result.rowCount ?? 0;
     deleted += batchDeleted;

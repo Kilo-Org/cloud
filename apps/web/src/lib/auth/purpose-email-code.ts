@@ -131,13 +131,13 @@ export async function cleanupExpiredMagicLinkTokens(): Promise<number> {
   for (let batch = 0; batch < MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
     const result = await db.execute(sql`
       DELETE FROM ${magic_link_tokens}
-      WHERE token_hash IN (
+      WHERE token_hash = ANY (ARRAY(
         SELECT token_hash FROM ${magic_link_tokens}
         WHERE expires_at < ${cutoff}::timestamptz
         ORDER BY expires_at ASC
         LIMIT ${MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE}
         FOR UPDATE SKIP LOCKED
-      )
+      ))
     `);
     const batchDeleted = result.rowCount ?? 0;
     deleted += batchDeleted;

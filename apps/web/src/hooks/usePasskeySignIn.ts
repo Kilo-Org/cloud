@@ -7,6 +7,7 @@ import { signIn } from 'next-auth/react';
 import { z } from 'zod';
 
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 import { PasskeyOptionsResponseSchema } from '@/components/admin/step-up/step-up-ceremony';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
@@ -159,12 +160,12 @@ export async function runPasskeySignIn(
       const failure = refusal.success ? refusal.data.error : null;
       // The assertion named a credential the relying party has no passkey for:
       // this device cannot sign in, however many times it is tapped.
-      if (failure === 'UNKNOWN_CREDENTIAL') {
+      if (failure === PASSKEY_STEP_UP_ERROR_CODES.unknownCredential) {
         throw new PasskeySignInError('no_passkey');
       }
       // A known passkey whose signature did not verify cannot be retried into a
       // success on the same device.
-      if (failure === 'VERIFICATION_FAILED') {
+      if (failure === PASSKEY_STEP_UP_ERROR_CODES.verificationFailed) {
         throw new PasskeySignInError('failed');
       }
       // Everything else — an expired, replayed or mismatched challenge, and any

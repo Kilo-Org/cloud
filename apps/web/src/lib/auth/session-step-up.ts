@@ -36,21 +36,16 @@ import { redactUtsCanaryActor } from '@kilocode/web-shared/lib/admin/admin-acces
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { runAfterResponse } from '@/lib/after-response';
 import {
+  PASSKEY_STEP_UP_ERROR_CODES,
+  type StepUpVerificationErrorCode,
+} from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+import {
   advancePasskeyCounter,
   getWebRelyingParty,
   presentedUserHandleMatchesUser,
 } from '@/lib/auth/passkey';
 
-export type StepUpErrorCode =
-  | 'SESSION_UNBOUND'
-  | 'NOT_ENROLLED'
-  | 'CHALLENGE_EXPIRED'
-  | 'CHALLENGE_ALREADY_USED'
-  | 'WRONG_CHALLENGE'
-  | 'UNKNOWN_CREDENTIAL'
-  | 'SESSION_CHANGED'
-  | 'INVALID_BINDING'
-  | 'VERIFICATION_FAILED';
+export type StepUpErrorCode = StepUpVerificationErrorCode;
 
 export class StepUpVerificationError extends Error {
   readonly code: StepUpErrorCode;
@@ -85,7 +80,7 @@ export async function createStepUpOptions(params: {
   binding?: StepUpOperationBinding | null;
 }): Promise<StepUpOptionsResult> {
   if (!params.webSessionId) {
-    throw new StepUpVerificationError('SESSION_UNBOUND');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound);
   }
 
   const policy = stepUpPolicyFor(params.actionClass);
@@ -101,7 +96,7 @@ export async function createStepUpOptions(params: {
     .where(eq(passkey_credentials.kilo_user_id, params.userId));
 
   if (credentials.length === 0) {
-    throw new StepUpVerificationError('NOT_ENROLLED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.notEnrolled);
   }
 
   const options = await generateAuthenticationOptions({
@@ -139,11 +134,11 @@ export function resolveActionBindingHash(
 ): string | null {
   const policy = stepUpPolicyFor(actionClass);
   if (policy.purpose === 'session') {
-    if (binding) throw new StepUpVerificationError('INVALID_BINDING');
+    if (binding) throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.invalidBinding);
     return null;
   }
   if (!binding || binding.actionClass !== actionClass) {
-    throw new StepUpVerificationError('INVALID_BINDING');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.invalidBinding);
   }
   return hashStepUpBinding(actionClass, stepUpOperationFromBinding(binding).operation);
 }
@@ -208,12 +203,12 @@ async function consumeChallenge(params: {
     // The challenge is real but it names a different operation. Reporting it as
     // a binding mismatch keeps a replayed challenge from acting as an oracle
     // for what the admin verified earlier.
-    throw new StepUpVerificationError('INVALID_BINDING');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.invalidBinding);
   }
   if (existing?.consumed_at) {
-    throw new StepUpVerificationError('CHALLENGE_ALREADY_USED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.challengeAlreadyUsed);
   }
-  throw new StepUpVerificationError('CHALLENGE_EXPIRED');
+  throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.challengeExpired);
 }
 
 function readPresentedChallenge(response: {
@@ -256,7 +251,7 @@ async function loadCurrentAdmin(
     !currentUser.is_admin ||
     !isWebSessionCurrent(webSessionPepper, currentUser)
   ) {
-    throw new StepUpVerificationError('SESSION_CHANGED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.sessionChanged);
   }
 
   return currentUser;
@@ -277,12 +272,12 @@ export async function verifyStepUp(params: {
   binding?: StepUpOperationBinding | null;
 }): Promise<SessionStepUpProof> {
   if (!params.webSessionId) {
-    throw new StepUpVerificationError('SESSION_UNBOUND');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound);
   }
 
   const credentialId: unknown = params.response.id;
   if (typeof credentialId !== 'string' || credentialId.length === 0) {
-    throw new StepUpVerificationError('VERIFICATION_FAILED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   const policy = stepUpPolicyFor(params.actionClass);
@@ -314,20 +309,20 @@ export async function verifyStepUp(params: {
 
   const presentedChallenge = readPresentedChallenge(params.response);
   if (presentedChallenge !== null && presentedChallenge !== challenge) {
-    throw new StepUpVerificationError('WRONG_CHALLENGE');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.wrongChallenge);
   }
 
   if (credentials.status === 'rejected') throw credentials.reason;
   const [credential] = credentials.value;
 
   if (!credential) {
-    throw new StepUpVerificationError('UNKNOWN_CREDENTIAL');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.unknownCredential);
   }
 
   const presentedUserHandle = (params.response.response as { userHandle?: unknown } | undefined)
     ?.userHandle;
   if (!presentedUserHandleMatchesUser(presentedUserHandle, params.userId)) {
-    throw new StepUpVerificationError('VERIFICATION_FAILED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   let newCounter: number;
@@ -346,18 +341,18 @@ export async function verifyStepUp(params: {
       requireUserVerification: true,
     });
     if (!verification.verified || verification.authenticationInfo.userVerified !== true) {
-      throw new StepUpVerificationError('VERIFICATION_FAILED');
+      throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
     newCounter = verification.authenticationInfo.newCounter;
   } catch (error) {
     if (error instanceof StepUpVerificationError) throw error;
-    throw new StepUpVerificationError('VERIFICATION_FAILED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   if (credential.sign_count !== 0 && newCounter <= credential.sign_count) {
     // The counter only moves forward; a lower or equal value is a replayed
     // assertion from a cloned authenticator.
-    throw new StepUpVerificationError('VERIFICATION_FAILED');
+    throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
   }
 
   const { admin, proof, expiresAt } = await db.transaction(async tx => {
@@ -365,7 +360,7 @@ export async function verifyStepUp(params: {
     const verifiedAt = new Date();
     const expiresAt = new Date(verifiedAt.getTime() + policy.maxAgeMs).toISOString();
     if (!(await advancePasskeyCounter(credential, newCounter, tx))) {
-      throw new StepUpVerificationError('VERIFICATION_FAILED');
+      throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
 
     // Take the proof snapshot after advancing the counter: the counter can wait for another
@@ -400,7 +395,7 @@ export async function verifyStepUp(params: {
       .returning();
 
     if (!inserted) {
-      throw new StepUpVerificationError('VERIFICATION_FAILED');
+      throw new StepUpVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     }
     return { admin, proof: inserted, expiresAt };
   });

@@ -67,6 +67,7 @@ import {
   verifyAuthenticationOwnerCredential,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
@@ -494,7 +495,7 @@ describe('Web passkey browser-session check', () => {
     const { issuer, cookie } = await installIssuer();
     mockVerifyAuthenticationOwner.mockImplementationOnce(async (_id, _answer, _origin, onOwner) => {
       onOwner?.('reported-owner');
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
     const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
     await checkReply(response, 401, 'VERIFICATION_FAILED');
@@ -960,7 +961,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
     const userId = owner.id;
     mockVerifyAuthentication.mockImplementation(async (_challengeId, _response, onOwner) => {
       onOwner?.(userId);
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
 
     expect((await verify()).status).toBe(401);
@@ -987,7 +988,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
     mockFindUserById.mockRejectedValueOnce(new Error('database unavailable'));
     mockVerifyAuthentication.mockImplementation(async (_challengeId, _response, onOwner) => {
       onOwner?.(userId);
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
 
     const response = await verify();

@@ -42,7 +42,12 @@ export function permissionRulesOf(
  * anchored at both ends of the whole value, `*` matches any run of characters,
  * and `?` matches one.
  */
-export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
+const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
+const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 4096;
+
+function compileKiloPermissionPattern(pattern: string): RegExp {
+  const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);
+  if (cached) return cached;
   let escaped = pattern
     .replaceAll('\\', '/')
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -51,7 +56,17 @@ export function matchesKiloPermissionPattern(input: string, pattern: string): bo
   if (escaped.endsWith(' .*')) {
     escaped = `${escaped.slice(0, -3)}( .*)?`;
   }
-  return new RegExp(`^${escaped}$`, 's').test(input.replaceAll('\\', '/'));
+  const compiled = new RegExp(`^${escaped}$`, 's');
+  if (COMPILED_PERMISSION_PATTERN_CACHE.size >= MAX_COMPILED_PERMISSION_PATTERN_CACHE) {
+    const oldest = COMPILED_PERMISSION_PATTERN_CACHE.keys().next().value;
+    if (oldest !== undefined) COMPILED_PERMISSION_PATTERN_CACHE.delete(oldest);
+  }
+  COMPILED_PERMISSION_PATTERN_CACHE.set(pattern, compiled);
+  return compiled;
+}
+
+export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
+  return compileKiloPermissionPattern(pattern).test(input.replaceAll('\\', '/'));
 }
 
 type GlobToken = { kind: 'literal'; value: string } | { kind: 'one' } | { kind: 'run' };

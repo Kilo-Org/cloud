@@ -2569,6 +2569,7 @@ describe('revoke-kid staff mint', () => {
           kid,
           fixtureRpcAuth('signer', 'removeKid', signerIndex)
         ),
+      evictOidcKid: async () => {},
       record: async () => [],
       publish: async () => 'published' as const,
     };

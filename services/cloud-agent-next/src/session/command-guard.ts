@@ -159,6 +159,8 @@ function braceExpansionFlagDenies(commandHead: string): string[] {
       `${commandHead}*${sep}--??{*,*}*`,
       `${commandHead}*${sep}{*-*,*}*`,
       `${commandHead}*${sep}{*,*-*}*`,
+      `${commandHead}*${sep}{*$*,*}*`,
+      `${commandHead}*${sep}{*,*$*}*`,
       `${commandHead}*${sep}{*,*}-*`,
       `${commandHead}*${sep}{*,*}'-*`,
       `${commandHead}*${sep}{*,*}"-*`,

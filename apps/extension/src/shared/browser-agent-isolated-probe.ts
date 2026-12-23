@@ -48,6 +48,7 @@ export interface IsolatedAgentFrame {
 /** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
 export interface IsolatedTargetProbe {
   readonly fields: readonly { readonly kind: string }[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
 }
 
@@ -74,6 +75,7 @@ const framePayloadSchema = z.object({
 });
 const targetProbeSchema = z.object({
   fields: z.array(z.object({ kind: z.string() })),
+  inPaymentForm: z.boolean().optional(),
   paymentFormSubmit: z.boolean(),
 });
 const targetPayloadSchema = z.object({

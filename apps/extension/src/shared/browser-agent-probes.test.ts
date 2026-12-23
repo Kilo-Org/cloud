@@ -209,6 +209,84 @@ describe('sensitive classification', () => {
     expect(classifyProbeValue(CLEAN)).toStrictEqual({ kind: 'plain' });
   });
 
+  it('classifies submission of a payment form and fails closed without membership', () => {
+    const inForm = JSON.stringify({
+      fields: [],
+      inPaymentForm: true,
+      paymentFormSubmit: false,
+    });
+    const outside = JSON.stringify({
+      fields: [],
+      inPaymentForm: false,
+      paymentFormSubmit: false,
+    });
+    const missing = JSON.stringify({ fields: [], paymentFormSubmit: false });
+
+    expect(classifyProbeValue(inForm, { submitsForm: true })).toStrictEqual({
+      kind: 'sensitive',
+      reason: 'submitting a form with payment fields',
+    });
+    expect(classifyProbeValue(outside, { submitsForm: true })).toStrictEqual({ kind: 'plain' });
+    expect(classifyProbeValue(inForm)).toStrictEqual({ kind: 'plain' });
+    expect(classifyProbeValue(missing, { submitsForm: true }).kind).toBe('unknown');
+  });
+
+  it('classifies CDP targets from the DOM payment-form ownership the probe reports', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body>' +
+        '<form id="checkout"><input id="name" name="name"><input name="card-number"></form>' +
+        '<form id="plain"><input id="email" name="email" form="checkout"><button id="go">Go</button></form>' +
+        '<form><input name="card-number"><input id="moved" name="name" form="plain"></form>' +
+        '<input id="loose" name="name">' +
+        '</body>'
+    );
+    const elements = new Map<string, Element>([
+      ['obj-name', queryElement(dom.window.document, '#name')],
+      ['obj-email', queryElement(dom.window.document, '#email')],
+      ['obj-go', queryElement(dom.window.document, '#go')],
+      ['obj-moved', queryElement(dom.window.document, '#moved')],
+      ['obj-loose', queryElement(dom.window.document, '#loose')],
+    ]);
+    const { session } = createSession({
+      'Runtime.callFunctionOn': params => {
+        const element = elements.get(String(params?.['objectId']));
+
+        if (element === undefined) {
+          throw new Error(`unexpected probe object ${String(params?.['objectId'])}`);
+        }
+
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the page-side probe source against a real DOM element
+        const load = new Function(`return (${String(params?.['functionDeclaration'])})`) as () => (
+          this: Element
+        ) => string;
+
+        return { result: { value: load().call(element) } };
+      },
+    });
+    const classify = (objectId: string, submitsForm: boolean) =>
+      classifyTargetElement(
+        session,
+        'e12',
+        'main',
+        { backendNodeId: 12, kind: 'ref', objectId, ref: 'e12' },
+        undefined,
+        { submitsForm }
+      );
+
+    await expect(classify('obj-name', true)).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: 'submitting a form with payment fields',
+    });
+    await expect(classify('obj-email', true)).resolves.toStrictEqual({
+      kind: 'sensitive',
+      reason: 'submitting a form with payment fields',
+    });
+    await expect(classify('obj-name', false)).resolves.toStrictEqual({ kind: 'plain' });
+    await expect(classify('obj-go', true)).resolves.toStrictEqual({ kind: 'plain' });
+    await expect(classify('obj-moved', true)).resolves.toStrictEqual({ kind: 'plain' });
+    await expect(classify('obj-loose', true)).resolves.toStrictEqual({ kind: 'plain' });
+  });
+
   // Every failure shape must count as sensitive: only a fully parsed probe that positively describes an ordinary field may be plain.
   it.each([
     ['no text', null],

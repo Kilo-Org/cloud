@@ -2336,12 +2336,14 @@ describe('membership removal authority', () => {
 
     const removed = await membership(member, orgX, 'removed', notify, operationId);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
+    const orgXKey = await orgMembershipRevocationKey(member, orgX);
     expect(removed.feedEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual(
       [
         `grant:${x.grant}`,
         `pat:${x.pat}`,
         `runtime_lease:${x.lease}`,
         `sandbox_grant:${x.sandbox}`,
+        `subject:${orgXKey}`,
         `workflow_grant:${x.workflow}`,
       ].sort()
     );
@@ -2380,10 +2382,11 @@ describe('membership removal authority', () => {
       sqlState: '22023',
     });
     expect(await orgStatuses(member)).toEqual(after);
-    // A new removal of the same organization finds nothing left to end.
+    // A new removal of the same organization finds no remaining org-bound credentials,
+    // and advances only the `(member, orgX)` cutoff while active personal sessions remain.
     expect(await membership(member, orgX, 'removed', notify)).toEqual({
-      outcome: 'already_applied',
-      feedEntries: [],
+      outcome: 'applied',
+      feedEntries: [expect.objectContaining({ kind: 'subject', id: orgXKey })],
     });
   });
 

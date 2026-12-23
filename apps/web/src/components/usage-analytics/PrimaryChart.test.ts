@@ -52,6 +52,20 @@ describe('PrimaryChart legend', () => {
     expect(html).toContain('model-a');
   });
 
+  it('offers no filter when no usage has a value for the grouping', () => {
+    const html = render({
+      data: {
+        effectiveGranularity: 'day',
+        timeseries: [{ datetime: '2026-12-12', value: 5, label: '' }],
+      },
+      splitByLabel: 'Project',
+      selectedSeries: [],
+      onToggleSeries: () => {},
+    });
+
+    expect(html).not.toContain('<button');
+  });
+
   it('has no legend without a grouping', () => {
     const html = render({
       data: {

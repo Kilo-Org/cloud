@@ -1533,7 +1533,14 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
   });
 
   /** A mint store that keeps the audit envelopes it is given. */
-  function auditedStore(options: { subjectRevoked?: boolean; auditError?: Error } = {}) {
+  function auditedStore(
+    options: {
+      subjectRevoked?: boolean;
+      active?: boolean;
+      dpopConsumed?: boolean;
+      auditError?: Error;
+    } = {}
+  ) {
     type Envelope = { type: string; data: { attributes: Record<string, unknown> } };
     const audits: Envelope[] = [];
     const db = {
@@ -1550,8 +1557,8 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
         return {
           rows: [
             {
-              active: true,
-              dpop_consumed: true,
+              active: options.active !== false,
+              dpop_consumed: options.dpopConsumed !== false,
               assertion_consumed: true,
               subject_revoked: options.subjectRevoked === true,
             },
@@ -1669,6 +1676,109 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       data: { attributes: { reason, policyId: 'pol-audit', grantType: 'token_exchange' } },
     });
   });
+
+  const deniedAuditCases: [
+    string,
+    {
+      status: number;
+      error: string;
+      options?: { active?: boolean; dpopConsumed?: boolean };
+      overrides?: Partial<Parameters<typeof mintForTrustPolicies>[0]>;
+    },
+  ][] = [
+    [
+      'service_account_inactive',
+      {
+        status: 400,
+        error: 'invalid_grant',
+        overrides: { isServiceAccountActive: async () => 'inactive' },
+      },
+    ],
+    ['policy_revoked', { status: 400, error: 'invalid_grant', options: { active: false } }],
+    [
+      'dpop_replay',
+      {
+        status: 400,
+        error: 'invalid_dpop_proof',
+        options: { dpopConsumed: false },
+        overrides: {
+          dpopProof: {
+            jkt: new Uint8Array(32).fill(3),
+            jti: 'dpop-proof-jti-audit',
+            iat: 1_700_000_000,
+          },
+        },
+      },
+    ],
+  ];
+
+  it.each(deniedAuditCases)(
+    'audits a verified token refused for %s once a minute without signing',
+    async (reason, { status, error, options, overrides }) => {
+      const audited = auditedStore(options);
+      let signs = 0;
+      const resultOverrides = {
+        ...overrides,
+        signInferenceToken: async () => {
+          signs += 1;
+          return { status: 'signed' as const, token: 'minted-jwt' };
+        },
+      };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect(await auditedMint(audited, {}, resultOverrides)).toMatchObject({
+          ok: false,
+          status,
+          error,
+        });
+      }
+      expect(signs).toBe(0);
+      expect(audited.audits).toHaveLength(1);
+      const [audit] = audited.audits;
+      expect(audit).toMatchObject({
+        type: 'ai.kilo.uts.token.denied',
+        data: {
+          attributes: {
+            reason,
+            policyId: 'pol-audit',
+            grantType: 'token_exchange',
+            externalSubjectRef: expect.stringMatching(/^sha256:[\w-]{43}$/),
+          },
+        },
+      });
+      expect(JSON.stringify(audit.data)).not.toContain('repo:acme/app:main');
+      expect(audited.audits.some(({ type }) => type === 'ai.kilo.uts.token.issued')).toBe(false);
+    }
+  );
+
+  it.each(deniedAuditCases)(
+    'preserves the %s refusal when its denied audit row cannot be written',
+    async (_reason, { status, error, options, overrides }) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const audited = auditedStore({
+        ...(options ?? {}),
+        auditError: new Error('audit store down'),
+      });
+      let signs = 0;
+      const result = await auditedMint(
+        audited,
+        {},
+        {
+          ...overrides,
+          signInferenceToken: async () => {
+            signs += 1;
+            return { status: 'signed', token: 'minted-jwt' };
+          },
+        }
+      );
+      expect(result).toMatchObject({ ok: false, status, error });
+      expect(signs).toBe(0);
+      expect(audited.audits).toEqual([]);
+      expect(JSON.parse(String(errors.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.oauth.failed',
+        endpoint: 'workload_token_denied',
+      });
+    }
+  );
 
   it.each(['first', 'last'])(
     'audits a verified refusal although the issuer of the %s policy is unavailable',

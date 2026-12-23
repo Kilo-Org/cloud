@@ -19,6 +19,7 @@ export type IndexedModelOption = {
   model: ModelOption;
   keywords: string[];
   searchText: string;
+  normalizedSearchText: string;
 };
 
 export type ModelOptionEntry = IndexedModelOption & {
@@ -162,28 +163,63 @@ export function getModelOptionKeywords(model: ModelOption): string[] {
 }
 
 /**
- * Precompute each model's search keywords and lowercased search text once for
- * a catalog. Rows and filters then reuse this index instead of rebuilding
- * keyword arrays on every render.
+ * Precompute each model's search keywords, lowercased search text, and
+ * separator-normalized search text once for a catalog. Rows and filters then
+ * reuse this index instead of rebuilding keyword arrays on every render.
  */
 export function createModelSearchIndex(models: ModelOption[]): IndexedModelOption[] {
   return models.map(model => {
     const keywords = getModelOptionKeywords(model);
+    const searchText = keywords.join(' ').toLowerCase();
     return {
       model,
       keywords,
-      searchText: keywords.join(' ').toLowerCase(),
+      searchText,
+      normalizedSearchText: normalizeSearchText(searchText),
     };
   });
 }
 
-export function filterModelSearchIndex<T extends { searchText: string }>(
+type SearchableModelEntry = {
+  searchText: string;
+  normalizedSearchText?: string;
+};
+
+function normalizeSearchText(value: string): string {
+  return value.replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function isSubsequence(haystack: string, needle: string): boolean {
+  let position = 0;
+  for (const character of needle) {
+    const match = haystack.indexOf(character, position);
+    if (match === -1) return false;
+    position = match + character.length;
+  }
+  return true;
+}
+
+export function filterModelSearchIndex<T extends SearchableModelEntry>(
   entries: T[],
   query: string
 ): T[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return entries;
-  return entries.filter(entry => tokens.every(token => entry.searchText.includes(token)));
+
+  const queries = tokens.map(token => ({
+    token,
+    normalizedToken: normalizeSearchText(token),
+  }));
+  return entries.filter(entry => {
+    let normalizedSearchText: string | undefined;
+    for (const { token, normalizedToken } of queries) {
+      if (entry.searchText.includes(token)) continue;
+      if (normalizedToken.length === 0) return false;
+      normalizedSearchText ??= entry.normalizedSearchText ?? normalizeSearchText(entry.searchText);
+      if (!isSubsequence(normalizedSearchText, normalizedToken)) return false;
+    }
+    return true;
+  });
 }
 
 export function groupIndexedModelOptions(

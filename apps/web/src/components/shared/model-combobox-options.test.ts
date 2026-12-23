@@ -135,6 +135,32 @@ describe('model combobox options', () => {
     );
   });
 
+  it('fuzzy-matches compact abbreviations and ignores separators', () => {
+    const models = [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+      { id: 'openai/gpt-5', name: 'GPT-5' },
+      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+    ] satisfies ModelOption[];
+    const index = createModelSearchIndex(models);
+    const idsFor = (query: string) =>
+      filterModelSearchIndex(index, query).map(entry => entry.model.id);
+
+    expect(idsFor('cs4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('sonnet4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('gpt5')).toEqual(['openai/gpt-5']);
+    expect(idsFor('gemini25')).toEqual(['google/gemini-2.5-pro']);
+    expect(idsFor('claude.sonnet')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('anthropic cs4')).toEqual(['anthropic/claude-sonnet-4']);
+    expect(idsFor('cs4 gpt')).toEqual([]);
+    expect(idsFor('not-a-model')).toEqual([]);
+  });
+
+  it('fuzzy-matches generic search entries without a precomputed normalized index', () => {
+    expect(filterModelSearchIndex([{ searchText: 'claude sonnet 4' }], 'cs4')).toEqual([
+      { searchText: 'claude sonnet 4' },
+    ]);
+  });
+
   it('derives favorite flags once during grouping without recomputing keywords', () => {
     let keywordReads = 0;
     const model = {

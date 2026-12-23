@@ -66,7 +66,9 @@ function main() {
   try {
     parsed = JSON.parse(readFileSync(planPath, 'utf8'));
   } catch (err) {
-    console.error(`Failed to parse plan JSON at ${planPath}: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(
+      `Failed to parse plan JSON at ${planPath}: ${err instanceof Error ? err.message : String(err)}`
+    );
     process.exit(1);
   }
 

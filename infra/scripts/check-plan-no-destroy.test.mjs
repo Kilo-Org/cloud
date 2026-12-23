@@ -51,8 +51,5 @@ test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy(null).ok, false);
   assert.equal(checkPlanNoDestroy([]).ok, false);
   assert.equal(checkPlanNoDestroy({ resource_changes: 'bad' }).ok, false);
-  assert.equal(
-    checkPlanNoDestroy({ resource_changes: [{ address: 'x', change: {} }] }).ok,
-    false
-  );
+  assert.equal(checkPlanNoDestroy({ resource_changes: [{ address: 'x', change: {} }] }).ok, false);
 });

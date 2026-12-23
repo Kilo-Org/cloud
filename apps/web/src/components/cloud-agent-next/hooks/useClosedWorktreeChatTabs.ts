@@ -130,7 +130,7 @@ export function useClosedWorktreeChatTabs(
   const refresh = useCallback(
     async (worktreeIds: readonly string[]) => {
       const ids = [...new Set(worktreeIds)].map(id => cloudAgentWorktreeIdSchema.parse(id));
-      await refreshWorkspaceTabQueries(queryClient, {
+      const refreshTabQueries = refreshWorkspaceTabQueries(queryClient, {
         ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
         predicate: query => {
           const input = sidebarQueryInput(query.queryKey);
@@ -140,37 +140,42 @@ export function useClosedWorktreeChatTabs(
           );
         },
       });
-      for (let offset = 0; offset < ids.length; offset += 200) {
-        const queryOptions = trpc.cliSessionsV2.workspaceSummaries.queryOptions({
-          organizationId,
-          worktreeIds: ids.slice(offset, offset + 200),
-        });
-        const options = {
-          ...queryOptions,
-          queryKey: sidebarUserQueryKey(queryOptions.queryKey, userId),
-          staleTime: 0,
-        };
-        await queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
-        const result = await queryClient.fetchQuery(options);
-        const byId = new Map(result.workspaces.map(workspace => [workspace.worktreeId, workspace]));
-        for (const filter of [
-          trpc.cliSessionsV2.listWorkspaces.pathFilter(),
-          trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-        ]) {
-          for (const [queryKey, data] of queryClient.getQueriesData<WorkspaceCacheData>(filter)) {
-            if (
-              !matchesScope(queryKey, organizationId, userId) ||
-              !data ||
-              !cachedWorkspaces(data).some(workspace => byId.has(workspace.worktreeId))
-            )
-              continue;
-            queryClient.setQueryData(
-              queryKey,
-              mapCachedWorkspaces(data, workspace => byId.get(workspace.worktreeId) ?? workspace)
-            );
+      const refreshSummaries = (async () => {
+        for (let offset = 0; offset < ids.length; offset += 200) {
+          const queryOptions = trpc.cliSessionsV2.workspaceSummaries.queryOptions({
+            organizationId,
+            worktreeIds: ids.slice(offset, offset + 200),
+          });
+          const options = {
+            ...queryOptions,
+            queryKey: sidebarUserQueryKey(queryOptions.queryKey, userId),
+            staleTime: 0,
+          };
+          await queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
+          const result = await queryClient.fetchQuery(options);
+          const byId = new Map(
+            result.workspaces.map(workspace => [workspace.worktreeId, workspace])
+          );
+          for (const filter of [
+            trpc.cliSessionsV2.listWorkspaces.pathFilter(),
+            trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+          ]) {
+            for (const [queryKey, data] of queryClient.getQueriesData<WorkspaceCacheData>(filter)) {
+              if (
+                !matchesScope(queryKey, organizationId, userId) ||
+                !data ||
+                !cachedWorkspaces(data).some(workspace => byId.has(workspace.worktreeId))
+              )
+                continue;
+              queryClient.setQueryData(
+                queryKey,
+                mapCachedWorkspaces(data, workspace => byId.get(workspace.worktreeId) ?? workspace)
+              );
+            }
           }
         }
-      }
+      })();
+      await Promise.all([refreshTabQueries, refreshSummaries]);
       if (current.current.scopeKey === scopeKey) await current.current.onChanged?.(worktreeIds);
     },
     [organizationId, queryClient, scopeKey, trpc, userId]

@@ -25,8 +25,8 @@ import { ProvidersTab } from '@/components/organizations/providers-and-models/Pr
 import { ModelDetailsDialog } from '@/components/organizations/providers-and-models/ModelDetailsDialog';
 import { ProviderDetailsDialog } from '@/components/organizations/providers-and-models/ProviderDetailsDialog';
 import type {
+  ModelRoutePolicy,
   ModelRow,
-  OfferingPricing,
   ProviderModelRow,
   ProviderOffering,
   ProviderRow,
@@ -43,10 +43,7 @@ import {
   modelRetainsPrompts,
   modelTrains,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
-import {
-  getLowestOfferingPricing,
-  getOfferingPricing,
-} from '@/components/organizations/providers-and-models/offeringPricing';
+import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -379,31 +376,26 @@ function EnterpriseModelAccess({
     return map;
   }, [allowedModelIds, openRouterProviders]);
 
-  const pricingByModelId = useMemo(() => {
-    const endpoints = new Map<string, Parameters<typeof getLowestOfferingPricing>[0][number][]>();
+  const routePolicyByModelId = useMemo(() => {
+    const map = new Map<string, ModelRoutePolicy>();
     for (const provider of openRouterProviders) {
-      const providerSlug = normalizeInferenceProviderId(provider.slug);
-      if (provider.byokOnly || !enabledProviderSlugs.has(providerSlug)) continue;
+      if (!enabledProviderSlugs.has(normalizeInferenceProviderId(provider.slug))) continue;
       for (const model of provider.models) {
         if (!model.endpoint) continue;
         const modelId = normalizeModelId(model.slug);
-        if (isKiloByokOnlyOffering(modelId, providerSlug)) continue;
-        const modelEndpoints = endpoints.get(modelId) ?? [];
-        modelEndpoints.push({
-          pricing: model.endpoint.pricing,
-          outputModalities: model.output_modalities,
+        const current = map.get(modelId);
+        map.set(modelId, {
+          trains: current?.trains || modelTrains(model, provider.dataPolicy.training),
+          retainsPrompts:
+            current?.retainsPrompts ||
+            modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+          openRouterRequired:
+            (current?.openRouterRequired ?? true) && model.endpoint.openrouter_required === true,
         });
-        endpoints.set(modelId, modelEndpoints);
       }
     }
-
-    const map = new Map<string, OfferingPricing>();
-    for (const [modelId, modelEndpoints] of endpoints) {
-      const pricing = getLowestOfferingPricing(modelEndpoints);
-      if (pricing) map.set(modelId, pricing);
-    }
     return map;
-  }, [enabledProviderSlugs, isKiloByokOnlyOffering, openRouterProviders]);
+  }, [enabledProviderSlugs, openRouterProviders]);
 
   const byokOnlyProviderSlugs = useMemo(
     () =>
@@ -416,8 +408,9 @@ function EnterpriseModelAccess({
   );
 
   const providerRows = useMemo(
-    () => buildProviderRows(openRouterProviders, normalizeInferenceProviderId),
-    [openRouterProviders]
+    () =>
+      buildProviderRows(openRouterProviders, normalizeInferenceProviderId, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, openRouterProviders]
   );
 
   const providerLocationOptions = useMemo(
@@ -561,7 +554,8 @@ function EnterpriseModelAccess({
               byokOnlyProviderSlugs={byokOnlyProviderSlugs}
               isKiloByokOnlyOffering={isKiloByokOnlyOffering}
               filteredModelRows={filteredModelRows}
-              pricingByModelId={pricingByModelId}
+              routePolicyByModelId={routePolicyByModelId}
+              showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}
@@ -573,6 +567,7 @@ function EnterpriseModelAccess({
         <TabsContent value="providers" className="mt-6">
           {catalogUnavailable ?? (
             <ProvidersTab
+              showOpenRouterRequired={showGatewayAvailability}
               isLoading={isProvidersLoading}
               canEdit={canEdit}
               isSaving={updateOrganizationSettings.isPending}

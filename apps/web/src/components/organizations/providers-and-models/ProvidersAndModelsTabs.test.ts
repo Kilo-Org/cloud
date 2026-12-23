@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ModelsTab as ModelsTabComponent } from './ModelsTab';
 import type { ProvidersTab as ProvidersTabComponent } from './ProvidersTab';
 import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from '../groups/policies/model-access/ModelAccessPolicyEditor';
+import { buildProviderRows } from './providerRows';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
 
 jest.mock('@/components/organizations/LockableContainer', () => ({
@@ -276,8 +277,12 @@ describe('providers and models tabs', () => {
         ModelsTab,
         modelProps({
           showDetails: true,
-          pricingByModelId: new Map([
-            ['vendor/enable', { promptPrice: '$1.00/1M', completionPrice: '$5.00/1M' }],
+          showOpenRouterRequired: true,
+          enabledProviderSlugs: new Set(['one']),
+          allowedModelIds: new Set(['vendor/enable', 'vendor/enabled']),
+          filteredModelRows: [modelRows[0], { ...modelRows[1], providerSlugs: ['disabled'] }],
+          routePolicyByModelId: new Map([
+            ['vendor/enable', { trains: false, retainsPrompts: true, openRouterRequired: true }],
           ]),
         })
       )
@@ -285,8 +290,8 @@ describe('providers and models tabs', () => {
     expect(headers(container)).toEqual([
       'Allowed',
       'Model',
-      'Input from',
-      'Output from',
+      'No training',
+      'ZDR',
       'Providers',
       'Enabled',
       'Details',
@@ -297,9 +302,53 @@ describe('providers and models tabs', () => {
         row.querySelector('input')?.getAttribute('id')
       );
     }
-    expect(rows[0].textContent).toContain('$5.00/1M');
+    const privacy = (row: Element) =>
+      Array.from(row.querySelectorAll('td'))
+        .slice(2, 4)
+        .map(cell => cell.textContent);
+    expect(privacy(rows[0])).toEqual(['Reported', 'Not guaranteed—']);
+    expect(privacy(rows[1])).toEqual(['Not guaranteed—', 'Not guaranteed—']);
+    expect(rows[0].querySelector('[aria-label="OpenRouter required"]')).not.toBeNull();
+    expect(rows[1].querySelector('[aria-label="OpenRouter required"]')).toBeNull();
     expect(rows[0].textContent).not.toContain('no enabled provider offers this model');
     expect(rows[1].textContent).toContain('no enabled provider offers this model');
+  });
+
+  it('marks providers whose models all require OpenRouter or BYOK', () => {
+    const endpoint = (required: boolean) => (required ? { openrouter_required: true } : {});
+    const provider = (slug: string, required: boolean[]) => ({
+      ...defaultProviders[0],
+      slug,
+      displayName: slug,
+      models: required.map((value, index) => ({
+        slug: `vendor/model-${index}`,
+        name: `Model ${index}`,
+        endpoint: endpoint(value),
+      })),
+    });
+    const rows = buildProviderRows(
+      [
+        provider('all', [true, true]),
+        provider('byok', [false]),
+        provider('some', [true, false]),
+      ] as never,
+      undefined,
+      (modelId, slug) => slug === 'byok' || (slug === 'some' && modelId === 'vendor/model-0')
+    );
+    const container = mount(
+      createElement(
+        ProvidersTab,
+        providerProps({ filteredProviderRows: rows, showOpenRouterRequired: true })
+      )
+    );
+    const icons = Array.from(container.querySelectorAll('tbody tr')).map(row =>
+      Array.from(row.querySelectorAll('[role="img"]')).map(icon => icon.getAttribute('aria-label'))
+    );
+    expect(icons).toEqual([['OpenRouter required'], ['BYOK required'], []]);
+    act(() =>
+      root?.render(createElement(ProvidersTab, providerProps({ filteredProviderRows: rows })))
+    );
+    expect(container.querySelector('[aria-label="OpenRouter required"]')).toBeNull();
   });
 
   it('omits organization-only model columns in group scope', () => {

@@ -28,6 +28,27 @@ export function DataPrivacyLegend() {
   );
 }
 
+/** Explains the privacy columns of the Models and Providers lists. */
+export function ListPrivacyDescription({ list }: { list: 'models' | 'providers' }) {
+  return (
+    <>
+      <p>
+        <strong className="text-foreground font-medium">No training:</strong> the provider does not
+        use prompts or responses to train models.{' '}
+        <strong className="text-foreground font-medium">ZDR (zero data retention):</strong> the
+        provider does not routinely store them. Exceptions for abuse monitoring and legal
+        obligations may apply.
+      </p>
+      <p>
+        {list === 'models'
+          ? '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request. A dash or no badge means at least one enabled provider does not report it, or none is enabled.'
+          : '✓ or a badge means the protection is reported for every model the provider offers, including disabled models. A dash or no badge means it is not reported for at least one.'}{' '}
+        Based on public sources. Not verified by Anaconda.
+      </p>
+    </>
+  );
+}
+
 function PolicyStatus({ reported }: { reported: boolean }) {
   return (
     <>
@@ -75,7 +96,7 @@ export function ProviderPolicyTags({
   provider,
   showScope = false,
 }: {
-  provider: ProviderRow;
+  provider: Pick<ProviderRow, 'trains' | 'retainsPrompts'>;
   showScope?: boolean;
 }) {
   if (provider.trains && provider.retainsPrompts) return null;

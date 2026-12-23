@@ -1,9 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { OpenRouterPricing } from '@kilocode/db/schema-types';
-import {
-  getLowestOfferingPricing,
-  getOfferingPricing,
-} from '@/components/organizations/providers-and-models/offeringPricing';
+import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 
 describe('getOfferingPricing', () => {
   test('shows list prices', () => {
@@ -198,68 +195,6 @@ describe('getOfferingPricing', () => {
     expect(getOfferingPricing({ prompt: '0', completion: '0' }, ['image'])).toEqual({
       promptPrice: '—',
       completionPrice: '—',
-    });
-  });
-});
-
-describe('getLowestOfferingPricing', () => {
-  const text = (prompt: string, completion: string) => ({
-    pricing: { prompt, completion },
-    outputModalities: ['text'],
-  });
-
-  test('has no price without endpoints', () => {
-    expect(getLowestOfferingPricing([])).toBeUndefined();
-  });
-
-  test('takes both prices from the endpoint with the lowest input price', () => {
-    expect(
-      getLowestOfferingPricing([
-        text('0.000003', '0.000004'),
-        text('0.000001', '0.000006'),
-        text('0.000001', '0.000005'),
-      ])
-    ).toEqual({ promptPrice: '$1.00/1M', completionPrice: '$5.00/1M' });
-  });
-
-  test('ranks list prices, not discounted prices', () => {
-    const discounted = {
-      pricing: { prompt: '0.000001', completion: '0.000001', discount: 0.75 },
-      outputModalities: ['text'],
-    };
-    expect(getLowestOfferingPricing([discounted, text('0.000002', '0.000003')])).toEqual({
-      promptPrice: '$2.00/1M',
-      completionPrice: '$3.00/1M',
-    });
-  });
-
-  test('does not rank prices that are not per token', () => {
-    const image = (completion: string) => ({
-      pricing: { prompt: '0', completion },
-      outputModalities: ['image'],
-    });
-    expect(getLowestOfferingPricing([image('0'), image('0')])).toEqual({
-      promptPrice: '—',
-      completionPrice: '—',
-    });
-    expect(getLowestOfferingPricing([image('0'), image('0.00003')])).toEqual({
-      promptPrice: 'Varies',
-      completionPrice: 'Varies',
-    });
-  });
-
-  test('does not rank image models by prices that are not shown', () => {
-    const image = (price: string) => ({
-      pricing: {
-        prompt: '0.000001',
-        completion: '0.000002',
-        display_pricing: [{ kind: 'token', sku_label: 'Image Output', price }],
-      },
-      outputModalities: ['image'],
-    });
-    expect(getLowestOfferingPricing([image('0.00004'), image('0.00003')])).toEqual({
-      promptPrice: 'Varies',
-      completionPrice: 'Varies',
     });
   });
 });

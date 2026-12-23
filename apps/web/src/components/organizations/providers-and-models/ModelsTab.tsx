@@ -14,18 +14,21 @@ import {
 import { Info, TriangleAlert } from 'lucide-react';
 import type {
   ModelRow,
-  OfferingPricing,
+  ModelRoutePolicy,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { RouteRequirements } from '@/components/organizations/providers-and-models/PolicyPills';
+import {
+  DataPrivacyCells,
+  ListPrivacyDescription,
+  ProviderPolicyTags,
+  RouteRequirements,
+  ZDR_DESCRIPTION,
+} from '@/components/organizations/providers-and-models/PolicyPills';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   NO_KILO_BYOK_ONLY_OFFERINGS,
   type IsKiloByokOnlyOffering,
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
-
-const LOWEST_PRICE_DESCRIPTION =
-  'The enabled provider with the lowest input price. Requests can use other enabled providers at a higher price.';
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
@@ -43,7 +46,8 @@ export function ModelsTab({
   byokOnlyProviderSlugs = NO_PROVIDERS,
   isKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS,
   filteredModelRows,
-  pricingByModelId,
+  routePolicyByModelId,
+  showOpenRouterRequired = false,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onOpenModelDetails,
@@ -65,8 +69,9 @@ export function ModelsTab({
   byokOnlyProviderSlugs?: ReadonlySet<string>;
   isKiloByokOnlyOffering?: IsKiloByokOnlyOffering;
   filteredModelRows: ReadonlyArray<ModelRow>;
-  /** The lowest price among each model's enabled providers. Omit to hide the price columns. */
-  pricingByModelId?: ReadonlyMap<string, OfferingPricing>;
+  /** Models with an enabled provider. Omit to hide the privacy columns. */
+  routePolicyByModelId?: ReadonlyMap<string, ModelRoutePolicy>;
+  showOpenRouterRequired?: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: string[], nextAllowed: boolean) => void;
   onOpenModelDetails: (modelId: string) => void;
@@ -85,11 +90,14 @@ export function ModelsTab({
 
   return (
     <div className="flex flex-col gap-y-4">
-      <p className="text-muted-foreground text-sm">
-        {scope === 'organization'
-          ? `Disable specific models for organization members. ${newModelsDisabledByDefault ? 'New models are disabled by default, as set on the Advanced policies tab.' : 'New models from enabled providers are enabled by default.'} A group policy in "Specific models and providers" mode gives its own members the models and providers it selects.`
-          : 'Grant specific models in addition to the organization default access.'}
-      </p>
+      <div className="text-muted-foreground space-y-1 text-sm">
+        <p>
+          {scope === 'organization'
+            ? `Disable specific models for organization members. ${newModelsDisabledByDefault ? 'New models are disabled by default, as set on the Advanced policies tab.' : 'New models from enabled providers are enabled by default.'} A group policy in "Specific models and providers" mode gives its own members the models and providers it selects.`
+            : 'Grant specific models in addition to the organization default access.'}
+        </p>
+        {routePolicyByModelId && <ListPrivacyDescription list="models" />}
+      </div>
 
       {isLoading ? (
         <div className="text-muted-foreground flex h-40 items-center justify-center text-sm">
@@ -146,21 +154,17 @@ export function ModelsTab({
                       <span className="sr-only">Allowed</span>
                     </TableHead>
                     <TableHead scope="col">Model</TableHead>
-                    {pricingByModelId && (
+                    {routePolicyByModelId && (
                       <>
-                        <TableHead
-                          scope="col"
-                          className="hidden w-32 text-right @2xl:table-cell"
-                          title={LOWEST_PRICE_DESCRIPTION}
-                        >
-                          Input from
+                        <TableHead scope="col" className="hidden w-28 text-center @2xl:table-cell">
+                          No training
                         </TableHead>
                         <TableHead
                           scope="col"
-                          className="hidden w-32 text-right @2xl:table-cell"
-                          title={LOWEST_PRICE_DESCRIPTION}
+                          className="hidden w-20 text-center @2xl:table-cell"
+                          title={ZDR_DESCRIPTION}
                         >
-                          Output from
+                          ZDR
                         </TableHead>
                       </>
                     )}
@@ -197,7 +201,7 @@ export function ModelsTab({
                       );
                     const noEnabledProviders =
                       showEnabledProviders && checked && enabledProviderCount === 0;
-                    const pricing = pricingByModelId?.get(row.modelId);
+                    const routePolicy = routePolicyByModelId?.get(row.modelId);
                     const unavailable = Boolean(row.unavailableReason);
                     return (
                       <TableRow key={row.modelId}>
@@ -224,6 +228,9 @@ export function ModelsTab({
                             </label>
                             {showEnabledProviders && checked ? (
                               <RouteRequirements
+                                openRouter={
+                                  showOpenRouterRequired && routePolicy?.openRouterRequired
+                                }
                                 byok={enabledByokOnly}
                                 byokDescription={
                                   enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
@@ -253,13 +260,12 @@ export function ModelsTab({
                                 )}
                               </span>
                             )}
-                            {pricing && (
-                              <>
-                                {' '}
-                                • from {pricing.promptPrice} in, {pricing.completionPrice} out
-                              </>
-                            )}
                           </div>
+                          {routePolicy && (
+                            <div className="mt-1 flex flex-wrap gap-1 @2xl:hidden">
+                              <ProviderPolicyTags provider={routePolicy} />
+                            </div>
+                          )}
                           {pendingAutoEnable?.has(row.modelId) && (
                             <PendingModelNotice
                               isSaving={isSaving}
@@ -274,15 +280,11 @@ export function ModelsTab({
                             </div>
                           )}
                         </TableCell>
-                        {pricingByModelId && (
-                          <>
-                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
-                              {pricing?.promptPrice ?? '—'}
-                            </TableCell>
-                            <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
-                              {pricing?.completionPrice ?? '—'}
-                            </TableCell>
-                          </>
+                        {routePolicyByModelId && (
+                          <DataPrivacyCells
+                            policy={routePolicy ?? { trains: true, retainsPrompts: true }}
+                            className="hidden @2xl:table-cell"
+                          />
                         )}
                         <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
                           {providerCount}

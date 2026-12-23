@@ -21,10 +21,12 @@ import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
   DataPrivacyCells,
+  ListPrivacyDescription,
   RouteRequirements,
   ProviderPolicyTags,
   ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
+import { KILO_BYOK_ONLY_PROVIDER_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
 
@@ -63,6 +65,7 @@ export function ProvidersTab({
   onOpenProviderDetails,
   scope = 'organization',
   showDetails = true,
+  showOpenRouterRequired = false,
 }: {
   isLoading: boolean;
   canEdit: boolean;
@@ -86,6 +89,7 @@ export function ProvidersTab({
   onOpenProviderDetails: (providerSlug: string) => void;
   scope?: 'organization' | 'group';
   showDetails?: boolean;
+  showOpenRouterRequired?: boolean;
 }) {
   const id = useId();
   const providersToEnable = filteredProviderRows
@@ -103,11 +107,7 @@ export function ProvidersTab({
             ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
             : 'Grant models offered by enabled providers through this policy.'}
         </p>
-        <p>
-          No training and ZDR show protections shared by all models a provider offers, including
-          disabled models. Zero data retention (ZDR) allows exceptions for abuse monitoring and
-          legal obligations.
-        </p>
+        <ListPrivacyDescription list="providers" />
         {filteredProviderRows.some(row => row.byokOnly) ? (
           <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
         ) : null}
@@ -283,7 +283,13 @@ export function ProvidersTab({
                                     </span>
                                   </span>
                                 </label>
-                                <RouteRequirements byok={row.byokOnly} />
+                                <RouteRequirements
+                                  openRouter={showOpenRouterRequired && row.openRouterRequired}
+                                  byok={row.byokOnly || row.allModelsByokOnly}
+                                  byokDescription={
+                                    row.byokOnly ? undefined : KILO_BYOK_ONLY_PROVIDER_DESCRIPTION
+                                  }
+                                />
                               </div>
                               <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs @2xl:hidden">
                                 <ProviderPolicyTags provider={row} />

@@ -401,7 +401,7 @@ describe('redactSensitive', () => {
       ["note='bad token:' password='my-pass'", 'my-pass'],
       ["note='bad token:' password='hunter2' status='success'", 'hunter2'],
       ['note="bad token:" password="hunter2" status=\'success\' note2="\'"', 'hunter2'],
-      ['note=\'bad token:\' password=\'hunter2\' err="got \\"\'\\" "', 'hunter2'],
+      ["note='bad token:' password='hunter2' err=\"got \\\"'\\\" \"", 'hunter2'],
       ['note="bad token:" password="hunter2" err=\'got \\\'"\\\' \'', 'hunter2'],
       [`note="bad token:" password="hunter2" body="${'a'.repeat(5000)}"`, 'hunter2'],
       [`note="bad token:" password="${'z'.repeat(4200)}"`, 'z'.repeat(4200)],

@@ -137,25 +137,25 @@ function parseSentryQueryTerms(query: string): string[] | null {
   const tokens: string[] = [];
   let i = 0;
   while (i < query.length) {
-    while (i < query.length) {
-      const ch = query[i];
-      if (ch === undefined || !(/\s/.test(ch) || ch === '(' || ch === ')')) break;
+    const ch = query[i];
+    if (ch === undefined) break;
+    if (/\s/.test(ch)) {
       i += 1;
-    }
-    if (i >= query.length) break;
-    if (query[i] === '"') {
-      const quoted = readQuotedSegment(query, i);
-      if (quoted === null) return null;
-      tokens.push(quoted.segment);
-      i = quoted.nextIndex;
       continue;
     }
+    if (ch === '(' || ch === ')') {
+      tokens.push(ch);
+      i += 1;
+      continue;
+    }
+    // Standalone quoted strings are free-text search terms and are never allowed.
+    if (ch === '"') return null;
     let token = '';
     let seenColon = false;
     while (i < query.length) {
-      const ch = query[i];
-      if (ch === undefined || /\s/.test(ch) || ch === '(' || ch === ')') break;
-      if (ch === '"') {
+      const next = query[i];
+      if (next === undefined || /\s/.test(next) || next === '(' || next === ')') break;
+      if (next === '"') {
         // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
         if (!seenColon || !token.endsWith(':')) return null;
         const quoted = readQuotedSegment(query, i);
@@ -164,8 +164,8 @@ function parseSentryQueryTerms(query: string): string[] | null {
         i = quoted.nextIndex;
         break;
       }
-      if (ch === ':') seenColon = true;
-      token += ch;
+      if (next === ':') seenColon = true;
+      token += next;
       i += 1;
     }
     if (token.length > 0) tokens.push(token);
@@ -173,36 +173,62 @@ function parseSentryQueryTerms(query: string): string[] | null {
   return tokens;
 }
 
+function isAllowedSentryQueryTerm(raw: string): boolean {
+  if (raw.startsWith('"') || raw.startsWith('+')) return false;
+  let stripped = raw;
+  const first = stripped[0];
+  if (first === '-' || first === '!') {
+    stripped = stripped.slice(1);
+    const next = stripped[0];
+    if (next === undefined || next === '-' || next === '!' || next === '+') return false;
+  }
+  const colon = stripped.indexOf(':');
+  if (colon <= 0) return false;
+  const key = stripped.slice(0, colon).toLowerCase();
+  const value = stripped.slice(colon + 1);
+  if (value.length === 0 || value === '""') return false;
+  if (
+    (value.includes('[') || value.includes(']')) &&
+    !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)
+  ) {
+    return false;
+  }
+  if (key === 'has') {
+    const target = value.replace(/^"|"$/g, '').toLowerCase();
+    return target.length > 0 && Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, target);
+  }
+  return Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, key);
+}
+
 export function isAllowedSentryQuery(query: string): boolean {
   // Reject backslashes outright so no escape-grammar differential with Sentry's parser can hide a key.
   if (query.includes('\\')) return false;
   const tokens = parseSentryQueryTerms(query);
   if (tokens === null) return false;
+  if (tokens.length === 0) return true;
+  let depth = 0;
+  let expectTerm = true;
   for (const raw of tokens) {
-    if (raw.startsWith('"')) continue;
-    const stripped = raw.replace(/^[!+-]+/, '');
-    const colon = stripped.indexOf(':');
-    if (colon === -1) continue;
-    const key = stripped.slice(0, colon).toLowerCase();
-    if (key.length === 0) return false;
-    const value = stripped.slice(colon + 1);
-    if (
-      (value.includes('[') || value.includes(']')) &&
-      !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)
-    ) {
-      return false;
-    }
-    if (key === 'has') {
-      const target = stripped
-        .slice(colon + 1)
-        .replace(/^"|"$/g, '')
-        .toLowerCase();
-      if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, target)) return false;
+    if (raw === '(') {
+      depth += 1;
+      expectTerm = true;
       continue;
     }
-    if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, key)) return false;
+    if (raw === ')') {
+      if (expectTerm || depth === 0) return false;
+      depth -= 1;
+      continue;
+    }
+    if (raw === 'OR' || raw === 'AND') {
+      if (expectTerm) return false;
+      expectTerm = true;
+      continue;
+    }
+    // Adjacent structured filters are implicit AND in Sentry's query grammar.
+    if (!isAllowedSentryQueryTerm(raw)) return false;
+    expectTerm = false;
   }
-  return true;
+  return depth === 0 && !expectTerm;
 }
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
 export const SentryIssuesSortSchema = z.enum(['date', 'new', 'priority', 'freq', 'user']);

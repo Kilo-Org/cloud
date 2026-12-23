@@ -50,12 +50,20 @@ describe('Sentry request contracts', () => {
 
   it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
     for (const query of [
-      '"hello world"',
+      '',
       'level:"error level"',
       '(level:"error")',
-      'level:"error" is:unhandled',
+      'level:"error" AND is:unhandled',
       'level:[error,warning]',
       '(level:[error])',
+      '(level:error OR level:fatal)',
+      '-level:error',
+      '!has:release',
+      'level:error OR level:fatal',
+      'is:unresolved AND level:error',
+      'is:unresolved level:error',
+      'level:error level:fatal',
+      'level:error (level:fatal)',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(true);
     }
@@ -72,6 +80,38 @@ describe('Sentry request contracts', () => {
       'level:]error[',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(false);
+    }
+  });
+
+  it('rejects free-text terms, empty values, malformed prefixes, and misused combinators', () => {
+    for (const query of [
+      '"hello world"',
+      'hello',
+      'second term',
+      'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0',
+      'alice@example.com',
+      'level:',
+      'level:""',
+      'has:',
+      '+level:error',
+      '--level:error',
+      '-!level:error',
+      '!!level:error',
+      '()',
+      '(level:error',
+      'level:error)',
+      '((level:error)',
+      'OR',
+      'AND',
+      'OR level:error',
+      'level:error OR',
+      'level:error AND AND level:fatal',
+      'level:error ()',
+      '(level:error) ()',
+      'level:error (OR level:fatal)',
+      'level:error (AND level:fatal)',
+    ]) {
+      expect(isAllowedSentryQuery(query), query).toBe(false);
     }
   });
 

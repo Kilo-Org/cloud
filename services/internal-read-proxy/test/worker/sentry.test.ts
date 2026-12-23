@@ -1,6 +1,7 @@
 import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxySentryResultSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
@@ -227,7 +228,10 @@ describe('Sentry internal read proxy', () => {
       collapse: 'unhandled',
     });
     expect(url.hash).toBe('');
-    const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
+    const otherResult = await proxy.post(PATHS.sentryIssuesList, {
+      ...body,
+      query: 'level:error AND is:unresolved',
+    });
     expect(otherResult.status).toBe(200);
 
     const events = await queryAudit(proxy.tokenId);
@@ -269,7 +273,7 @@ describe('Sentry internal read proxy', () => {
       statsPeriod: body.statsPeriod,
       cursor: body.cursor,
       limit: body.limit,
-      query: 'second term',
+      query: 'level:error AND is:unresolved',
       hasQuery: true,
     });
     expect(events[2]?.data.attributes).toEqual({
@@ -358,7 +362,7 @@ describe('Sentry internal read proxy', () => {
     );
     const directHit = await proxy.post(PATHS.sentryIssuesList, {
       project: 'kilocode-web',
-      query: EVENT_ID,
+      query: 'is:unresolved',
     });
     const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web' });
     expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
@@ -374,7 +378,7 @@ describe('Sentry internal read proxy', () => {
     const proxy = await setup(stubFetch(upstream));
     const result = await proxy.post(PATHS.sentryIssuesList, {
       project: 'kilocode-web',
-      query: EVENT_ID,
+      query: 'is:unresolved',
     });
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
@@ -819,8 +823,12 @@ describe('Sentry internal read proxy', () => {
       expect(rejected.status, badQuery).toBe(400);
     }
     expect(fetchUpstream).not.toHaveBeenCalled();
-    const first = await proxy.post(PATHS.sentryIssuesList, { query: 'is:unresolved level:error' });
-    const second = await proxy.post(PATHS.sentryIssuesList, { query: 'is:resolved level:warning' });
+    const first = await proxy.post(PATHS.sentryIssuesList, {
+      query: 'is:unresolved AND level:error',
+    });
+    const second = await proxy.post(PATHS.sentryIssuesList, {
+      query: 'is:resolved AND level:warning',
+    });
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     const events = (await queryAudit(proxy.tokenId)).filter(
@@ -831,6 +839,35 @@ describe('Sentry internal read proxy', () => {
       events[1]?.data.attributes?.requestSha256
     );
     expect(events[0]?.data.attributes?.requestPreview).toContain('query=?');
+  });
+
+  it('scopes an issues.list request without a project to every allowlisted project slug', async () => {
+    const fetchUpstream = stubFetch(Response.json([]));
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesList, {});
+    expect(result.status).toBe(200);
+    const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+    expect(url.searchParams.getAll('project')).toEqual([
+      ...INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
+    ]);
+  });
+
+  it('rejects free-text queries before reading the secret or calling upstream', async () => {
+    const fetchUpstream = stubFetch();
+    const proxy = await setup(fetchUpstream);
+    for (const query of [
+      '"hello world"',
+      'render failed',
+      'alice@example.com',
+      'level:error OR',
+      '(level:error',
+    ]) {
+      const result = await proxy.post(PATHS.sentryIssuesList, { query });
+      expect(result.status, query).toBe(400);
+      expect(result.body).toMatchObject({ status: 'invalid_request' });
+    }
+    expect(proxy.getBundle).not.toHaveBeenCalled();
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
   it('forwards environment/start/end on issues.list and environment/start/end/full on issue.events', async () => {

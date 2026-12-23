@@ -2881,6 +2881,24 @@ describe('UTS concurrent auth lookups', () => {
 
       vi.mocked(validateKiloToken).mockResolvedValueOnce({
         success: true,
+        userId: 'internal-user',
+        token: 'internal-service-bearer',
+        tokenPurpose: 'internal-service',
+      });
+      expect((await request('internal-service-bearer', { path: '/trpc/getSession' })).status).toBe(
+        200
+      );
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
+        userId: 'internal-api-user',
+        token: 'internal-api-bearer',
+        internalApiUse: true,
+      });
+      expect((await request('internal-api-bearer', { path: '/trpc/getSession' })).status).toBe(200);
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
         userId: 'legacy-user',
         token: 'legacy-bearer',
       });

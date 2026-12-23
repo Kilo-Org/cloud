@@ -1120,7 +1120,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       }
     }
 
-    observeUserAuth('cloud-agent-next', legacyRoute, 'legacy');
+    if (result.tokenPurpose !== 'internal-service' && result.internalApiUse !== true) {
+      observeUserAuth('cloud-agent-next', legacyRoute, 'legacy');
+    }
     c.set('userId', result.userId);
     c.set('authToken', result.token);
     if (result.organizationId !== undefined) {

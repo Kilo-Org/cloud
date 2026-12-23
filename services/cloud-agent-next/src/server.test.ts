@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
   mintControlLogUploadGrant,
@@ -2468,6 +2472,49 @@ describe('server /kilo facade route', () => {
     expect(response.status).toBe(209);
     expect(facadeFetch).toHaveBeenCalledOnce();
     expect(new URL(facadeFetch.mock.calls[0][0].url).pathname).toBe('/kilo');
+  });
+
+  it('emits hosted_cli legacy user auth telemetry for legacy /kilo/* requests', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const env = createEnv();
+      const facadeFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+      env.USER_KILO_FACADE.idFromName.mockReturnValue('facade-id');
+      env.USER_KILO_FACADE.get.mockReturnValue({ fetch: facadeFetch });
+
+      const response = await fetchWorker(
+        new Request('http://worker.test/kilo/session', {
+          headers: { Authorization: `Bearer ${signKiloToken('usr_facade')}` },
+        }),
+        env
+      );
+
+      expect(response.status).toBe(200);
+      const userAuthLines = info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+      expect(userAuthLines).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'cloud-agent-next',
+          route: 'hosted_cli',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 
   it.each([

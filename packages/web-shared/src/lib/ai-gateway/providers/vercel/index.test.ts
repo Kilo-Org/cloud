@@ -409,7 +409,7 @@ describe('shouldRouteToVercel', () => {
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => vercelEndpoints),
       getCachedVercelModelEndpointsForModelWithSource: jest.fn(async () => ({
-        value: vercelEndpoints,
+        endpoints: vercelEndpoints,
         coldDefault: false,
       })),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => openRouterModels),

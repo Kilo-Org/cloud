@@ -20,6 +20,10 @@ import {
   type WorktreeChatTabsAction,
   type WorktreeChatTabsState,
 } from './worktree-chat-tabs';
+import {
+  workspaceTabImportLimits,
+  workspaceTabSessionIdMaxLength,
+} from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
 
 describe('getWorkspaceControlSession', () => {
@@ -150,6 +154,36 @@ describe('legacy workspace tab import', () => {
     expect(batches[1]?.closedSessionIds).toEqual(closed.slice(0, 5));
     expect(Object.keys(batches[2]?.sessionOrderByWorktree ?? {})).toHaveLength(500);
     expect(Object.keys(batches[3]?.sessionOrderByWorktree ?? {})).toHaveLength(2);
+  });
+
+  it('uses the shared import and session-id bounds without splitting boundary input', () => {
+    const closed = Array.from(
+      { length: workspaceTabImportLimits.maxClosedSessionIds },
+      (_, index) => `closed-${index}`
+    );
+    const batches = legacyWorkspaceTabImportBatches(
+      JSON.stringify({ closedSessionIds: closed, sessionOrderByWorktree: {} })
+    );
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.closedSessionIds).toEqual(closed);
+    const overLimit = legacyWorkspaceTabImportBatches(
+      JSON.stringify({
+        closedSessionIds: [...closed, 'overflow'],
+        sessionOrderByWorktree: {},
+      })
+    );
+    expect(overLimit).toHaveLength(2);
+    expect(overLimit[0]?.closedSessionIds).toHaveLength(
+      workspaceTabImportLimits.maxClosedSessionIds
+    );
+    expect(overLimit[1]?.closedSessionIds).toEqual([closed[0]]);
+
+    const maxId = 's'.repeat(workspaceTabSessionIdMaxLength);
+    expect(
+      legacyWorkspaceTabImport(
+        JSON.stringify({ closedSessionIds: [maxId, `${maxId}s`], sessionOrderByWorktree: {} })
+      ).closedSessionIds
+    ).toEqual([maxId]);
   });
 
   it('handles compact summaries without openChats or closedChats during rolling deploys', () => {

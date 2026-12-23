@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema, OCSF_CLASS } from '@kilocode/sts-contracts';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenResponseSchema,
   UTS_ENDPOINTS,
@@ -347,6 +349,58 @@ describe('authorization codes', () => {
       })
     ).toMatchObject({ outcome: 'issued' });
   });
+
+  const invalidExtensionIssuances: {
+    reason: string;
+    scopes: readonly string[];
+    audiences: readonly string[];
+  }[] = [
+    {
+      reason: 'reordered scopes',
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES].reverse(),
+      audiences: [KILO_API_AUDIENCE],
+    },
+    {
+      reason: 'a missing scope',
+      scopes: [KILO_EXTENSION_ORG_AGENT_SCOPES[0]],
+      audiences: [KILO_API_AUDIENCE],
+    },
+    {
+      reason: 'an extra scope',
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES, KILO_API_PROFILE_READ_SCOPE],
+      audiences: [KILO_API_AUDIENCE],
+    },
+    {
+      reason: 'a different audience',
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+      audiences: [KILO_MCP_AUDIENCE],
+    },
+  ];
+
+  it.each(invalidExtensionIssuances)(
+    'refuses an extension organization code with $reason',
+    async ({ scopes, audiences }) => {
+      const accountId = await insertAccount(owner);
+      const orgId = randomUUID();
+      authorityFixture.member(accountId, orgId, 'member');
+      await expect(
+        grants.issueCode({
+          environment,
+          codeHash: sha256(token()),
+          client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: randomBytes(32) },
+          accountId,
+          browserSessionId: null,
+          redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+          audiences,
+          scopes,
+          orgId,
+          codeChallenge: sha256(token()).toString('base64url'),
+          authTime: new Date(),
+          amr: ['passkey'],
+        })
+      ).resolves.toEqual({ outcome: 'invalid_scope' });
+    }
+  );
 
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {
     const accountId = await insertAccount(owner);

@@ -2,9 +2,20 @@ import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockRequestHeaders = new Headers({ cookie: 'session=test' });
+const mockHeaders = jest.fn(async () => mockRequestHeaders);
+const mockGetUserFromAuth = jest.fn<(opts: unknown) => Promise<Record<string, unknown>>>();
+const mockUserOrRedirect = jest.fn<
+  (
+    auth: unknown,
+    path: string,
+    options?: unknown
+  ) => Promise<{
+    id: string;
+    google_user_name: string;
+  }>
+>();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<Record<string, unknown>>>();
 const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
@@ -75,6 +86,7 @@ function hydratedQueryData(node: React.ReactNode, key: string[]): unknown {
 }
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
@@ -83,7 +95,8 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+  getUserFromAuth: mockGetUserFromAuth,
+  userOrRedirect: mockUserOrRedirect,
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: mockIsLocalCodeReviewDevelopmentEnabled,
@@ -109,7 +122,11 @@ describe('PersonalReviewAgentPage prefetch', () => {
     jest.clearAllMocks();
     mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
     mockIsInAutomatedTest = false;
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
+    mockGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-1', google_user_name: 'Test User' },
+      authFailedResponse: null,
+    });
+    mockUserOrRedirect.mockResolvedValue({
       id: 'user-1',
       google_user_name: 'Test User',
     });
@@ -123,10 +140,27 @@ describe('PersonalReviewAgentPage prefetch', () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
-      '/users/sign_in?callbackPath=/code-reviews'
+    const auth = {
+      user: { id: 'user-1', google_user_name: 'Test User' },
+      authFailedResponse: null,
+    };
+    expect(mockHeaders).toHaveBeenCalledTimes(1);
+    expect(mockGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(mockGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders: mockRequestHeaders,
+    });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith(
+      auth,
+      '/users/sign_in?callbackPath=/code-reviews',
+      { requestHeaders: mockRequestHeaders }
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+      auth,
+      headersList: mockRequestHeaders,
+    });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         router: {},

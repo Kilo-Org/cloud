@@ -417,6 +417,53 @@ describe('createTRPCContext revoked-account admission', () => {
     }
   );
 
+  test('reuses a pre-resolved auth without calling getUserFromAuth again', async () => {
+    const headersList = new Headers({ 'x-kilo-client': 'web' });
+    const context = (await createTRPCContext({
+      headersList,
+      auth: {
+        user: { id: 'user-1', blocked_at: null, blocked_reason: null } as never,
+        authFailedResponse: null,
+        signedOrganizationId: '00000000-0000-4000-8000-000000000001',
+        browserSessionFamily: 'uts',
+      },
+    })) as {
+      user: { id: string };
+      signedOrganizationId?: string;
+      browserSessionFamily?: string;
+      headersList: Headers;
+    };
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context.user).toEqual({ id: 'user-1', blocked_at: null, blocked_reason: null });
+    expect(context.signedOrganizationId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(context.browserSessionFamily).toBe('uts');
+    expect(context.headersList).toBe(headersList);
+  });
+
+  test('refuses a blocked pre-resolved account when not admitted for self-cleanup', async () => {
+    const error = await caught(
+      createTRPCContext({
+        headersList: new Headers({ 'x-kilo-client': 'mobile' }),
+        auth: {
+          user: {
+            id: 'user-1',
+            blocked_at: new Date('2026-01-01T00:00:00Z'),
+            blocked_reason: 'policy',
+          } as never,
+          authFailedResponse: null,
+        },
+      })
+    );
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(TRPCError);
+    const trpcError = error as TRPCError;
+    expect(trpcError.code).toBe('FORBIDDEN');
+    expect(trpcError.message).toBe('Account access is blocked');
+    expect(trpcError.cause).toBeInstanceOf(AccountBlockedError);
+  });
+
   // tRPC always resolves a kind for a real request; without one the admission
   // cannot tell a write from a read, so it must not admit.
   test('refuses the account for a cleanup whose request kind is missing', async () => {

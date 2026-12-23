@@ -6,7 +6,9 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -308,6 +310,10 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /** Auth already resolved for this request (for example by a page redirect check). */
+  auth?: GetAuthResponse;
+  /** Request headers already captured for this request; avoids reading `headers()` again. */
+  headersList?: Headers;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -464,7 +470,7 @@ export function readContextAuth(opts: {
  * budget remains.
  */
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
-  const headersList = opts?.req?.headers ?? (await headers());
+  const headersList = opts?.headersList ?? opts?.req?.headers ?? (await headers());
   const startedAt = performance.now();
   const {
     user,
@@ -494,13 +500,15 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } =
+    opts?.auth ??
+    (await readContextAuth({
+      headersList,
+      requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+      info: opts?.info,
+      startedAt,
+      uts: opts?.uts,
+    }));
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),
@@ -508,17 +516,27 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
       cause: new KiloApiUtsRefusal(authFailedResponse, utsRefusal),
     });
   }
+  // A pre-resolved auth may carry a blocked user because the caller opted into
+  // loading it (for example a page that will redirect). The context gate still
+  // refuses the account unless this request is an admitted self-cleanup.
+  const preResolvedBlockedRefusal =
+    opts?.auth !== undefined &&
+    user !== null &&
+    !admitsRefusedAccount(opts.info) &&
+    isBlockedAccount(user);
   // Non-null whenever `user` is null, so the second test only narrows `user`.
   const refusal = contextAuthRefusal(
-    {
-      user,
-      refusalReason,
-      sessionCheckUnavailable,
-      discoveryChallenge:
-        opts?.uts === undefined
-          ? null
-          : (authFailedResponse?.headers.get('www-authenticate') ?? null),
-    },
+    preResolvedBlockedRefusal
+      ? { user: null, refusalReason: 'account_blocked' }
+      : {
+          user,
+          refusalReason,
+          sessionCheckUnavailable,
+          discoveryChallenge:
+            opts?.uts === undefined
+              ? null
+              : (authFailedResponse?.headers.get('www-authenticate') ?? null),
+        },
     headersList
   );
   if (refusal !== null && utsBrowserRefusal === true && authFailedResponse !== null) {

@@ -1,8 +1,9 @@
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { headers } from 'next/headers';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, userOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import {
   IS_IN_AUTOMATED_TEST,
   isLocalCodeReviewDevelopmentEnabled,
@@ -22,7 +23,15 @@ type ReviewAgentPageProps = {
 
 export default async function PersonalReviewAgentPage({ searchParams }: ReviewAgentPageProps) {
   const search = await searchParams;
-  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/code-reviews');
+  const requestHeaders = await headers();
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
+  });
+  const user = await userOrRedirect(auth, '/users/sign_in?callbackPath=/code-reviews', {
+    requestHeaders,
+  });
   const platform = search.platform === 'gitlab' ? 'gitlab' : 'github';
   // Automated browser sessions (for example UX proof captures) enable fake login through
   // DEBUG_SHOW_DEV_UI. Keep the real disconnected onboarding visible there instead of
@@ -41,7 +50,7 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
+      const ctx = await createTRPCContext({ auth, headersList: requestHeaders });
       if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([

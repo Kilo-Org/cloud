@@ -1125,14 +1125,16 @@ export async function gitLabForgeBearer(
       )
     );
   if (!integration) return { kind: 'refused' } as const;
+  if (
+    !configAllowsGitLabProject(integration.config, integration.projectSelected, projectIdNumber)
+  ) {
+    return { kind: 'refused' } as const;
+  }
   // A connection that never carried a binding cannot have revoked one, so it keeps the
   // pre-enrolment STS + Ed25519 assertion for the projects its live config authorizes. Any
   // binding value — malformed, mismatched or revoked — stays on the strict UTS answer.
   if (!hasForgeGrantMetadataKey(integration.metadata, GITLAB_FORGE_GRANT_METADATA_KEY)) {
-    if (
-      !isUnenrolledGitForgeFallbackEnabled() ||
-      !configAllowsGitLabProject(integration.config, integration.projectSelected, projectIdNumber)
-    ) {
+    if (!isUnenrolledGitForgeFallbackEnabled()) {
       return { kind: 'refused' } as const;
     }
     logUnenrolledGitForgeFallback({ platform: 'gitlab', resourceId: integrationId });

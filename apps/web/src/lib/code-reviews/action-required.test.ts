@@ -1,7 +1,16 @@
 const mockSendCodeReviewDisabledEmail = jest.fn();
+const mockGetValidGitLabToken = jest.fn();
+const mockDeleteProjectWebhook = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendCodeReviewDisabledEmail: (...args: unknown[]) => mockSendCodeReviewDisabledEmail(...args),
+}));
+jest.mock('@/lib/integrations/gitlab-service', () => ({
+  getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
+}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/gitlab/adapter'),
+  deleteProjectWebhook: (...args: unknown[]) => mockDeleteProjectWebhook(...args),
 }));
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
@@ -13,8 +22,10 @@ import {
   agent_configs,
   cloud_agent_code_reviews,
   kilocode_users,
+  platform_integrations,
   type User,
 } from '@kilocode/db/schema';
+import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import { and, eq } from 'drizzle-orm';
 import {
   classifyCodeReviewActionRequiredFailure,
@@ -332,17 +343,22 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
           eq(agent_configs.agent_type, 'code_review')
         )
       );
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
     for (const userId of extraUserIds) {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
     }
     mockSendCodeReviewDisabledEmail.mockReset();
+    mockGetValidGitLabToken.mockReset();
+    mockDeleteProjectWebhook.mockReset();
   });
 
   afterAll(async () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function getStoredConfig() {
+  async function getStoredConfig(platform: 'github' | 'gitlab' = 'github') {
     const [config] = await db
       .select()
       .from(agent_configs)
@@ -350,16 +366,32 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
         and(
           eq(agent_configs.owned_by_user_id, testUser.id),
           eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, 'github')
+          eq(agent_configs.platform, platform)
         )
       )
       .limit(1);
     return config;
   }
 
+  async function insertGitLabConfig(config: Record<string, unknown>) {
+    const [inserted] = await db
+      .insert(agent_configs)
+      .values({
+        owned_by_user_id: testUser.id,
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        config,
+        is_enabled: true,
+        created_by: testUser.id,
+      })
+      .returning();
+    return inserted;
+  }
+
   async function seedFailedReview(params: {
     ownerId?: string;
     platform?: 'github' | 'gitlab';
+    platformProjectId?: number;
     errorMessage: string;
     completedAt?: Date;
   }): Promise<string> {
@@ -376,6 +408,7 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
       head_ref: `feature-${id}`,
       head_sha: id,
       platform: params.platform ?? 'github',
+      platform_project_id: params.platformProjectId ?? null,
       status: 'failed',
       error_message: params.errorMessage,
       terminal_reason: 'sandbox_error',
@@ -552,6 +585,210 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
 
     expect(state?.reason).toBe('github_ip_allow_list');
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes only the failing GitLab project when other GitLab projects remain selected', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const gitLabConfig = await insertGitLabConfig({
+      selected_repository_ids: [101, '202', 303],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+        { id: '202', name: 'two', full_name: 'group/two', private: false },
+        { id: 303, name: 'three', full_name: 'group/three', private: false },
+      ],
+    });
+    const grantId = crypto.randomUUID();
+    const boundProject = {
+      credential_id: crypto.randomUUID(),
+      credential_version: 1,
+      token_digest: 'a'.repeat(64),
+    };
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.example.test',
+        uts_forge_grant: {
+          grant_id: grantId,
+          subject_user_id: testUser.id,
+          organization_id: null,
+          provider_account_id: '98',
+          config_id: gitLabConfig?.id,
+          config_revision: gitLabConfig?.config_revision,
+          projects: {
+            '101': boundProject,
+            '202': boundProject,
+            '303': boundProject,
+          },
+        },
+        configured_webhooks: {
+          '101': { hook_id: 11, created_at: '2026-01-01T00:00:00.000Z' },
+          '202': { hook_id: 22, created_at: '2026-01-01T00:00:00.000Z' },
+          '303': { hook_id: 33, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockDeleteProjectWebhook.mockResolvedValue(undefined);
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/two. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: '202',
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    let config = await getStoredConfig('gitlab');
+    expect(config?.is_enabled).toBe(true);
+    expect(config?.config_revision).toBe((gitLabConfig?.config_revision ?? 0) + 1);
+    expect(getCodeReviewActionRequiredState(config)).toBeNull();
+    expect(config?.config).toEqual(
+      expect.objectContaining({
+        selected_repository_ids: [101, 303],
+        manually_added_repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: false },
+          { id: 303, name: 'three', full_name: 'group/three', private: false },
+        ],
+      })
+    );
+    const [integrationAfterRemoval] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
+    const bindingAfterRemoval = readGitLabForgeGrantBinding(integrationAfterRemoval?.metadata);
+    expect(bindingAfterRemoval?.config_revision).toBe(config?.config_revision);
+    expect(Object.keys(bindingAfterRemoval?.projects ?? {})).toEqual(['101', '303']);
+    expect(integrationAfterRemoval?.metadata).toEqual(
+      expect.objectContaining({
+        configured_webhooks: {
+          '101': { hook_id: 11, created_at: '2026-01-01T00:00:00.000Z' },
+          '303': { hook_id: 33, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      })
+    );
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith(
+      'gitlab-token',
+      202,
+      22,
+      'https://gitlab.example.test'
+    );
+    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 202,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    config = await getStoredConfig('gitlab');
+    expect(config?.is_enabled).toBe(true);
+    expect(config?.config_revision).toBe((gitLabConfig?.config_revision ?? 0) + 1);
+    const [integrationAfterRepeat] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, testUser.id));
+    expect(readGitLabForgeGrantBinding(integrationAfterRepeat?.metadata)?.config_revision).toBe(
+      config?.config_revision
+    );
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(config?.config).toEqual(
+      expect.objectContaining({
+        selected_repository_ids: [101, 303],
+        manually_added_repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: false },
+          { id: 303, name: 'three', full_name: 'group/three', private: false },
+        ],
+      })
+    );
+    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
+  });
+
+  it('falls back to disabling the GitLab config when the failing project is the last selected project', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const selection = {
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    };
+    await insertGitLabConfig(selection);
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 101,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const config = await getStoredConfig('gitlab');
+    expect(config?.is_enabled).toBe(false);
+    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    expect(config?.config).toEqual(expect.objectContaining(selection));
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves the failing GitLab project from the review when platformProjectId is omitted', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({ selected_repository_ids: [404, 505] });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+    const reviewId = await seedFailedReview({
+      platform: 'gitlab',
+      platformProjectId: 404,
+      errorMessage,
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const config = await getStoredConfig('gitlab');
+    expect(config?.is_enabled).toBe(true);
+    expect(getCodeReviewActionRequiredState(config)).toBeNull();
+    expect(config?.config).toEqual(expect.objectContaining({ selected_repository_ids: [505] }));
+    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
+  });
+
+  it('falls back to disabling when no valid GitLab project ID can be resolved', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({ selected_repository_ids: [404, 505] });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: 'not-a-uuid',
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const config = await getStoredConfig('gitlab');
+    expect(config?.is_enabled).toBe(false);
+    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    expect(config?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [404, 505] })
+    );
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
   });
 
   it('does not disable when fewer than three repository clone timeouts completed today', async () => {

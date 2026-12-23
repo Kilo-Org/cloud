@@ -1,8 +1,8 @@
 import { githubTaskGraphqlShapes as shapes } from './github-task-graphql-shapes.js';
+import { parseGitHubGraphqlDocument } from './github-graphql-parse-cache.js';
 import {
   Kind,
   OperationTypeNode,
-  parse,
   valueFromASTUntyped,
   type ArgumentNode,
   type FragmentDefinitionNode,
@@ -169,7 +169,7 @@ export function authorizeGitHubTaskGraphql(
   const request = requestSchema.safeParse(body);
   if (!request.success) return deny('invalid_upstream_request');
   try {
-    const document = parse(request.data.query, { maxTokens: 4096 });
+    const document = parseGitHubGraphqlDocument(request.data.query);
     const operations = document.definitions.filter(
       definition => definition.kind === Kind.OPERATION_DEFINITION
     );

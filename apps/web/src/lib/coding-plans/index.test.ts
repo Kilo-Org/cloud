@@ -1043,6 +1043,10 @@ describe('coding plans', () => {
       .select()
       .from(coding_plan_subscriptions)
       .where(eq(coding_plan_subscriptions.id, activation.subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation failure' })
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     await terminateCodingPlanImmediately(activation.subscriptionId);
 
     let [credential] = await db
@@ -1052,6 +1056,7 @@ describe('coding plans', () => {
     expect(credential.status).toBe('revocation_pending');
     expect(credential.upstream_plan_id).toBe('byteplus-revoke-plan');
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.last_revocation_error).toBeNull();
 
     await markCredentialManuallyRevoked(subscription.key_inventory_id!);
     [credential] = await db

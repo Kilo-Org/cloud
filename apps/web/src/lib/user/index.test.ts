@@ -11119,6 +11119,10 @@ describe('User', () => {
         })
         .returning();
 
+      await db
+        .update(coding_plan_key_inventory)
+        .set({ last_revocation_error: 'stale revocation failure' })
+        .where(eq(coding_plan_key_inventory.id, inventoryKey.id));
       await db.insert(coding_plan_subscriptions).values({
         user_id: user.id,
         plan_id: 'minimax-token-plan-plus',
@@ -11153,6 +11157,7 @@ describe('User', () => {
       expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
+      expect(retainedInventory.last_revocation_error).toBeNull();
 
       const byokKeys = await db
         .select()

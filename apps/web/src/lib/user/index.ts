@@ -37,6 +37,7 @@ import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
+import { cancelCodingPlanSubscriptionsForAccountDeletion } from '@/lib/coding-plans/subscription-lifecycle';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   resolveSsoAuthorityForDomain,
@@ -200,7 +201,6 @@ import {
   stripe_dispute_cases,
   stripe_early_fraud_warning_cases,
   coding_plan_availability_intents,
-  coding_plan_subscriptions,
   operation_ledgers,
   analytics_event_outbox,
   device_session_realtime_closes,
@@ -2837,40 +2837,7 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  await tx.execute(sql`
-     UPDATE coding_plan_key_inventory
-     SET status = 'revocation_pending',
-         encrypted_api_key_envelope = NULL,
-         assigned_to_user_id = NULL,
-         revocation_requested_at = now(),
-        last_revocation_error = NULL,
-        updated_at = now()
-    WHERE id IN (
-      SELECT key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE user_id = ${userId}
-        AND status IN ('active', 'past_due')
-        AND key_inventory_id IS NOT NULL
-    )
-  `);
-  await tx
-    .update(coding_plan_subscriptions)
-    .set({
-      status: 'canceled',
-      canceled_at: sql`now()`,
-      cancellation_reason: 'account_deleted',
-      installed_byok_key_id: null,
-      cancel_at_period_end: false,
-      past_due_started_at: null,
-      payment_grace_expires_at: null,
-      auto_top_up_attempted_for_due: null,
-    })
-    .where(
-      and(
-        eq(coding_plan_subscriptions.user_id, userId),
-        inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
-      )
-    );
+  await cancelCodingPlanSubscriptionsForAccountDeletion(tx, userId, new Date().toISOString());
   const githubSigningKeys = await tx
     .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
     .from(user_github_app_tokens)

@@ -874,6 +874,14 @@ describe('Coding Plan billing lifecycle cron', () => {
 
   it('ends user-canceled access at period end and queues credential revocation', async () => {
     const { subscriptionId } = await createSubscription(COST_MICRODOLLARS);
+    const [before] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation failure' })
+      .where(eq(coding_plan_key_inventory.id, before.key_inventory_id!));
     await db
       .update(coding_plan_subscriptions)
       .set({ cancel_at_period_end: true })
@@ -896,7 +904,46 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(credential.status).toBe('revocation_pending');
     expect(credential.upstream_plan_id).toEqual(expect.any(String));
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.last_revocation_error).toBeNull();
     expect(maybePerformAutoTopUp).not.toHaveBeenCalled();
+  });
+
+  it('cancels a single due subscription with the same credential cleanup', async () => {
+    const { subscriptionId } = await createSubscription(COST_MICRODOLLARS);
+    const [before] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation failure' })
+      .where(eq(coding_plan_key_inventory.id, before.key_inventory_id!));
+    await db
+      .update(coding_plan_subscriptions)
+      .set({ cancel_at_period_end: true })
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+
+    await expect(
+      processCodingPlanCancellationAtPeriodEnd(db, subscriptionId, new Date().toISOString())
+    ).resolves.toBe(true);
+
+    const [subscription] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    const [credential] = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
+    const installedKeys = await db
+      .select()
+      .from(byok_api_keys)
+      .where(eq(byok_api_keys.id, before.installed_byok_key_id!));
+    expect(subscription.status).toBe('canceled');
+    expect(subscription.installed_byok_key_id).toBeNull();
+    expect(installedKeys).toHaveLength(0);
+    expect(credential.status).toBe('revocation_pending');
+    expect(credential.last_revocation_error).toBeNull();
   });
 
   it('rechecks an extended cancellation deadline after a stale sweep selection', async () => {
@@ -955,6 +1002,14 @@ describe('Coding Plan billing lifecycle cron', () => {
 
   it('terminates unfunded renewal immediately when auto-top-up is disabled', async () => {
     const { subscriptionId } = await createSubscription();
+    const [before] = await db
+      .select()
+      .from(coding_plan_subscriptions)
+      .where(eq(coding_plan_subscriptions.id, subscriptionId));
+    await db
+      .update(coding_plan_key_inventory)
+      .set({ last_revocation_error: 'stale revocation failure' })
+      .where(eq(coding_plan_key_inventory.id, before.key_inventory_id!));
 
     const summary = await runCodingPlanBillingLifecycleCron(db);
     const [subscription] = await db
@@ -971,6 +1026,7 @@ describe('Coding Plan billing lifecycle cron', () => {
     expect(subscription.cancellation_reason).toBe('insufficient_credits');
     expect(credential.status).toBe('revocation_pending');
     expect(credential.encrypted_api_key_envelope).toBeNull();
+    expect(credential.last_revocation_error).toBeNull();
   });
 
   it('allows one past-due grace period and one auto-top-up attempt', async () => {

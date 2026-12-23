@@ -59,38 +59,43 @@ export function formatDateOnly(date: Date | string): string {
   }).format(dateObj);
 }
 
+export const PAYMENT_METHOD_BADGE_VARIANTS: Record<
+  PaymentMethodStatus,
+  'default' | 'secondary' | 'outline'
+> = {
+  'stytch welcome credits': 'outline',
+  'has hold': 'default',
+  none: 'outline',
+  'eligible for hold': 'default',
+  'prev. eligible': 'secondary',
+  'all deleted': 'outline',
+  'has ineligible': 'outline',
+};
+
+export const PAYMENT_METHOD_STATUS_DESCRIPTIONS: Record<PaymentMethodStatus, string> = {
+  'stytch welcome credits': 'User has received all free welcome credits from Stytch approval',
+  'has hold': 'User has a novel payment method with a successful hold',
+  none: 'User has no payment methods on file',
+  'eligible for hold':
+    'User has a payment method eligible for free tier credits, but has no hold yet',
+  'prev. eligible': 'User previously had a free-tier eligible payment method but removed it',
+  'all deleted': 'User had payment methods but all have been removed; none were free-tier eligible',
+  'has ineligible':
+    'User has active payment methods, but none eligible for free credits (that requires a not-seen-before payment method and successful hold)',
+};
+
 export function getPaymentMethodBadgeVariant(
   status?: PaymentMethodStatus
 ): 'default' | 'secondary' | 'outline' {
-  switch (status) {
-    case 'eligible for hold':
-      return 'default';
-    case 'has hold':
-      return 'default';
-    case 'prev. eligible':
-      return 'secondary';
-    default:
-      return 'outline';
+  if (!status || !Object.hasOwn(PAYMENT_METHOD_BADGE_VARIANTS, status)) {
+    return 'outline';
   }
+  return PAYMENT_METHOD_BADGE_VARIANTS[status];
 }
 
-export function getPaymentMethodStatusDescription(status?: PaymentMethodStatus) {
-  switch (status) {
-    case 'stytch welcome credits':
-      return 'User has received all free welcome credits from Stytch approval';
-    case 'eligible for hold':
-      return 'User has a payment method eligible for free tier credits, but has no hold yet';
-    case 'has hold':
-      return 'User has a novel payment method with a successful hold';
-    case 'prev. eligible':
-      return 'User previously had a free-tier eligible payment method but removed it';
-    case 'all deleted':
-      return 'User had payment methods but all have been removed; none were free-tier eligible';
-    case 'has ineligible':
-      return 'User has active payment methods, but none eligible for free credits (that requires a not-seen-before payment method and successful hold)';
-    case 'none':
-      return 'User has no payment methods on file';
-    default:
-      return null;
+export function getPaymentMethodStatusDescription(status?: PaymentMethodStatus): string | null {
+  if (!status || !Object.hasOwn(PAYMENT_METHOD_STATUS_DESCRIPTIONS, status)) {
+    return null;
   }
+  return PAYMENT_METHOD_STATUS_DESCRIPTIONS[status];
 }

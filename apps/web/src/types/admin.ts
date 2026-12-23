@@ -7,7 +7,7 @@ import type {
   OrganizationMembership,
   AutoTopUpConfig,
 } from '@kilocode/db/schema';
-import type { describePaymentMethods } from '@kilocode/web-shared/lib/admin-utils-serverside';
+import type { PaymentMethodStatus } from '@kilocode/web-shared/lib/payment-method-status';
 import type { UtsRecoveryState } from '@/lib/user/uts-recovery-state';
 import { OrganizationSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { type BalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -15,7 +15,7 @@ import type { PaginationMetadata } from '@kilocode/web-shared/types/pagination';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { ClientUser } from '@/lib/user/client-user';
 
-export type PaymentMethodStatus = Awaited<ReturnType<typeof describePaymentMethods>>;
+export type { PaymentMethodStatus };
 
 export type HasPaymentStatus = {
   paymentMethodStatus: PaymentMethodStatus;

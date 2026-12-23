@@ -266,6 +266,9 @@ const TRANSIENT_RETRY_DELAY_MS = 250;
 // inside that budget, so a hung request ends here with a typed error instead of
 // at the gateway timeout. Jev p95 is under 1 s.
 const ATTEMPT_TIMEOUT_MS = 2_000;
+// Below this, a retry can only race the gateway timeout and would spend the
+// caller's remaining budget for no useful chance of an answer.
+const MIN_RETRY_ATTEMPT_MS = 500;
 
 async function postSystemOne(
   client: SystemOneClient,
@@ -305,20 +308,32 @@ export async function requestSystemOne(
   client: SystemOneClient,
   request: unknown,
   model: string,
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; maxTotalMs?: number } = {}
 ): Promise<Response> {
   const body = JSON.stringify(request);
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS;
-  let response = await postSystemOne(client, body, model, timeoutMs);
+  const startedAt = performance.now();
+  const firstAttemptTimeoutMs =
+    options.maxTotalMs === undefined ? timeoutMs : Math.min(timeoutMs, options.maxTotalMs);
+  let response = await postSystemOne(client, body, model, firstAttemptTimeoutMs);
   // One quick retry absorbs a rate-limit or provider blip; the gateway waits on
   // this decision, so the retry stays single and short. Failed HTTP calls are
   // not billed, so no cost is carried over.
   if (isTransientFailure(response)) {
     if (response instanceof Response) await response.body?.cancel();
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS);
-    await promise;
-    response = await postSystemOne(client, body, model, timeoutMs);
+    const retryTimeoutMs =
+      options.maxTotalMs === undefined
+        ? timeoutMs
+        : Math.min(
+            timeoutMs,
+            options.maxTotalMs - (performance.now() - startedAt) - TRANSIENT_RETRY_DELAY_MS
+          );
+    if (options.maxTotalMs === undefined || retryTimeoutMs >= MIN_RETRY_ATTEMPT_MS) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS);
+      await promise;
+      response = await postSystemOne(client, body, model, retryTimeoutMs);
+    }
   }
   if (response instanceof ClassifierRunError) throw response;
 
@@ -338,12 +353,14 @@ export async function classifyWithSystemOne(
   client: SystemOneClient,
   input: NormalizedClassifierInput,
   classifierModel: string,
-  provider?: ClassifierProvider
+  provider?: ClassifierProvider,
+  options: { maxTotalMs?: number } = {}
 ): Promise<ClassifierRunResult> {
   const response = await requestSystemOne(
     client,
     buildClassifierRequest(input, classifierModel, provider),
-    classifierModel
+    classifierModel,
+    options
   );
 
   const responseBody: unknown = await response.json().catch(() => null);

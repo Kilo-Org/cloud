@@ -115,6 +115,35 @@ function decisionVariant(decision: AutoRoutingDecision): string | null {
 // warm-up in logs.
 let isolateRequestSeq = 0;
 
+// The gateway aborts /decide at 5 s; leave margin for network RTT.
+const DECIDE_CLASSIFIER_BUDGET_MS = 4_200;
+// A cold Durable Object read can take over a second and almost always returns
+// nothing, so classification starts without it once this elapses.
+const COLD_CACHE_READ_BUDGET_MS = 500;
+
+async function readConversationStateWithinBudget(
+  cacheReadSettled: Promise<ConversationState | undefined>,
+  executionCtx: ExecutionContext,
+  remainingMs: number
+): Promise<ConversationState> {
+  if (remainingMs <= 0) {
+    executionCtx.waitUntil(cacheReadSettled);
+    return { classification: null, sticky: null };
+  }
+  const timedOut = Promise.withResolvers<'timeout'>();
+  const timer = setTimeout(() => timedOut.resolve('timeout'), remainingMs);
+  try {
+    const result = await Promise.race([cacheReadSettled, timedOut.promise]);
+    if (result === 'timeout') {
+      executionCtx.waitUntil(cacheReadSettled);
+      return { classification: null, sticky: null };
+    }
+    return result ?? { classification: null, sticky: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function decisionResponse(
   classification: ClassifierOutput,
   normalized: NormalizedClassifierInput,
@@ -446,7 +475,8 @@ async function classifyAndRecordUsage(
   c: Context<HonoEnv>,
   payload: MirrorPayload & Pick<AutoRoutingPreviewRequest, 'classifierProvider'>,
   identity: ClassifierUsageIdentity,
-  usageCreatedAt: string
+  usageCreatedAt: string,
+  maxTotalMs?: number
 ): Promise<ClassifierRunResult> {
   try {
     const classifier = await classifyNormalizedInput(
@@ -454,7 +484,8 @@ async function classifyAndRecordUsage(
       payload.input,
       identity.classifierModel,
       c.executionCtx,
-      payload.classifierProvider
+      payload.classifierProvider,
+      maxTotalMs
     );
     c.executionCtx.waitUntil(
       recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
@@ -510,7 +541,13 @@ export async function runDecision(
       requestStart,
       requestedModel: target.requestedModel,
     };
-    return classifyAndRecordUsage(c, payload, identity, usageCreatedAt);
+    return classifyAndRecordUsage(
+      c,
+      payload,
+      identity,
+      usageCreatedAt,
+      Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt))
+    );
   };
 
   const preparedClassification = (async (): Promise<{
@@ -570,19 +607,23 @@ export async function runDecision(
       c.executionCtx.waitUntil(speculative.promise);
     }
     const cacheReadStartedAt = performance.now();
-    const cacheReadPromise = readConversationState(
+    let cacheReadDone = false;
+    const cacheReadSettled = readConversationState(
       c.env,
       ctx.conversationKey,
       hashes.exact,
       classifierModel,
       scope
-    );
-    const cacheReadSettled = cacheReadPromise.then(
+    ).then(
       state => {
+        cacheReadDone = true;
         timings.cacheReadMs = performance.now() - cacheReadStartedAt;
         return state;
       },
-      () => undefined
+      () => {
+        cacheReadDone = true;
+        return undefined;
+      }
     );
     const canRaceColdCacheRead =
       payload.sessionId == null &&
@@ -618,7 +659,17 @@ export async function runDecision(
         };
       }
     }
-    const { classification: cached, sticky } = await cacheReadPromise;
+    const cacheState = cacheReadDone
+      ? await cacheReadSettled
+      : await readConversationStateWithinBudget(
+          cacheReadSettled,
+          c.executionCtx,
+          COLD_CACHE_READ_BUDGET_MS - (performance.now() - cacheReadStartedAt)
+        );
+    const { classification: cached, sticky } = cacheState ?? {
+      classification: null,
+      sticky: null,
+    };
     timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {

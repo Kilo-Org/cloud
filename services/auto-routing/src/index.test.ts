@@ -507,7 +507,8 @@ describe('auto routing worker', () => {
         payload.input,
         expect.any(String),
         executionCtx,
-        classifierProvider
+        classifierProvider,
+        undefined
       );
     });
 
@@ -1429,7 +1430,8 @@ describe('auto routing worker', () => {
       normalizedInput,
       'typesafe/jev-1.13',
       executionCtx,
-      undefined
+      undefined,
+      expect.any(Number)
     );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],
@@ -1834,6 +1836,30 @@ describe('auto routing worker', () => {
       cost: 0,
       classifierResult: { classification: mockClassification },
     });
+  });
+
+  it('starts classification within the cold cache read budget when the state read is slow', async () => {
+    const slowCacheRead = Promise.withResolvers<TestConversationState>();
+    cacheReadConversationState.mockReturnValueOnce(slowCacheRead.promise);
+    const pending = decideRequest(mirrorPayload());
+    try {
+      await vi.waitFor(() => expect(classifyNormalizedInput).toHaveBeenCalledTimes(1), {
+        timeout: 2_000,
+        interval: 10,
+      });
+      const budgetMs = classifyNormalizedInput.mock.calls[0][5];
+      expect(budgetMs).toBeGreaterThanOrEqual(500);
+      expect(budgetMs).toBeLessThan(4_200);
+      const response = await pending;
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        cost: 0,
+        classifierResult: { classification: mockClassification },
+      });
+    } finally {
+      slowCacheRead.resolve(conversationState());
+    }
+    await drainBackgroundTasks();
   });
 
   describe('turn-one speculative classification', () => {

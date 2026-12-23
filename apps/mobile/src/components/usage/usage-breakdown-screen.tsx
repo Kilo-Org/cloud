@@ -294,6 +294,7 @@ export function UsageBreakdownView({
   const exportDisabled =
     exportPending || errorView !== null || rows === undefined || rows.length === 0;
   const showHistoryNotice = historyPartial && errorView === null && rows !== undefined;
+  const showTruncatedNotice = truncated && errorView === null && rows !== undefined;
 
   const handleDimensionChange = (next: UsageBreakdownDimension) => {
     onDimensionChange(next);
@@ -325,25 +326,27 @@ export function UsageBreakdownView({
     );
   } else if (rows === undefined) {
     body = (
-      <View className="flex-1 px-4">
-        <View className="overflow-hidden rounded-xl">
-          {SKELETON_ROWS.map((row, index) => (
-            <RowGroupItem
-              key={row}
-              position={rowGroupPosition({
-                first: index === 0,
-                last: index === SKELETON_ROWS.length - 1,
-              })}
-            >
-              <RowSkeleton subtitle rowFrame lines={activeDimension === 'none' ? 2 : 3} />
-            </RowGroupItem>
-          ))}
+      <View className="flex-1" style={sideInsetStyle}>
+        <View className="px-4">
+          <View className="overflow-hidden rounded-xl">
+            {SKELETON_ROWS.map((row, index) => (
+              <RowGroupItem
+                key={row}
+                position={rowGroupPosition({
+                  first: index === 0,
+                  last: index === SKELETON_ROWS.length - 1,
+                })}
+              >
+                <RowSkeleton subtitle rowFrame lines={activeDimension === 'none' ? 2 : 3} />
+              </RowGroupItem>
+            ))}
+          </View>
         </View>
       </View>
     );
   } else if (sortedRows.length === 0) {
     body = (
-      <View className="flex-1">
+      <View className="flex-1" style={sideInsetStyle}>
         <EmptyState
           icon={Rows3}
           title={t('usage.breakdown.emptyTitle')}
@@ -419,7 +422,7 @@ export function UsageBreakdownView({
                     })}
               </Text>
             )}
-            {truncated && <Text variant="caption">{t('usage.compute.truncated')}</Text>}
+            {showTruncatedNotice && <Text variant="caption">{t('common.truncated')}</Text>}
           </View>
           {activeFilters.length > 0 &&
             onRemoveFilter !== undefined &&

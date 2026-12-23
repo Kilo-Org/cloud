@@ -55,6 +55,8 @@ const orgState = vi.hoisted(() => {
   return state;
 });
 
+const orgWithMembersCalls = vi.hoisted(() => [] as (string | null)[]);
+
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   isMoneyRole: (role?: string) => role === 'owner' || role === 'billing_manager',
   useOrgBoundary: () => ({
@@ -66,7 +68,10 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
     orgs: orgState.org === null ? [] : [orgState.org],
     isLoading: false,
   }),
-  useOrgWithMembers: () => ({ data: undefined, isPending: false }),
+  useOrgWithMembers: (organizationId: string | null) => {
+    orgWithMembersCalls.push(organizationId);
+    return { data: undefined, isPending: false };
+  },
 }));
 
 vi.mock('@/lib/hooks/use-org-deep-link-selection', () => ({
@@ -247,6 +252,7 @@ beforeEach(() => {
   orgState.role = 'owner';
   orgState.organizationId = 'org-1';
   orgState.org = { organizationId: 'org-1' };
+  orgWithMembersCalls.length = 0;
   exportState.exportUsageTableCsv.mockReset();
   exportState.exportUsageTableCsv.mockResolvedValue(undefined);
   toastState.success.mockReset();
@@ -422,8 +428,21 @@ describe('UsageBreakdownView sorting and grouping', () => {
     expect(partialText).toContain(
       i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' })
     );
-    expect(partialText).toContain(i18n.t('usage.compute.truncated'));
+    expect(partialText).toContain(i18n.t('common.truncated'));
     partial.unmount();
+
+    const failed = await renderWithProviders(
+      createElement(
+        UsageBreakdownView,
+        viewProps({
+          error: { data: { code: 'INTERNAL_SERVER_ERROR', message: 'failed' } },
+          truncated: true,
+        })
+      )
+    );
+    const failedText = failed.renderer.root.findAll(type('Text')).map(node => node.props.children);
+    expect(failedText).not.toContain(i18n.t('common.truncated'));
+    failed.unmount();
 
     const notBuilt = await renderWithProviders(
       createElement(
@@ -518,6 +537,42 @@ describe('UsageBreakdownScreen connected export and scope', () => {
       (clear.props.onPress as () => void)();
     });
     expect(tableState.calls.at(-1)?.[3]).toEqual(clearUsageFilters());
+    ui.unmount();
+  });
+
+  it('removes one active filter chip without clearing the others', async () => {
+    tableState.rows = ROWS;
+    const filters = addUsageFilter(
+      addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model'),
+      'model',
+      'include',
+      'beta/model'
+    );
+    const initial: UsageBreakdownParams = { range: '30d', dimension: 'model', filters };
+    const ui = await renderWithProviders(createElement(PersonalUsageBreakdownScreen, { initial }));
+    const chip = ui.renderer.root.find(
+      node =>
+        Object.is(node.type, 'Button') &&
+        node.props.testID === 'usage-filter-chip-model-include-acme/model'
+    );
+    act(() => {
+      (chip.props.onPress as () => void)();
+    });
+    expect(tableState.calls.at(-1)?.[3]).toEqual(
+      addUsageFilter(clearUsageFilters(), 'model', 'include', 'beta/model')
+    );
+    ui.unmount();
+  });
+
+  it('loads member labels for an org-wide user filter outside the user grouping', async () => {
+    tableState.rows = ROWS;
+    const filters = addUsageFilter(clearUsageFilters(), 'user', 'include', 'user-a');
+    const initial: UsageBreakdownParams = { range: '30d', dimension: 'model', filters };
+    const ui = await renderWithProviders(
+      createElement(OrganizationUsageBreakdownScreen, { initial })
+    );
+    expect(orgWithMembersCalls.at(-1)).toBe('org-1');
+    expect(tableState.calls.at(-1)?.[3]).toEqual(filters);
     ui.unmount();
   });
 

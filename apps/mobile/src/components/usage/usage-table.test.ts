@@ -148,6 +148,30 @@ describe('sortUsageTableRows', () => {
     expect(sorted.map(item => item.dimensions.user)).toEqual(['user-b', 'user-a']);
   });
 
+  it('sorts dimension labels with the locale-aware collator', () => {
+    const zebra = row({
+      datetime: '2026-12-18T00:00:00.000Z',
+      dimensions: { user: 'user-z' },
+    });
+    const inspect = row({
+      datetime: '2026-12-17T00:00:00.000Z',
+      dimensions: { user: 'user-i' },
+    });
+    const sorted = sortUsageTableRows(
+      [zebra, inspect],
+      { key: 'dimension', direction: 'asc' },
+      'user',
+      {
+        locale: 'tr',
+        userLabels: new Map([
+          ['user-z', 'Zebra'],
+          ['user-i', 'İnspect Usage'],
+        ]),
+      }
+    );
+    expect(sorted.map(item => item.dimensions.user)).toEqual(['user-i', 'user-z']);
+  });
+
   it('resets a dimension sort when grouping switches to none', () => {
     const dimensionSort = { key: 'dimension' as const, direction: 'asc' as const };
     expect(normalizeUsageTableSort(dimensionSort, 'none')).toEqual({

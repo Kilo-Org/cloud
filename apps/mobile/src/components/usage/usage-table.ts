@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { type UsageScope, type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
 import { type UsageRange } from '@/lib/hooks/usage-window';
+import { collator } from '@/lib/intl-cache';
 
 import {
   clearUsageFilters,
@@ -196,41 +197,42 @@ function dimensionLabel(
   return formatUsageTableDimensionValue(dimension, dimensionValue(row, dimension), options);
 }
 
+type SortEntry = Readonly<{
+  row: UsageTableRow;
+  label: string | null;
+}>;
+
 type ComparePrimaryContext = Readonly<{
   key: UsageTableSortKey;
-  dimension: UsageBreakdownDimension;
-  formatOptions: FormatDimensionValueOptions;
+  labelCollator: Intl.Collator | null;
 }>;
 
 function comparePrimary(
-  left: UsageTableRow,
-  right: UsageTableRow,
-  { key, dimension, formatOptions }: ComparePrimaryContext
+  left: SortEntry,
+  right: SortEntry,
+  { key, labelCollator }: ComparePrimaryContext
 ): number {
   switch (key) {
     case 'datetime': {
-      return compareText(left.datetime, right.datetime);
+      return compareText(left.row.datetime, right.row.datetime);
     }
     case 'dimension': {
-      if (dimension === 'none') {
+      if (labelCollator === null) {
         return 0;
       }
-      return compareText(
-        dimensionLabel(left, dimension, formatOptions),
-        dimensionLabel(right, dimension, formatOptions)
-      );
+      return labelCollator.compare(left.label ?? '', right.label ?? '');
     }
     case 'cost': {
-      return left.costMicrodollars - right.costMicrodollars;
+      return left.row.costMicrodollars - right.row.costMicrodollars;
     }
     case 'requests': {
-      return left.requestCount - right.requestCount;
+      return left.row.requestCount - right.row.requestCount;
     }
     case 'inputTokens': {
-      return left.inputTokens - right.inputTokens;
+      return left.row.inputTokens - right.row.inputTokens;
     }
     case 'outputTokens': {
-      return left.outputTokens - right.outputTokens;
+      return left.row.outputTokens - right.row.outputTokens;
     }
     default: {
       return 0;
@@ -270,17 +272,25 @@ export function sortUsageTableRows(
 ): UsageTableRow[] {
   const active = normalizeUsageTableSort(sort, dimension);
   const direction = active.direction === 'asc' ? 1 : -1;
-  return [...rows].sort((left, right) => {
-    const primary = comparePrimary(left, right, {
-      key: active.key,
-      dimension,
-      formatOptions,
-    });
-    if (primary !== 0) {
-      return primary * direction;
-    }
-    return compareTieBreak(left, right);
-  });
+  const dimensionColumn = active.key === 'dimension' && dimension !== 'none' ? dimension : null;
+  const labelCollator =
+    dimensionColumn === null ? null : collator(formatOptions.locale, { sensitivity: 'base' });
+  const entries: SortEntry[] = rows.map(row => ({
+    row,
+    label: dimensionColumn === null ? null : dimensionLabel(row, dimensionColumn, formatOptions),
+  }));
+  return entries
+    .sort((left, right) => {
+      const primary = comparePrimary(left, right, {
+        key: active.key,
+        labelCollator,
+      });
+      if (primary !== 0) {
+        return primary * direction;
+      }
+      return compareTieBreak(left.row, right.row);
+    })
+    .map(entry => entry.row);
 }
 
 /** The localized cell text for one row dimension value. */

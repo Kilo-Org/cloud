@@ -2006,12 +2006,14 @@ test('a stray or unproxied DNS record in the dedicated zone pages through watch'
   assert.match(unproxiedOut.payload, /is not proxied/);
 });
 
-test('apex NS and SOA records stay quiet beside a proxied watched hostname', async () => {
+test('apex NS, SOA and CAA records stay quiet beside a proxied watched hostname', async () => {
   for (const type of ['A', 'AAAA', 'CNAME']) {
     const stub = stubFetch({
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        { id: 'dns-caa-1', name: 'kilo-sts.dev', type: 'CAA', proxied: false },
+        { id: 'dns-caa-2', name: 'kilo-sts.dev', type: 'CAA', proxied: false },
         { id: 'dns-sts', name: STS_HOSTNAME, type, proxied: true },
       ],
     });
@@ -2021,7 +2023,7 @@ test('apex NS and SOA records stay quiet beside a proxied watched hostname', asy
   }
 });
 
-test('a non-apex NS record is a dns-record finding while apex NS and SOA stay clean', () => {
+test('a non-apex NS or CAA record is a dns-record finding while apex NS, SOA and CAA stay clean', () => {
   const base = {
     routes: null,
     domains: null,
@@ -2037,6 +2039,7 @@ test('a non-apex NS record is a dns-record finding while apex NS and SOA stay cl
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-soa', name: 'kilo-sts.dev', type: 'SOA', proxied: false },
+        { id: 'dns-caa', name: 'kilo-sts.dev', type: 'CAA', proxied: false },
         { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
       ],
       wafRules: [],
@@ -2049,14 +2052,37 @@ test('a non-apex NS record is a dns-record finding while apex NS and SOA stay cl
       dnsRecords: [
         { id: 'dns-ns', name: 'kilo-sts.dev', type: 'NS', proxied: false },
         { id: 'dns-sub-ns', name: 'sub.kilo-sts.dev', type: 'NS', proxied: false },
+        { id: 'dns-sub-caa', name: 'sub.kilo-sts.dev', type: 'CAA', proxied: false },
         { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
       ],
       wafRules: [],
     },
   });
-  assert.equal(delegated.length, 1);
+  assert.equal(delegated.length, 2);
   assert.equal(delegated[0].kind, 'dns-record');
   assert.match(delegated[0].message, /sub\.kilo-sts\.dev/);
+  assert.equal(delegated[1].kind, 'dns-record');
+  assert.match(delegated[1].message, /sub\.kilo-sts\.dev/);
+});
+
+test('integrity finding messages over 120 chars are not truncated mid-sentence in Slack payload', async () => {
+  const stub = stubFetch({
+    dnsRecords: [
+      {
+        id: '4b5950d34345ecbff052e55ad8281c2c',
+        name: 'stray.kilo-sts.dev',
+        type: 'A',
+        proxied: true,
+      },
+      { id: 'dns-sts', name: STS_HOSTNAME, type: 'A', proxied: true },
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(
+    outputs.payload,
+    /DNS record stray\.kilo-sts\.dev \(id 4b5950d34345ecbff052e55ad8281c2c\) exists in the dedicated STS zone of sts\.kilo-sts\.dev; only that hostname may/
+  );
 });
 
 test('STS_WATCH_ZONE_ID pointing at the retired shared zone fails closed', async () => {

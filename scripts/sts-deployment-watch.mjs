@@ -328,13 +328,13 @@ export function unexpectedDeployments(deployments, spans, since) {
 }
 
 /** Cloudflare-supplied text for a Slack mrkdwn field: no markup, no code-span breakout. */
-export function escapeMrkdwn(value) {
+export function escapeMrkdwn(value, maxLength = 120) {
   return String(value ?? 'unknown')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/[`*_~]/g, '')
-    .slice(0, 120);
+    .slice(0, maxLength);
 }
 
 /** A ledger-safe, stable part of an integrity key, derived from Cloudflare-supplied text. */
@@ -418,11 +418,12 @@ export function integrityFindings({
   if (zone !== null) {
     let hasRecord = false;
     for (const record of zone.dnsRecords ?? []) {
-      // Cloudflare always lists the apex NS and SOA records; they can never be proxied and
-      // name the zone, not a stray hostname, so they are not findings. A non-apex NS record
-      // delegates a subdomain away, so only the apex is exempt.
+      // Cloudflare always lists the apex NS and SOA records, and apex CAA records restrict
+      // which CAs may issue certificates for the zone; none can be proxied or name a stray
+      // hostname, so they are not findings. Non-apex NS or CAA records can delegate or
+      // override a subdomain, so only the apex is exempt.
       if (
-        (record.type === 'NS' || record.type === 'SOA') &&
+        (record.type === 'NS' || record.type === 'SOA' || record.type === 'CAA') &&
         record.name.toLowerCase().replace(/\.$/, '') === DEDICATED_ZONE_APEX
       )
         continue;
@@ -520,7 +521,7 @@ export function slackPayload({ found, clamped, clampReason, since, integrity = [
     const by = deployment.annotations?.['workers/triggered_by'];
     return `• ${script} deployment ${escapeMrkdwn(deployment.id)} at ${escapeMrkdwn(deployment.created_on)}, source ${escapeMrkdwn(deployment.source)}, triggered by ${escapeMrkdwn(by)}`;
   });
-  for (const finding of integrity) lines.push(`• ${escapeMrkdwn(finding.message)}`);
+  for (const finding of integrity) lines.push(`• ${escapeMrkdwn(finding.message, 300)}`);
   if (clamped) {
     const why =
       clampReason === 'exhausted'

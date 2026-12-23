@@ -951,7 +951,8 @@ const GitHubOAuthTokenResponseSchema = z.object({
 export async function exchangeGitHubOAuthCode(
   code: string,
   appType: GitHubAppType = 'standard',
-  codeVerifier?: string
+  codeVerifier?: string,
+  redirectUri?: string
 ): Promise<{
   id: string;
   login: string;
@@ -974,6 +975,8 @@ export async function exchangeGitHubOAuthCode(
         client_id: credentials.clientId,
         client_secret: credentials.clientSecret,
         code,
+        grant_type: 'authorization_code',
+        ...(redirectUri ? { redirect_uri: redirectUri } : {}),
         ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
       }),
     });

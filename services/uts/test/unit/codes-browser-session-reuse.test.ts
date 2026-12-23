@@ -3,6 +3,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
@@ -444,6 +445,24 @@ describe('codes browser session query reuse', () => {
 
     // The mobile pending read still needs a browser-selected SSO proof; the audience gate passes.
     expect(result).toEqual({ outcome: 'access_denied' });
+  });
+
+  it('issueCode follows the canonical MCP audience contract value', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        client: { kind: 'third_party', clientId: CLIENT_ID, consentId: CONSENT_ID },
+        audiences: [KILO_MCP_AUDIENCE],
+        scopes: [MCP_SCOPE],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    // Passing the audience gate reaches the MCP consent lookup; an inline literal would reject
+    // with invalid_scope before it.
+    expect(result).toEqual({ outcome: 'consent_required' });
   });
 
   it('issueCode fails retryably on an unavailable approving-session connection authority', async () => {

@@ -102,6 +102,12 @@ describe('Organizations', () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_seats_purchases);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kiloclaw_instances);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(shared_cloud_agent_sessions);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(cli_sessions_v2);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organizations);
   });
 

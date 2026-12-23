@@ -20,6 +20,7 @@ import {
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import {
+  OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
   addUserToOrganization,
   clearOrganizationMembershipRemovals,
@@ -527,6 +528,11 @@ export const organizationsMembersRouter = createTRPCRouter({
                 tx,
               });
             },
+          }).catch((error: unknown) => {
+            if (error instanceof OrganizationRoleUpdateLimitError) {
+              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+            }
+            throw error;
           });
           if (!updateResult.success) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Failed to update user role' });

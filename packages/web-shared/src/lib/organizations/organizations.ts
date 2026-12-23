@@ -20,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
   canManageOrganization,
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
@@ -65,7 +66,7 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { isGmailEmailDomain } from '@kilocode/uts-contracts';
+import { AUTHORITY_HOLD_CHUNK_SIZE, isGmailEmailDomain } from '@kilocode/uts-contracts';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   assertHumanEmailEligibleForOrganizationSso,
@@ -1034,6 +1035,15 @@ export async function addSsoUserToOrganization(
   return withWebAuthorityWriter(join);
 }
 
+export class OrganizationRoleUpdateLimitError extends Error {
+  constructor() {
+    super(
+      `Cannot update a role affecting more than ${AUTHORITY_HOLD_CHUNK_SIZE} organization memberships in a single update`
+    );
+    this.name = 'OrganizationRoleUpdateLimitError';
+  }
+}
+
 export async function updateUserRoleInOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
@@ -1070,20 +1080,36 @@ export async function updateUserRoleInOrganization(
     lostParentAccess: boolean;
   };
   /**
-   * Losing managing, billing, or parent-access authority, read from the locked
-   * previous role, never a promotion or lateral `owner -> admin`.
+   * Losing effective managing, billing, or parent-access authority, read from
+   * the locked previous role combined with any inherited parent role, never a
+   * promotion, lateral `owner -> admin`, or direct child downgrade masked by
+   * equal-or-stronger inherited parent authority.
    */
   const demotion = (
-    member: { role: OrganizationRole; orgId: string } | undefined
+    member:
+      | { role: OrganizationRole; orgId: string; inheritedParentRole?: OrganizationRole }
+      | undefined
   ): DemotionPlan | undefined => {
     if (!member) return undefined;
+    const beforeEffectiveRole =
+      ORGANIZATION_ROLE_PRIORITY.find(
+        candidate => candidate === member.role || candidate === member.inheritedParentRole
+      ) ?? member.role;
+    const afterEffectiveRole =
+      ORGANIZATION_ROLE_PRIORITY.find(
+        candidate => candidate === role || candidate === member.inheritedParentRole
+      ) ?? role;
     const previousHasParentAccess = ORGANIZATION_PARENT_ACCESS_ROLES.some(
-      allowed => allowed === member.role
+      allowed => allowed === beforeEffectiveRole
     );
-    const nextHasParentAccess = ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role);
-    const lostManage = canManageOrganization(member.role) && !canManageOrganization(role);
+    const nextHasParentAccess = ORGANIZATION_PARENT_ACCESS_ROLES.some(
+      allowed => allowed === afterEffectiveRole
+    );
+    const lostManage =
+      canManageOrganization(beforeEffectiveRole) && !canManageOrganization(afterEffectiveRole);
     const lostBilling =
-      canManageOrganizationBilling(member.role) && !canManageOrganizationBilling(role);
+      canManageOrganizationBilling(beforeEffectiveRole) &&
+      !canManageOrganizationBilling(afterEffectiveRole);
     const lostParentAccess = previousHasParentAccess && !nextHasParentAccess;
     if (!lostManage && !lostBilling && !lostParentAccess) return undefined;
     return {
@@ -1204,7 +1230,18 @@ export async function updateUserRoleInOrganization(
           tx
         );
       }
-      return member;
+      const liveParentId =
+        current.parent && locked.some(row => row.id === current.parent && !row.deletedAt)
+          ? current.parent
+          : null;
+      const parentRow = liveParentId
+        ? rows.find(row => row.orgId === liveParentId && row.userId === userId)
+        : undefined;
+      const inheritedParentRole =
+        parentRow && ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === parentRow.role)
+          ? parentRow.role
+          : undefined;
+      return member ? { ...member, inheritedParentRole } : undefined;
     }
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     const [member] = await tx
@@ -1215,7 +1252,37 @@ export async function updateUserRoleInOrganization(
       .from(organization_memberships)
       .where(memberWhere)
       .for('update');
-    return member;
+    if (!member) return undefined;
+    const [orgRow] = await tx
+      .select({
+        parentId: organizations.parent_organization_id,
+        deletedAt: organizations.deleted_at,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, member.orgId));
+    let inheritedParentRole: OrganizationRole | undefined;
+    if (orgRow && !orgRow.deletedAt && orgRow.parentId) {
+      const [parentRow] = await tx
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .innerJoin(
+          organizations,
+          and(
+            eq(organizations.id, organization_memberships.organization_id),
+            isNull(organizations.deleted_at)
+          )
+        )
+        .where(
+          and(
+            eq(organization_memberships.organization_id, orgRow.parentId),
+            eq(organization_memberships.kilo_user_id, userId),
+            inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
+          )
+        )
+        .limit(1);
+      inheritedParentRole = parentRow?.role;
+    }
+    return { ...member, inheritedParentRole };
   };
   /**
    * `held` collects the demotion event for a prepared hold to commit; without it the event is
@@ -1245,6 +1312,9 @@ export async function updateUserRoleInOrganization(
       let destroyedInstances: { instanceId: string; sandboxId: string }[] = [];
       if (demotedMember) {
         const childRemovals = await childDemotions(tx, demotedMember);
+        if (held && childRemovals.length + 1 > AUTHORITY_HOLD_CHUNK_SIZE) {
+          throw new OrganizationRoleUpdateLimitError();
+        }
         revokedChildOrganizationIds = childRemovals
           .filter(child => child.change === 'removed')
           .map(child => child.organizationId);
@@ -1358,6 +1428,9 @@ export async function updateUserRoleInOrganization(
         const demotedMember = demotion(member);
         if (!member || !demotedMember) return null;
         const childRemovals = await childDemotions(tx, demotedMember);
+        if (childRemovals.length + 1 > AUTHORITY_HOLD_CHUNK_SIZE) {
+          throw new OrganizationRoleUpdateLimitError();
+        }
         return {
           mutation: [
             'membership-demoted',

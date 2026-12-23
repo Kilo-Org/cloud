@@ -24,12 +24,14 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, and, asc, inArray } from 'drizzle-orm';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
 import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
   createOrganization,
   addUserToOrganization,
   addSsoUserToOrganization,
+  OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
   hashOrganizationInviteToken,
@@ -107,6 +109,10 @@ describe('Organizations', () => {
     await db.delete(shared_cloud_agent_sessions);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(cli_sessions_v2);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(sql`${organizations.parent_organization_id} IS NOT NULL`);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organizations);
   });
@@ -1993,6 +1999,108 @@ describe('Organizations', () => {
             },
           ],
         });
+      });
+
+      test('membership-removed: refuses an enrolled demotion exceeding AUTHORITY_HOLD_CHUNK_SIZE effects without updating the role', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        await db.insert(organizations).values(
+          Array.from({ length: AUTHORITY_HOLD_CHUNK_SIZE }, (_, index) => ({
+            name: `Chunk Cap Child ${index}`,
+            created_by_kilo_user_id: owner.id,
+            parent_organization_id: parent.id,
+          }))
+        );
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 60, hold_required: true });
+
+        await expect(
+          updateUserRoleInOrganization(parent.id, member.id, 'member')
+        ).rejects.toBeInstanceOf(OrganizationRoleUpdateLimitError);
+
+        expect(await roleOf(parent.id, member.id)).toBe('billing_manager');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        await expect(
+          db
+            .select({ phase: uts_web_authority_intents.phase })
+            .from(uts_web_authority_intents)
+            .where(eq(uts_web_authority_intents.subject, member.id))
+        ).resolves.toEqual([]);
+      });
+
+      test.each<[OrganizationRole, OrganizationRole, OrganizationRole]>([
+        ['owner', 'billing_manager', 'member'],
+        ['admin', 'billing_manager', 'member'],
+        ['billing_manager', 'billing_manager', 'member'],
+        ['owner', 'admin', 'member'],
+      ])(
+        'membership-removed: child downgrade %s (parent) + %s -> %s (child) records no event when inherited parent role preserves authority',
+        async (parentRole, childFrom, childTo) => {
+          const { owner, member, organization: parent } = await memberWithRole(parentRole);
+          const child = await createOrganization('Inherited Preserved Child', owner.id);
+          await db
+            .update(organizations)
+            .set({ parent_organization_id: parent.id })
+            .where(eq(organizations.id, child.id));
+          await addUserToOrganization(child.id, member.id, childFrom);
+
+          await expect(
+            updateUserRoleInOrganization(child.id, member.id, childTo)
+          ).resolves.toEqual({ success: true, updated: 'membership' });
+
+          expect(await roleOf(child.id, member.id)).toBe(childTo);
+          await expect(authorityRows(member.id)).resolves.toEqual([]);
+        }
+      );
+
+      test('membership-removed: authorized child downgrade records no event when locked parent membership preserves authority', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('owner');
+        const child = await createOrganization('Authorized Inherited Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await addUserToOrganization(child.id, member.id, 'billing_manager');
+
+        await expect(
+          updateUserRoleInOrganization(child.id, member.id, 'member', {
+            authorization: {
+              actorId: owner.id,
+              check: async () => undefined,
+            },
+          })
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(child.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: child admin -> member still records demoted when parent only inherits billing_manager', async () => {
+        const { owner, member, organization: parent } = await memberWithRole('billing_manager');
+        const child = await createOrganization('Partial Inherited Child', owner.id);
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parent.id })
+          .where(eq(organizations.id, child.id));
+        await addUserToOrganization(child.id, member.id, 'admin');
+
+        await expect(updateUserRoleInOrganization(child.id, member.id, 'member')).resolves.toEqual({
+          success: true,
+          updated: 'membership',
+        });
+
+        expect(await roleOf(child.id, member.id)).toBe('member');
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: child.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
       });
     });
   });

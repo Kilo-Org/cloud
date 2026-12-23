@@ -8,6 +8,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
   addUserToOrganization,
+  OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
   ORGANIZATION_MISSING_MESSAGE,
@@ -1400,6 +1401,31 @@ describe('organizations members trpc router', () => {
         }
       }
     );
+
+    it('maps OrganizationRoleUpdateLimitError to PRECONDITION_FAILED', async () => {
+      const targetUser = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@role-limit.example.com`,
+        google_user_name: 'Role Limit Target',
+        is_admin: false,
+      });
+      await addUserToOrganization(testOrganization.id, targetUser.id, 'billing_manager');
+
+      jest
+        .mocked(updateUserRoleInOrganization)
+        .mockRejectedValueOnce(new OrganizationRoleUpdateLimitError());
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: targetUser.id,
+          role: 'member',
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: new OrganizationRoleUpdateLimitError().message,
+      });
+    });
   });
 
   describe('setChildMemberships procedure', () => {

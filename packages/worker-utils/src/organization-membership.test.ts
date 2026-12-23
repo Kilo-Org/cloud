@@ -91,7 +91,13 @@ describe('service-account membership conditions', () => {
 
   it('applies the active service-account check in the EXISTS access SQL', () => {
     const condition = activeOrganizationAccessSql(organizations.id, 'usr_1');
-    expectActiveServiceAccountCheck(condition);
+    const query = expectActiveServiceAccountCheck(condition);
+    expect(query.sql.match(/NOT EXISTS/g)).toHaveLength(2);
+    expect(
+      query.sql.match(
+        /FROM "organization_service_accounts" AS "active_service_account_membership"/g
+      )
+    ).toHaveLength(2);
   });
 });
 

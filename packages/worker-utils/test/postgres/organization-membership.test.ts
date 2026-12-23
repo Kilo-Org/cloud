@@ -211,6 +211,16 @@ describe('findEffectiveOrganizationMemberRole', () => {
     await expectEffectiveRole({ kiloUserId, organizationId }, 'member');
   });
 
+  it('returns the inherited role for an active inherited service account', async () => {
+    const kiloUserId = await insertUser();
+    const parentOrganizationId = await insertOrganization();
+    const childOrganizationId = await insertOrganization(parentOrganizationId);
+    await insertMembership(parentOrganizationId, kiloUserId, 'owner');
+    await insertServiceAccount(parentOrganizationId, kiloUserId);
+
+    await expectEffectiveRole({ kiloUserId, organizationId: childOrganizationId }, 'owner');
+  });
+
   it('returns null for a suspended direct service account', async () => {
     const kiloUserId = await insertUser();
     const organizationId = await insertOrganization();

@@ -3914,6 +3914,13 @@
       "when": 1797985159509,
       "tag": "0558_kilocode_users_backfill_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 559,
+      "version": "7",
+      "when": 1798003458577,
+      "tag": "0559_session_sync_reader_service_account_columns",
+      "breakpoints": true
     }
   ]
 }

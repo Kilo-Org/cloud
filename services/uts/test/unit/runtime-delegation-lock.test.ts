@@ -41,6 +41,8 @@ function database(
     fenced?: boolean;
     bindingAccountId?: string;
     leaseAccountId?: string;
+    pepperGeneration?: number;
+    leaseActive?: boolean;
   } = {}
 ) {
   const bindingAccountId = options.bindingAccountId ?? SUBJECT;
@@ -50,15 +52,21 @@ function database(
     const { text } = query;
     const lower = text.toLowerCase();
     if (text.includes('pg_try_advisory_xact_lock_shared')) return [{ locked: true }];
-    if (text.includes('AS fenced')) return [{ fenced: options.fenced === true }];
-    if (lower.includes(' as active')) return [{ active: true }];
+    if (text.includes('runtime_delegation_pepper_generations')) {
+      return [
+        {
+          generation: options.pepperGeneration ?? PEPPER.generation,
+          fenced: options.fenced === true,
+        },
+      ];
+    }
+    if (lower.includes('as fenced')) return [{ fenced: options.fenced === true }];
+    if (lower.includes(' as active')) return [{ active: options.leaseActive !== false }];
     if (lower.includes('insert into "uts"."audit_events"')) return [];
     if (lower.startsWith('insert into "uts"."runtime_delegations"')) return [];
     if (text.includes('pg_advisory_xact_lock_shared')) return [];
-    if (text.includes('from "uts"."runtime_delegation_pepper_generations"'))
-      return [[PEPPER.generation]];
     if (text.includes('from "uts"."runtime_delegations"')) {
-      if (lower.includes('for update'))
+      if (lower.includes('for share') || lower.includes('for update'))
         return [
           [
             leaseAccountId,
@@ -79,8 +87,12 @@ function database(
     }
     if (text.includes('from "uts"."refresh_grants" "grant_row"'))
       return [[true, true, true, [SUBJECT_SCOPE], null, null, false, false]];
-    if (text.includes('from "uts"."refresh_grants"') && text.includes('device_sessions'))
+    if (text.includes('from "uts"."refresh_grants"') && text.includes('"device_sessions"')) {
+      if (text.includes('"refresh_grants"."org_id"')) {
+        return [[null, true, true, null, null, null]];
+      }
       return [[DEADLINE]];
+    }
     if (text.includes('from "uts"."refresh_grants"'))
       return [[SUBJECT, null, [SUBJECT_SCOPE], null, null]];
     if (text.includes('from "uts"."revocations"')) return [];
@@ -97,10 +109,25 @@ function database(
 
 const isBlockingSubjectLock = (query: Query) => query.text.includes('pg_advisory_xact_lock_shared');
 const isTrySubjectLock = (query: Query) => query.text.includes('pg_try_advisory_xact_lock_shared');
-const isFence = (query: Query) => query.text.includes('AS fenced');
+const isPepperFence = (query: Query) =>
+  query.text.includes('runtime_delegation_pepper_generations');
 const isLeaseSelect = (query: Query) =>
   query.text.includes('from "uts"."runtime_delegations"') &&
+  query.text.toLowerCase().includes('for share');
+const isLeaseUpdate = (query: Query) =>
+  query.text.includes('from "uts"."runtime_delegations"') &&
   query.text.toLowerCase().includes('for update');
+const isGrantRowLock = (query: Query) =>
+  query.text.includes('from "uts"."refresh_grants" "grant_row"') &&
+  query.text.toLowerCase().includes('for update');
+const isGrantAuthority = (query: Query) =>
+  query.text.includes('from "uts"."refresh_grants"') &&
+  query.text.includes('"refresh_grants"."org_id"') &&
+  query.text.includes('"device_sessions"');
+const isLeaseAuthority = (query: Query) =>
+  query.text.includes('runtime_delegation_revoked_keys') &&
+  query.text.includes('clock_timestamp()');
+const isSeparateSubjectRevoked = (query: Query) => /from\s+"uts"\."revocations"/i.test(query.text);
 
 const createInput = () => ({
   environment: 'development' as const,
@@ -139,21 +166,41 @@ beforeEach(() => {
 });
 
 describe('runtime delegation subject locking', () => {
-  it('create acquires the blocking subject lock once before the fence and exchange', async () => {
+  it('create acquires the blocking subject lock once, fences with the pepper lock, and verifies revocation after the grant lock', async () => {
     const { queries, store: fake } = database();
     state.store = fake;
     await expect(store().create(createInput())).resolves.toMatchObject({ outcome: 'issued' });
-    expect(queries).toHaveLength(10);
+    expect(queries).toHaveLength(8);
     const locks = queries.filter(isBlockingSubjectLock);
     expect(locks).toHaveLength(1);
     expect(locks[0].params).toContain(SUBJECT);
     expect(queries.some(isTrySubjectLock)).toBe(false);
+
     const lockIndex = queries.findIndex(isBlockingSubjectLock);
-    const fenceIndex = queries.findIndex(isFence);
-    expect(fenceIndex).toBeGreaterThan(lockIndex);
+    const pepperFenceIndex = queries.findIndex(isPepperFence);
+    expect(pepperFenceIndex).toBeGreaterThan(lockIndex);
+    const fences = queries.filter(query => query.text.toLowerCase().includes('as fenced'));
+    expect(fences).toHaveLength(1);
+    expect(fences[0].text).toContain('runtime_delegation_pepper_generations');
+    expect(fences[0].text).toContain('uts.authority_holds');
+    expect(fences[0].text.toLowerCase()).toContain('for share');
+
+    const grantLockIndex = queries.findIndex(isGrantRowLock);
+    expect(grantLockIndex).toBeGreaterThan(pepperFenceIndex);
+    expect(queries[grantLockIndex].text).not.toContain('uts.authority_holds');
+    expect(queries[grantLockIndex].text).not.toContain('uts.subject_operations');
+
+    const revocations = queries.filter(isLeaseAuthority);
+    expect(revocations).toHaveLength(1);
+    expect(queries.findIndex(isLeaseAuthority)).toBeGreaterThan(grantLockIndex);
+    expect(revocations[0].text).toContain('clock_timestamp()');
+    expect(revocations[0].text).toContain('uts.revocations');
+    expect(revocations[0].text).toContain('uts.accounts');
+    expect(revocations[0].text).toContain('revoked_before');
+    expect(queries.some(isSeparateSubjectRevoked)).toBe(false);
   });
 
-  it('create rejects a fenced subject with retryable 40001 after one subject lock', async () => {
+  it('create rejects a fenced subject with retryable 40001 after one subject lock before grant work', async () => {
     const { queries, store: fake } = database({ fenced: true });
     state.store = fake;
     await expect(store().create(createInput())).rejects.toMatchObject({
@@ -163,26 +210,55 @@ describe('runtime delegation subject locking', () => {
     expect(queries.filter(isBlockingSubjectLock)).toHaveLength(1);
     expect(queries.some(isTrySubjectLock)).toBe(false);
     const lockIndex = queries.findIndex(isBlockingSubjectLock);
-    const fenceIndex = queries.findIndex(isFence);
-    expect(fenceIndex).toBeGreaterThan(lockIndex);
+    const pepperFenceIndex = queries.findIndex(isPepperFence);
+    expect(pepperFenceIndex).toBeGreaterThan(lockIndex);
+    expect(queries.some(isGrantRowLock)).toBe(false);
+    expect(queries.some(isLeaseAuthority)).toBe(false);
+    expect(queries.length).toBe(3);
   });
 
-  it('renew acquires the blocking subject lock once when the lease matches the binding', async () => {
+  it('renew acquires the blocking subject lock once, share-locks the lease, and verifies revocation after the grant lock', async () => {
     const { queries, store: fake } = database();
     await expect(store().renew(renewInput(), fake)).resolves.toMatchObject({
       outcome: 'issued',
     });
-    expect(queries).toHaveLength(9);
+    expect(queries).toHaveLength(7);
     const locks = queries.filter(isBlockingSubjectLock);
     expect(locks).toHaveLength(1);
     expect(locks[0].params).toContain(SUBJECT);
     expect(queries.some(isTrySubjectLock)).toBe(false);
+
     const lockIndex = queries.findIndex(isBlockingSubjectLock);
-    const fenceIndex = queries.findIndex(isFence);
-    expect(fenceIndex).toBeGreaterThan(lockIndex);
+    const pepperFenceIndex = queries.findIndex(isPepperFence);
+    expect(pepperFenceIndex).toBeGreaterThan(lockIndex);
+    const fences = queries.filter(query => query.text.toLowerCase().includes('as fenced'));
+    expect(fences).toHaveLength(1);
+    expect(fences[0].text).toContain('runtime_delegation_pepper_generations');
+    expect(fences[0].text).toContain('uts.authority_holds');
+    expect(fences[0].text.toLowerCase()).toContain('for share');
+
+    const leaseSelectIndex = queries.findIndex(isLeaseSelect);
+    expect(leaseSelectIndex).toBeGreaterThan(pepperFenceIndex);
+    expect(queries.some(isLeaseUpdate)).toBe(false);
+    expect(queries[leaseSelectIndex].text.toLowerCase()).toContain('for share');
+    expect(queries[leaseSelectIndex].text.toLowerCase()).not.toContain('for update');
+
+    const grantLockIndex = queries.findIndex(isGrantRowLock);
+    expect(grantLockIndex).toBeGreaterThan(leaseSelectIndex);
+    expect(queries[grantLockIndex].text).not.toContain('uts.authority_holds');
+    expect(queries[grantLockIndex].text).not.toContain('uts.subject_operations');
+
+    const revocations = queries.filter(isLeaseAuthority);
+    expect(revocations).toHaveLength(1);
+    expect(queries.findIndex(isLeaseAuthority)).toBeGreaterThan(grantLockIndex);
+    expect(revocations[0].text).toContain('runtime_delegation_revoked_keys');
+    expect(revocations[0].text).toContain('clock_timestamp()');
+    expect(revocations[0].text).toContain('uts.revocations');
+    expect(revocations[0].text).toContain('uts.accounts');
+    expect(queries.some(isSeparateSubjectRevoked)).toBe(false);
   });
 
-  it('renew rejects a fenced subject with retryable 40001 after one subject lock', async () => {
+  it('renew rejects a fenced subject with retryable 40001 after one subject lock before reading the lease', async () => {
     const { queries, store: fake } = database({ fenced: true });
     await expect(store().renew(renewInput(), fake)).rejects.toMatchObject({
       failure: 'retryable',
@@ -191,18 +267,12 @@ describe('runtime delegation subject locking', () => {
     expect(queries.filter(isBlockingSubjectLock)).toHaveLength(1);
     expect(queries.some(isTrySubjectLock)).toBe(false);
     const lockIndex = queries.findIndex(isBlockingSubjectLock);
-    const fenceIndex = queries.findIndex(isFence);
-    expect(fenceIndex).toBeGreaterThan(lockIndex);
-  });
-
-  it('renew rejects a fenced subject before reading the lease', async () => {
-    const { queries, store: fake } = database({ fenced: true });
-    await expect(store().renew(renewInput(), fake)).rejects.toMatchObject({
-      failure: 'retryable',
-      sqlState: '40001',
-    });
-    expect(queries.some(isFence)).toBe(true);
+    const pepperFenceIndex = queries.findIndex(isPepperFence);
+    expect(pepperFenceIndex).toBeGreaterThan(lockIndex);
     expect(queries.some(isLeaseSelect)).toBe(false);
+    expect(queries.some(isLeaseUpdate)).toBe(false);
+    expect(queries.some(isGrantRowLock)).toBe(false);
+    expect(queries.some(isLeaseAuthority)).toBe(false);
   });
 
   it('renew locks the lease subject when it differs from the bound subject', async () => {
@@ -223,5 +293,31 @@ describe('runtime delegation subject locking', () => {
       query => isBlockingSubjectLock(query) && query.params.includes(OTHER_SUBJECT)
     );
     expect(leaseLockIndex).toBeGreaterThan(leaseSelectIndex);
+    const revocations = queries.filter(isLeaseAuthority);
+    expect(revocations).toHaveLength(1);
+    expect(revocations[0].params).toContain(OTHER_SUBJECT);
+  });
+
+  it('renew on a pepper mismatch still verifies lease authority before refusing', async () => {
+    const { queries, store: fake } = database({ leaseActive: false });
+    const proof = { ...PEPPER, generation: PEPPER.generation - 1 };
+    await expect(store().renew({ ...renewInput(), pepper: proof }, fake)).resolves.toBeNull();
+    expect(queries.filter(isLeaseAuthority)).toHaveLength(1);
+    expect(queries.some(isGrantAuthority)).toBe(false);
+    const leaseSelectIndex = queries.findIndex(isLeaseSelect);
+    expect(queries.findIndex(isLeaseAuthority)).toBeGreaterThan(leaseSelectIndex);
+    expect(queries).toHaveLength(5);
+  });
+
+  it('renew on a pepper mismatch checks lease authority before grant authority', async () => {
+    const { queries, store: fake } = database();
+    const proof = { ...PEPPER, generation: PEPPER.generation - 1 };
+    await expect(store().renew({ ...renewInput(), pepper: proof }, fake)).resolves.toEqual({
+      outcome: 'pepper_unavailable',
+    });
+    const leaseAuthorityIndex = queries.findIndex(isLeaseAuthority);
+    const grantAuthorityIndex = queries.findIndex(isGrantAuthority);
+    expect(leaseAuthorityIndex).toBeGreaterThan(queries.findIndex(isLeaseSelect));
+    expect(grantAuthorityIndex).toBeGreaterThan(leaseAuthorityIndex);
   });
 });

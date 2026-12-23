@@ -9,6 +9,7 @@ import { z } from 'zod';
 import {
   type IdentityStore,
   SHARED_OPERATION_DEADLINE_MS,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -16,6 +17,7 @@ import {
   deviceSessions,
   refreshGrants,
   revocations,
+  runtimeDelegationPepperGenerations as peppers,
   runtimeDelegations as leases,
 } from '../db/schema';
 import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
@@ -28,13 +30,17 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { assertAuthorityFence } from '../subjects/selected-sso';
+import {
+  authorityAnswerVersion,
+  authorityFenceSql,
+  orgAuthorityUnavailable,
+} from '../subjects/selected-sso';
 import { exchangeDelegated } from '../token/delegated-store';
 
-import { lockRuntimePepper } from './bot-runtime-authority';
 import {
   activeGrant,
   grantAuthority,
@@ -60,6 +66,28 @@ export type PepperProof = { generation: number; tag: Uint8Array };
 const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
 
 type Delegation = { environment: UtsEnvironment; actor: string; id: string };
+
+/**
+ * Locks the environment's pepper row FOR SHARE and evaluates the subject authority fence in the
+ * same statement, strictly after the shared subject lock and before any lease or grant read.
+ */
+async function lockRuntimePepperFenced(
+  tx: UtsDb,
+  environment: UtsEnvironment,
+  subject: string,
+  authority: OrgAuthorityAnswer | null
+): Promise<number | null> {
+  const { rows } = await tx.execute<{ generation: number; fenced: boolean }>(sql`
+    select ${peppers.generation} as generation,
+      ${authorityFenceSql(subject, authorityAnswerVersion(authority))} as fenced
+    from ${peppers}
+    where ${peppers.environment} = ${environment}
+    for share
+  `);
+  const row = rows[0];
+  if (row?.fenced === true) orgAuthorityUnavailable();
+  return row?.generation ?? null;
+}
 export type RuntimeDelegations = {
   withStore?<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result>;
   create(
@@ -132,8 +160,10 @@ export function runtimeDelegations(
           // removal takes (exclusive subject, then grant rows), so creation serializes
           // against a removal instead of deadlocking or minting through one.
           await lockSubjectShared(tx, input.accountId);
-          await assertAuthorityFence(tx, input.accountId, authority, { subjectLocked: true });
-          if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
+          if (
+            (await lockRuntimePepperFenced(tx, input.environment, input.accountId, authority)) !==
+            input.pepper.generation
+          ) {
             return { outcome: 'pepper_unavailable' };
           }
           const [current] = await tx
@@ -146,19 +176,21 @@ export function runtimeDelegations(
           const subjectIssuedAt = input.subjectIssuedAt.toISOString();
           if (
             current === undefined ||
-            Date.parse(current.deadline) < input.tokenExpiresAt.getTime() ||
-            !(await leaseAuthority(
-              tx,
-              input.accountId,
-              subjectIssuedAt,
-              input.subjectKid,
-              input.tokenExpiresAt.toISOString()
-            ))
+            Date.parse(current.deadline) < input.tokenExpiresAt.getTime()
           ) {
             return { outcome: 'invalid_grant' };
           }
           const issuance = await exchangeDelegated(tx, input, authority, sessionSso, personal, {
             subjectLocked: true,
+            authorityFenceChecked: true,
+            isRevoked: async (revocationTx, revoked) =>
+              !(await leaseAuthority(
+                revocationTx,
+                revoked.accountId,
+                revoked.subjectIssuedAt.toISOString(),
+                revoked.subjectKid,
+                input.tokenExpiresAt.toISOString()
+              )),
           });
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
@@ -193,8 +225,12 @@ export function runtimeDelegations(
           // lock-order cycle. Holding the shared subject lock while waiting for nothing
           // else makes the two serialize.
           await lockSubjectShared(tx, binding.accountId);
-          await assertAuthorityFence(tx, binding.accountId, authority, { subjectLocked: true });
-          const generation = await lockRuntimePepper(tx, environment);
+          const generation = await lockRuntimePepperFenced(
+            tx,
+            environment,
+            binding.accountId,
+            authority
+          );
           if (generation === null) return null;
           const issued = issuedAt.toISOString();
           const [lease] = await tx
@@ -225,20 +261,19 @@ export function runtimeDelegations(
                 gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
               )
             )
-            .for('update');
-          if (
-            lease === undefined ||
-            lease.lifetimeSeconds < 1 ||
-            !(await leaseAuthority(
-              tx,
-              lease.accountId,
-              lease.subjectIssuedAt,
-              lease.subjectKid,
-              lease.deadline
-            ))
-          )
-            return null;
+            .for('share');
+          if (lease === undefined || lease.lifetimeSeconds < 1) return null;
           if (generation !== pepper.generation) {
+            if (
+              !(await leaseAuthority(
+                tx,
+                lease.accountId,
+                lease.subjectIssuedAt,
+                lease.subjectKid,
+                lease.deadline
+              ))
+            )
+              return null;
             const current = await grantAuthority(tx, lease);
             return current?.live &&
               current.scopeHeld &&
@@ -259,7 +294,18 @@ export function runtimeDelegations(
             authority,
             sessionSso,
             personal,
-            { subjectLocked: lease.accountId === binding.accountId }
+            {
+              subjectLocked: lease.accountId === binding.accountId,
+              authorityFenceChecked: lease.accountId === binding.accountId,
+              isRevoked: async (revocationTx, revoked) =>
+                !(await leaseAuthority(
+                  revocationTx,
+                  revoked.accountId,
+                  revoked.subjectIssuedAt.toISOString(),
+                  revoked.subjectKid,
+                  lease.deadline
+                )),
+            }
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

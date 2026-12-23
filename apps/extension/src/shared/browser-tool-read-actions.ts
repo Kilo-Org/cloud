@@ -734,7 +734,9 @@ const maskBoxesForInventory = async (
 
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
   const [maskedRegions, fields] = await Promise.all([
-    readWithheldFrameBoxes(deps.session, frames, withheld),
+    readWithheldFrameBoxes(deps.session, frames, withheld, {
+      childSessions: inventory.childSessions,
+    }),
     readSensitiveFieldBoxes(deps.session, frames, deps.agentScope.readableOrigins, {
       childSessions: inventory.childSessions,
     }),

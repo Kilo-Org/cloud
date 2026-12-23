@@ -642,11 +642,14 @@ const frameOwnerResultSchema = z.object({
 /** One frame's owner element backend node id, or undefined when the frame has no readable owner. */
 const readFrameOwner = async (
   session: Pick<BrowserToolPageSession, 'send'>,
-  frameId: string
+  frameId: string,
+  sessionId?: string
 ): Promise<number | undefined> => {
   try {
     const parsed = frameOwnerResultSchema.safeParse(
-      await session.send('DOM.getFrameOwner', { frameId })
+      sessionId === undefined
+        ? await session.send('DOM.getFrameOwner', { frameId })
+        : await session.send('DOM.getFrameOwner', { frameId }, sessionId)
     );
 
     return parsed.success ? parsed.data.backendNodeId : undefined;
@@ -977,6 +980,7 @@ export const captureAgentAriaSnapshot = async (
 const boxModelSchema = z.object({
   model: z
     .object({
+      border: z.array(z.number()).optional(),
       content: z.array(z.number()).optional(),
       height: z.number().optional(),
       width: z.number().optional(),
@@ -984,27 +988,102 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
-/** One frame's content box in its parent's viewport coordinates. */
+const AXIS_ALIGNED_TOLERANCE = 1e-3;
+const SCALE_TOLERANCE = 1;
+
+interface ParsedBoxQuad {
+  readonly axisAligned: boolean;
+  readonly box: ScreenshotBox;
+}
+
+interface FrameContentBox {
+  readonly box: ScreenshotBox;
+  readonly transformed: boolean;
+}
+
+/**
+ * Parses an 8-number CDP `DOM.Quad` (`[x0, y0, x1, y1, x2, y2, x3, y3]`) into
+ * its axis-aligned bounding box and whether its four corners remain an
+ * unrotated, unskewed, unflipped rectangle. Malformed or non-finite quads
+ * return `undefined` so callers fail closed.
+ */
+const parseBoxQuad = (quad: readonly number[] | undefined): ParsedBoxQuad | undefined => {
+  if (quad === undefined || quad.length !== 8 || !quad.every(value => Number.isFinite(value))) {
+    return undefined;
+  }
+
+  const [x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0, x3 = 0, y3 = 0] = quad;
+  const minX = Math.min(x0, x1, x2, x3);
+  const maxX = Math.max(x0, x1, x2, x3);
+  const minY = Math.min(y0, y1, y2, y3);
+  const maxY = Math.max(y0, y1, y2, y3);
+  const width = maxX - minX;
+  const height = maxY - minY;
+
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    return undefined;
+  }
+
+  const axisAligned =
+    x1 >= x0 - AXIS_ALIGNED_TOLERANCE &&
+    y3 >= y0 - AXIS_ALIGNED_TOLERANCE &&
+    Math.abs(y1 - y0) <= AXIS_ALIGNED_TOLERANCE &&
+    Math.abs(x2 - x1) <= AXIS_ALIGNED_TOLERANCE &&
+    Math.abs(y3 - y2) <= AXIS_ALIGNED_TOLERANCE &&
+    Math.abs(x3 - x0) <= AXIS_ALIGNED_TOLERANCE;
+
+  return {
+    axisAligned,
+    box: { height, left: minX, top: minY, width },
+  };
+};
+
+const modelIsUnscaled = (
+  reference: ScreenshotBox,
+  modelWidth: number | undefined,
+  modelHeight: number | undefined
+): boolean =>
+  modelWidth !== undefined &&
+  modelHeight !== undefined &&
+  Number.isFinite(modelWidth) &&
+  Number.isFinite(modelHeight) &&
+  modelWidth >= 0 &&
+  modelHeight >= 0 &&
+  Math.abs(reference.width - modelWidth) <= SCALE_TOLERANCE &&
+  Math.abs(reference.height - modelHeight) <= SCALE_TOLERANCE;
+
+/**
+ * One frame owner's content bounding box in the viewport coordinates of its
+ * CDP session's local root frame, plus whether CSS transforms or scale distort
+ * its coordinate space.
+ */
 const readFrameContentBox = async (
   session: Pick<BrowserToolPageSession, 'send'>,
-  backendNodeId: number
-): Promise<ScreenshotBox | undefined> => {
+  backendNodeId: number,
+  sessionId?: string
+): Promise<FrameContentBox | undefined> => {
   try {
     const parsed = boxModelSchema.safeParse(
-      await session.send('DOM.getBoxModel', { backendNodeId })
+      sessionId === undefined
+        ? await session.send('DOM.getBoxModel', { backendNodeId })
+        : await session.send('DOM.getBoxModel', { backendNodeId }, sessionId)
     );
-    const content = parsed.success ? parsed.data.model?.content : undefined;
+    const model = parsed.success ? parsed.data.model : undefined;
+    const content = model === undefined ? undefined : parseBoxQuad(model.content);
 
-    if (content === undefined || content.length < 8) {
+    if (model === undefined || content === undefined) {
       return undefined;
     }
 
-    return {
-      height: parsed.success ? (parsed.data.model?.height ?? 0) : 0,
-      left: content[0] ?? 0,
-      top: content[1] ?? 0,
-      width: parsed.success ? (parsed.data.model?.width ?? 0) : 0,
-    };
+    const border = model.border === undefined ? undefined : parseBoxQuad(model.border);
+    const borderValid = model.border === undefined || (border !== undefined && border.axisAligned);
+    const scaleReference = border === undefined ? content.box : border.box;
+    const transformed =
+      !content.axisAligned ||
+      !borderValid ||
+      !modelIsUnscaled(scaleReference, model.width, model.height);
+
+    return { box: content.box, transformed };
   } catch {
     return undefined;
   }
@@ -1019,30 +1098,221 @@ const intersectBox = (outer: ScreenshotBox, inner: ScreenshotBox): ScreenshotBox
   return { height: Math.max(0, bottom - top), left, top, width: Math.max(0, right - left) };
 };
 
-const readFrameContentBoxes = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  backendNodeIds: ReadonlySet<number>
-): Promise<ReadonlyMap<number, ScreenshotBox>> => {
-  if (backendNodeIds.size === 0) {
+interface FrameOwnerAnchor {
+  readonly backendNodeId: number;
+  readonly sessionId: string | undefined;
+  readonly sessionRoot: string | undefined;
+}
+
+interface ResolvedFrameGeometry {
+  readonly clippedBox: ScreenshotBox | undefined;
+  readonly origin: { readonly x: number; readonly y: number };
+  readonly transformed: boolean;
+}
+
+const ownerBoxKey = (sessionId: string | undefined, backendNodeId: number): string =>
+  `${sessionId ?? ''}:${String(backendNodeId)}`;
+
+const ownerSessionRootOf = (
+  parents: ReadonlyMap<string, string | undefined>,
+  childSessions: ReadonlyMap<string, string> | undefined,
+  frameId: string
+): string | undefined => {
+  if (childSessions === undefined || childSessions.size === 0) {
+    return undefined;
+  }
+
+  const visited = new Set<string>();
+  let current = parents.get(frameId);
+
+  while (current !== undefined && !visited.has(current)) {
+    visited.add(current);
+
+    if (childSessions.has(current)) {
+      return current;
+    }
+
+    current = parents.get(current);
+  }
+
+  return undefined;
+};
+
+const readFrameOwnerAnchors = async (input: {
+  readonly childSessions?: ReadonlyMap<string, string> | undefined;
+  readonly frameIds: ReadonlySet<string>;
+  readonly parents: ReadonlyMap<string, string | undefined>;
+  readonly preloadedOwners?: ReadonlyMap<string, number> | undefined;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): Promise<ReadonlyMap<string, FrameOwnerAnchor>> => {
+  if (input.frameIds.size === 0) {
     return new Map();
   }
 
   const entries = await Promise.all(
+    Array.from(input.frameIds, async frameId => {
+      const sessionRoot = ownerSessionRootOf(input.parents, input.childSessions, frameId);
+      const sessionId =
+        sessionRoot === undefined ? undefined : input.childSessions?.get(sessionRoot);
+      const backendNodeId =
+        sessionId === undefined && input.preloadedOwners !== undefined
+          ? input.preloadedOwners.get(frameId)
+          : await readFrameOwner(input.session, frameId, sessionId);
+
+      return [
+        frameId,
+        backendNodeId === undefined ? undefined : { backendNodeId, sessionId, sessionRoot },
+      ] as const;
+    })
+  );
+  const anchors = new Map<string, FrameOwnerAnchor>();
+
+  for (const [frameId, anchor] of entries) {
+    if (anchor !== undefined) {
+      anchors.set(frameId, anchor);
+    }
+  }
+
+  return anchors;
+};
+
+const readFrameContentBoxes = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  anchors: readonly FrameOwnerAnchor[]
+): Promise<ReadonlyMap<string, FrameContentBox>> => {
+  if (anchors.length === 0) {
+    return new Map();
+  }
+
+  const unique = new Map<string, FrameOwnerAnchor>();
+
+  for (const anchor of anchors) {
+    const key = ownerBoxKey(anchor.sessionId, anchor.backendNodeId);
+
+    if (!unique.has(key)) {
+      unique.set(key, anchor);
+    }
+  }
+
+  const entries = await Promise.all(
     Array.from(
-      backendNodeIds,
-      async backendNodeId =>
-        [backendNodeId, await readFrameContentBox(session, backendNodeId)] as const
+      unique,
+      async ([key, anchor]) =>
+        [key, await readFrameContentBox(session, anchor.backendNodeId, anchor.sessionId)] as const
     )
   );
-  const boxes = new Map<number, ScreenshotBox>();
+  const boxes = new Map<string, FrameContentBox>();
 
-  for (const [backendNodeId, box] of entries) {
+  for (const [key, box] of entries) {
     if (box !== undefined) {
-      boxes.set(backendNodeId, box);
+      boxes.set(key, box);
     }
   }
 
   return boxes;
+};
+
+/**
+ * Normalizes every frame in `chain` into root-viewport CSS pixels and clips
+ * along the ancestor chain. On the main CDP session `DOM.getBoxModel` already
+ * returns root-viewport coordinates; on an OOPIF child session it returns
+ * coordinates relative to that OOPIF's local root, so each session boundary
+ * translates once by its local root's origin (or masks the transformed OOPIF
+ * whole when its coordinate space is distorted).
+ */
+const resolveFrameChainGeometry = (input: {
+  readonly boxByOwner: ReadonlyMap<string, FrameContentBox>;
+  readonly chain: readonly string[];
+  readonly owners: ReadonlyMap<string, FrameOwnerAnchor>;
+}): ResolvedFrameGeometry | undefined => {
+  if (input.chain.length === 0) {
+    return {
+      clippedBox: undefined,
+      origin: { x: 0, y: 0 },
+      transformed: false,
+    };
+  }
+
+  let clipped: ScreenshotBox | undefined = undefined;
+  let origin: { readonly x: number; readonly y: number } = { x: 0, y: 0 };
+  let transformed = false;
+  const rootOriginByFrame = new Map<string, { readonly x: number; readonly y: number }>();
+  const transformedFrames = new Set<string>();
+
+  for (const frameId of input.chain.toReversed()) {
+    const anchor = input.owners.get(frameId);
+
+    if (anchor === undefined) {
+      return undefined;
+    }
+
+    if (anchor.sessionRoot !== undefined && transformedFrames.has(anchor.sessionRoot)) {
+      // A transformed OOPIF distorts every descendant's local coordinates; mask its clipped AABB whole.
+      return {
+        clippedBox: clipped,
+        origin,
+        transformed: true,
+      };
+    }
+
+    const measured = input.boxByOwner.get(ownerBoxKey(anchor.sessionId, anchor.backendNodeId));
+
+    if (measured === undefined) {
+      return undefined;
+    }
+
+    let rootBox = measured.box;
+
+    if (anchor.sessionRoot !== undefined) {
+      const sessionOrigin = rootOriginByFrame.get(anchor.sessionRoot);
+
+      if (sessionOrigin === undefined) {
+        return undefined;
+      }
+
+      rootBox = {
+        height: measured.box.height,
+        left: measured.box.left + sessionOrigin.x,
+        top: measured.box.top + sessionOrigin.y,
+        width: measured.box.width,
+      };
+    }
+
+    const frameOrigin = { x: rootBox.left, y: rootBox.top };
+
+    rootOriginByFrame.set(frameId, frameOrigin);
+    origin = frameOrigin;
+    transformed ||= measured.transformed;
+
+    if (transformed) {
+      transformedFrames.add(frameId);
+    }
+
+    clipped = clipped === undefined ? rootBox : intersectBox(clipped, rootBox);
+  }
+
+  return {
+    clippedBox: clipped,
+    origin,
+    transformed,
+  };
+};
+
+const appendOffsetBox = (
+  boxes: ScreenshotBox[],
+  box: ScreenshotBox | undefined,
+  offset: { readonly x: number; readonly y: number }
+): void => {
+  if (box === undefined || box.width <= 0 || box.height <= 0) {
+    return;
+  }
+
+  boxes.push({
+    height: box.height,
+    left: box.left + offset.x,
+    top: box.top + offset.y,
+    width: box.width,
+  });
 };
 
 const frameParentMap = (
@@ -1068,9 +1338,16 @@ const frameChain = (
   frameId: string
 ): readonly string[] | undefined => {
   const chain: string[] = [];
+  const visited = new Set<string>();
   let current: string | undefined = frameId;
 
   while (current !== undefined) {
+    if (visited.has(current)) {
+      return undefined;
+    }
+
+    visited.add(current);
+
     const parent = parents.get(current);
 
     if (parent === undefined) {
@@ -1096,6 +1373,8 @@ export const readWithheldFrameBoxes = async (
   frames: readonly BrowserAgentFrame[],
   withheld: readonly WithheldFrame[],
   options: {
+    /** Flattened child session per out-of-process iframe, so nested owners inside an OOPIF are read in their own session. */
+    readonly childSessions?: ReadonlyMap<string, string>;
     readonly offset?: { readonly x: number; readonly y: number };
     /** Owners the caller already read for this frame list, so a box reader does not query them again. */
     readonly owners?: ReadonlyMap<string, number> | undefined;
@@ -1126,59 +1405,43 @@ export const readWithheldFrameBoxes = async (
     }
   }
 
-  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
-  const ownerBackendNodeIds = new Set<number>();
+  const owners = await readFrameOwnerAnchors({
+    childSessions: options.childSessions,
+    frameIds: neededFrameIds,
+    parents,
+    preloadedOwners: options.owners,
+    session,
+  });
+  const ownerAnchors: FrameOwnerAnchor[] = [];
 
   for (const { chain, frame } of chains) {
     for (const frameId of chain) {
-      const ownerBackendNodeId = owners.get(frameId);
+      const anchor = owners.get(frameId);
 
-      if (ownerBackendNodeId === undefined) {
+      if (anchor === undefined) {
         return {
           error: `The region of the ${frame.origin} frame could not be measured, so no screenshot was returned.`,
         };
       }
 
-      ownerBackendNodeIds.add(ownerBackendNodeId);
+      ownerAnchors.push(anchor);
     }
   }
 
-  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
+  const boxByOwner = await readFrameContentBoxes(session, ownerAnchors);
   const boxes: ScreenshotBox[] = [];
 
   for (const { chain, frame } of chains) {
-    let accumulated: ScreenshotBox | undefined = undefined;
+    const geometry = resolveFrameChainGeometry({ boxByOwner, chain, owners });
 
-    // Outermost frame first: each ancestor clips its own subtree.
-    for (const frameId of chain.toReversed()) {
-      const ownerBackendNodeId = owners.get(frameId);
-
-      if (ownerBackendNodeId === undefined) {
-        return {
-          error: `The region of the ${frame.origin} frame could not be measured, so no screenshot was returned.`,
-        };
-      }
-
-      const box = boxByOwner.get(ownerBackendNodeId);
-
-      if (box === undefined) {
-        return {
-          error: `The region of the ${frame.origin} frame could not be measured, so no screenshot was returned.`,
-        };
-      }
-
-      accumulated = accumulated === undefined ? box : intersectBox(accumulated, box);
+    if (geometry === undefined) {
+      return {
+        error: `The region of the ${frame.origin} frame could not be measured, so no screenshot was returned.`,
+      };
     }
 
     // A zero-area frame covers no pixels; nothing to mask.
-    if (accumulated !== undefined && accumulated.width > 0 && accumulated.height > 0) {
-      boxes.push({
-        height: accumulated.height,
-        left: accumulated.left + offset.x,
-        top: accumulated.top + offset.y,
-        width: accumulated.width,
-      });
-    }
+    appendOffsetBox(boxes, geometry.clippedBox, offset);
   }
 
   return { boxes };
@@ -1391,12 +1654,43 @@ export const readAgentScreenshotGeometry = async (
   };
 };
 
+const appendSensitiveFieldBoxes = (
+  boxes: ScreenshotBox[],
+  input: {
+    readonly geometry: ResolvedFrameGeometry;
+    readonly offset: { readonly x: number; readonly y: number };
+    readonly probe: FrameSensitiveBoxes;
+  }
+): void => {
+  if (input.geometry.transformed) {
+    // A CSS-transformed owner frame distorts its subtree's local coordinates; mask its full clipped AABB instead.
+    appendOffsetBox(boxes, input.geometry.clippedBox, input.offset);
+
+    return;
+  }
+
+  for (const box of input.probe.boxes) {
+    const fieldBox: ScreenshotBox = {
+      height: box.height,
+      left: input.geometry.origin.x + box.x + input.probe.scrollX,
+      top: input.geometry.origin.y + box.y + input.probe.scrollY,
+      width: box.width,
+    };
+    const visible =
+      input.geometry.clippedBox === undefined
+        ? fieldBox
+        : intersectBox(input.geometry.clippedBox, fieldBox);
+
+    appendOffsetBox(boxes, visible, input.offset);
+  }
+};
+
 /**
- * The document-space boxes of the readable frames' password/payment fields,
- * added to the screenshot mask so a credential never leaves as pixels. A field
- * box is its frame's document origin plus the field's own scroll-adjusted
- * position; a frame whose origin cannot be measured fails the capture rather
- * than guessing.
+ * The screenshot-mask boxes of the readable frames' password/payment fields,
+ * normalized into root-viewport coordinates and clipped along each frame's
+ * ancestor chain. A transformed owner frame whose document holds a sensitive
+ * field masks its full clipped bounding box; a frame whose geometry cannot be
+ * measured fails the capture rather than guessing.
  */
 // eslint-disable-next-line max-params -- the frame tree, the read grants and the offset are separate boundary inputs
 export const readSensitiveFieldBoxes = async (
@@ -1458,59 +1752,42 @@ export const readSensitiveFieldBoxes = async (
     return { boxes: [] };
   }
 
-  const owners = options.owners ?? (await readFrameOwners(session, [...neededFrameIds]));
-  const ownerBackendNodeIds = new Set<number>();
+  const owners = await readFrameOwnerAnchors({
+    childSessions: options.childSessions,
+    frameIds: neededFrameIds,
+    parents,
+    preloadedOwners: options.owners,
+    session,
+  });
+  const ownerAnchors: FrameOwnerAnchor[] = [];
 
   for (const { chain, frame } of chains) {
     for (const frameId of chain) {
-      const ownerBackendNodeId = owners.get(frameId);
+      const anchor = owners.get(frameId);
 
-      if (ownerBackendNodeId === undefined) {
+      if (anchor === undefined) {
         return {
           error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
         };
       }
 
-      ownerBackendNodeIds.add(ownerBackendNodeId);
+      ownerAnchors.push(anchor);
     }
   }
 
-  const boxByOwner = await readFrameContentBoxes(session, ownerBackendNodeIds);
+  const boxByOwner = await readFrameContentBoxes(session, ownerAnchors);
   const boxes: ScreenshotBox[] = [];
 
   for (const { chain, frame, probe } of chains) {
-    let frameOriginX = 0;
-    let frameOriginY = 0;
+    const geometry = resolveFrameChainGeometry({ boxByOwner, chain, owners });
 
-    for (const frameId of chain) {
-      const ownerBackendNodeId = owners.get(frameId);
-
-      if (ownerBackendNodeId === undefined) {
-        return {
-          error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
-        };
-      }
-
-      const box = boxByOwner.get(ownerBackendNodeId);
-
-      if (box === undefined) {
-        return {
-          error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
-        };
-      }
-
-      frameOriginX += box.left;
-      frameOriginY += box.top;
+    if (geometry === undefined) {
+      return {
+        error: `The region of a ${frame.origin} form field could not be measured, so no screenshot was returned.`,
+      };
     }
 
-    for (const box of probe.boxes) {
-      boxes.push({
-        height: box.height,
-        left: frameOriginX + box.x + probe.scrollX + offset.x,
-        top: frameOriginY + box.y + probe.scrollY + offset.y,
-        width: box.width,
-      });
-    }
+    appendSensitiveFieldBoxes(boxes, { geometry, offset, probe });
   }
 
   return { boxes };

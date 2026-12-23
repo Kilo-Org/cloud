@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { ZodError } from 'zod';
 import type { FactoryBlobStore } from './blob-store';
 import {
   FACTORY_STARTER_PROMPT,
@@ -39,6 +40,7 @@ import {
   configurations,
   contentVersions,
   factoryJournal,
+  idempotencyRecords,
 } from './schema';
 import { DEFAULT_FACTORY_WORKFLOW_DEFINITION, type FactoryWorkflowDefinition } from './workflows';
 import {
@@ -763,6 +765,89 @@ describe('Factory personal configurations with real PostgreSQL', () => {
         .from(contentVersions)
         .where(and(eq(contentVersions.ownerId, ownerId), eq(contentVersions.state, 'pending')))
     ).toEqual([{ value: 0 }]);
+  });
+
+  it('rejects malformed stored workflow definitions on read and edit without mutating storage', async () => {
+    const { store, objects, puts } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const promptContentId = await stageFactoryContent(db, store, ownerId, 'Stored workflow prompt');
+    const configurationId = randomUUID();
+    const revisionId = randomUUID();
+    await db.transaction(async tx => {
+      await publishFactoryContent(tx, ownerId, promptContentId);
+      await tx.insert(configurations).values({
+        id: configurationId,
+        ownerId,
+        version: 1,
+        currentRevisionId: revisionId,
+      });
+      await tx.insert(configurationRevisions).values({
+        id: revisionId,
+        configurationId,
+        version: 1,
+        promptContentId,
+        workflow: quickFixWorkflow,
+      });
+    });
+
+    const malformedWorkflows = [
+      { ...quickFixWorkflow, schemaVersion: 2 },
+      { ...quickFixWorkflow, documentRoles: 'not-an-array' },
+      { ...quickFixWorkflow, permissions: { admin: true } },
+      { ...quickFixWorkflow, documentRoles: ['duplicate-role', 'duplicate-role'] },
+    ];
+    for (const malformedWorkflow of malformedWorkflows) {
+      await db
+        .update(configurationRevisions)
+        .set({ workflow: malformedWorkflow as unknown as FactoryWorkflowDefinition })
+        .where(eq(configurationRevisions.id, revisionId));
+      await expect(
+        readFactoryConfigurationRevision(db, store, ownerId, configurationId, revisionId)
+      ).rejects.toBeInstanceOf(ZodError);
+    }
+
+    const snapshot = async () => ({
+      configuration: await getFactoryConfiguration(db, ownerId, configurationId),
+      blobs: objects.size,
+      puts: puts(),
+      contentVersions: await db
+        .select({ value: count() })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId)),
+      revisions: await db
+        .select({ value: count() })
+        .from(configurationRevisions)
+        .where(eq(configurationRevisions.configurationId, configurationId)),
+      journal: await db
+        .select({ value: count() })
+        .from(factoryJournal)
+        .where(eq(factoryJournal.configurationId, configurationId)),
+      idempotency: await db
+        .select({ value: count() })
+        .from(idempotencyRecords)
+        .where(eq(idempotencyRecords.ownerId, ownerId)),
+    });
+    const before = await snapshot();
+    const editAttempts: Array<{
+      prompt?: string;
+      workflow?: FactoryWorkflowDefinition | null;
+    }> = [
+      { prompt: 'Prompt-only edit against malformed stored workflow' },
+      { workflow: prdDrivenWorkflow },
+      { workflow: null },
+    ];
+    for (const edit of editAttempts) {
+      await expect(
+        reviseFactoryConfiguration(db, store, {
+          ownerId,
+          configurationId,
+          idempotencyKey: `malformed-edit-${randomUUID()}`,
+          expectedVersion: 1,
+          ...edit,
+        })
+      ).rejects.toBeInstanceOf(ZodError);
+      expect(await snapshot()).toEqual(before);
+    }
   });
 
   it('replays matching idempotent writes and rejects mismatched retries without duplicate effects', async () => {

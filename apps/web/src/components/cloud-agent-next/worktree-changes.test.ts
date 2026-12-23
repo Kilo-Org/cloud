@@ -1,7 +1,8 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import type {
-  GetWorktreeChangesOutput,
-  WorktreeChangesSnapshot,
+import {
+  getWorktreeChangesOutputSchema,
+  type GetWorktreeChangesOutput,
+  type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   buildWorktreeChangesTree,
@@ -327,6 +328,18 @@ describe('saved worktree changes cache', () => {
     expect(preserveNewerWorktreeChanges({ snapshot }, { snapshot: incoming })).toEqual({
       snapshot,
     });
+  });
+
+  it('returns the cached previous snapshot by reference without re-parsing it', () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    try {
+      const previous = { snapshot };
+      expect(preserveNewerWorktreeChanges(previous, { snapshot })).toBe(previous);
+      expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toBe(previous);
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('keeps the repositories of a multi-repository snapshot', () => {

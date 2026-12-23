@@ -271,13 +271,25 @@ export function preserveNewerWorktreeChanges(
   incoming: unknown
 ): GetWorktreeChangesOutput {
   const next = getWorktreeChangesOutputSchema.parse(incoming);
-  const current =
-    previous === undefined ? undefined : getWorktreeChangesOutputSchema.parse(previous);
+  if (!previous || typeof previous !== 'object' || !('snapshot' in previous)) return next;
+  const currentSnapshot = (previous as { snapshot?: unknown }).snapshot;
+  if (!currentSnapshot || typeof currentSnapshot !== 'object') return next;
+  const candidate = currentSnapshot as {
+    revision?: unknown;
+    schemaVersion?: unknown;
+    files?: unknown;
+  };
+  const revision = candidate.revision;
   if (
-    current?.snapshot &&
-    (!next.snapshot || current.snapshot.revision >= next.snapshot.revision)
+    typeof revision !== 'number' ||
+    !Number.isFinite(revision) ||
+    candidate.schemaVersion !== 2 ||
+    !Array.isArray(candidate.files)
   ) {
-    return current;
+    return next;
+  }
+  if (!next.snapshot || revision >= next.snapshot.revision) {
+    return previous as GetWorktreeChangesOutput;
   }
   return next;
 }

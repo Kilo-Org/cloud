@@ -142,7 +142,7 @@ jest.mock('@/lib/cloud-agent-next/worktree-chat', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/preview-worktree-access', () => ({
-  verifyUserOwnsPreviewWorktree: jest.fn(),
+  verifyOrgOwnsPreviewWorktree: jest.fn(),
 }));
 
 jest.mock('@/lib/cloud-agent/preview-open-url', () => ({

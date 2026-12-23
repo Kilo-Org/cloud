@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { createOwnerSchema } from '@/lib/owner';
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { GoogleCapabilitySchema } from './capabilities';
 
@@ -63,10 +64,10 @@ export function isSafeGoogleOAuthReturnTo(value: string): boolean {
 }
 
 const GoogleOAuthStatePayloadSchema = z.object({
-  owner: z.discriminatedUnion('type', [
-    z.object({ type: z.literal('user'), id: z.string().min(1) }),
-    z.object({ type: z.literal('org'), id: z.string().uuid() }),
-  ]),
+  owner: createOwnerSchema({
+    userId: z.string().min(1),
+    orgId: z.string().uuid(),
+  }),
   instanceId: z.string().uuid(),
   capabilities: z.array(GoogleCapabilitySchema).min(1),
   returnTo: z

@@ -5,8 +5,9 @@ import { captureException } from '@sentry/nextjs';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { z } from 'zod';
 import type { GitHubAppType } from './app-selector';
+import type { Owner } from '@/lib/owner';
 
-export type PrRefreshOwner = { type: 'user' | 'org'; id: string };
+export type PrRefreshOwner = Owner;
 
 export type ClaimPrRefreshInput = {
   appType: GitHubAppType;

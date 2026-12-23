@@ -1,4 +1,6 @@
+import * as z from 'zod';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
+import { createOwnerSchema } from '@/lib/owner';
 import { GOOGLE_CAPABILITY } from './capabilities';
 import { createGoogleOAuthState, verifyGoogleOAuthState } from './oauth-state';
 
@@ -6,26 +8,52 @@ describe('google oauth state', () => {
   test('round-trips payload and user binding', async () => {
     const state = await createGoogleOAuthState(
       {
-        owner: { type: 'org', id: '4f17f611-3021-495d-98fd-6eb53de9adf5' },
-        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        owner: { type: 'org', id: '11111111-1111-4111-8111-111111111111' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
         capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ, GOOGLE_CAPABILITY.GMAIL_READ],
       },
       'user_123'
     );
 
     expect(await verifyGoogleOAuthState(state)).toEqual({
-      owner: { type: 'org', id: '4f17f611-3021-495d-98fd-6eb53de9adf5' },
-      instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+      owner: { type: 'org', id: '11111111-1111-4111-8111-111111111111' },
+      instanceId: '00000000-0000-4000-8000-000000000001',
       capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ, GOOGLE_CAPABILITY.GMAIL_READ],
       userId: 'user_123',
     });
+  });
+
+  test('rejects a non-UUID organization owner id', async () => {
+    const state = await createGoogleOAuthState(
+      {
+        owner: { type: 'org', id: 'org_123' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
+        capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+      },
+      'user_123'
+    );
+
+    expect(await verifyGoogleOAuthState(state)).toBeNull();
+  });
+
+  test('shared owner contract preserves caller-specific organization id validation', () => {
+    const schema = createOwnerSchema({
+      userId: z.string().min(1),
+      orgId: z.string().uuid(),
+    });
+
+    expect(schema.safeParse({ type: 'org', id: 'org_123' }).success).toBe(false);
+    expect(
+      schema.safeParse({ type: 'org', id: '11111111-1111-4111-8111-111111111111' }).success
+    ).toBe(true);
+    expect(schema.safeParse({ type: 'user', id: 'user_123' }).success).toBe(true);
   });
 
   test('rejects tampered state', async () => {
     const state = await createGoogleOAuthState(
       {
         owner: { type: 'user', id: 'user_abc' },
-        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        instanceId: '00000000-0000-4000-8000-000000000001',
         capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
       },
       'user_abc'
@@ -39,7 +67,7 @@ describe('google oauth state', () => {
     const payload = Buffer.from(
       JSON.stringify({
         owner: { type: 'user', id: 'user_1' },
-        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        instanceId: '00000000-0000-4000-8000-000000000001',
         capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
       })
     ).toString('base64url');

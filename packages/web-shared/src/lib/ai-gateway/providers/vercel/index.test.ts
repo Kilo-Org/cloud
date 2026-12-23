@@ -96,8 +96,8 @@ describe('hasVercelInferenceProviderFor', () => {
     expect(hasVercelInferenceProviderFor(['google-vertex'], ['anthropic', 'bedrock'])).toBe(false);
   });
 
-  it('rejects an empty only list when provider data is available', () => {
-    expect(hasVercelInferenceProviderFor([], ['anthropic'])).toBe(false);
+  it('accepts an empty only list when provider data is available', () => {
+    expect(hasVercelInferenceProviderFor([], ['anthropic'])).toBe(true);
   });
 
   it('returns undefined when the model has no cached provider entry', () => {
@@ -146,6 +146,22 @@ describe('getVercelInferenceProviderConfigForUserByok', () => {
 });
 
 describe('getVercelInferenceProvidersExcludingIgnored', () => {
+  it('treats an empty only list as unrestricted', () => {
+    expect(getVercelInferenceProvidersExcludingIgnored([], [], ['anthropic', 'bedrock'])).toEqual([
+      'anthropic',
+      'bedrock',
+    ]);
+  });
+
+  it('leaves a provider eligible for an endpoint-scoped ignore entry', () => {
+    expect(
+      getVercelInferenceProvidersExcludingIgnored(['amazon-bedrock/turbo'], undefined, [
+        'bedrock',
+        'anthropic',
+      ])
+    ).toEqual(['bedrock', 'anthropic']);
+  });
+
   it('returns available providers minus translated ignored providers', () => {
     expect(
       getVercelInferenceProvidersExcludingIgnored(['amazon-bedrock'], undefined, [
@@ -341,6 +357,45 @@ describe('convertProviderOptions', () => {
     expect(() => convertProviderOptions(request, null)).toThrow(
       'Vercel inference provider data is unavailable to apply provider.ignore'
     );
+  });
+
+  it('forwards no only list for an empty only list', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: [] },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.only).toBeUndefined();
+  });
+
+  it('leaves an endpoint-ignored provider in an explicit only list', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: ['openai'], ignore: ['openai/turbo'] },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.only).toEqual(['openai']);
+  });
+
+  it('normalizes case, whitespace, and aliases in an explicit only list', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: [' Amazon-Bedrock ', ' TYPESAFE/fp8'] },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway?.only).toEqual(['bedrock', 'typesafe-ai']);
   });
 });
 
@@ -2111,7 +2166,7 @@ describe('getNonChatGatewayOptions', () => {
     }
   );
 
-  it('rejects an empty allow-list even without provider data', async () => {
+  it('treats an empty allow-list as unrestricted and rejects an exhausted one', async () => {
     const { getOptions } = await loadGetOptions(null);
 
     await expect(
@@ -2121,7 +2176,15 @@ describe('getNonChatGatewayOptions', () => {
         provider: { only: [] },
         dataRegion: null,
       })
-    ).resolves.toEqual({ kind: 'no-eligible-provider', providers: [] });
+    ).resolves.toEqual({
+      kind: 'routable',
+      gateway: {
+        only: undefined,
+        order: undefined,
+        zeroDataRetention: undefined,
+        disallowPromptTraining: undefined,
+      },
+    });
     await expect(
       getOptions({
         vercelModelId: 'openai/text-embedding-3-small',

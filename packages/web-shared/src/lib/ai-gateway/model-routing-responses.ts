@@ -4,6 +4,7 @@ import type { ManagedGatewayId } from '@kilocode/web-shared/lib/ai-gateway/provi
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { filterAllowedInferenceProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_FREE_MODEL,
@@ -52,14 +53,7 @@ export function allowedInferenceProviders(
   inferenceProviders: readonly string[],
   ...providerConfigs: ReadonlyArray<OpenRouterProviderConfig | undefined>
 ): string[] {
-  return inferenceProviders.filter(inferenceProvider =>
-    providerConfigs.every(
-      provider =>
-        !provider ||
-        ((!provider.only || provider.only.includes(inferenceProvider)) &&
-          (!provider.ignore || !provider.ignore.includes(inferenceProvider)))
-    )
-  );
+  return filterAllowedInferenceProviders(inferenceProviders, ...providerConfigs);
 }
 
 // Policy refusals never answer 401 or 403: Kilo clients read those statuses as a rejected Kilo

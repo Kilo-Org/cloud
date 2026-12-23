@@ -3,6 +3,10 @@ import {
   BedrockCredentialsSchema,
   DirectUserByokInferenceProviderIdSchema,
   GatewayUserByokProviderIdSchema,
+  canonicalInferenceProviderId,
+  compileProviderPreferences,
+  filterAllowedInferenceProviders,
+  getRequestIgnoredVercelProviderIds,
   getVercelUserByokProviderIdForEndpoint,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
@@ -255,5 +259,56 @@ describe('isVercelUserByokProviderAllowed', () => {
   test('does not restrict direct BYOK or gateway keys', () => {
     expect(isVercelUserByokProviderAllowed('synthetic', new Set())).toBe(true);
     expect(isVercelUserByokProviderAllowed('openrouter', new Set())).toBe(true);
+  });
+});
+
+describe('canonical provider preference matching', () => {
+  test('treats an absent or empty only list as no restriction', () => {
+    for (const preferences of [undefined, {}, { only: [] }]) {
+      const matcher = compileProviderPreferences(preferences);
+      expect(matcher.allows('openai')).toBe(true);
+      expect(matcher.allows('amazon-bedrock')).toBe(true);
+      expect(matcher.allows('bedrock')).toBe(true);
+    }
+  });
+
+  test('matches case, whitespace, model-shaped entries, and aliases symmetrically', () => {
+    expect(canonicalInferenceProviderId(' Amazon-Bedrock/fp8 ')).toBe('bedrock');
+    expect(canonicalInferenceProviderId(' BEDROCK ')).toBe('bedrock');
+    expect(canonicalInferenceProviderId(' TYPESAFE ')).toBe('typesafe-ai');
+    expect(canonicalInferenceProviderId('vertexAnthropic')).toBe('vertex');
+    expect(canonicalInferenceProviderId(' GOOGLE-VERTEX ')).toBe('vertex');
+
+    const onlyVercel = compileProviderPreferences({ only: ['bedrock'] });
+    expect(onlyVercel.allows('amazon-bedrock')).toBe(true);
+    const onlyOpenRouter = compileProviderPreferences({ only: ['amazon-bedrock'] });
+    expect(onlyOpenRouter.allows('bedrock')).toBe(true);
+    expect(onlyOpenRouter.allows(' BEDROCK ')).toBe(true);
+  });
+
+  test('ignore wins over only and endpoint-scoped ignores leave the provider eligible', () => {
+    const matcher = compileProviderPreferences({
+      only: ['amazon-bedrock', 'openai'],
+      ignore: ['bedrock', 'openai/turbo'],
+    });
+    expect(matcher.allows('amazon-bedrock')).toBe(false);
+    expect(matcher.allows('openai')).toBe(true);
+  });
+
+  test('filters provider ids in input order while preserving declared strings', () => {
+    const providers = ['OpenAI', 'Amazon-Bedrock', 'google-vertex', 'azure'];
+    expect(
+      filterAllowedInferenceProviders(
+        providers,
+        { only: ['bedrock', 'openai', 'vertex'], ignore: ['azure'] },
+        { ignore: ['openai/turbo'] }
+      )
+    ).toEqual(['OpenAI', 'Amazon-Bedrock', 'google-vertex']);
+  });
+
+  test('translates whole-provider ignores to Vercel ids and drops endpoint ignores', () => {
+    expect(
+      getRequestIgnoredVercelProviderIds({ ignore: [' Google-Vertex ', 'openai/turbo'] })
+    ).toEqual(new Set(['vertex']));
   });
 });

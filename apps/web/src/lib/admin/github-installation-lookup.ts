@@ -9,13 +9,13 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
 import {
-  getGitHubAppCredentials,
+  GITHUB_APP_TYPES,
   type GitHubAppType,
-} from '@/lib/integrations/platforms/github/app-selector';
+} from '@/lib/integrations/platforms/github/github-app-type';
 import * as z from 'zod';
 
-const APP_TYPES = ['standard', 'lite'] as const;
 const MAX_RECORDS = 100;
 const REQUEST_TIMEOUT_MS = 8_000;
 
@@ -244,7 +244,7 @@ export async function lookupGitHubOrganizationInstallation(
   dependencies: Dependencies = defaultDependencies
 ): Promise<GitHubOrganizationInstallationLookupResult> {
   const apps = await Promise.all(
-    APP_TYPES.map(appType => dependencies.getInstallation(appType, organization))
+    GITHUB_APP_TYPES.map(appType => dependencies.getInstallation(appType, organization))
   );
   const installations = apps.flatMap(app => (app.installation ? [app.installation] : []));
   const local = await dependencies.findRecords({

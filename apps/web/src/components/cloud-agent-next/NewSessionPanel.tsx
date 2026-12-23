@@ -136,6 +136,7 @@ import {
 import { RepositoryProviderOnboardingPanel } from './RepositoryProviderOnboardingPanel';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/github-app-type';
 import { partitionRepositories, repositoryOptionKey } from './repository-partitions';
 
 type Repository = {
@@ -146,7 +147,7 @@ type Repository = {
   workspaceUuid?: string;
   platformIntegrationId?: string;
   platformAccountLogin?: string;
-  githubAppType?: 'standard' | 'lite';
+  githubAppType?: GitHubAppType;
 };
 
 const EMPTY_REPOSITORIES: Repository[] = [];

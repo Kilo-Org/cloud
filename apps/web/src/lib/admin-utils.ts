@@ -87,9 +87,15 @@ export const PAYMENT_METHOD_STATUS_DESCRIPTIONS: Record<PaymentMethodStatus, str
 export function getPaymentMethodBadgeVariant(
   status?: PaymentMethodStatus
 ): 'default' | 'secondary' | 'outline' {
-  return (status && PAYMENT_METHOD_BADGE_VARIANTS[status]) || 'outline';
+  if (!status || !Object.hasOwn(PAYMENT_METHOD_BADGE_VARIANTS, status)) {
+    return 'outline';
+  }
+  return PAYMENT_METHOD_BADGE_VARIANTS[status];
 }
 
 export function getPaymentMethodStatusDescription(status?: PaymentMethodStatus): string | null {
-  return (status && PAYMENT_METHOD_STATUS_DESCRIPTIONS[status]) || null;
+  if (!status || !Object.hasOwn(PAYMENT_METHOD_STATUS_DESCRIPTIONS, status)) {
+    return null;
+  }
+  return PAYMENT_METHOD_STATUS_DESCRIPTIONS[status];
 }

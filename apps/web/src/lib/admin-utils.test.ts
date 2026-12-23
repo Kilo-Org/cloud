@@ -42,11 +42,20 @@ describe('admin-utils payment method status presentation', () => {
   });
 
   it('falls back safely for missing or unexpected runtime statuses', () => {
-    const unexpected = 'future status' as unknown as PaymentMethodStatus;
+    const unexpectedStatuses = [
+      'future status',
+      'toString',
+      'constructor',
+      '__proto__',
+      'hasOwnProperty',
+    ] as unknown as PaymentMethodStatus[];
 
     expect(getPaymentMethodStatusDescription()).toBeNull();
-    expect(getPaymentMethodStatusDescription(unexpected)).toBeNull();
     expect(getPaymentMethodBadgeVariant()).toBe('outline');
-    expect(getPaymentMethodBadgeVariant(unexpected)).toBe('outline');
+
+    for (const status of unexpectedStatuses) {
+      expect(getPaymentMethodStatusDescription(status)).toBeNull();
+      expect(getPaymentMethodBadgeVariant(status)).toBe('outline');
+    }
   });
 });

@@ -824,12 +824,13 @@ export function useOrganizationAIAdoptionTimeseries(
   return { ...data, error, isLoading };
 }
 
-export function useOrganizationTrial(organizationId: string) {
+export function useOrganizationTrial(organizationId: string, options?: { enabled?: boolean }) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.trialStatus.queryOptions(
       { organizationId },
       {
+        enabled: options?.enabled,
         trpc: {
           context: {
             skipBatch: true,
@@ -841,9 +842,10 @@ export function useOrganizationTrial(organizationId: string) {
 }
 
 export function useOrganizationTrialStatus(
-  organizationId: string
+  organizationId: string,
+  options?: { enabled?: boolean }
 ): OrganizationTrialDisplayStatus | 'loading' | 'error' {
-  const trial = useOrganizationTrial(organizationId);
+  const trial = useOrganizationTrial(organizationId, options);
   if (trial.isError) return 'error';
   return trial.data?.status ?? 'loading';
 }

@@ -10,18 +10,31 @@ import { toast } from 'sonner';
 import { usePostHog } from 'posthog-js/react';
 import type {
   OrganizationRole,
-  OrganizationWithMembersResponse,
+  OrganizationSsoConfigView,
+  OrganizationSsoPolicyView,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
+export type SSOSignupOrganization = {
+  id: string;
+  sso_domains: string[];
+  effectiveSsoPolicy: OrganizationSsoPolicyView;
+};
+
 type SSOSignupCardProps = {
-  organization: OrganizationWithMembersResponse;
+  organization: SSOSignupOrganization;
   role: OrganizationRole;
   /**
    * True inside the app shell, whose pages may not send the user to the
    * marketing site: the setup button becomes a plain statement instead.
    */
   shell?: boolean;
+  /**
+   * Server-loaded SSO status. When present (including `false` for an
+   * organization with no WorkOS configuration), the client config query is
+   * disabled and the card renders this value.
+   */
+  initialSsoConfig?: OrganizationSsoConfigView | false;
 };
 
 // SSO Hooks following the same pattern as hooks.ts
@@ -45,15 +58,24 @@ function useGenerateAdminPortalLink() {
   );
 }
 
-export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCardProps) {
+export function SSOSignupCard({
+  organization,
+  role,
+  shell = false,
+  initialSsoConfig,
+}: SSOSignupCardProps) {
   const organizationId = organization.id;
   const inheritedPolicy = organization.effectiveSsoPolicy.source === 'direct_parent';
+  const hasInitialSsoConfig = initialSsoConfig !== undefined;
   const {
-    data: ssoConfig,
+    data: fetchedSsoConfig,
     isLoading,
     error,
     refetch,
-  } = useOrganizationSSOConfig(organizationId, !inheritedPolicy);
+  } = useOrganizationSSOConfig(organizationId, !inheritedPolicy && !hasInitialSsoConfig);
+  const ssoConfig = hasInitialSsoConfig ? initialSsoConfig : fetchedSsoConfig;
+  const statusError = hasInitialSsoConfig ? undefined : error;
+  const statusLoading = !hasInitialSsoConfig && isLoading;
   const generatePortalLink = useGenerateAdminPortalLink();
   const posthog = usePostHog();
 
@@ -106,7 +128,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
   // of that page still stands. A shell page is this card, so the same failure is
   // the whole page: answer it, with the retry the reader would otherwise have to
   // find by reloading the in-app browser.
-  if (error) {
+  if (statusError) {
     if (!shell) return null;
     return (
       <CardLoadFailure
@@ -116,7 +138,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
       />
     );
   }
-  if (isLoading) {
+  if (statusLoading) {
     // The shell page holds this card alone, so reserve its space instead of
     // flashing an empty page while the status read settles.
     return shell ? <Skeleton className="h-40 w-full" /> : null;

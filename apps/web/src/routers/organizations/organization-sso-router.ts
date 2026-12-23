@@ -12,16 +12,13 @@ import {
   canManageOrganization,
 } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
-import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
+import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
-import {
-  type OrganizationSsoConfigView,
-  type OrganizationSsoStatusView,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -43,6 +40,10 @@ import {
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
+import {
+  getWorkOsOrganizationByExternalId,
+  readOrganizationSsoStatus,
+} from '@/lib/organizations/sso-status';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
@@ -72,18 +73,6 @@ const RemovableDomainSchema = OrgIdSchema.extend({
 /** The verified-domain set one organization's SSO policy holds. */
 const MAX_SSO_DOMAINS_PER_ORGANIZATION = 100;
 
-async function getWorkOsOrganizationByExternalId(externalId: string) {
-  const workos = await getWorkOsClient();
-  try {
-    return await workos.organizations.getOrganizationByExternalId(externalId);
-  } catch (e: unknown) {
-    if (e && typeof e === 'object' && 'status' in e && e.status === 404) {
-      return null;
-    }
-    throw e;
-  }
-}
-
 /**
  * Whether WorkOS still maps this recorded organization back to the app organization. `undefined`
  * would mean WorkOS cannot answer, which throws: a binding is only cleared on a proof.
@@ -100,14 +89,6 @@ async function workosNamesOrganization(
       throw error;
     });
   return organization?.externalId?.toLowerCase() === organizationId;
-}
-
-async function hasWorkOsConnections(organizationId: string) {
-  const workos = await getWorkOsClient();
-  const connections = await workos.sso.listConnections({
-    organizationId,
-  });
-  return connections.data.length > 0;
 }
 
 async function readSsoDomains(tx: DrizzleTransaction, organizationId: string): Promise<string[]> {
@@ -249,29 +230,12 @@ export const organizationSsoRouter = createTRPCRouter({
     }),
   getConfig: organizationMemberProcedure.input(OrgIdSchema).query(async opts => {
     const { organizationId } = opts.input;
-    const result = await getWorkOsOrganizationByExternalId(organizationId);
-    if (!result) {
+    const read = await readOrganizationSsoStatus(organizationId);
+    if (!read) {
       return false;
     }
 
-    // Check domain verification status
-    const isDomainVerified =
-      result.domains?.some(domain => domain.state === OrganizationDomainState.Verified) || false;
-
-    // Check if organization has SSO connections
-    const hasConnection = await hasWorkOsConnections(result.id);
-
-    // The summary names the domain its verification state describes: the verified
-    // one when the organization holds one, otherwise the first configured domain.
-    const primaryDomain =
-      result.domains?.find(domain => domain.state === OrganizationDomainState.Verified) ??
-      result.domains?.[0];
-
-    const status: OrganizationSsoStatusView = {
-      isDomainVerified,
-      hasConnection,
-      domain: primaryDomain?.domain ?? null,
-    };
+    const { workosOrganization: result, status } = read;
 
     // Every member reads the status above. The provider organization, its
     // domains with their verification state, and the rest of the WorkOS object

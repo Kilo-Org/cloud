@@ -1,3 +1,4 @@
+import { GITHUB_APP_TYPES } from '@/lib/integrations/platforms/github/github-app-type';
 import {
   lookupGitHubOrganizationInstallation,
   type GitHubOrganizationInstallationLookupResult,
@@ -61,7 +62,9 @@ describe('lookupGitHubOrganizationInstallation', () => {
       now: () => checkedAt,
     });
 
-    expect(getInstallation).toHaveBeenCalledTimes(2);
+    expect(getInstallation).toHaveBeenCalledTimes(GITHUB_APP_TYPES.length);
+    expect(getInstallation.mock.calls).toEqual(GITHUB_APP_TYPES.map(appType => [appType, 'acme']));
+    expect(result.apps.map(app => app.appType)).toEqual(GITHUB_APP_TYPES);
     expect(findRecords).toHaveBeenCalledWith({
       organization: 'acme',
       installationIds: ['101'],

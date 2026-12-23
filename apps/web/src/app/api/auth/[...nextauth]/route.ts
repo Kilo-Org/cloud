@@ -460,23 +460,42 @@ function expiredNextAuthSessionCookieBaseNames(response: Response): Set<string> 
   return baseNames;
 }
 
-function nextAuthSessionCookieTokens(request: NextRequest, baseName: string): string[] {
+function decodeCookieValue(raw: string): string {
+  const unquoted =
+    raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (!unquoted.includes('%')) return unquoted;
+  try {
+    return decodeURIComponent(unquoted);
+  } catch {
+    return unquoted;
+  }
+}
+
+function nextAuthSessionCookieTokens(cookieHeader: string | null, baseName: string): string[] {
+  if (cookieHeader === null) return [];
   const tokens: string[] = [];
-  const chunks = new Map<number, string>();
+  const firstChunks = new Map<number, string>();
+  const lastChunks = new Map<number, string>();
   const chunkPrefix = `${baseName}.`;
-  for (const { name, value } of request.cookies.getAll()) {
+  for (const pair of cookieHeader.split(';')) {
+    const separator = pair.indexOf('=');
+    if (separator === -1) continue;
+    const name = pair.slice(0, separator).trim();
+    if (name !== baseName && !name.startsWith(chunkPrefix)) continue;
+    const value = decodeCookieValue(pair.slice(separator + 1).trim());
     if (name === baseName) {
       if (value !== '') tokens.push(value);
       continue;
     }
-    if (name.startsWith(chunkPrefix)) {
-      const indexText = name.slice(chunkPrefix.length);
-      if (/^\d+$/.test(indexText)) {
-        chunks.set(Number(indexText), value);
-      }
+    const indexText = name.slice(chunkPrefix.length);
+    if (/^\d+$/.test(indexText)) {
+      const index = Number(indexText);
+      if (!firstChunks.has(index)) firstChunks.set(index, value);
+      lastChunks.set(index, value);
     }
   }
-  if (chunks.size > 0) {
+  for (const chunks of [firstChunks, lastChunks]) {
+    if (chunks.size === 0) continue;
     const joined = [...chunks.entries()]
       .sort(([a], [b]) => a - b)
       .map(([, value]) => value)
@@ -501,9 +520,10 @@ async function revokingNamedLegacySignOut(
   const baseNames = expiredNextAuthSessionCookieBaseNames(response);
   if (baseNames.size === 0) return response;
 
+  const cookieHeader = request.headers.get('cookie');
   const candidates: string[] = [];
   for (const baseName of baseNames) {
-    candidates.push(...nextAuthSessionCookieTokens(request, baseName));
+    candidates.push(...nextAuthSessionCookieTokens(cookieHeader, baseName));
   }
   if (candidates.length === 0) return response;
 

@@ -822,6 +822,32 @@ describe('POST /api/auth/signout legacy named webSessionId revocation', () => {
     expect(mockRevokeWebSessions).not.toHaveBeenCalled();
   });
 
+  test('revokes the first-occurrence named webSessionId when duplicate same-name cookies are present', async () => {
+    const token = await encode({
+      token: { kiloUserId: 'user-dup', webSessionId: 'session-dup-first' },
+      secret,
+    });
+    mockNextAuthHttpHandler.mockResolvedValueOnce(signOutClearingResponse());
+
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Secure-next-auth.session-token=${token}; __Secure-next-auth.session-token=stale`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'csrfToken=valid',
+      }),
+      context(['signout'])
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie()).toEqual([expireCookie()]);
+    expect(mockRevokeLocalWebSession).toHaveBeenCalledTimes(1);
+    expect(mockRevokeLocalWebSession).toHaveBeenCalledWith('user-dup', 'session-dup-first');
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
   test('answers 503 without clearing cookies when server-side revocation fails', async () => {
     const token = await encode({
       token: { kiloUserId: 'user-retry', webSessionId: 'session-retry' },

@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { materializePromptAttachments } from './session-bootstrap';
+import { ensureAttachmentRoot, materializePromptAttachments } from './session-bootstrap';
 import type {
   WrapperPromptRequest,
   WrapperSessionReadyRequest,
@@ -1421,5 +1421,77 @@ describe('runtime credential proxy ready request validation', () => {
         },
       })
     ).toBe(false);
+  });
+
+  it('grants root:workloadGid 0750/0640 read access on attachment root, session dir, and materialized files', async () => {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'attach-gid-'));
+    const attachmentRoot = path.join(tmpRoot, 'attachments');
+    const localPath = path.join(attachmentRoot, 'sess_1', 'note.txt');
+
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const chownCalls: Array<[number, number]> = [];
+    const chmodCalls: number[] = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((_fd, uid, gid) => {
+      chownCalls.push([uid, gid]);
+    });
+    const fchmodSpy = spyOn(fs, 'fchmodSync').mockImplementation((_fd, mode) => {
+      if (Number(mode) !== 0o700) chmodCalls.push(Number(mode));
+    });
+
+    try {
+      expect(ensureAttachmentRoot(attachmentRoot, 10002)).toBe(true);
+      expect(chownCalls).toEqual([[0, 10002]]);
+      expect(chmodCalls).toEqual([0o750]);
+
+      chownCalls.length = 0;
+      chmodCalls.length = 0;
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_1',
+          prompt: 'read this',
+          attachments: [
+            {
+              filename: 'note.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://example.test/note.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      const materialized = await materializePromptAttachments(prompt, {
+        attachmentRoot,
+        workloadGid: 10002,
+        fetch: (async () =>
+          new Response('hello attachment', {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })) as unknown as typeof fetch,
+      });
+
+      expect(materialized.message.parts?.some(part => part.type === 'file')).toBe(true);
+      // attachmentRoot (0750), sess_1 dir (0750), and note.txt file (0640) all owned by root:10002
+      expect(chownCalls).toEqual([
+        [0, 10002],
+        [0, 10002],
+        [0, 10002],
+      ]);
+      // openTrustedFileAt creates note.txt 0600 first, then grantAttachmentGroupAccess sets 0640
+      expect(chmodCalls).toEqual([0o750, 0o750, 0o600, 0o640]);
+    } finally {
+      getuidSpy.mockRestore();
+      fchownSpy.mockRestore();
+      fchmodSpy.mockRestore();
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

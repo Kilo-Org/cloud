@@ -1157,7 +1157,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
           parts: pending.payload.turn.parts,
           attachments: pending.payload.attachments,
         },
-        { signal: pending.abort.signal }
+        {
+          signal: pending.abort.signal,
+          ...(deps.workload === undefined ? {} : { workloadGid: deps.workload.gid }),
+        }
       );
       message = await pending.message;
     }

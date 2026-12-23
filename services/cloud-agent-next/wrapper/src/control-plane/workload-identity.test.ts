@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { RUNTIME_DISTRIBUTION } from '../../../src/shared/runtime-distribution.j
 import {
   createWorkloadSpawn,
   defaultWorkloadHome,
+  grantWorkloadReadAccess,
   handOverWorkspace,
   resolveWorkloadIdentity,
   separatesFromWrapper,
@@ -247,5 +248,58 @@ describe('workload identity', () => {
         opts: { cwd: '/workspace', uid: 10001, gid: 10002 },
       },
     ]);
+  });
+
+  it('grants root:workload.gid 0750/0640 read access without transferring directory ownership to workload.uid', async () => {
+    const root = await tempDir();
+    const nested = path.join(root, 'a', 'nested');
+    const plainFile = path.join(nested, 'file.txt');
+    const execFile = path.join(nested, 'run.sh');
+    await fsp.mkdir(nested, { recursive: true, mode: 0o700 });
+    await fsp.writeFile(plainFile, 'hello', { mode: 0o600 });
+    await fsp.writeFile(execFile, '#!/bin/sh\n', { mode: 0o700 });
+    await fsp.symlink(plainFile, path.join(nested, 'link.txt'));
+
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const chownCalls: Array<[number, number]> = [];
+    const chmodCalls: number[] = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((_fd, uid, gid) => {
+      chownCalls.push([uid, gid]);
+    });
+    const fchmodSpy = spyOn(fs, 'fchmodSync').mockImplementation((_fd, mode) => {
+      chmodCalls.push(Number(mode));
+    });
+    const workload: WorkloadIdentity = {
+      uid: 10001,
+      gid: 10002,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+
+    try {
+      await grantWorkloadReadAccess(workload, plainFile, root);
+      // root, a, nested (0750 each) + plainFile (0640), all owned by root (0):workload.gid (10002)
+      expect(chownCalls).toEqual([
+        [0, 10002],
+        [0, 10002],
+        [0, 10002],
+        [0, 10002],
+      ]);
+      expect(chmodCalls).toEqual([0o750, 0o750, 0o750, 0o640]);
+
+      chmodCalls.length = 0;
+      await grantWorkloadReadAccess(workload, execFile, root);
+      expect(chmodCalls).toEqual([0o750, 0o750, 0o750, 0o750]);
+
+      // Symlink leaf is refused by O_NOFOLLOW instead of following into a foreign target.
+      expect(
+        await rejectionOf(grantWorkloadReadAccess(workload, path.join(nested, 'link.txt'), root))
+      ).toBeInstanceOf(Error);
+    } finally {
+      getuidSpy.mockRestore();
+      fchownSpy.mockRestore();
+      fchmodSpy.mockRestore();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
   });
 });

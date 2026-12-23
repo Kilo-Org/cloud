@@ -34,8 +34,8 @@ import {
 } from '../../../src/shared/worktree-changes-wire.js';
 import {
   WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  chownPathToWorkload,
   createWorkloadSpawn,
+  grantWorkloadReadAccess,
   separatesFromWrapper,
   type WorkloadIdentity,
 } from '../control-plane/workload-identity.js';
@@ -609,7 +609,7 @@ async function collectWorktree(
     }
     if (includeFiles) {
       temporaryDirectory = await mkdtemp(join(tmpdir(), 'worktree-patch-'));
-      if (workload !== undefined) await chownPathToWorkload(workload, temporaryDirectory);
+      if (workload !== undefined) await grantWorkloadReadAccess(workload, temporaryDirectory);
     }
     const budget = { remaining: MAX_UNTRACKED_READ_BYTES };
     const capturedUntracked = new Map<string, CapturedUntrackedFile>();
@@ -957,9 +957,13 @@ async function collectSnapshotFiles({
         const originalPath = join(directory, 'a', path);
         await mkdir(dirname(originalPath), { recursive: true });
         await writeFile(originalPath, original.bytes, { mode: original.mode });
-        if (workload !== undefined) await chownPathToWorkload(workload, originalPath, directory);
+        if (workload !== undefined) {
+          await grantWorkloadReadAccess(workload, originalPath, directory);
+        }
       }
-      if (workload !== undefined) await chownPathToWorkload(workload, temporaryPath, directory);
+      if (workload !== undefined) {
+        await grantWorkloadReadAccess(workload, temporaryPath, directory);
+      }
       const operand = path === '-' ? './-' : path;
       return await runGit(
         [

@@ -8,6 +8,7 @@ import {
   chownTrustedEntryAt,
   closePinnedDescriptor,
   openTrustedChildDirectory,
+  openTrustedFileAt,
   pinTrustedHome,
   pinWorkspaceDirectory,
 } from './sandbox-files.js';
@@ -309,6 +310,74 @@ export async function chownPathToWorkload(
       currentFd = nextFd;
       currentPath = path.join(currentPath, segment);
       fs.fchownSync(currentFd, owner.uid, owner.gid);
+    }
+  } finally {
+    if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+    closePinnedDescriptor(stopPin.fd);
+  }
+}
+
+/**
+ * Grants read/traverse-only group access (`root:identity.gid`, mode `0o750` on
+ * directories and `0o640`/`0o750` on regular files) to `target` and each
+ * directory from `stopAt` down to `target` using descriptor-pinned `openat`
+ * (`O_NOFOLLOW`) + `fchown`/`fchmod`. Root retains exclusive write ownership so
+ * the workload user can read staged files without gaining symlink-swap control
+ * over wrapper-written directories.
+ */
+export async function grantWorkloadReadAccess(
+  identity: WorkloadIdentity,
+  target: string,
+  stopAt?: string
+): Promise<void> {
+  if (process.getuid?.() !== 0 || !separatesFromWrapper(identity)) return;
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt === undefined ? resolvedTarget : path.resolve(stopAt);
+  if (resolvedTarget !== resolvedStop && !resolvedTarget.startsWith(`${resolvedStop}${path.sep}`)) {
+    throw new Error(`Refusing group read grant outside root ${resolvedStop}`);
+  }
+  const stopPin = pinTrustedHome(resolvedStop);
+  let currentFd = stopPin.fd;
+  let currentPath = stopPin.path;
+  try {
+    fs.fchownSync(currentFd, 0, identity.gid);
+    fs.fchmodSync(currentFd, 0o750);
+    const relative = path.relative(resolvedStop, resolvedTarget);
+    if (relative === '') return;
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      const isLeaf = index === segments.length - 1;
+      if (isLeaf) {
+        let leafFd: number;
+        try {
+          leafFd = openTrustedFileAt(currentFd, segment, {
+            mode: 'read',
+            lexicalParent: currentPath,
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw error;
+        }
+        try {
+          const st = fs.fstatSync(leafFd);
+          const nextMode = (st.mode & 0o100) !== 0 ? 0o750 : 0o640;
+          fs.fchownSync(leafFd, 0, identity.gid);
+          fs.fchmodSync(leafFd, nextMode);
+        } finally {
+          closePinnedDescriptor(leafFd);
+        }
+        return;
+      }
+      const nextFd = openTrustedChildDirectory(currentFd, segment, {
+        lexicalParent: currentPath,
+      });
+      if (nextFd === null) return;
+      if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);
+      currentFd = nextFd;
+      currentPath = path.join(currentPath, segment);
+      fs.fchownSync(currentFd, 0, identity.gid);
+      fs.fchmodSync(currentFd, 0o750);
     }
   } finally {
     if (currentFd !== stopPin.fd) closePinnedDescriptor(currentFd);

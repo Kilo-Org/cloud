@@ -587,7 +587,7 @@ async function main(
   // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
   // Fail startup if the root cannot be established so a tampered or wrong-owned
   // container never reports ready.
-  if (!ensureAttachmentRoot(attachmentRoot)) {
+  if (!ensureAttachmentRoot(attachmentRoot, sandboxWorkload?.gid)) {
     logToFile(`control-plane wrapper failed to initialize attachment root ${attachmentRoot}`);
     diagnostics.onDiagnostic('wrapper.lifecycle', {
       phase: 'start_failed',

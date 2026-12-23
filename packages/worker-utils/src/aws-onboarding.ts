@@ -5,6 +5,7 @@ import {
   awsBucketSchema,
   awsExternalIdSchema,
   awsRoleArnSchema,
+  awsTemplateVersionSchema,
 } from './aws-byoc';
 import {
   AWS_EC2_BYOC_ENVELOPE_SCHEME,
@@ -12,7 +13,9 @@ import {
   awsEc2TemplateVersionSchema,
 } from './aws-ec2';
 
-const accountId = z.string().regex(/^\d{12}$/);
+export const awsSetupAccountIdSchema = z.string().regex(/^\d{12}$/);
+export const awsSetupStackNameSchema = z.string().regex(/^kilo-[a-f0-9]{32}$/);
+export const awsSetupTemplateVersionSchema = awsTemplateVersionSchema;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const key = z
   .string()
@@ -41,8 +44,8 @@ export type AwsSetupBinding = z.infer<typeof awsSetupBindingSchema>;
 
 const setupIntentFields = {
   format: z.literal(1),
-  accountId,
-  stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
+  accountId: awsSetupAccountIdSchema,
+  stackName: awsSetupStackNameSchema,
   externalId: awsExternalIdSchema,
   kiloRoleArn: awsRoleArnSchema,
 };
@@ -56,7 +59,7 @@ export const awsEc2ByocReleaseSchema = z
     proxyRelease: z.string().min(1).max(2048).optional(),
     template,
     customerAccounts: z
-      .array(accountId)
+      .array(awsSetupAccountIdSchema)
       .min(1)
       .max(500)
       .refine(value => new Set(value).size === value.length)

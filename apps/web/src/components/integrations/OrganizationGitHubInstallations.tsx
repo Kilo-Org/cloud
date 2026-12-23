@@ -25,7 +25,10 @@ import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { GitHubConnectionAttemptState } from './GitHubConnectionAttemptState';
-import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
+import {
+  ReviewRepositoryAssignments,
+  type ReviewRepositoryAssignmentsData,
+} from './ReviewRepositoryAssignments';
 import { INSTALLATION_LISTING_TOO_LARGE_MESSAGE } from './github-app-outcome';
 
 type OrganizationGitHubInstallationsProps = {
@@ -60,6 +63,27 @@ export function OrganizationGitHubInstallations({
       ? process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite'
       : process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
   const query = useQuery(trpc.githubApps.listOrganizationInstallations.queryOptions(input));
+  const installations = query.data?.installations ?? [];
+  const hasReviewAssignmentInstallations = installations.some(
+    installation =>
+      installation.status === 'connected' &&
+      installation.connectionRole === 'workflow' &&
+      Boolean(installation.githubInstallationId) &&
+      installation.canManageReviewAssignments
+  );
+  const reviewAssignmentsQuery = useQuery({
+    ...trpc.githubApps.listOrganizationReviewRepositoryAssignments.queryOptions({ organizationId }),
+    enabled: hasReviewAssignmentInstallations,
+  });
+  const reviewAssignmentsByIntegrationId = useMemo(() => {
+    const byIntegrationId = new Map<string, ReviewRepositoryAssignmentsData>();
+    const installations = reviewAssignmentsQuery.data?.installations ?? [];
+    for (const installation of installations) {
+      const { integrationId, ...data } = installation;
+      byIntegrationId.set(integrationId, data);
+    }
+    return byIntegrationId;
+  }, [reviewAssignmentsQuery.data]);
   const { data: openRouterModels, isLoading: isLoadingModels } =
     useModelSelectorList(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
@@ -225,7 +249,6 @@ export function OrganizationGitHubInstallations({
     );
   }
 
-  const installations = query.data?.installations ?? [];
   return (
     <section className="min-w-0" aria-labelledby="github-organizations-heading">
       <Card className="overflow-hidden">
@@ -511,6 +534,9 @@ export function OrganizationGitHubInstallations({
                         <ReviewRepositoryAssignments
                           organizationId={organizationId}
                           integrationId={installation.id}
+                          data={reviewAssignmentsByIntegrationId.get(installation.id)}
+                          isLoading={reviewAssignmentsQuery.isLoading}
+                          isError={reviewAssignmentsQuery.isError}
                         />
                       )}
                     {installation.status === 'connected' &&

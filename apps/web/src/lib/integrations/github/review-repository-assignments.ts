@@ -117,6 +117,37 @@ export async function listGitHubReviewRepositoryAssignments(
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
 }
 
+export async function listGitHubReviewRepositoryAssignmentsByInstallations(
+  githubInstallationIds: readonly string[],
+  client: AssignmentDb = db
+): Promise<GitHubReviewRepositoryAssignmentRow[]> {
+  if (githubInstallationIds.length === 0) return [];
+  return client
+    .select({
+      id: github_review_repository_assignments.id,
+      github_installation_id: github_review_repository_assignments.github_installation_id,
+      repository_id: github_review_repository_assignments.repository_id,
+      organization_id: github_review_repository_assignments.organization_id,
+      created_by: github_review_repository_assignments.created_by,
+      created_at: github_review_repository_assignments.created_at,
+    })
+    .from(github_review_repository_assignments)
+    .where(
+      inArray(github_review_repository_assignments.github_installation_id, githubInstallationIds)
+    );
+}
+
+export async function listGitHubReviewFamilyOrganizations(
+  organizationIds: readonly string[],
+  client: AssignmentDb = db
+): Promise<Array<{ id: string; name: string }>> {
+  if (organizationIds.length === 0) return [];
+  return client
+    .select({ id: organizations.id, name: organizations.name })
+    .from(organizations)
+    .where(inArray(organizations.id, [...organizationIds]));
+}
+
 export async function listGitHubReviewRepositoryAssignmentsForOrganization(
   organizationId: string,
   client: AssignmentDb = db

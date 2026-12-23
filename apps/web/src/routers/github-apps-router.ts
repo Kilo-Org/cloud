@@ -102,12 +102,15 @@ import {
   getGitHubReviewOrganizationFamily,
   getHealthyOrganizationLinkForInstallation,
   getWorkflowGitHubIntegrationById,
+  listGitHubReviewFamilyOrganizations,
   listGitHubReviewRepositoryAssignments,
+  listGitHubReviewRepositoryAssignmentsByInstallations,
   unassignGitHubReviewRepository,
 } from '@/lib/integrations/github/review-repository-assignments';
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 const PROVIDED_TOKEN_ERROR_CODES = {
   connection_conflict: 'CONFLICT',
@@ -1082,10 +1085,7 @@ export const githubAppsRouter = createTRPCRouter({
           : family.organizationIds.filter(
               organizationId => organizationId === delegatedOrganization
             );
-      const familyOrganizations = await db
-        .select({ id: organizations.id, name: organizations.name })
-        .from(organizations)
-        .where(inArray(organizations.id, [...visibleOrganizationIds]));
+      const familyOrganizations = await listGitHubReviewFamilyOrganizations(visibleOrganizationIds);
       const byId = new Map(
         familyOrganizations.map(organization => [organization.id, organization])
       );
@@ -1117,6 +1117,96 @@ export const githubAppsRouter = createTRPCRouter({
           repositoryId: assignment.repository_id,
           organizationId: assignment.organization_id,
         })),
+      };
+    }),
+
+  /**
+   * Review repository assignments for every eligible workflow installation
+   * owned by the organization. Resolving the family and assignments once keeps
+   * the page's query count constant regardless of how many installations it
+   * renders.
+   */
+  listOrganizationReviewRepositoryAssignments: baseProcedure
+    .input(z.object({ organizationId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
+      const integrations = await githubAppsService.listIntegrations({
+        type: 'org',
+        id: input.organizationId,
+      });
+      const eligibleIntegrations = integrations.filter(
+        integration =>
+          integration.github_connection_role === 'workflow' &&
+          integration.github_installation_id !== null &&
+          isPlatformIntegrationHealthy(integration)
+      );
+      if (eligibleIntegrations.length === 0) {
+        return { installations: [] };
+      }
+
+      const family = await getGitHubReviewOrganizationFamily(input.organizationId);
+      if (!family) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'GitHub installation organization not found',
+        });
+      }
+      const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+      const visibleOrganizationIds =
+        delegatedOrganization === undefined
+          ? family.organizationIds
+          : family.organizationIds.filter(
+              organizationId => organizationId === delegatedOrganization
+            );
+      const familyOrganizations = await listGitHubReviewFamilyOrganizations(visibleOrganizationIds);
+      const byId = new Map(
+        familyOrganizations.map(organization => [organization.id, organization])
+      );
+      const organizationsResponse = visibleOrganizationIds.flatMap(organizationId => {
+        const organization = byId.get(organizationId);
+        return organization
+          ? [
+              {
+                ...organization,
+                isInstallationOwner: organizationId === input.organizationId,
+              },
+            ]
+          : [];
+      });
+      const installationIds = eligibleIntegrations.map(
+        integration => integration.github_installation_id as string
+      );
+      const assignments =
+        await listGitHubReviewRepositoryAssignmentsByInstallations(installationIds);
+      const visibleAssignments =
+        delegatedOrganization === undefined
+          ? assignments
+          : assignments.filter(assignment => assignment.organization_id === delegatedOrganization);
+
+      return {
+        installations: eligibleIntegrations.map(integration => {
+          const installationId = integration.github_installation_id as string;
+          return {
+            integrationId: integration.id,
+            installationId,
+            holderOrganizationId: integration.owned_by_organization_id as string,
+            organizations: organizationsResponse,
+            repositories: (requireNumericPlatformRepositories(integration.repositories) ?? []).map(
+              repository => ({
+                id: repository.id,
+                name: repository.name,
+                fullName: repository.full_name,
+                private: repository.private,
+              })
+            ),
+            assignments: visibleAssignments
+              .filter(assignment => assignment.github_installation_id === installationId)
+              .map(assignment => ({
+                repositoryId: assignment.repository_id,
+                organizationId: assignment.organization_id,
+              })),
+          };
+        }),
       };
     }),
 

@@ -11,12 +11,13 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { resolveGitForgeGrantSession, type GitForgeGrantSession } from './git-forge-grants';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
@@ -522,8 +523,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         inArray(platform_integrations.owned_by_organization_id, context.managerOrganizationIds),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
+        platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
@@ -576,8 +576,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         eq(platform_integrations.owned_by_organization_id, agent_configs.owned_by_organization_id),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
+        platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
       )
     )

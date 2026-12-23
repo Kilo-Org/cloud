@@ -29,7 +29,11 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+import {
+  isPlatformIntegrationActive,
+  isPlatformIntegrationHealthy,
+  platformIntegrationHealthSql,
+} from '@/lib/integrations/core/health';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BitbucketWorkspaceAccessTokenMetadataSchema,
@@ -168,6 +172,7 @@ async function loadIntegration(
     .select({
       integrationId: platform_integrations.id,
       integrationStatus: platform_integrations.integration_status,
+      suspendedAt: platform_integrations.suspended_at,
       installationId: platform_integrations.platform_installation_id,
       workspaceUuid: platform_integrations.platform_account_id,
       workspaceSlug: platform_integrations.platform_account_login,
@@ -338,8 +343,11 @@ async function parseIntegration(
     workspace !== null &&
     row.installationId === null &&
     hasValidCredentialEvidence &&
-    row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
-    row.authInvalidAt === null;
+    isPlatformIntegrationHealthy({
+      integration_status: row.integrationStatus,
+      suspended_at: row.suspendedAt,
+      auth_invalid_at: row.authInvalidAt,
+    });
   const expectedWorkspaceMatches =
     options.expectedWorkspaceSlug === undefined ||
     (typeof row.workspaceSlug === 'string' &&
@@ -357,7 +365,10 @@ async function parseIntegration(
       : null;
   const rotatable =
     !disconnecting &&
-    row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
+    isPlatformIntegrationActive({
+      integration_status: row.integrationStatus,
+      suspended_at: row.suspendedAt,
+    }) &&
     row.installationId === null &&
     workspaceIdentity !== null &&
     credential !== null &&
@@ -562,9 +573,11 @@ export async function loadBitbucketWorkspaceAuthorizationSnapshot(input: {
     parsedMetadata: integration.parsedMetadata,
     createdByUserId: integration.row.createdByUserId,
     member: integration.row.member === true,
-    integrationEligible:
-      integration.row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
-      integration.row.authInvalidAt === null,
+    integrationEligible: isPlatformIntegrationHealthy({
+      integration_status: integration.row.integrationStatus,
+      suspended_at: integration.row.suspendedAt,
+      auth_invalid_at: integration.row.authInvalidAt,
+    }),
   };
 
   if (integration.state !== 'usable' || !workspace) {
@@ -826,8 +839,7 @@ async function refreshRepositories({
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
-        eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
-        isNull(platform_integrations.auth_invalid_at),
+        platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         isNull(platform_integrations.platform_installation_id),
         eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),

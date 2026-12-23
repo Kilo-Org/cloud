@@ -238,6 +238,21 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
+it('refuses enrollment for a suspended connection before preparing any project', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+  const prepareProject = jest.fn();
+
+  const result = await enrollGitLabForgeGrant(owner, owner.id, prepareProject);
+
+  expect(result).toBe('not_eligible');
+  expect(prepareProject).not.toHaveBeenCalled();
+  expect(mockCreateGitForgeGrant).not.toHaveBeenCalled();
+});
+
 it('mints through an injected server-side grant instead of a browser session', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
@@ -632,6 +647,19 @@ it('refuses a suspended connection before minting or falling back', async () => 
   await db
     .update(platform_integrations)
     .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses an auth-invalid connection before minting or falling back', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ auth_invalid_at: new Date().toISOString() })
     .where(eq(platform_integrations.id, integrationId));
 
   await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({

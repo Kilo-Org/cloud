@@ -35,7 +35,7 @@ describe('getDirectByokProviderListings', () => {
     }
   });
 
-  test('states headquarters as country codes, except for OrcaRouter, whose sources conflict', () => {
+  test('states headquarters as country codes', () => {
     expect(
       Object.fromEntries(listings.map(({ slug, headquarters }) => [slug, headquarters]))
     ).toEqual({
@@ -43,7 +43,7 @@ describe('getDirectByokProviderListings', () => {
       neuralwatt: 'US',
       'ollama-cloud': 'US',
       'opencode-go': 'US',
-      orcarouter: undefined,
+      orcarouter: 'SG',
       synthetic: 'US',
     });
   });

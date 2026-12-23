@@ -75,8 +75,9 @@ group by 1, 2, 3, 4, 5;
 ## Rules
 
 - **Headquarters** is an ISO 3166-1 alpha-2 code for the company that operates the service. Prefer
-  the ultimate parent or operating country over a holding or shell company. Leave it out when
-  sources conflict or none is reliable. Never infer it from hosting regions.
+  the ultimate parent or operating country over a holding or shell company. The field is required:
+  when sources conflict, use the country of the legal entity in the provider's terms. Never infer
+  it from hosting regions.
 - **Data policy** covers the whole request path, including upstream providers. Change it only when
   the current policy text contradicts it. When unclear, keep the stricter value.
 - **Test models** must be cheap, listed by the provider under that exact id, and served over the

@@ -19,6 +19,7 @@ export default {
   models: cachedDirectByokModelList(id),
   provider_listing: providerListing({
     siteUrl: 'https://www.orcarouter.ai/',
+    headquarters: 'SG',
     training: true,
     retainsPrompts: true,
     termsOfServiceURL: 'https://www.orcarouter.ai/terms.html',

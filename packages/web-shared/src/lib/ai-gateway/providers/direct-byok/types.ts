@@ -30,7 +30,7 @@ export {
 export type DirectByokProviderListing = {
   dataPolicy: Required<OpenRouterProvider['dataPolicy']>;
   /** ISO 3166-1 alpha-2 country of the company that operates the service. */
-  headquarters?: string;
+  headquarters: string;
   icon: NonNullable<OpenRouterProvider['icon']>;
 };
 
@@ -212,7 +212,7 @@ function faviconIcon(siteUrl: string): DirectByokProviderListing['icon'] {
  */
 export function providerListing(listing: {
   siteUrl: string;
-  headquarters?: string;
+  headquarters: string;
   iconTreatment?: 'mono';
   training: boolean;
   retainsPrompts: boolean;
@@ -227,7 +227,7 @@ export function providerListing(listing: {
       termsOfServiceURL: listing.termsOfServiceURL,
       privacyPolicyURL: listing.privacyPolicyURL,
     },
-    ...(listing.headquarters && { headquarters: listing.headquarters }),
+    headquarters: listing.headquarters,
     icon: {
       ...faviconIcon(listing.siteUrl),
       ...(listing.iconTreatment && { treatment: listing.iconTreatment }),

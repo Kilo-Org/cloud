@@ -380,6 +380,64 @@ describe('handleKiloPassSubscriptionEvent', () => {
     expect(endedAtSeconds).toBeLessThanOrEqual(afterSeconds + 1);
   });
 
+  test('already-ended subscription with a stale streak normalizes it to 0 once', async () => {
+    const { handleKiloPassSubscriptionEvent } =
+      await import('@/lib/kilo-pass/stripe-handlers-subscription-events');
+
+    const user = await insertTestUser();
+    const stripeSubId = `sub_ended_stale_${Math.random()}`;
+    const endedAtSeconds = 1_767_311_000;
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      provider_subscription_id: stripeSubId,
+      stripe_subscription_id: stripeSubId,
+      tier: KiloPassTier.Tier49,
+      cadence: KiloPassCadence.Monthly,
+      status: 'canceled',
+      cancel_at_period_end: false,
+      started_at: '2026-01-01T00:00:00.000Z',
+      ended_at: new Date(endedAtSeconds * 1000).toISOString(),
+      current_streak_months: 5,
+    });
+    const subscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: 1_767_225_600,
+      status: 'canceled',
+      ended_at_seconds: endedAtSeconds,
+      metadata: kiloPassMetadata({
+        kiloUserId: user.id,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+      }),
+    });
+
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_stale_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription,
+    });
+
+    const normalized = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId),
+    });
+    expect(normalized?.current_streak_months).toBe(0);
+
+    const [versionBeforeReplay] = await db
+      .select({ version: sql<string>`xmin::text` })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId));
+    await handleKiloPassSubscriptionEvent({
+      eventId: `evt_ended_stale_replay_${Math.random()}`,
+      eventType: 'customer.subscription.deleted',
+      subscription,
+    });
+    const [versionAfterReplay] = await db
+      .select({ version: sql<string>`xmin::text` })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubId));
+    expect(versionAfterReplay?.version).toBe(versionBeforeReplay?.version);
+  });
+
   test('ended subscription replay does not advance the subscription row version', async () => {
     const { handleKiloPassSubscriptionEvent } =
       await import('@/lib/kilo-pass/stripe-handlers-subscription-events');

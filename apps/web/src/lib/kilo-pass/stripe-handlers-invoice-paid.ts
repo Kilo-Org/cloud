@@ -82,7 +82,8 @@ import {
 } from '@/lib/kilo-pass/scheduled-change-release';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
-  computeMonthlyKiloPassStreak,
+  getEndedKiloPassStreakFields,
+  resolveKiloPassStreakMonths,
   updateKiloPassThresholdAfterBaseCredits,
 } from '@/lib/kilo-pass/subscription-accounting';
 import {
@@ -898,7 +899,11 @@ export async function handleKiloPassInvoicePaid(params: {
         const duplicateCardEndedAt = dayjs().utc().toISOString();
         await tx
           .update(kilo_pass_subscriptions)
-          .set({ status: 'canceled', ended_at: duplicateCardEndedAt })
+          .set({
+            status: 'canceled',
+            ended_at: duplicateCardEndedAt,
+            ...getEndedKiloPassStreakFields(),
+          })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
         if (!needsAuthorityFence) {
@@ -1157,16 +1162,15 @@ export async function handleKiloPassInvoicePaid(params: {
       }
 
       let referralBonusBlocksNormalBonus = false;
-      let monthlyStreakMonths = 1;
+      const resolvedStreakMonths = await resolveKiloPassStreakMonths(tx, {
+        subscriptionId: kiloPassSubscriptionId,
+        cadence,
+        status: subscription.status,
+        priorStatus,
+        issueMonth,
+      });
+      const monthlyStreakMonths = resolvedStreakMonths;
       if (cadence === KiloPassCadence.Monthly) {
-        const wasInactivePreviously =
-          priorStatus !== null && isStripeSubscriptionEnded(priorStatus);
-        const computedStreak = await computeMonthlyKiloPassStreak(tx, {
-          subscriptionId: kiloPassSubscriptionId,
-          issueMonth,
-        });
-        monthlyStreakMonths = wasInactivePreviously ? 1 : Math.max(1, computedStreak);
-
         // A referral bonus fills the issuance bonus slot. Keep the slot free for the welcome promo.
         const welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(tx, {
           kiloUserId,
@@ -1251,7 +1255,7 @@ export async function handleKiloPassInvoicePaid(params: {
           .set({
             next_yearly_issue_at: nextYearlyIssueAtToSet,
             // Yearly cadence has no streak.
-            current_streak_months: 0,
+            current_streak_months: resolvedStreakMonths,
           })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         return null;

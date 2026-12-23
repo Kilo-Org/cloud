@@ -3131,6 +3131,80 @@ describe('handleKiloPassInvoicePaid', () => {
     }
   );
 
+  test('monthly: replaying invoice.paid for an ended subscription keeps streak at 0', async () => {
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const stripeSubId = `sub_ended_replay_${Math.random()}`;
+    const meta = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    const inserted = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        provider_subscription_id: stripeSubId,
+        stripe_subscription_id: stripeSubId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'canceled',
+        started_at: '2026-01-01T00:00:00.000Z',
+        ended_at: '2026-10-15T00:00:00.000Z',
+        current_streak_months: 3,
+      })
+      .returning({ subscriptionId: kilo_pass_subscriptions.id });
+    const subscriptionId = inserted[0]?.subscriptionId;
+    if (!subscriptionId) throw new Error('Failed to insert kilo_pass_subscriptions row');
+
+    await db.insert(kilo_pass_issuances).values({
+      kilo_pass_subscription_id: subscriptionId,
+      issue_month: '2026-10-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripe_invoice_id: null,
+    });
+
+    const subscription = makeStripeSubscription({
+      id: stripeSubId,
+      start_date_seconds: Date.parse('2026-01-01T00:00:00Z') / 1000,
+      status: 'canceled',
+      ended_at_seconds: Date.parse('2026-10-15T00:00:00Z') / 1000,
+      metadata: meta,
+    });
+    const stripe = { subscriptions: { retrieve: jest.fn(async () => subscription) } };
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+    });
+    const invoice = makeStripeInvoice({
+      id: `inv_ended_replay_${Math.random()}`,
+      amount_paid_cents: 1900,
+      period_start_seconds: Date.parse('2026-11-01T00:00:00Z') / 1000,
+      created_seconds: Date.parse('2026-11-01T00:00:00Z') / 1000,
+      priceId,
+      subscriptionIdOrExpanded: stripeSubId,
+      metadata: meta,
+    });
+
+    await handleKiloPassInvoicePaid({
+      eventId: `evt_ended_replay_a_${Math.random()}`,
+      invoice,
+      stripe: stripe as unknown as Stripe,
+    });
+    await handleKiloPassInvoicePaid({
+      eventId: `evt_ended_replay_b_${Math.random()}`,
+      invoice,
+      stripe: stripe as unknown as Stripe,
+    });
+
+    const updatedSub = await db.query.kilo_pass_subscriptions.findFirst({
+      where: eq(kilo_pass_subscriptions.id, subscriptionId),
+    });
+    expect(updatedSub?.current_streak_months).toBe(0);
+  });
+
   test.each([
     {
       label: 'referee starting at the cutoff',

@@ -317,20 +317,23 @@ describe('pprof decoder frame caching', () => {
     expect(redact.mock.calls.length).toBeLessThan(1_500);
   });
 
-  it('redacts boundary-severed JWTs and URL userinfo on raw strings exceeding MAX_RAW_STRING_CHARS', async () => {
+  it('fails closed with [truncated] on oversized raw strings instead of emitting unredacted prefixes', async () => {
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(5_000)}.sig`;
     const longUrl = `https://user:${'s'.repeat(5_000)}@internal.example/apps/web/src/index.ts`;
+    const longJson = `{"token":"${'x'.repeat(5_000)}"}`;
     const raw = profile({
-      strings: ['', 'cpu', 'nanoseconds', longJwt, longUrl],
-      functions: [fn(1n, 3, 4)],
-      locations: [location(1n, 1n, 12n)],
-      samples: [sample([1n], 1n)],
+      strings: ['', 'cpu', 'nanoseconds', longJwt, longUrl, longJson],
+      functions: [fn(1n, 3, 4), fn(2n, 5, 4)],
+      locations: [location(1n, 1n, 12n), location(2n, 2n, 13n)],
+      samples: [sample([1n], 1n), sample([2n], 1n)],
     });
 
     const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
     expect(outcome.kind).toBe('ok');
     if (outcome.kind !== 'ok') return;
-    expect(outcome.profile.frames[0]?.symbol).toBe('[secret]');
-    expect(outcome.profile.frames[0]?.file).toBe('https://[secret]');
+    for (const frame of outcome.profile.frames) {
+      expect(frame.symbol).toBe('[truncated]');
+      expect(frame.file).toBe('[truncated]');
+    }
   });
 });

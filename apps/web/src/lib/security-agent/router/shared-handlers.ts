@@ -1051,7 +1051,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         reauthorizeUrl: hasEffectivePermissions
           ? null
           : integration.platform_installation_id
-            ? getReauthorizeUrl(integration.platform_installation_id)
+            ? getReauthorizeUrl(
+                integration.platform_installation_id,
+                integration.github_app_type || 'standard'
+              )
             : null,
         authInvalidAt: integration.auth_invalid_at,
         authInvalidReason: integration.auth_invalid_reason,

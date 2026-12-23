@@ -216,6 +216,23 @@ export function isOrganizationOnlyGithubAppPermissions(
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
 
+/** The GitHub App permission Security Reviews requires to read alerts and dismiss findings. */
+export const SECURITY_REVIEW_GITHUB_PERMISSION = 'vulnerability_alerts' as const;
+
+/** The permission levels that satisfy the Security Reviews permission. */
+export const SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS = GITHUB_APP_PERMISSION_LEVELS;
+
+/** The permission level required to dismiss a finding upstream. */
+export const SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL: GithubAppPermissionLevel = 'write';
+
+/** True when the permission map grants Security Reviews access at read or write level. */
+export function hasSecurityReviewPermission(
+  permissions: Readonly<Record<string, unknown>> | null | undefined
+): boolean {
+  const level = permissions?.[SECURITY_REVIEW_GITHUB_PERMISSION];
+  return (SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS as readonly unknown[]).includes(level);
+}
+
 /**
  * One permission map: explicit names only, each `read` or `write`. GitHub grants `metadata: read`
  * on every installation token and rejects `metadata: write`, so the read level is the only one

@@ -6,8 +6,12 @@ import {
   GITHUB_APP_PERMISSION_NAMES,
   GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS,
   GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  SECURITY_REVIEW_GITHUB_PERMISSION,
+  SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL,
+  SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  hasSecurityReviewPermission,
   isOrganizationOnlyGithubAppPermissions,
   stsGithubAppRelayInstallationByClientId,
 } from './github-app-token';
@@ -25,6 +29,25 @@ describe('GitHub App token timing contracts', () => {
   it('pins the installation-token expiry tolerance alongside the one-hour cap', () => {
     expect(GITHUB_APP_TOKEN_MAX_TTL_SECONDS).toBe(3600);
     expect(GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS).toBe(120);
+  });
+});
+
+describe('Security Reviews GitHub App permission contract', () => {
+  it('pins vulnerability_alerts as the canonical permission with read/write acceptance', () => {
+    expect(SECURITY_REVIEW_GITHUB_PERMISSION).toBe('vulnerability_alerts');
+    expect(SECURITY_REVIEW_GITHUB_PERMISSION_LEVELS).toEqual(['read', 'write']);
+    expect(SECURITY_REVIEW_GITHUB_PERMISSION_DISMISS_LEVEL).toBe('write');
+  });
+
+  it('accepts exactly read or write for hasSecurityReviewPermission', () => {
+    expect(hasSecurityReviewPermission({ vulnerability_alerts: 'read' })).toBe(true);
+    expect(hasSecurityReviewPermission({ vulnerability_alerts: 'write' })).toBe(true);
+    expect(hasSecurityReviewPermission({ vulnerability_alerts: 'admin' })).toBe(false);
+    expect(hasSecurityReviewPermission({ vulnerability_alerts: null })).toBe(false);
+    expect(hasSecurityReviewPermission({ contents: 'write' })).toBe(false);
+    expect(hasSecurityReviewPermission({})).toBe(false);
+    expect(hasSecurityReviewPermission(null)).toBe(false);
+    expect(hasSecurityReviewPermission(undefined)).toBe(false);
   });
 });
 

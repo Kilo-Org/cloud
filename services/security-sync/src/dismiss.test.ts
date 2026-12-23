@@ -53,6 +53,7 @@ function createDb(
 ) {
   const updates: unknown[] = [];
   const auditRows: unknown[] = [];
+  const selectProjections: string[] = [];
   let selectCount = 0;
   const actor = options.actor ?? {
     id: 'user-123',
@@ -85,34 +86,37 @@ function createDb(
     };
   }
   const db = {
-    select: () => ({
-      from: () => ({
-        leftJoin: () => ({
+    select: (selection: Record<string, unknown>) => {
+      selectProjections.push(sqlToText(selection.hasWritePermission));
+      return {
+        from: () => ({
+          leftJoin: () => ({
+            where: () => ({
+              orderBy: async () => {
+                selectCount++;
+                return (
+                  options.integrations ?? [
+                    {
+                      id: finding.platform_integration_id,
+                      installationId: 'installation-123',
+                      githubAppType: 'standard',
+                      hasRepositoryAccess: true,
+                      hasWritePermission: true,
+                    },
+                  ]
+                );
+              },
+            }),
+          }),
           where: () => ({
-            orderBy: async () => {
-              selectCount++;
-              return (
-                options.integrations ?? [
-                  {
-                    id: finding.platform_integration_id,
-                    installationId: 'installation-123',
-                    githubAppType: 'standard',
-                    hasRepositoryAccess: true,
-                    hasWritePermission: true,
-                  },
-                ]
-              );
+            limit: async () => {
+              const currentSelect = selectCount++;
+              return [currentSelect === 0 ? selectedFinding : actor];
             },
           }),
         }),
-        where: () => ({
-          limit: async () => {
-            const currentSelect = selectCount++;
-            return [currentSelect === 0 ? selectedFinding : actor];
-          },
-        }),
-      }),
-    }),
+      };
+    },
     ...createOperations(updates, auditRows),
     transaction: async <T>(callback: (tx: unknown) => Promise<T>) => {
       const stagedUpdates: unknown[] = [];
@@ -124,7 +128,44 @@ function createDb(
     },
   };
 
-  return { db: db as never, updates, auditRows };
+  return { db: db as never, updates, auditRows, selectProjections };
+}
+
+/** Flattens a Drizzle SQL object into text, including bound parameter values. */
+function sqlToText(node: unknown): string {
+  const parts: string[] = [];
+  collectSqlParts(node, parts);
+  return parts.join('');
+}
+
+function collectSqlParts(node: unknown, parts: string[]): void {
+  if (node == null) return;
+  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
+    parts.push(String(node));
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectSqlParts(item, parts);
+    return;
+  }
+  if (typeof node === 'object') {
+    const record = node as { queryChunks?: unknown; value?: unknown; name?: unknown };
+    if (Array.isArray(record.queryChunks)) {
+      collectSqlParts(record.queryChunks, parts);
+      return;
+    }
+    if (Array.isArray(record.value)) {
+      collectSqlParts(record.value, parts);
+      return;
+    }
+    if ('value' in record && (record.value == null || typeof record.value !== 'object')) {
+      parts.push(String(record.value));
+      return;
+    }
+    if (typeof record.name === 'string') {
+      parts.push(record.name);
+    }
+  }
 }
 
 function createMessage(): SecurityDismissMessage {
@@ -176,7 +217,7 @@ describe('processSecurityFindingDismissal', () => {
   });
 
   it('updates local finding state and audit only after upstream Dependabot dismissal succeeds', async () => {
-    const { db, updates, auditRows } = createDb();
+    const { db, updates, auditRows, selectProjections } = createDb();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(githubResponse(200)));
 
     await expect(
@@ -192,6 +233,9 @@ describe('processSecurityFindingDismissal', () => {
       resultCode: 'FINDING_DISMISSED',
     });
 
+    expect(
+      selectProjections.some(text => text.includes("->>'vulnerability_alerts' = 'write'"))
+    ).toBe(true);
     expect(updates[0]).toMatchObject({
       status: 'ignored',
       ignored_reason: 'not_used',

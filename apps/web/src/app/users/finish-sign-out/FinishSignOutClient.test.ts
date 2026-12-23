@@ -216,4 +216,86 @@ describe('FinishSignOutClient', () => {
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
+
+  test('a 4xx prepare refusal renders the terminal refused state without a retry', async () => {
+    await mount(false);
+    await answer(requests[0], Response.json({ error: 'forbidden' }, { status: 403 }));
+
+    expect(container.textContent).toContain('This sign-out cannot finish here');
+    expect(container.textContent).toContain(
+      "Kilo could not finish this browser's sign-out from this page. Close this page, then sign in again from Kilo."
+    );
+    const returnLink = [...container.querySelectorAll('a')].find(
+      link => link.textContent === 'Return to Kilo'
+    );
+    expect(returnLink?.getAttribute('href')).toBe('/');
+    expect(
+      [...container.querySelectorAll('button')].some(button => button.textContent === 'Try again')
+    ).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test('a non-503 commit retry failure clears wait guidance and drops the pinned receipt', async () => {
+    const receipt = 't'.repeat(43);
+    await mount(false);
+    await answer(requests[0], Response.json({ status: 'prepared', receipt }));
+    await answer(
+      requests[1],
+      new Response('{}', { status: 503, headers: { 'retry-after': '30' } })
+    );
+    expect(container.textContent).toContain('Wait 30 seconds, then try again.');
+
+    const retry = [...container.querySelectorAll('button')].find(
+      button => button.textContent === 'Try again'
+    );
+    if (!retry) throw new Error('Expected a Try again button');
+    await act(async () => {
+      retry.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    expect(requests[2]?.body).toEqual({ action: 'commit', receipt });
+    await answer(requests[2], new Response('{}', { status: 502 }));
+
+    expect(container.textContent).toContain('Could not finish signing out');
+    expect(container.textContent).not.toContain('Wait 30 seconds, then try again.');
+
+    const nextRetry = [...container.querySelectorAll('button')].find(
+      button => button.textContent === 'Try again'
+    );
+    if (!nextRetry) throw new Error('Expected a Try again button');
+    await act(async () => {
+      nextRetry.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    expect(requests[3]?.body).toEqual(pendingPrepare);
+  });
+
+  test('unmounting during a pinned-receipt resume commit aborts it and ignores its late reply', async () => {
+    const receipt = 'u'.repeat(43);
+    await mount(false);
+    await answer(requests[0], Response.json({ status: 'prepared', receipt }));
+    await answer(
+      requests[1],
+      new Response('{}', { status: 503, headers: { 'retry-after': '30' } })
+    );
+
+    const retry = [...container.querySelectorAll('button')].find(
+      button => button.textContent === 'Try again'
+    );
+    if (!retry) throw new Error('Expected a Try again button');
+    await act(async () => {
+      retry.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    const resume = requests[2];
+    expect(resume?.body).toEqual({ action: 'commit', receipt });
+    expect(resume?.signal?.aborted).toBe(false);
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = undefined;
+    expect(resume?.signal?.aborted).toBe(true);
+    await answer(resume, Response.json({ status: 'ended' }));
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
 });

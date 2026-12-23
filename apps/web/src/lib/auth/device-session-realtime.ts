@@ -16,11 +16,13 @@ import {
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   claimDueDeviceSessionRealtimeCloses,
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
   enqueueDeviceSessionRealtimeCloses,
   markDeviceSessionRealtimeCloseDelivered,
   markDeviceSessionRealtimeCloseFailed,
   markDeviceSessionRealtimeCloseRetryOrFailed,
   type DeviceSessionRealtimeCloseEnqueueInput,
+  type DeviceSessionRealtimeCloseReceiver,
   type RealtimeCloseReason,
 } from '@kilocode/db/device-session-realtime-outbox';
 import type { DeviceSessionRealtimeCloseRow } from '@kilocode/db/schema';
@@ -31,19 +33,28 @@ import {
 } from '@/lib/bounded-service-fetch';
 import {
   DEVICE_CLOSE_BATCH_LIMIT,
+  DEVICE_CLOSE_PATH,
   deviceCloseBatchResult,
+  deviceCloseSingleBody,
 } from '@kilocode/worker-utils/device-session-close';
 import { runAfterResponse } from '@/lib/after-response';
 
 type Revocation = { kiloUserId: string; deviceSessionId?: string };
 
-const CLOSE_PATH = '/internal/device-session/revoke';
-
 function httpBaseUrl(value: string): string {
   return value.replace(/^ws(s?):/, 'http$1:').replace(/\/$/, '');
 }
 
-const targets = {
+const targets: Record<
+  DeviceSessionRealtimeCloseReceiver,
+  {
+    request:
+      | typeof STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE
+      | typeof STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE;
+    productionOrigin: string;
+    url: () => string | undefined;
+  }
+> = {
   'session-ingest': {
     request: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
     productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
@@ -55,8 +66,8 @@ const targets = {
     url: () => getEnvVariable('NEXT_PUBLIC_EVENT_SERVICE_URL'),
   },
 };
-type Receiver = keyof typeof targets;
-const receivers: Receiver[] = ['session-ingest', 'event-service'];
+type Receiver = DeviceSessionRealtimeCloseReceiver;
+const receivers = DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS;
 
 export type { RealtimeCloseReason };
 
@@ -72,7 +83,11 @@ const WEB_CLOSE_REQUEST_BUDGET_MS = 5_000;
 const WEB_CLOSE_BATCH_CONCURRENCY = 5;
 
 export function emptyUnconfirmedDeviceClosures(): UnconfirmedDeviceClosures {
-  return { 'session-ingest': 0, 'event-service': 0 };
+  return Object.fromEntries(receivers.map(receiver => [receiver, 0])) as UnconfirmedDeviceClosures;
+}
+
+function isReceiver(value: string): value is Receiver {
+  return (DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS as readonly string[]).includes(value);
 }
 
 export function accumulateUnconfirmedDeviceClosures(
@@ -175,7 +190,7 @@ async function sendClose(
       signal
     );
     phase = 'request';
-    const response = await fetchWithinBudget(`${receiver}${CLOSE_PATH}`, {
+    const response = await fetchWithinBudget(`${receiver}${DEVICE_CLOSE_PATH}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...credential },
       body: JSON.stringify(body),
@@ -243,11 +258,26 @@ export async function dispatchClaimedDeviceSessionRealtimeClose(
     // Unreachable through the claim, which always stamps the claim.
     return 'failed';
   }
-  const receiver: Receiver = row.receiver === 'event-service' ? 'event-service' : 'session-ingest';
-  const body =
-    receiver === 'event-service'
-      ? { userId: row.kilo_user_id, deviceSessionId: row.device_session_id ?? undefined }
-      : { kiloUserId: row.kilo_user_id, deviceSessionId: row.device_session_id ?? undefined };
+  if (!isReceiver(row.receiver)) {
+    await markDeviceSessionRealtimeCloseFailed(db, {
+      id: row.id,
+      claimedAt,
+      reason: 'invalid_receiver',
+    });
+    console.error(
+      JSON.stringify({
+        event: 'device_session_realtime_close_failed',
+        target: 'unknown',
+        reason: 'invalid_receiver',
+      })
+    );
+    return 'failed';
+  }
+  const receiver = row.receiver;
+  const body = deviceCloseSingleBody(receiver, {
+    kiloUserId: row.kilo_user_id,
+    deviceSessionId: row.device_session_id ?? undefined,
+  });
   const { outcome } = await sendClose(
     receiver,
     body,
@@ -321,12 +351,12 @@ export async function closeDeviceSessionRealtimeConnections(
   const [sessionIngest, eventService] = await Promise.all([
     sendClose(
       'session-ingest',
-      { kiloUserId, deviceSessionId },
+      deviceCloseSingleBody('session-ingest', { kiloUserId, deviceSessionId }),
       AbortSignal.timeout(WEB_CLOSE_REQUEST_BUDGET_MS)
     ),
     sendClose(
       'event-service',
-      { userId: kiloUserId, deviceSessionId },
+      deviceCloseSingleBody('event-service', { kiloUserId, deviceSessionId }),
       AbortSignal.timeout(WEB_CLOSE_REQUEST_BUDGET_MS)
     ),
   ]);

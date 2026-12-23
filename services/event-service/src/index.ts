@@ -1,12 +1,12 @@
 import {
   closeDeviceSessionsBatch,
-  deviceCloseBatchBody,
+  DEVICE_CLOSE_PATH,
+  deviceCloseEventServiceBody,
 } from '@kilocode/worker-utils/device-session-close';
 import { STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
-import { z } from 'zod';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
@@ -208,21 +208,14 @@ const deviceSessionCloseReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
 });
-const deviceSessionCloseSchema = z.union([
-  deviceCloseBatchBody,
-  z.object({
-    userId: z.string().min(1),
-    deviceSessionId: z.uuid().optional(),
-    userIds: z.never().optional(),
-  }),
-]);
+const deviceSessionCloseSchema = deviceCloseEventServiceBody;
 
 app.get(
   deviceSessionCloseReceiver.metadataPath,
   c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
-app.post('/internal/device-session/revoke', async c => {
+app.post(DEVICE_CLOSE_PATH, async c => {
   const ctx = requestContext(c);
   const refusal = await deviceSessionCloseReceiver.admitSts(
     c.req.raw,

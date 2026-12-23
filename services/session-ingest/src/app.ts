@@ -1,6 +1,7 @@
 import {
   closeDeviceSessionsBatch,
-  deviceCloseBatchBody,
+  DEVICE_CLOSE_PATH,
+  deviceCloseSessionIngestBody,
 } from '@kilocode/worker-utils/device-session-close';
 import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
@@ -419,21 +420,14 @@ const deviceSessionCloseReceiver = createInternalServiceReceiver({
   resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
   localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
-const deviceSessionCloseSchema = z.union([
-  deviceCloseBatchBody,
-  z.object({
-    kiloUserId: z.string().min(1),
-    deviceSessionId: z.uuid().optional(),
-    userIds: z.never().optional(),
-  }),
-]);
+const deviceSessionCloseSchema = deviceCloseSessionIngestBody;
 
 app.get(
   deviceSessionCloseReceiver.metadataPath,
   c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
-app.post('/internal/device-session/revoke', async c => {
+app.post(DEVICE_CLOSE_PATH, async c => {
   const ctx = requestContext(c);
   const refusal = await deviceSessionCloseReceiver.admitSts(
     c.req.raw,

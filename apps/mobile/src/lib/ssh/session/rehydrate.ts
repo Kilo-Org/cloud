@@ -195,20 +195,20 @@ async function adoptRegistrySessions(
       // to a signed-out session. Serialize disconnection onto the shared clear
       // barrier so new attempts and subsequent rehydration passes wait for it.
       const foreignIds = new Set(untrackedSessions.map(session => session.sessionId));
-      let foreignTeardownSucceeded = false;
+      const foreignTeardown = { succeeded: false };
       await enqueueSshClear(async () => {
         try {
           const ssh = await sshPackage();
-          foreignTeardownSucceeded = await disconnectNativeSessions(
+          foreignTeardown.succeeded = await disconnectNativeSessions(
             untrackedSessions,
             untrackedForwards,
             ssh
           );
         } catch {
           // Build without native SSH module: nothing native exists to disconnect.
-          foreignTeardownSucceeded = false;
+          foreignTeardown.succeeded = false;
         }
-        if (!foreignTeardownSucceeded || !isRehydrationCurrent(authEpoch)) {
+        if (!foreignTeardown.succeeded || !isRehydrationCurrent(authEpoch)) {
           return;
         }
         // Recompute after awaits so a session opened by the incoming account
@@ -216,7 +216,7 @@ async function adoptRegistrySessions(
         const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
         await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
       });
-      if (!foreignTeardownSucceeded || !isRehydrationCurrent(authEpoch)) {
+      if (!foreignTeardown.succeeded || !isRehydrationCurrent(authEpoch)) {
         return null;
       }
       for (const entry of live.values()) {

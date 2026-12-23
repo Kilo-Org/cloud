@@ -138,6 +138,50 @@ describe('KiloPassGroup', () => {
     }
   });
 
+  it('surfaces a usage rollup error and keeps a retry affordance', () => {
+    const refetch = jest.fn(() => {
+      mockUsageQuery = success({ averageMonthlyUsageUsd: 40 });
+      return Promise.resolve();
+    });
+    mockUsageQuery = {
+      ...success(undefined),
+      isSuccess: false,
+      isError: true,
+      error: new Error('Three months of usage history are temporarily unavailable'),
+      refetch,
+    };
+
+    const { container, root, cleanup } = renderInteractive();
+    try {
+      act(() => {
+        container
+          .querySelector('button')
+          ?.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+      });
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Three months of usage history are temporarily unavailable'
+      );
+      const retry = Array.from(container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Retry')
+      );
+      expect(retry).toBeDefined();
+
+      act(() => {
+        retry?.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        root.render(createElement(KiloPassGroup, { showTerminal: false }));
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(mockSubscribeCardProps?.recommendedTier).toBe('tier_49');
+    } finally {
+      cleanup(root);
+    }
+  });
+
   it('keeps the usage rollup disabled when a Kilo Pass subscription is already displayed', () => {
     mockStateQuery = success({
       subscription: {

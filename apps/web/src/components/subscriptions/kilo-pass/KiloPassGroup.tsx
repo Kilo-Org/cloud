@@ -145,6 +145,21 @@ export function KiloPassGroup({
               >
                 Recommend a tier
               </Button>
+            ) : averageMonthlyUsageQuery.isError ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="alert" className="text-destructive text-sm">
+                  {averageMonthlyUsageQuery.error?.message || 'Failed to load your usage history'}
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={averageMonthlyUsageQuery.isFetching}
+                  onClick={() => void averageMonthlyUsageQuery.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
             ) : null}
             <KiloPassReferralButton
               className="ml-auto w-full sm:w-auto"

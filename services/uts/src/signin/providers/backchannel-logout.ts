@@ -11,6 +11,16 @@ import {
 } from 'jose';
 import { z } from 'zod';
 import { IdentityStoreError } from '../../db/client';
+import {
+  applyJwksFailure,
+  applyJwksSuccess,
+  beginJwksFetch,
+  clearJwksCache,
+  forcedRefreshAllowed,
+  getJwksCacheEntry,
+  hasActiveJwksFailure,
+  hasFreshJwksKeys,
+} from '../../jwks-cache';
 import { readBoundedText, readMediaBody } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import type { FeedEntry } from '../../revocation/entries';
@@ -35,9 +45,6 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 64 * 1024;
 const MAX_JWKS_BYTES = 1024 * 1024;
 const JWKS_TIMEOUT_MS = 5_000;
-const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
-const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
-const JWKS_REFRESH_COOLDOWN_MS = 30 * 1000;
 const USER_AGENT = 'kilo-uts';
 
 /** OpenAI Account Security Notification clock skew and maximum token lifetime. */
@@ -115,21 +122,9 @@ const JwksResponseSchema = z.object({
   keys: z.array(z.record(z.string(), z.unknown())),
 });
 
-type CachedJwks = {
-  keys: readonly JWK[];
-  fetchedAt: number;
-};
-
-// Plain data only in module-level state (never Promises, which wedge in workerd if a request cancels).
-const jwksCache = new Map<string, CachedJwks>();
-const negativeCache = new Map<string, number>();
-const lastForceRefreshAt = new Map<string, number>();
-
 /** Clears the in-isolate JWKS cache; tests use it between independent runs. */
 export function clearBackchannelJwksCache(): void {
-  jwksCache.clear();
-  negativeCache.clear();
-  lastForceRefreshAt.clear();
+  clearJwksCache();
 }
 
 function nonemptyString(value: unknown): value is string {
@@ -236,42 +231,69 @@ async function fetchJwksDocument(
   return parsed.data.keys as JWK[];
 }
 
+function classifyJwksError(error: unknown): { kind: 'refused' | 'retryable'; reason: string } {
+  if (error instanceof JwksUnavailableError) {
+    const status = /^jwks_status_(\d+)$/.exec(error.message);
+    if (status !== null) {
+      const code = Number(status[1]);
+      const retryable = code === 429 || code >= 500;
+      return { kind: retryable ? 'retryable' : 'refused', reason: error.message };
+    }
+    if (error.message === 'jwks_invalid_shape') {
+      return { kind: 'refused', reason: error.message };
+    }
+    return { kind: 'retryable', reason: error.message };
+  }
+  return { kind: 'retryable', reason: 'jwks_fetch_failed' };
+}
+
 /**
- * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL). Uses only
- * plain data in module state, applies a 30s negative cache on fetch failures to avoid outbound
- * fetch amplification, and tracks forced-refresh cooldowns separately from initial/TTL fetches so a
- * rotated key is never dropped as terminal `400`.
+ * Fetches and caches OpenAI's JWKS from the configured URL (never a token-supplied URL) through the
+ * canonical shared JWKS cache. Fetch failures enter the canonical refusal/backoff state to avoid
+ * outbound fetch amplification, and forced-refresh cooldowns are tracked separately from
+ * initial/TTL fetches so a rotated key is never dropped as terminal `400`.
  */
 export async function readConfiguredJwks(
   jwksUrl: string,
   forceRefresh: boolean,
   fetcher: BackchannelLogoutFetcher = fetch
 ): Promise<JwksLoadResult> {
+  const entry = getJwksCacheEntry(jwksUrl);
   const now = Date.now();
-  const cached = jwksCache.get(jwksUrl);
-  if (!forceRefresh && cached !== undefined && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-    return { keys: cached.keys, refreshed: false };
+  if (!forceRefresh && hasFreshJwksKeys(entry, now)) {
+    return { keys: entry.keys as readonly JWK[], refreshed: false };
   }
-  if (forceRefresh) {
-    const lastForced = lastForceRefreshAt.get(jwksUrl);
-    if (lastForced !== undefined && now - lastForced < JWKS_REFRESH_COOLDOWN_MS) {
-      return { keys: cached?.keys ?? [], refreshed: false };
-    }
+  if (forceRefresh && !forcedRefreshAllowed(entry, now)) {
+    return { keys: (entry.keys ?? []) as readonly JWK[], refreshed: false };
   }
-  const negativeUntil = negativeCache.get(jwksUrl);
-  if (negativeUntil !== undefined && now < negativeUntil) {
+  if (hasActiveJwksFailure(entry, now)) {
     throw new JwksUnavailableError('jwks_negative_cache');
   }
-  if (forceRefresh) lastForceRefreshAt.set(jwksUrl, now);
+  const attempt = beginJwksFetch(entry, forceRefresh, now);
+  let keys: readonly JWK[];
   try {
-    const keys = await fetchJwksDocument(jwksUrl, fetcher);
-    negativeCache.delete(jwksUrl);
-    jwksCache.set(jwksUrl, { keys, fetchedAt: Date.now() });
-    return { keys, refreshed: true };
+    keys = await fetchJwksDocument(jwksUrl, fetcher);
   } catch (error) {
-    negativeCache.set(jwksUrl, Date.now() + JWKS_NEGATIVE_CACHE_TTL_MS);
+    applyJwksFailure(attempt, classifyJwksError(error), Date.now());
     throw error;
   }
+  const finishedAt = Date.now();
+  const applied = applyJwksSuccess(attempt, keys as unknown as Record<string, unknown>[], {
+    at: finishedAt,
+  });
+  if (!applied.applied) {
+    if (hasFreshJwksKeys(entry, finishedAt)) {
+      return { keys: entry.keys as readonly JWK[], refreshed: false };
+    }
+    if (finishedAt < entry.refusedUntil) {
+      throw new JwksUnavailableError(entry.lastRefusalReason ?? 'jwks_invalid');
+    }
+    if (finishedAt < entry.backoffUntil) {
+      throw new JwksUnavailableError(entry.lastFailureReason ?? 'jwks_unavailable');
+    }
+    return { keys, refreshed: true };
+  }
+  return { keys: entry.keys as readonly JWK[], refreshed: true };
 }
 
 function normalizeJwksResult(

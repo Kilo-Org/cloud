@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+// React must be in scope for the classic JSX runtime used by the jest transform.
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, KeyRound } from 'lucide-react';
 import { toast } from 'sonner';
@@ -43,10 +44,9 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
   const detailQuery = useQuery(
     trpc.codingPlans.getSubscriptionDetail.queryOptions({ subscriptionId })
   );
-  const billingQuery = useQuery({
-    ...trpc.codingPlans.getBillingHistory.queryOptions({ subscriptionId }),
-    enabled: detailQuery.isSuccess,
-  });
+  const billingQuery = useQuery(
+    trpc.codingPlans.getBillingHistory.queryOptions({ subscriptionId })
+  );
   const fetchMoreBilling = (cursor: string) =>
     trpcClient.codingPlans.getBillingHistory.query({ subscriptionId, cursor });
   const billing = useCursorPagination({
@@ -87,7 +87,15 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
       <Card>
         <CardContent className="space-y-4 p-6">
           <p>{detailQuery.error?.message ?? 'Coding Plan subscription not found.'}</p>
-          <Button variant="outline" onClick={() => void detailQuery.refetch()}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              void detailQuery.refetch();
+              if (billingQuery.isError) {
+                void billingQuery.refetch();
+              }
+            }}
+          >
             Retry
           </Button>
         </CardContent>

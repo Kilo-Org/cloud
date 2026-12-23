@@ -382,7 +382,6 @@ export const githubAppsRouter = createTRPCRouter({
         attemptId: attempt.id,
         userId: ctx.user.id,
         stage: 'confirm',
-        selectedInstallationId: input.installationId,
       });
       const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)

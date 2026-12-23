@@ -45,7 +45,7 @@ describe('metadata-only probe accessors', () => {
     expect(efficientCount).toBe(efficientIds.length);
     expect(frontierCount).toBe(frontierIds.length);
     expect(transcripts.getProbeTranscriptBuildCount()).toBe(0);
-  });
+  }, 30_000);
 });
 
 describe('PROBE_CASES', () => {

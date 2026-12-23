@@ -115,8 +115,8 @@ function mockKiloclawResponses(
 }
 
 /** Order recorded requests by route path so concurrent lookups are asserted deterministically. */
-function sortCallsByPath(calls: [Request][], pathOrder: readonly string[]): [Request][] {
-  return calls.sort(
+function sortCallsByPath(calls: readonly [Request][], pathOrder: readonly string[]): [Request][] {
+  return calls.toSorted(
     ([a], [b]) =>
       pathOrder.indexOf(new URL(a.url).pathname) - pathOrder.indexOf(new URL(b.url).pathname)
   );
@@ -423,11 +423,11 @@ describe('handleQueue', () => {
       'gw-token-xyz'
     );
     const { env, queueSend } = createMockEnv(kiloclawFetch);
-    const fetchStarted = Promise.withResolvers<void>();
+    let fetchStarted = false;
     globalThis.fetch = vi.fn(
       (_url: Parameters<typeof fetch>[0], init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
-          fetchStarted.resolve();
+          fetchStarted = true;
           if (!init?.signal) {
             reject(new Error('missing abort signal'));
             return;
@@ -445,9 +445,12 @@ describe('handleQueue', () => {
     });
 
     const pending = handleQueue(createBatch([msg]), env);
-    // Flush the STS client's mint batch window so the KiloClaw lookups reach the controller fetch.
-    await vi.advanceTimersByTimeAsync(100);
-    await fetchStarted.promise;
+    // Advance in steps until the asynchronous credential mint and the STS poll timers deliver
+    // both KiloClaw lookups to the controller fetch, then trip the controller timeout.
+    for (let attempt = 0; attempt < 100 && !fetchStarted; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(25);
+    }
+    expect(fetchStarted).toBe(true);
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;
 

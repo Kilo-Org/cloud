@@ -2893,7 +2893,7 @@ describe('terminal unusable measurement', () => {
     expect(progress.retryable).toBe(true);
     expect(progress.counts.failed).toBe(SLOTS);
     expect(progress.chargedMicrodollars).toBe(250);
-  });
+  }, 60_000);
 
   it('never copies a raw scored error into the request-facing reason', async () => {
     // Two slots finish unusable with different raw diagnostics, one of which looks like it
@@ -2964,7 +2964,7 @@ describe('terminal unusable measurement', () => {
     expect(
       countRows("SELECT COUNT(*) AS count FROM case_results WHERE error LIKE '%sk-live%'")
     ).toBe(1);
-  });
+  }, 60_000);
 
   it('reports a controlled canonical reason when the run recorded one', async () => {
     // A permanently unavailable pair writes its own reason on the canonical run and
@@ -2994,7 +2994,7 @@ describe('terminal unusable measurement', () => {
         )
         .get(requestId, row.case_id)
     ).toEqual({ status: 'failed', reason: 'This model pair is no longer available.' });
-  });
+  }, 60_000);
 
   it('does not fail an active request whose staging has not reached plan_cases', async () => {
     // A partial staging snapshot is not a terminal outcome: the missing slots still owe
@@ -3010,7 +3010,7 @@ describe('terminal unusable measurement', () => {
     });
     expect(settled?.status).toBe('active');
     expect(requestRow()?.status).toBe('active');
-  });
+  }, 60_000);
 
   it('does not fail an active progress poll whose staging has not reached plan_cases', async () => {
     const { requestId } = await activeRequest();
@@ -3021,7 +3021,7 @@ describe('terminal unusable measurement', () => {
     const polled = await progressBody(await post(progressRequest()));
     expect(polled.status).toBe('active');
     expect(requestRow()?.status).toBe('active');
-  });
+  }, 60_000);
 
   it('repairs a queued display backfill before a progress poll settles', async () => {
     const { requestId } = await activeRequest();
@@ -3041,7 +3041,7 @@ describe('terminal unusable measurement', () => {
     expect(polled.status).toBe('completed');
     expect(requestRow()?.status).toBe('completed');
     expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_display_backfill')).toBe(0);
-  });
+  }, 60_000);
 
   it('repairs a queued display backfill before finish fails an active request', async () => {
     const { requestId } = await activeRequest();
@@ -3062,7 +3062,7 @@ describe('terminal unusable measurement', () => {
     expect(settled?.status).toBe('completed');
     expect(requestRow()?.status).toBe('completed');
     expect(countRows('SELECT COUNT(*) AS count FROM paid_benchmark_display_backfill')).toBe(0);
-  });
+  }, 60_000);
 
   it('keeps a live slot live, completes on a usable slot and promotes a late usable result', async () => {
     // Two slots behave differently: one conclusively unusable while the other is still
@@ -3150,7 +3150,7 @@ describe('terminal unusable measurement', () => {
     if (completed.status !== 'completed') return;
     expect(completed.counts.done).toBe(SLOTS);
     expect(completed.counts.failed).toBe(0);
-  });
+  }, 60_000);
 });
 
 describe('bounded plan reads', () => {

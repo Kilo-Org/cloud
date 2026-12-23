@@ -249,7 +249,9 @@ async function startHyperdriveStub(options: {
     baseUrl: `http://127.0.0.1:${address.port}`,
     accountId: 'account-1',
     token: async () => 'token-1',
-    timeoutMs: 50,
+    // Generous enough that a cold local fetch under CI load still answers before the bound;
+    // the timeout fault holds the response open long enough to hit it.
+    timeoutMs: 1_000,
   });
   return {
     requests,

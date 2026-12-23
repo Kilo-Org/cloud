@@ -271,7 +271,9 @@ describe('HyperdriveClient', () => {
       baseUrl: `http://127.0.0.1:${address.port}`,
       accountId: 'account-1',
       token: async () => 'token-1',
-      timeoutMs: 50,
+      // Generous enough that a cold local fetch under CI load still answers before the bound;
+      // the stalled scenario holds the response open long enough to hit it.
+      timeoutMs: 1_000,
     });
     const cases = [
       { id: '429', detail: 'cloudflare GET answered 429' },

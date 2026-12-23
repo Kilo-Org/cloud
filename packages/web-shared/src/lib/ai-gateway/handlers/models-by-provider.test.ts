@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
-import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type {
+  EffectiveModelDecision,
+  EffectiveOrganizationModelPolicy,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type * as ModelAccessModule from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.server';
 
 // The snapshot cache belongs to the handler module, so every test loads its own
@@ -9,6 +13,16 @@ const mockReadDb = { select: jest.fn() };
 const mockFetchSnapshot = jest.fn<() => Promise<unknown>>();
 const mockGetUserFromAuth = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockProviderLookup = jest.fn<(modelId: string) => Promise<ReadonlySet<string>>>();
+const mockProviderLookupMany =
+  jest.fn<(modelIds: readonly string[]) => Promise<ReadonlyMap<string, ReadonlySet<string>>>>();
+const mockGetEffectiveModelDecision =
+  jest.fn<
+    (
+      policy: EffectiveOrganizationModelPolicy,
+      modelId: string,
+      providerLookup?: (modelId: string) => Promise<ReadonlySet<string>>
+    ) => Promise<EffectiveModelDecision>
+  >();
 const mockResolvePolicy =
   jest.fn<
     (args: {
@@ -38,17 +52,25 @@ jest.mock(
   () => ({
     fetchLatestModelsByProviderSnapshotFromDb: mockFetchSnapshot,
     getProviderSlugsForModel: mockProviderLookup,
+    getProviderSlugsForModels: mockProviderLookupMany,
     MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS: 600_000,
   })
 );
 jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
-  () => ({
-    ...(jest.requireActual(
+  () => {
+    const actual = jest.requireActual<typeof ModelAccessModule>(
       '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server'
-    ) as Record<string, unknown>),
-    resolveOrganizationMemberModelPolicy: mockResolvePolicy,
-  })
+    ) as typeof ModelAccessModule;
+    mockGetEffectiveModelDecision.mockImplementation((policy, modelId, providerLookup) =>
+      actual.getEffectiveModelDecision(policy, modelId, providerLookup)
+    );
+    return {
+      ...actual,
+      resolveOrganizationMemberModelPolicy: mockResolvePolicy,
+      getEffectiveModelDecision: mockGetEffectiveModelDecision,
+    };
+  }
 );
 
 async function loadHandler() {
@@ -110,6 +132,10 @@ describe('handleModelsByProviderRequest', () => {
     mockFetchSnapshot.mockResolvedValue(snapshot);
     mockProviderLookup.mockImplementation(
       async modelId => new Set(providersByModel[modelId] ?? [])
+    );
+    mockProviderLookupMany.mockImplementation(
+      async modelIds =>
+        new Map(modelIds.map(modelId => [modelId, new Set(providersByModel[modelId] ?? [])]))
     );
     mockResolvePolicy.mockImplementation(async () => policy);
   });
@@ -203,8 +229,24 @@ describe('handleModelsByProviderRequest', () => {
       total_providers: 3,
       total_models: 4,
     });
-    expect(mockProviderLookup).toHaveBeenCalledWith('free/model:free');
-    expect(mockProviderLookup).not.toHaveBeenCalledWith('free/model');
+    expect(mockProviderLookupMany).toHaveBeenCalledTimes(1);
+    expect(mockProviderLookupMany).toHaveBeenCalledWith([
+      'open/model',
+      'routed/model',
+      'denied/model',
+      'unrouted/model',
+      'free/model:free',
+    ]);
+    expect(mockProviderLookup).not.toHaveBeenCalled();
+    // Each unique variant's decision is evaluated once, not once per provider.
+    expect(mockGetEffectiveModelDecision).toHaveBeenCalledTimes(5);
+    expect(mockGetEffectiveModelDecision.mock.calls.map(([, modelId]) => modelId)).toEqual([
+      'open/model',
+      'routed/model',
+      'denied/model',
+      'unrouted/model',
+      'free/model:free',
+    ]);
   });
 
   test('judges a BYOK-only provider as a key for that provider alone', async () => {
@@ -233,6 +275,28 @@ describe('handleModelsByProviderRequest', () => {
       total_providers: 1,
       total_models: 2,
     });
+    expect(mockProviderLookupMany).toHaveBeenCalledTimes(1);
+    expect(mockProviderLookupMany).toHaveBeenCalledWith(['routed/model', 'open/model']);
+    expect(mockProviderLookup).not.toHaveBeenCalled();
+  });
+
+  test('performs no provider lookups for an unrestricted policy', async () => {
+    mockResolvePolicy.mockImplementation(async () => ({
+      ...policy,
+      requireModelInCurrentSnapshot: false,
+      organizationModelDenyList: [],
+      memberGrant: { mode: 'unrestricted' },
+    }));
+    mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
+    const { handleModelsByProviderRequest } = await loadHandler();
+
+    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
+
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(mockProviderLookupMany).not.toHaveBeenCalled();
+    expect(mockProviderLookup).not.toHaveBeenCalled();
+    expect(mockGetEffectiveModelDecision).toHaveBeenCalledTimes(5);
+    await expect(response.json()).resolves.toEqual(snapshot);
   });
 
   test('reads the catalog snapshot once across repeated requests', async () => {

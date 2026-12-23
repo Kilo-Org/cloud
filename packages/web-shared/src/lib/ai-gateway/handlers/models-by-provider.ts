@@ -11,11 +11,22 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
+  getEffectiveModelDecision,
   isModelAllowedForProviderKey,
-  isModelRouteAllowed,
   resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
+  type EffectiveModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+
+function isDecisionRouteAllowed(decision: EffectiveModelDecision, providerSlug: string): boolean {
+  return (
+    decision.allowed &&
+    (!decision.eligibleProviderRoutes ||
+      decision.eligibleProviderRoutes.has(normalizeInferenceProviderId(providerSlug)))
+  );
+}
 
 export async function handleModelsByProviderRequest(request: Request) {
   await connection();
@@ -47,6 +58,23 @@ export async function handleModelsByProviderRequest(request: Request) {
             kiloUserId: auth.user.id,
             fromDb: readDb,
           });
+    const uniqueModelIds = [
+      ...new Set(
+        snapshot.providers.flatMap(provider =>
+          provider.models.map(model => getSnapshotModelVariantId(model))
+        )
+      ),
+    ];
+    const providerLookup = createBatchedProviderLookup(uniqueModelIds);
+    const decisionMemo = new Map<string, Promise<EffectiveModelDecision>>();
+    const getModelDecision = (modelId: string) => {
+      let decision = decisionMemo.get(modelId);
+      if (!decision) {
+        decision = getEffectiveModelDecision(policy, modelId, providerLookup);
+        decisionMemo.set(modelId, decision);
+      }
+      return decision;
+    };
     const providers = [];
     for (const provider of snapshot.providers) {
       const models = [];
@@ -58,8 +86,8 @@ export async function handleModelsByProviderRequest(request: Request) {
         // judges that key.
         const modelId = getSnapshotModelVariantId(model);
         const allowed = provider.byokOnly
-          ? await isModelAllowedForProviderKey(policy, modelId, provider.slug)
-          : await isModelRouteAllowed(policy, modelId, provider.slug);
+          ? await isModelAllowedForProviderKey(policy, modelId, provider.slug, providerLookup)
+          : isDecisionRouteAllowed(await getModelDecision(modelId), provider.slug);
         if (allowed) models.push(model);
       }
       if (models.length > 0) providers.push({ ...provider, models });

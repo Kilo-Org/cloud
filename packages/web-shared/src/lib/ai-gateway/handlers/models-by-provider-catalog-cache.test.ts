@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
-import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type {
+  EffectiveModelDecision,
+  EffectiveOrganizationModelPolicy,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.server';
 
 // The snapshot cache belongs to the handler module, so every test loads its own
@@ -7,8 +10,14 @@ import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.ser
 // reference these module-scope mocks, which stay the same across reloads.
 const mockReadDb = { select: jest.fn() };
 const mockGetUserFromAuth = jest.fn<(...args: unknown[]) => Promise<unknown>>();
-const mockIsModelRouteAllowed =
-  jest.fn<(policy: unknown, modelId: string, providerSlug: string) => Promise<boolean>>();
+const mockGetEffectiveModelDecision =
+  jest.fn<
+    (
+      policy: EffectiveOrganizationModelPolicy,
+      modelId: string,
+      providerLookup?: (modelId: string) => Promise<ReadonlySet<string>>
+    ) => Promise<EffectiveModelDecision>
+  >();
 const mockCaptureException = jest.fn();
 
 jest.mock('next/server', () => {
@@ -44,7 +53,8 @@ jest.mock(
         customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
       })
     ),
-    isModelRouteAllowed: mockIsModelRouteAllowed,
+    getEffectiveModelDecision: mockGetEffectiveModelDecision,
+    isModelAllowedForProviderKey: jest.fn(async () => false),
   })
 );
 
@@ -99,9 +109,10 @@ describe('catalog snapshot cache shared by both handlers', () => {
     jest.clearAllMocks();
     mockSnapshotRow([{ data: snapshot }]);
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
-    mockIsModelRouteAllowed.mockImplementation(async (_policy, _modelId, providerSlug) =>
-      Boolean(providerSlug === 'alpha')
-    );
+    mockGetEffectiveModelDecision.mockResolvedValue({
+      allowed: true,
+      eligibleProviderRoutes: new Set(['alpha']),
+    });
   });
 
   test('serves repeated requests to both handlers from one snapshot read', async () => {

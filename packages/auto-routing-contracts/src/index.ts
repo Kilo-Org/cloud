@@ -395,8 +395,9 @@ export const AutoRoutingClassifierModelResponseSchema = z.object({
       model: z.string(),
       override: z.string().nullable(),
       defaultModel: z.string(),
-      // Whether the worker can read its Vercel AI Gateway key; without it nothing is classified.
-      keyConfigured: z.boolean(),
+      // Whether the worker has its Vercel AI Gateway key; without it nothing is classified. Null
+      // when the worker could not read its secrets.
+      keyConfigured: z.boolean().nullable(),
     })
     .optional(),
 });

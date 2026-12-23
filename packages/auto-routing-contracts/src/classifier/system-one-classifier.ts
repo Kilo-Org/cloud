@@ -41,6 +41,7 @@ export type ClassifierFailureStage = 'transport' | `http_${number}` | 'invalid_r
 
 export type ClassifierRunFailureMetadata = {
   cost: number | null;
+  inferenceProvider?: string;
   classifierModel: string;
   failureStage: ClassifierFailureStage;
   schemaIssueSummary?: string[];
@@ -48,6 +49,7 @@ export type ClassifierRunFailureMetadata = {
 
 export class ClassifierRunError extends Error {
   readonly cost: number | null;
+  readonly inferenceProvider: string | undefined;
   readonly classifierModel: string;
   readonly failureStage: ClassifierFailureStage;
   readonly schemaIssueSummary: string[];
@@ -56,6 +58,7 @@ export class ClassifierRunError extends Error {
     super(message);
     this.name = 'ClassifierRunError';
     this.cost = metadata.cost;
+    this.inferenceProvider = metadata.inferenceProvider;
     this.classifierModel = metadata.classifierModel;
     this.failureStage = metadata.failureStage;
     this.schemaIssueSummary = metadata.schemaIssueSummary ?? [];
@@ -252,7 +255,10 @@ const VercelBillingSchema = z
       gateway: z.object({
         cost: vercelUsd.optional(),
         marketCost: vercelUsd.optional(),
-        routing: z.object({ finalProvider: z.string().min(1).optional() }).optional(),
+        routing: z
+          .object({ finalProvider: z.string().min(1) })
+          .optional()
+          .catch(undefined),
       }),
     }),
   })
@@ -495,6 +501,7 @@ async function readClassification(
   if (!answers.success || !billing.success) {
     throw new ClassifierRunError('System One returned an invalid classifier response', {
       cost: billing.data?.cost ?? null,
+      inferenceProvider: billing.data?.inferenceProvider,
       classifierModel,
       failureStage: 'invalid_response',
       schemaIssueSummary: [answers, billing].flatMap(({ error }) =>
@@ -507,6 +514,7 @@ async function readClassification(
   if (!classification.success) {
     throw new ClassifierRunError('System One answers do not form a valid classification', {
       cost: billing.data.cost,
+      inferenceProvider: billing.data.inferenceProvider,
       classifierModel,
       failureStage: 'invalid_response',
       schemaIssueSummary: issuePaths(classification.error),

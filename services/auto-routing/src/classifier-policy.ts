@@ -93,9 +93,10 @@ export async function classifyUnderPolicy(
     return result && { ...result, classifierModel };
   } catch (error) {
     if (!(error instanceof ClassifierRunError)) throw error;
-    const { cost, failureStage, schemaIssueSummary } = error;
+    const { cost, inferenceProvider, failureStage, schemaIssueSummary } = error;
     throw new ClassifierRunError(error.message, {
       cost,
+      inferenceProvider,
       classifierModel,
       failureStage,
       schemaIssueSummary,

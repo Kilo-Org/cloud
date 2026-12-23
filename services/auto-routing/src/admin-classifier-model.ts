@@ -23,9 +23,12 @@ async function classifierModelResponse(
   c: Context<HonoEnv>,
   info: ClassifierModelInfo
 ): Promise<AutoRoutingClassifierModelResponse> {
-  const [regional, regionalKey] = await Promise.all([
+  const [regional, keyConfigured] = await Promise.all([
     getRegionalClassifierModelInfo(c.env),
-    readRegionalClassifierKey(c.env, requestContext(c), REGIONAL_KEY_WAIT_MS).catch(() => null),
+    readRegionalClassifierKey(c.env, requestContext(c), REGIONAL_KEY_WAIT_MS).then(
+      key => key !== null,
+      () => null
+    ),
   ]);
   return {
     model: info.model,
@@ -35,7 +38,7 @@ async function classifierModelResponse(
     regional: {
       ...regional,
       defaultModel: DEFAULT_REGIONAL_CLASSIFIER_MODEL,
-      keyConfigured: regionalKey !== null,
+      keyConfigured,
     },
   };
 }

@@ -395,6 +395,17 @@ describe('classifyInRegion', () => {
     });
   });
 
+  it.each([{ finalProvider: null }, null, 'vertex'])(
+    'keeps the cost when the routing metadata is %j',
+    async routing => {
+      mockFetch(vercelResponse({ marketCost: '0.00001', routing }));
+      await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+        cost: 0.00001,
+        inferenceProvider: undefined,
+      });
+    }
+  );
+
   it.each([{}, { cost: '0' }, { cost: '' }, { marketCost: 'NaN' }, { cost: 0.1 }])(
     'reports an unknown cost instead of zero for %j',
     async gateway => {
@@ -408,11 +419,17 @@ describe('classifyInRegion', () => {
 
   it('keeps the billed cost of an answer it cannot use', async () => {
     mockFetch(
-      Response.json({ answers: {}, provider_metadata: { gateway: { marketCost: '0.00002' } } })
+      Response.json({
+        answers: {},
+        provider_metadata: {
+          gateway: { marketCost: '0.00002', routing: { finalProvider: 'vertex' } },
+        },
+      })
     );
     await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
       failureStage: 'invalid_response',
       cost: 0.00002,
+      inferenceProvider: 'vertex',
     });
   });
 });

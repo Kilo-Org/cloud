@@ -64,7 +64,8 @@ policy forbids it), the decision is `policy_denied`.
 The Vercel key is the optional STS secret `AUTO_ROUTING_VERCEL_AI_GATEWAY_API_KEY`. While it is
 missing, region-bound requests are `policy_denied` as well and nothing else changes. Adding or
 removing it takes effect without a deploy once the bundle refreshes. `GET /admin/classifier-model`
-reports the regional classifier and whether the key is readable; the admin panel shows both.
+reports the regional classifier and whether the key is configured (null when the secret read failed);
+the admin panel shows both.
 
 `allowedClassifiers` stays empty beside `regionalClassifiers`, so the gateway and this worker can
 deploy in either order: an older one classifies nothing for these organizations. Only the draft

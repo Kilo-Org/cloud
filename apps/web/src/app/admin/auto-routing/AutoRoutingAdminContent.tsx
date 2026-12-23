@@ -356,6 +356,7 @@ export function AutoRoutingBreakdownTables({
 
 function regionalModelLabel(regional: AutoRoutingClassifierModelResponse['regional']) {
   if (!regional) return 'unavailable';
+  if (regional.keyConfigured === null) return `${regional.model} (API key status unknown)`;
   return regional.keyConfigured ? regional.model : `${regional.model} (off, no API key)`;
 }
 
@@ -508,7 +509,7 @@ function ClassifierTab({
         <div>
           <h2 className="text-lg font-semibold">Classifier Analytics</h2>
           <p className="text-muted-foreground text-sm">
-            OpenRouter credits are reported as credits.
+            Costs are OpenRouter credits, or USD for regional calls on the Vercel AI Gateway.
           </p>
         </div>
         <div
@@ -574,10 +575,10 @@ function ClassifierTab({
             <MetricCard
               title="Classifier Cost"
               value={formatCredits(summary?.totalCostCredits ?? 0)}
-              detail="OpenRouter credits"
+              detail="OpenRouter credits and Vercel USD"
               icon={DollarSign}
               loading={analyticsQuery.isLoading}
-              help="Summed OpenRouter classifier cost in OpenRouter credits, not USD."
+              help="Summed classifier cost: OpenRouter credits, plus the USD list price of regional calls on the Vercel AI Gateway."
             />
             <MetricCard
               title="Classifier Errors"

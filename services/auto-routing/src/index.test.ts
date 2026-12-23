@@ -518,7 +518,7 @@ describe('auto routing worker', () => {
         expect.any(String),
         executionCtx,
         classifierProvider,
-        undefined
+        expect.any(Number)
       );
     });
 

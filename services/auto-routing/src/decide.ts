@@ -114,6 +114,11 @@ let isolateRequestSeq = 0;
 
 // The gateway aborts /decide at 5 s; leave margin for network RTT.
 const DECIDE_CLASSIFIER_BUDGET_MS = 4_200;
+
+function classifierBudgetMs(startedAt: number): number {
+  return Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)));
+}
+
 // A cold Durable Object read can take over a second and almost always returns
 // nothing, so classification starts without it once this elapses.
 const COLD_CACHE_READ_BUDGET_MS = 500;
@@ -164,6 +169,7 @@ function emptyDecisionResponse(): AutoRoutingDecisionResponse {
 
 function getClassifierFailureMetadata(error: unknown): {
   cost?: number | null;
+  inferenceProvider?: string;
   classifierModel?: string;
   failureStage?: string;
   schemaIssueSummary?: string[];
@@ -171,6 +177,7 @@ function getClassifierFailureMetadata(error: unknown): {
   if (error instanceof ClassifierRunError) {
     return {
       cost: error.cost,
+      inferenceProvider: error.inferenceProvider,
       classifierModel: error.classifierModel,
       failureStage: error.failureStage,
       schemaIssueSummary: error.schemaIssueSummary,
@@ -515,14 +522,9 @@ async function classifyAndRecordUsage(
     );
     return classifier;
   } catch (error) {
+    const { cost, inferenceProvider } = getClassifierFailureMetadata(error);
     c.executionCtx.waitUntil(
-      recordClassifierUsage(
-        c.env,
-        payload,
-        identity,
-        getClassifierFailureMetadata(error).cost,
-        usageCreatedAt
-      )
+      recordClassifierUsage(c.env, payload, identity, cost, usageCreatedAt, inferenceProvider)
     );
     throw error;
   }
@@ -569,9 +571,7 @@ export async function runDecision(
       payload,
       identity,
       usageCreatedAt,
-      kind === 'background'
-        ? undefined
-        : Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)))
+      kind === 'background' ? undefined : classifierBudgetMs(startedAt)
     );
   };
 
@@ -1245,6 +1245,7 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
   const parsed = AutoRoutingPreviewRequestSchema.safeParse(rawBody);
   if (!parsed.success) return c.json({ error: 'Invalid preview payload' }, 400);
 
+  const startedAt = performance.now();
   const payload = {
     ...parsed.data,
     sessionId: null,
@@ -1275,7 +1276,8 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         requestedModel: payload.input.requestedModel,
         bouncerSpendWatch: payload.bouncerSpendWatch,
       },
-      new Date(now).toISOString()
+      new Date(now).toISOString(),
+      classifierBudgetMs(startedAt)
     );
     c.executionCtx.waitUntil(
       classificationWork.then(

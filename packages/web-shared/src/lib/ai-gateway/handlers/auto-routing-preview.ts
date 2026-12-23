@@ -379,7 +379,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       if (!classifiers.conclusive) {
         return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
       }
-      const response = classifierRefusal ?? classifierNotAllowedResponse();
+      const response = classifierNotAllowedResponse(gatewaySettings.dataRegion);
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }

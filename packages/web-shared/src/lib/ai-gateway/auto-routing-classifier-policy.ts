@@ -238,16 +238,19 @@ async function regionalClassifierBlock(
   { model, regional }: Pick<AutoRoutingClassifierModelResponse, 'model' | 'regional'>
 ): Promise<ClassifierBlock | null> {
   // An older worker, or one without its Vercel key, classifies nothing in a region.
-  if (!regional?.keyConfigured) return { reason: 'inference_region' };
+  if (!regional || regional.keyConfigured === false) return { reason: 'inference_region' };
+  if (regional.keyConfigured === null)
+    throw new Error('Regional classifier key status unavailable');
   const select = (evaluation: ClassifierEvaluation) =>
     evaluation.regional && selectRegionalClassifier(evaluation.regional, model, regional.model);
   const evaluation = await evaluateClassifiers(input);
   if (select(evaluation)) return null;
   if (!evaluation.conclusive) throw new Error('Classifier catalog unavailable');
-  const servedInRegion = select(
-    await evaluateClassifiers({ ...input, policy: null, privacy: undefined })
-  );
-  return servedInRegion
-    ? { reason: 'model_access', model: servedInRegion }
-    : { reason: 'inference_region' };
+  const unrestricted = await evaluateClassifiers({ ...input, policy: null, privacy: undefined });
+  const servedInRegion = select(unrestricted);
+  if (servedInRegion) {
+    return { reason: 'model_access', model: servedInRegion };
+  }
+  if (!unrestricted.conclusive) throw new Error('Classifier catalog unavailable');
+  return { reason: 'inference_region' };
 }

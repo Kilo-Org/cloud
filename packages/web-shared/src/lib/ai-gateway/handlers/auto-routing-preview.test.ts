@@ -711,14 +711,15 @@ describe('with an inference region', () => {
     );
   });
 
-  test('returns the region refusal when the worker cannot classify there', async () => {
+  test('explains the region when the worker cannot classify there', async () => {
     fetchPreview.mockResolvedValue('classifier_not_allowed');
     const response = await handleAutoRoutingPreview(request());
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toMatchObject({
-      error: expect.stringContaining('European Union region'),
+      error: expect.stringContaining('inference region (European Union)'),
+      message: expect.not.stringContaining('BYOK'),
     });
   });
 });

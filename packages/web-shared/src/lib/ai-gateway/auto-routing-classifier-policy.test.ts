@@ -425,6 +425,20 @@ describe('getOrganizationClassifierBlock', () => {
       });
     });
 
+    it('fails instead of reporting a block when the worker could not read its key', async () => {
+      serveRegional();
+      await expect(
+        blockWith({ data_region: 'eu' }, JEV, { ...regional, keyConfigured: null })
+      ).rejects.toThrow('key status unavailable');
+    });
+
+    it('does not blame the region while metadata is unavailable and a policy blocks all', async () => {
+      vercelEndpoints({}, true);
+      await expect(
+        blockWith({ data_region: 'eu', model_deny_list: [JEV, CLEF] }, JEV, regional)
+      ).rejects.toThrow('Classifier catalog unavailable');
+    });
+
     it('names the regional classifier when a policy blocks it', async () => {
       serveRegional();
       await expect(

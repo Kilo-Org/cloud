@@ -46,7 +46,7 @@ jest.mock('@tanstack/react-query', () => ({
     data: {
       editor: { policyType: 'model_access', catalog: { providers: mockProviders } },
       gateway: { available: true },
-      byokRules: { rules: [] },
+      byokRules: { rules: mockByokRules },
     }[query],
   }),
 }));
@@ -60,6 +60,7 @@ const defaultProviders = [
   },
 ];
 let mockProviders = defaultProviders;
+let mockByokRules: unknown[] = [];
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
@@ -218,6 +219,7 @@ describe('providers and models tabs', () => {
     cleanup?.();
     cleanup = undefined;
     mockProviders = defaultProviders;
+    mockByokRules = [];
   });
 
   function mount(node: React.ReactNode) {
@@ -382,6 +384,33 @@ describe('providers and models tabs', () => {
     expect(
       container.querySelector('[aria-label="Models"] [aria-label="OpenRouter required"]')
     ).toBeNull();
+  });
+
+  it('matches catalog provider slugs by their canonical form in group policies', () => {
+    mockProviders = [{ ...defaultProviders[0], slug: 'Shown-Provider' }];
+    mockByokRules = [{ includes: ['vendor/'], providers: ['shown-provider'] }];
+    const onSave = jest.fn();
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: ['shown-provider'] },
+        },
+        onSave,
+        onCancel: jest.fn(),
+      })
+    );
+    const row = container.querySelector('[aria-label="Providers"] tbody tr');
+    expect(row?.querySelector('[aria-label="BYOK required"]')).not.toBeNull();
+    // The granted provider covers its one model, which is not selected itself.
+    expect(row?.querySelector('td:last-child')?.textContent).toBe('1');
+    click(button(container, 'Disable all shown (1)'));
+    click(button(container, 'Apply'));
+    expect(onSave).toHaveBeenCalledWith({
+      type: 'model_access',
+      data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+    });
   });
 
   it('does not show safety-only retention as ZDR', () => {

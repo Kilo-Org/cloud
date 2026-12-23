@@ -1731,3 +1731,200 @@ describe('browser_fill_form', () => {
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 });
+
+describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
+  const createGuardedSession = ({
+    nodes,
+    onResolveTarget,
+  }: {
+    readonly nodes: Record<string, Element>;
+    readonly onResolveTarget?: () => void;
+  }) => {
+    const commands: RecordedCommand[] = [];
+    const remoteNodes = new Map<string, Element>();
+    let nextObjectId = 0;
+
+    const session: BrowserToolInteractSession = {
+      resolveTarget: async () => {
+        onResolveTarget?.();
+        return undefined;
+      },
+      send: async (method, params) => {
+        commands.push({ method, params });
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 3 };
+        }
+
+        if (method === 'DOM.getBoxModel') {
+          return { model: { content: REF_BOX } };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+          const resolvedNode = nodes[key];
+
+          if (resolvedNode === undefined) {
+            return {};
+          }
+
+          nextObjectId += 1;
+          const objectId = `guarded-obj-${String(nextObjectId)}`;
+          remoteNodes.set(objectId, resolvedNode);
+
+          return { object: { objectId } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
+          const objectId = String(params?.['objectId'] ?? '');
+          const resolvedNode = remoteNodes.get(objectId);
+
+          if (resolvedNode === undefined) {
+            throw new Error(`Unknown remote object: ${objectId}`);
+          }
+
+          const value = callOnNode(
+            resolvedNode,
+            String(params?.['functionDeclaration'] ?? ''),
+            args.map(arg => arg.value)
+          );
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+          const value = (new Function(`return (${expression});`) as () => unknown)();
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.releaseObject') {
+          remoteNodes.delete(String(params?.['objectId'] ?? ''));
+          return {};
+        }
+
+        return {};
+      },
+    };
+
+    return { commands, session };
+  };
+
+  it('binds to preflight verifiedTargets instead of re-resolving a swapped selector', async () => {
+    const original = attachedField();
+    const swapped = document.createElement('input');
+    swapped.type = 'password';
+    document.body.append(swapped);
+
+    let reResolved = false;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': original, '99': swapped },
+      onResolveTarget: () => {
+        reResolved = true;
+      },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'hello' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(result.ok).toBe(true);
+    expect(reResolved).toBe(false);
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.resolveNode')
+        .every(command => command.params?.['nodeId'] === 10)
+    ).toBe(true);
+  });
+
+  it('blocks dispatch fail-closed when a bound target mutates into a password or payment submit before acting', async () => {
+    const field = attachedField();
+    field.type = 'password';
+
+    const form = document.createElement('form');
+    const card = document.createElement('input');
+    card.setAttribute('autocomplete', 'cc-number');
+    const payButton = document.createElement('button');
+    payButton.type = 'submit';
+    payButton.textContent = 'Pay';
+    form.append(card, payButton);
+    document.body.append(form);
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field, '20': payButton },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(commands.some(command => command.method === 'Input.insertText')).toBe(false);
+
+    const clicked = await runInteractBrowserTool('browser_click', { target: 'e20' }, session, {
+      agentInteractGuard: {
+        mainFrameId: 'main',
+        verifiedTargets: new Map([['e20', { backendNodeId: 20, kind: 'ref', ref: 'e20' }]]),
+      },
+    });
+
+    expect(clicked.ok).toBe(false);
+    expect(commands.some(command => command.method === 'Input.dispatchMouseEvent')).toBe(false);
+
+    field.focus();
+    const pressed = await runInteractBrowserTool('browser_press_key', { key: 'Enter' }, session, {
+      agentInteractGuard: { mainFrameId: 'main' },
+    });
+
+    expect(pressed.ok).toBe(false);
+    expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+  });
+
+  it('allows an explicitly approved sensitive target to proceed on its bound node', async () => {
+    const field = attachedField();
+    field.type = 'password';
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+    });
+
+    const approved = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          approvedSensitive: '#field',
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(approved.ok).toBe(true);
+    expect(commands.some(command => command.method === 'Input.insertText')).toBe(true);
+  });
+});

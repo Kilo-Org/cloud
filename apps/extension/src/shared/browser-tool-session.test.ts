@@ -18,6 +18,7 @@ import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
+import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
@@ -573,7 +574,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
   const updatedListeners: TabUpdatedListener[] = [];
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
-      if (details.world === 'ISOLATED') {
+      if (Object.is(details.func, runIsolatedAgentProbe)) {
         isolatedKinds.push(details.args[0] ?? '');
 
         return details.args[0] === 'frame'
@@ -669,7 +670,7 @@ const createRedactingScriptingSession = (
   const isolatedRequests: { readonly kind: string; readonly selector: string }[] = [];
   const scriptingApi: BrowserScriptingApi = {
     executeScript: async details => {
-      if (details.world === 'ISOLATED') {
+      if (Object.is(details.func, runIsolatedAgentProbe)) {
         const kind = details.args[0] ?? '';
         const selector = details.args[1] ?? '';
 
@@ -4559,5 +4560,151 @@ describe('background tab viewport capture', () => {
     expect(debuggerApi.commands.map(command => command.method)).not.toContain(
       'Page.startScreencast'
     );
+  });
+
+  it('runs scripting DOM actions and selector resolution in ISOLATED world while keeping browser_evaluate in MAIN', async () => {
+    const dom = new JSDOM(
+      '<body><input id="note" type="text"><button id="go">Go</button><select id="pick"><option value="a">A</option></select></body>',
+      { url: `${SHOP_ORIGIN}/` }
+    );
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const recordedWorlds: ('ISOLATED' | 'MAIN')[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => {
+        recordedWorlds.push(details.world);
+        let result: unknown = null;
+
+        await withPageGlobals(
+          {
+            Event: dom.window.Event,
+            HTMLInputElement: dom.window.HTMLInputElement,
+            HTMLSelectElement: dom.window.HTMLSelectElement,
+            HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+            KeyboardEvent: dom.window.KeyboardEvent,
+            MouseEvent: dom.window.MouseEvent,
+            document: dom.window.document,
+            location: dom.window.location,
+            window: dom.window,
+          },
+          async () => {
+            result = await executeWrappedPageCode(details.args[0] ?? '');
+          }
+        );
+
+        return [{ documentId: 'doc-0', result }];
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi,
+      tabId: 7,
+      tabsApi: createTabsApi().api,
+    });
+    const scope = { readableOrigins: [SHOP_ORIGIN] };
+
+    await session.resolveTarget('#note');
+    await session.callTool('browser_click', { target: '#go' }, scope);
+    await session.callTool('browser_type', { target: '#note', text: 'hello' }, scope);
+    await session.callTool('browser_select_option', { target: '#pick', values: ['a'] }, scope);
+    await session.callTool('browser_press_key', { key: 'Enter' }, scope);
+
+    expect(recordedWorlds).toStrictEqual([
+      'ISOLATED',
+      'ISOLATED',
+      'ISOLATED',
+      'ISOLATED',
+      'ISOLATED',
+    ]);
+
+    recordedWorlds.length = 0;
+    const evaluated = await session.callTool('browser_evaluate', { function: '() => 42' }, scope);
+    expect(evaluated).toStrictEqual({ ok: true, value: 42 });
+    expect(recordedWorlds).toStrictEqual(['MAIN']);
+  });
+
+  it('blocks scripting agent actions atomically in ISOLATED world when a target swaps into a sensitive field before execution', async () => {
+    const dom = new JSDOM(
+      '<body><form><input id="field" type="password" value=""><input autocomplete="cc-number"><button id="pay" type="submit">Pay</button></form></body>',
+      { url: `${SHOP_ORIGIN}/` }
+    );
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    let clicked = false;
+    dom.window.document.querySelector('#pay')?.addEventListener('click', () => {
+      clicked = true;
+    });
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => {
+        expect(details.world).toBe('ISOLATED');
+        let result: unknown = null;
+
+        await withPageGlobals(
+          {
+            Event: dom.window.Event,
+            HTMLInputElement: dom.window.HTMLInputElement,
+            HTMLSelectElement: dom.window.HTMLSelectElement,
+            HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+            KeyboardEvent: dom.window.KeyboardEvent,
+            MouseEvent: dom.window.MouseEvent,
+            document: dom.window.document,
+            location: dom.window.location,
+            window: dom.window,
+          },
+          async () => {
+            result = await executeWrappedPageCode(details.args[0] ?? '');
+          }
+        );
+
+        return [{ documentId: 'doc-0', result }];
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi,
+      tabId: 7,
+      tabsApi: createTabsApi().api,
+    });
+    const scope = { readableOrigins: [SHOP_ORIGIN] };
+    const input = dom.window.document.querySelector('#field');
+
+    if (!(input instanceof dom.window.HTMLInputElement)) {
+      throw new Error('expected #field input');
+    }
+
+    const typed = await session.callTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      scope
+    );
+    expect(typed.ok).toBe(false);
+    expect(input.value).toBe('');
+
+    const filled = await session.callTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Secret', target: '#field', type: 'textbox', value: 'secret' }] },
+      scope
+    );
+    expect(filled.ok).toBe(false);
+    expect(input.value).toBe('');
+
+    const payClick = await session.callTool('browser_click', { target: '#pay' }, scope);
+    expect(payClick.ok).toBe(false);
+    expect(clicked).toBe(false);
+
+    input.focus();
+    const pressed = await session.callTool('browser_press_key', { key: 'Enter' }, scope);
+    expect(pressed.ok).toBe(false);
+
+    // An explicitly approved sensitive step still runs on that target.
+    const approved = await session.callTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      { approvedSensitive: '#field', readableOrigins: [SHOP_ORIGIN] }
+    );
+    expect(approved.ok).toBe(true);
+    expect(input.value).toBe('secret');
   });
 });

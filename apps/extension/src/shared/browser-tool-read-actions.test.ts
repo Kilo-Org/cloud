@@ -533,6 +533,76 @@ describe('shared frame reader', () => {
     expect(getFrameTreeCalls(commands)).toBe(0);
   });
 
+  it('drops console and network records from detached or unknown frames even when no withheld frames remain', async () => {
+    const { session } = createSession({
+      consoleMessages: [
+        {
+          frameId: 'detached-pay',
+          level: 'info',
+          text: 'detached frame secret',
+          url: 'https://app.example.com/fake.js',
+        },
+        {
+          level: 'error',
+          text: 'detached origin error',
+          url: 'https://pay.example.com/widget.js',
+        },
+        {
+          level: 'info',
+          text: 'unattributed secret',
+        },
+        {
+          frameId: 'main',
+          level: 'info',
+          text: 'active main log',
+          url: 'https://app.example.com/app.js',
+        },
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      requestsSinceLoad: [
+        networkRequest('detached', {
+          frameId: 'detached-pay',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://pay.example.com/secret',
+        }),
+        networkRequest('unattributed', {
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://cdn.example.com/orphan',
+        }),
+        networkRequest('main', {
+          frameId: 'main',
+          resourceType: 'XHR',
+          status: 200,
+          url: 'https://app.example.com/api',
+        }),
+      ],
+    });
+    const scope = { agentScope: { readableOrigins: ['https://app.example.com'] } };
+
+    const consoleResult = await runReadBrowserTool('browser_console_messages', {}, session, scope);
+    const consoleText = String(consoleResult.ok ? consoleResult.value : '');
+    expect(consoleText).toContain('active main log');
+    expect(consoleText).not.toContain('detached frame secret');
+    expect(consoleText).not.toContain('detached origin error');
+    expect(consoleText).not.toContain('unattributed secret');
+
+    const listResult = await runReadBrowserTool('browser_network_requests', {}, session, scope);
+    const listText = String(listResult.ok ? listResult.value : '');
+    expect(listText).toContain('https://app.example.com/api');
+    expect(listText).not.toContain('pay.example.com/secret');
+    expect(listText).not.toContain('cdn.example.com/orphan');
+
+    const detailResult = await runReadBrowserTool(
+      'browser_network_request',
+      { requestId: 'detached' },
+      session,
+      scope
+    );
+    expect(detailResult.ok).toBe(false);
+  });
+
   it('reads a fresh frame inventory for browser_take_screenshot masking', async () => {
     const { commands, session } = createSession({
       frameTree: CHILD_FRAME_TREE,

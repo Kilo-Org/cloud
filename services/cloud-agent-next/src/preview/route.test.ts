@@ -2221,6 +2221,77 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
   });
 
+  it('blocks an older cacheable lookup from repopulating the cache after a newer concurrent denial', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    let deny = false;
+    validateAccess.mockImplementation(async () => {
+      if (deny) throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    });
+    resolvePreviewTarget.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return CONTAINERS_TARGET;
+    });
+    try {
+      const older = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      await started.promise;
+      deny = true;
+      const denied = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      expect(denied.status).toBe(403);
+      gate.resolve();
+      expect((await older).status).toBe(200);
+
+      // Stale write-back must not hide the denial from a later request.
+      const fresh = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      expect(fresh.status).toBe(403);
+      expect(validateAccess).toHaveBeenCalledTimes(3);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it('blocks an older cacheable lookup from repopulating the cache after a newer concurrent WebSocket lookup', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const token = sessionToken();
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    resolvePreviewTarget.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return CONTAINERS_TARGET;
+    });
+    try {
+      const older = handlePreviewRequest(proxyRequest(token), env, deps);
+      await started.promise;
+      const websocket = await handlePreviewRequest(
+        new Request(`${ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: ORIGIN,
+            Upgrade: 'websocket',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(websocket.status).toBe(200);
+      gate.resolve();
+      expect((await older).status).toBe(200);
+
+      // The cache-bypass lookup invalidated the older lookup's sequence, so a
+      // later cacheable request must resolve live instead of reusing stale data.
+      const fresh = await handlePreviewRequest(proxyRequest(token), env, deps);
+      expect(fresh.status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(3);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve();
+    }
+  });
+
   it('does not invalidate cached lookups for unauthenticated entry requests', async () => {
     const { deps, validateAccess } = fixture();
     expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
@@ -2345,6 +2416,60 @@ describe('preview proxy lookup parallelization and coalescing', () => {
     } finally {
       proof.mockRestore();
     }
+  });
+
+  it('bounds per-target invalidation epochs at exact capacity and only resets on overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    try {
+      // Start from a clean global epoch map so the capacity boundary is exact.
+      invalidatePreviewProxyLookup();
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES; i += 1) {
+        invalidatePreviewProxyLookup(`global_boundary_target_${i}`);
+      }
+      // Exactly the maximum number of distinct targets must not overflow.
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+      // Re-invalidating an already tracked target at capacity must not overflow.
+      invalidatePreviewProxyLookup('global_boundary_target_0');
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+      // One additional distinct target overflows and invalidates the cache.
+      invalidatePreviewProxyLookup('global_boundary_target_overflow');
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidatePreviewProxyLookup();
+    }
+  });
+
+  it('bounds per-state invalidation epochs at exact capacity and only resets on overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES; i += 1) {
+      invalidatePreviewProxyLookup(`state_boundary_target_${i}`, deps);
+    }
+    // Exactly the maximum number of distinct targets must not overflow.
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    // Re-invalidating an already tracked target at capacity must not overflow.
+    invalidatePreviewProxyLookup('state_boundary_target_0', deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    // One additional distinct target overflows and invalidates the cache.
+    invalidatePreviewProxyLookup('state_boundary_target_overflow', deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
   });
 
   it('bounds per-target invalidation epochs and keeps invalidation effective after overflow', async () => {

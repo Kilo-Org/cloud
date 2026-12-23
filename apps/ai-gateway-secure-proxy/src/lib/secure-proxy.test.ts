@@ -13,7 +13,7 @@ const VALID_UPSTREAM_BODY = {
   kilo_secure_proxy: { url: 'https://llm.example.com', headers: {} },
 };
 
-function proxyRequest(body: unknown, headers: Record<string, string> = {}) {
+function proxyRequest(body: unknown, headers: Record<string, string> = {}, signal?: AbortSignal) {
   return new Request('https://secure-proxy.example.com/api/proxy', {
     method: 'POST',
     headers: {
@@ -21,6 +21,7 @@ function proxyRequest(body: unknown, headers: Record<string, string> = {}) {
       ...headers,
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -340,5 +341,218 @@ describe('handleSecureProxyRequest', () => {
     const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
     expect(logged).not.toContain('query-secret');
     expect(logged).not.toContain('upstream-key');
+  });
+
+  const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it('logs trace id when rejecting an invalid request body without logging credentials', async () => {
+    const response = await handleSecureProxyRequest(
+      proxyRequest('not json', {
+        traceparent,
+        authorization: 'Bearer incoming-key',
+        cookie: 'session=incoming-cookie',
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[secure-proxy] Rejected invalid request body',
+      expect.objectContaining({ traceId })
+    );
+    const logged = JSON.stringify(vi.mocked(console.warn).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('incoming-key');
+    expect(logged).not.toContain('incoming-cookie');
+  });
+
+  it('logs trace id when rejecting invalid upstream headers without logging credentials', async () => {
+    const response = await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { 'bad header': 'header-secret', authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent, authorization: 'Bearer incoming-key' }
+      )
+    );
+
+    expect(response.status).toBe(400);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[secure-proxy] Rejected invalid upstream headers',
+      expect.objectContaining({
+        upstreamHost: 'llm.example.com',
+        headerNames: ['bad header', 'authorization'],
+        traceId,
+      })
+    );
+    const logged = JSON.stringify(vi.mocked(console.warn).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('header-secret');
+    expect(logged).not.toContain('upstream-key');
+    expect(logged).not.toContain('incoming-key');
+  });
+
+  it('logs trace id for upstream fetch failures without logging credentials', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    global.fetch = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new TypeError('fetch failed', { cause }));
+
+    const response = await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent }
+      )
+    );
+
+    expect(response.status).toBe(502);
+    expect(console.error).toHaveBeenCalledWith(
+      '[secure-proxy] Upstream request failed',
+      expect.objectContaining({
+        upstreamHost: 'llm.example.com',
+        errorName: 'TypeError',
+        causeName: 'Error',
+        causeCode: 'ECONNREFUSED',
+        traceId,
+      })
+    );
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('upstream-key');
+  });
+
+  it('logs trace id as a warning when the client disconnects before upstream responds', async () => {
+    const cause = Object.assign(new Error('socket closed'), { code: 'ABORT_ERR' });
+    global.fetch = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new TypeError('fetch failed', { cause }));
+    const controller = new AbortController();
+    controller.abort();
+
+    const response = await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent },
+        controller.signal
+      )
+    );
+
+    expect(response.status).toBe(502);
+    expect(console.warn).toHaveBeenCalledWith(
+      '[secure-proxy] Client disconnected before upstream responded',
+      expect.objectContaining({
+        upstreamHost: 'llm.example.com',
+        errorName: 'TypeError',
+        causeName: 'Error',
+        causeCode: 'ABORT_ERR',
+        traceId,
+      })
+    );
+    expect(console.error).not.toHaveBeenCalled();
+    const logged = JSON.stringify(vi.mocked(console.warn).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('upstream-key');
+  });
+
+  it('logs trace id for upstream redirects without logging credentials or location', async () => {
+    mockUpstream(
+      new Response(null, {
+        status: 307,
+        headers: { location: 'https://elsewhere.example.com/?key=location-secret' },
+      })
+    );
+
+    const response = await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent }
+      )
+    );
+
+    expect(response.status).toBe(502);
+    expect(console.error).toHaveBeenCalledWith(
+      '[secure-proxy] Upstream responded with a redirect',
+      expect.objectContaining({ upstreamHost: 'llm.example.com', status: 307, traceId })
+    );
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('location-secret');
+    expect(logged).not.toContain('upstream-key');
+  });
+
+  it('logs trace id for non-2xx upstream responses without logging credentials', async () => {
+    mockUpstream(new Response('{"error":"rate limited"}', { status: 429 }));
+
+    await handleSecureProxyRequest(
+      proxyRequest(
+        {
+          kilo_secure_proxy: {
+            url: 'https://llm.example.com/v1/chat/completions?key=query-secret',
+            headers: { authorization: 'Bearer upstream-key' },
+          },
+        },
+        { traceparent }
+      )
+    );
+
+    expect(console.warn).toHaveBeenCalledWith(
+      '[secure-proxy] Upstream responded',
+      expect.objectContaining({ upstreamHost: 'llm.example.com', status: 429, traceId })
+    );
+    const logged = JSON.stringify(vi.mocked(console.warn).mock.calls);
+    expect(logged).not.toContain(traceparent);
+    expect(logged).not.toContain('query-secret');
+    expect(logged).not.toContain('upstream-key');
+  });
+
+  it('omits traceId when traceparent is malformed or absent on rejection, redirect, and error paths', async () => {
+    const malformedTraceparent = 'ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+    await handleSecureProxyRequest(proxyRequest('not json', { traceparent: malformedTraceparent }));
+    expect(vi.mocked(console.warn).mock.lastCall?.[0]).toBe(
+      '[secure-proxy] Rejected invalid request body'
+    );
+    expect(vi.mocked(console.warn).mock.lastCall?.[1]).not.toHaveProperty('traceId');
+    expect(JSON.stringify(vi.mocked(console.warn).mock.lastCall)).not.toContain(
+      malformedTraceparent
+    );
+
+    mockUpstream(
+      new Response(null, { status: 302, headers: { location: 'https://elsewhere.com' } })
+    );
+    await handleSecureProxyRequest(
+      proxyRequest(VALID_UPSTREAM_BODY, { traceparent: malformedTraceparent })
+    );
+    expect(vi.mocked(console.error).mock.lastCall?.[0]).toBe(
+      '[secure-proxy] Upstream responded with a redirect'
+    );
+    expect(vi.mocked(console.error).mock.lastCall?.[1]).not.toHaveProperty('traceId');
+
+    mockUpstream(new Response('{}', { status: 500 }));
+    await handleSecureProxyRequest(proxyRequest(VALID_UPSTREAM_BODY));
+    expect(vi.mocked(console.warn).mock.lastCall?.[0]).toBe('[secure-proxy] Upstream responded');
+    expect(vi.mocked(console.warn).mock.lastCall?.[1]).not.toHaveProperty('traceId');
   });
 });

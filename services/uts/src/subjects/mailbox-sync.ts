@@ -353,7 +353,6 @@ export async function syncPrimaryEmail(
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
   const operationId = request.operationId.toLowerCase();
-  const input = { ...request, operationId };
   const unconfirmed = request.move === 'unconfirmed';
   // Web sync never rewrites a UTS-native account's mailbox, confirmed or unconfirmed.
   if (workload === 'web' && subject.startsWith('uts_')) rejectAuthorityEffect('22023');
@@ -368,6 +367,7 @@ export async function syncPrimaryEmail(
   };
   await lockSubject(tx, subject);
   const digest = authorityEffectDigest('email', body);
+  const input = { ...request, operationId, digest };
   if (unconfirmed) {
     const [receipt] = await tx
       .select({
@@ -462,7 +462,7 @@ export async function syncPrimaryEmail(
 
 async function syncMailboxRows(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: EmailSyncInput & { digest: ReturnType<typeof authorityEffectDigest> },
   unconfirmed: boolean,
   required: SsoRequirement,
   unmirrored: UnmirroredWorkos,
@@ -635,19 +635,11 @@ async function syncMailboxRows(
 
 async function recordMailboxReceipt(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: EmailSyncInput & { digest: ReturnType<typeof authorityEffectDigest> },
   outcome: Settled['outcome'],
   action: string | null
 ) {
-  const { subject, primaryEmail, actor, operationId, sourceVersion } = input;
-  const digest = authorityEffectDigest('email', {
-    operation_id: operationId,
-    subject,
-    primary_email: primaryEmail,
-    actor,
-    source_version: sourceVersion,
-    move: { kind: 'unconfirmed' },
-  });
+  const { subject, operationId, digest } = input;
   await tx.execute(sql`
     INSERT INTO ${receipts} (operation_id, subject, effect_digest, outcome, mailbox_action, expires_at)
     SELECT ${operationId}::uuid, ${subject}::text, ${digest}, ${outcome}::text, ${action}::text, ${ops.expiresAt}

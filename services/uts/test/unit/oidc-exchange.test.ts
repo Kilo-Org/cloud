@@ -997,6 +997,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     audience: string;
     now: number;
     ttlSeconds?: number;
+    extraClaims?: Record<string, unknown>;
   }) {
     const input = `${jsonToBase64Url({
       alg: 'ES256',
@@ -1008,6 +1009,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       aud: params.audience,
       iat: params.now,
       exp: params.now + (params.ttlSeconds ?? 300),
+      ...params.extraClaims,
     })}`;
     const sig = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
@@ -1017,14 +1019,19 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     return `${input}.${bytesToBase64Url(new Uint8Array(sig))}`;
   }
 
-  function fetcherForJwks(issuer: string, keys: () => JwkKey[], onFetch?: () => void) {
+  function fetcherForJwks(
+    issuer: string,
+    keys: () => JwkKey[],
+    onFetch?: () => void,
+    declaredIssuer: () => string = () => issuer
+  ) {
     let calls = 0;
     const fetcher = (async (url: string | URL | Request) => {
       calls++;
       onFetch?.();
       const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
       if (target.endsWith('/.well-known/openid-configuration')) {
-        return Response.json({ issuer, jwks_uri: `${issuer}/jwks` });
+        return Response.json({ issuer: declaredIssuer(), jwks_uri: `${issuer}/jwks` });
       }
       return new Response(JSON.stringify({ keys: keys() }), { status: 200 });
     }) as typeof fetch;
@@ -1209,6 +1216,91 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     expect(result).toMatchObject({ ok: true, policyId: 'pol-rot-2' });
     // One failed verification, one retry against the refreshed JWKS, and no third verification.
     expect(verifySpy).toHaveBeenCalledTimes(2);
+    // Initial discovery + JWKS, then force-refreshed discovery + JWKS.
+    expect(getCalls()).toBe(4);
+  });
+
+  it.each(['https://OIDC-DECLARED.example.com', 'https://oidc-declared.example.com:443'])(
+    'mints a token whose iss matches the discovery-declared spelling %s without refreshing JWKS',
+    async declaredIssuer => {
+      clearOidcJwksCache();
+      const issuer = 'https://oidc-declared.example.com';
+      const { keyPair, publicJwk } = await generateSigningKey('decl-1');
+      const now = Math.floor(Date.now() / 1000);
+      const token = await signJwt({
+        keyPair,
+        kid: 'decl-1',
+        issuer: declaredIssuer,
+        subject: 'repo:acme/app:main',
+        audience: utsIssuer,
+        now,
+      });
+      const { fetcher, getCalls } = fetcherForJwks(
+        issuer,
+        () => [publicJwk],
+        undefined,
+        () => declaredIssuer
+      );
+
+      const result = await mintForTrustPolicies({
+        store: fakeMintStore(),
+        utsIssuer,
+        token,
+        serviceAccountId: botUserId,
+        policies: [makePolicy({ id: 'pol-declared', issuer })],
+        environment: 'production',
+        grantType: 'token_exchange',
+        verify: { requireIat: true },
+        signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+        isServiceAccountActive: async () => 'active',
+        fetchImpl: fetcher,
+      });
+
+      expect(result).toMatchObject({ ok: true, policyId: 'pol-declared' });
+      // Discovery + JWKS only: the declared issuer spelling verifies without a force refresh.
+      expect(getCalls()).toBe(2);
+    }
+  );
+
+  it('uses the force-refreshed discovery-declared issuer spelling after a key rotation retry', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-refresh-declared.example.com';
+    const initialDeclaredIssuer = 'https://oidc-refresh-declared.example.com';
+    const refreshedDeclaredIssuer = 'https://OIDC-REFRESH-DECLARED.example.com:443';
+    const oldKey = await generateSigningKey('rot-decl-1');
+    const rotatedKey = await generateSigningKey('rot-decl-1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair: rotatedKey.keyPair,
+      kid: 'rot-decl-1',
+      issuer: refreshedDeclaredIssuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+    });
+    let fetches = 0;
+    const { fetcher, getCalls } = fetcherForJwks(
+      issuer,
+      () => (++fetches === 1 ? [oldKey.publicJwk] : [rotatedKey.publicJwk]),
+      undefined,
+      () => (fetches === 0 ? initialDeclaredIssuer : refreshedDeclaredIssuer)
+    );
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [makePolicy({ id: 'pol-refresh-declared', issuer })],
+      environment: 'production',
+      grantType: 'token_exchange',
+      verify: { requireIat: true },
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: true, policyId: 'pol-refresh-declared' });
     // Initial discovery + JWKS, then force-refreshed discovery + JWKS.
     expect(getCalls()).toBe(4);
   });
@@ -1657,7 +1749,8 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
   async function auditedMint(
     audited: ReturnType<typeof auditedStore>,
     policyOverrides: Partial<StoredOidcTrustPolicy> = {},
-    overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {}
+    overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {},
+    extraClaims: Record<string, unknown> = {}
   ) {
     const issuer = 'https://oidc-audit.example.com';
     clearOidcJwksCache();
@@ -1669,6 +1762,7 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       subject: 'repo:acme/app:main',
       audience: utsIssuer,
       now: Math.floor(Date.now() / 1000),
+      extraClaims,
     });
     return await mintForTrustPolicies({
       store: audited.store,
@@ -1718,6 +1812,68 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
     });
     expect(JSON.stringify(data)).not.toContain('repo:acme/app:main');
   });
+
+  it('hashes a valid string external jti into externalTokenRef without leaking the raw claim', async () => {
+    const rawJti = 'external-jti-string-value-12345';
+    const issued = auditedStore();
+    const issuedResult = await auditedMint(issued, {}, {}, { jti: rawJti });
+    expect(issuedResult.ok).toBe(true);
+    expect(issued.audits).toHaveLength(1);
+    expect(issued.audits[0]?.data.attributes.externalTokenRef).toMatch(/^sha256:[\w-]{43}$/);
+    expect(JSON.stringify(issued.audits[0]?.data)).not.toContain(rawJti);
+
+    const denied = auditedStore();
+    const deniedResult = await auditedMint(
+      denied,
+      { subjectPattern: 'repo:other/*' },
+      {},
+      { jti: rawJti }
+    );
+    expect(deniedResult).toMatchObject({ ok: false, error: 'invalid_grant' });
+    expect(denied.audits).toHaveLength(1);
+    expect(denied.audits[0]?.data.attributes.externalTokenRef).toMatch(/^sha256:[\w-]{43}$/);
+    expect(JSON.stringify(denied.audits[0]?.data)).not.toContain(rawJti);
+  });
+
+  it.each([
+    ['a number', 42],
+    ['a boolean', true],
+    ['an object', { nested: 'value' }],
+    ['null', null],
+  ] as const)(
+    'omits externalTokenRef from token.issued when the external jti is %s',
+    async (_name, jti) => {
+      const audited = auditedStore();
+      const result = await auditedMint(audited, {}, {}, { jti });
+      expect(result.ok).toBe(true);
+      expect(audited.audits).toHaveLength(1);
+      expect(audited.audits[0]).toMatchObject({
+        type: 'ai.kilo.uts.token.issued',
+        data: { attributes: { policyId: 'pol-audit' } },
+      });
+      expect(audited.audits[0]?.data.attributes).not.toHaveProperty('externalTokenRef');
+    }
+  );
+
+  it.each([
+    ['a number', 42],
+    ['a boolean', true],
+    ['an object', { nested: 'value' }],
+    ['null', null],
+  ] as const)(
+    'omits externalTokenRef from token.denied when the external jti is %s',
+    async (_name, jti) => {
+      const audited = auditedStore();
+      const result = await auditedMint(audited, { subjectPattern: 'repo:other/*' }, {}, { jti });
+      expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+      expect(audited.audits).toHaveLength(1);
+      expect(audited.audits[0]).toMatchObject({
+        type: 'ai.kilo.uts.token.denied',
+        data: { attributes: { policyId: 'pol-audit', reason: 'subject_mismatch' } },
+      });
+      expect(audited.audits[0]?.data.attributes).not.toHaveProperty('externalTokenRef');
+    }
+  );
 
   it.each([
     [{ status: 'unavailable' }, 503, 'temporarily_unavailable'],

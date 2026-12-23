@@ -522,7 +522,10 @@ export function isClosingDelimiterQuote(
   // `EQUALS_EXTRA_KEY_RE` (`key`, `signature`, `code`), and Sentry's `session` key,
   // while rejecting random base64 tokens that merely end with substrings like `jwt`/`dsn`.
   const isFollowupSensitiveKey = (key: string): boolean => {
-    const segments = key.toLowerCase().split(/[_.-]+/).filter(Boolean);
+    const segments = key
+      .toLowerCase()
+      .split(/[_.-]+/)
+      .filter(Boolean);
     if (segments.length === 0) return false;
     const last = segments[segments.length - 1] ?? '';
     if (last === 'key' || last === 'signature' || last === 'code' || last === 'session') {

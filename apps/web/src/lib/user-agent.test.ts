@@ -67,6 +67,9 @@ describe('getUserAgentName', () => {
     ['ChatWise/1.2.3', 'ChatWise'],
     ['iTerm2/1.2.3-nightly CFNetwork/1 Darwin/2', 'iTerm2'],
     ['WordPress/1.2; https://example.test', 'WordPress'],
+    ['QwenPaw', 'QwenPaw'],
+    ['ZCode/1.2.3 ai-sdk/provider-utils/1 runtime/node.js/24', 'ZCode'],
+    ['g4f/1.2.3', 'g4f'],
   ])('recognizes app %s as %s', (input, expected) => {
     expect(getUserAgentName(input)).toBe(expected);
   });
@@ -85,6 +88,7 @@ describe('getUserAgentName', () => {
     ['OpenAI/Go 1.2.3', 'OpenAI Go SDK'],
     ['OpenAIClientAsyncImpl/Java unknown', 'OpenAI Java SDK'],
     ['openai-python/1.0', 'OpenAI Python SDK'],
+    ['openai-node/1.0', 'OpenAI JavaScript SDK'],
     ['Agents/Python 0.1.2', 'OpenAI Agents SDK'],
     ['A/JS 6.1.0', 'OpenAI JavaScript SDK'],
     ['nt/JS 4.0.0', 'OpenAI JavaScript SDK'],
@@ -144,6 +148,10 @@ describe('getUserAgentName', () => {
     ['Mozilla/5.0 (KHTML, like Gecko) xyz.example.app/1.0 Chrome/130 Electron/30', 'Example'],
     ['Zed/1.0 Chrome/130 Electron/30', 'Zed'],
     ['Mozilla/5.0', 'Unknown'],
+    [
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605 Mobile/15E148',
+      'Unknown',
+    ],
     ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Unknown'],
     ['Mozilla/5.0 (X11; Linux x86_64) example-gateway/1.0', 'Example Gateway'],
     ['Example%20App/1 CFNetwork/1 Darwin/2', 'Example App'],
@@ -163,6 +171,12 @@ describe('getUserAgentName', () => {
     ['mcp-OpenCodeBridge/1.0', 'MCP OpenCode Bridge'],
     ['WindowsPowerShell/5.1', 'Windows PowerShell'],
     ['openclaw', 'OpenClaw'],
+    ['ExampleMiniMaxCode/1.0', 'Example MiniMax Code'],
+    ['MiniMaxCode', 'MiniMax Code'],
+    ['example-crewai-js/1.0', 'Example CrewAI JS'],
+    ['litellm-suite/2.0', 'LiteLLM Suite'],
+    ['Next.js Middleware', 'Next.js'],
+    ['example-gateway/1.0 Next.js/15.0', 'Example Gateway'],
     ['foo/JS 1.0.0', 'Foo'],
     ['bad%zz/1.0', 'Bad%zz'],
     ['kilo-proxy/1.2.3 ai-sdk/2.0', 'Kilo Proxy'],

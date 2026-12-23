@@ -237,7 +237,7 @@ export async function disconnectNativeSessions(
     }),
     ...[...sftpIds].map(sftpId => closeSftpQuietly(ssh, sftpId)),
   ]);
-  const forwardsStopped = forwardResults.every(stopped => stopped);
+  const forwardsStopped = forwardResults.every(Boolean);
 
   let forwardsVerified = false;
   if (forwardIds.size === 0) {

@@ -34,6 +34,7 @@ import {
   type WorkspaceScope,
 } from './worktree-session-manifest';
 import { and, eq } from 'drizzle-orm';
+import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 
 /**
  * The single-session and message-list views of a hosted Cloud Agent session. The workspace sidebar
@@ -60,6 +61,7 @@ export type HostedSessionCandidatesQuery = {
   activeOrRecentSince?: number;
   limit: number;
   deadlineAt?: number;
+  signal?: AbortSignal;
 };
 
 /** One tenant read per scope: personal first, then each live organization the caller can reach. */
@@ -81,14 +83,18 @@ async function candidateScopes(
 async function readWorktreeSessionIdsMatching(
   database: Database,
   scope: WorkspaceScope,
-  needle: string
+  needle: string,
+  signal?: AbortSignal
 ): Promise<string[]> {
+  throwIfCallerAborted(signal);
   const rows = await readWorkspaceRegistryRows(database, scope);
+  throwIfCallerAborted(signal);
   const prs = await readWorkspacePullRequests(
     database,
     scope,
     rows.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
   );
+  throwIfCallerAborted(signal);
   return rows.flatMap(row => {
     const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
     const decodedBranch =
@@ -120,7 +126,9 @@ export async function readHostedSessionCandidates(
   database: Database,
   query: HostedSessionCandidatesQuery
 ): Promise<{ ok: boolean; candidates: HostedSessionCandidate[]; failure?: HostedSummaryFailure }> {
+  throwIfCallerAborted(query.signal);
   const scopes = await candidateScopes(database, query);
+  throwIfCallerAborted(query.signal);
   const summaries = new Map<string, SessionSummary>();
   const addSummaries = (values: readonly SessionSummary[]) => {
     for (const summary of values) {
@@ -133,6 +141,7 @@ export async function readHostedSessionCandidates(
   const deadlineAt = query.deadlineAt ?? Date.now() + 5_000;
 
   for (const scope of scopes) {
+    throwIfCallerAborted(query.signal);
     const read = await listHostedSessionSummaries({
       userId: scope.userId,
       organizationId: scope.organizationId,
@@ -144,22 +153,26 @@ export async function readHostedSessionCandidates(
         : { activeOrRecentSince: query.activeOrRecentSince }),
       deadlineAt,
     });
+    throwIfCallerAborted(query.signal);
     if (!read.ok) return { ok: false, failure: read.failure, candidates: [] };
     addSummaries(read.value);
 
     if (query.search !== undefined) {
       const known = new Set(summaries.keys());
       const workspaceIds = (
-        await readWorktreeSessionIdsMatching(database, scope, query.search)
+        await readWorktreeSessionIdsMatching(database, scope, query.search, query.signal)
       ).filter(id => !known.has(id));
+      throwIfCallerAborted(query.signal);
       if (workspaceIds.length > 0) {
         const extra = await getHostedSessionSummaries(scope, workspaceIds, { deadlineAt });
+        throwIfCallerAborted(query.signal);
         if (!extra.ok) return { ok: false, failure: extra.failure, candidates: [] };
         addSummaries(extra.value);
       }
       // The index searches titles only, so a full session id is looked up directly.
       if (exactId !== null && exactId.success && !summaries.has(exactId.data)) {
         const exact = await getHostedSessionSummaries(scope, [exactId.data], { deadlineAt });
+        throwIfCallerAborted(query.signal);
         if (!exact.ok) return { ok: false, failure: exact.failure, candidates: [] };
         addSummaries(exact.value);
       }
@@ -188,12 +201,15 @@ export async function readHostedSessionCandidates(
   >();
   const prByWorktree = new Map<string, WorkspacePullRequest>();
   for (const scope of scopes) {
+    throwIfCallerAborted(query.signal);
     const registry = await readWorkspaceRegistryRows(database, scope);
+    throwIfCallerAborted(query.signal);
     const prs = await readWorkspacePullRequests(
       database,
       scope,
       registry.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
     );
+    throwIfCallerAborted(query.signal);
     for (const row of registry) {
       const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
       if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
@@ -222,6 +238,7 @@ export async function readHostedSessionCandidates(
       })
     ),
   ]);
+  throwIfCallerAborted(query.signal);
 
   return {
     ok: true,

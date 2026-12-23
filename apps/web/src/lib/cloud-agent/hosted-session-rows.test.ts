@@ -192,4 +192,23 @@ describe('readHostedSessionCandidates', () => {
       candidates: [],
     });
   });
+
+  it('stops before the next tenant read when the caller aborts', async () => {
+    const controller = new AbortController();
+    listHostedSessionSummaries.mockImplementation(async () => {
+      controller.abort();
+      return { ok: true, value: [personalSummary] };
+    });
+
+    await expect(
+      readHostedSessionCandidates({} as never, {
+        userId: USER_ID,
+        organizationId: undefined,
+        limit: 200,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect(listHostedSessionSummaries).toHaveBeenCalledTimes(1);
+    expect(readWorkspaceRegistryRows).not.toHaveBeenCalled();
+  });
 });

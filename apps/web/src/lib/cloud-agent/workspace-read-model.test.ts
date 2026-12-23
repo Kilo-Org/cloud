@@ -1444,3 +1444,15 @@ describe('workspace read context reuse', () => {
     expect(mockGetSummaries).not.toHaveBeenCalled();
   });
 });
+
+describe('caller cancellation', () => {
+  it('rejects an already-aborted workspace summary read before querying', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      listWorkspaceSummaries({ userId: USER_ID, organizationId: null }, {}, controller.signal)
+    ).rejects.toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect(mockReadWorkspaceRegistryRows).not.toHaveBeenCalled();
+    expect(mockGetSummaries).not.toHaveBeenCalled();
+  });
+});

@@ -1534,13 +1534,18 @@ export const cliSessionsV2Router = createTRPCRouter({
     };
   }),
 
-  listWorkspaces: baseProcedure.input(WorkspaceListInputSchema).query(async ({ ctx, input }) => {
-    await assertWorktreeScope(ctx, input.organizationId);
-    return listWorkspaceSummaries(
-      { userId: ctx.user.id, organizationId: input.organizationId },
-      input
-    );
-  }),
+  listWorkspaces: baseProcedure
+    .input(WorkspaceListInputSchema)
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
+      await assertWorktreeScope(ctx, input.organizationId);
+      throwIfCallerAborted(signal);
+      return listWorkspaceSummaries(
+        { userId: ctx.user.id, organizationId: input.organizationId },
+        input,
+        signal
+      );
+    }),
 
   workspaceSummaries: baseProcedure
     .input(WorkspaceSummariesInputSchema)
@@ -1715,7 +1720,8 @@ export const cliSessionsV2Router = createTRPCRouter({
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListSessionsInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
       const {
         cursor,
         limit,
@@ -1738,6 +1744,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // is the tenant, and an unbound caller keeps every accessible tenant. `addOrganizationCondition`
       // owns that rule for the SQL arm, and the hosted arm below mirrors it.
       await addOrganizationCondition(whereConditions, ctx, organizationId);
+      throwIfCallerAborted(signal);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1792,8 +1799,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         ? await readHostedSessionCandidates(db, {
             ...hostedScope,
             limit: SESSION_SYNC_LIST_MAX_LIMIT,
+            ...(signal === undefined ? {} : { signal }),
           })
         : null;
+      throwIfCallerAborted(signal);
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_list', hostedScope);
       }
@@ -1815,6 +1824,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .where(and(...whereConditions))
         .orderBy(desc(orderColumn))
         .limit(effectiveLimit + 1);
+      throwIfCallerAborted(signal);
 
       const hostedRows =
         hosted?.ok === true
@@ -1881,7 +1891,8 @@ export const cliSessionsV2Router = createTRPCRouter({
   search: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(SearchInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
       const {
         search_string,
         limit,
@@ -1903,6 +1914,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
       await addOrganizationCondition(whereConditions, ctx, organizationId);
+      throwIfCallerAborted(signal);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1981,8 +1993,10 @@ export const cliSessionsV2Router = createTRPCRouter({
             ...hostedScope,
             limit: SESSION_SYNC_LIST_MAX_LIMIT,
             ...(needle.length === 0 ? {} : { search: needle }),
+            ...(signal === undefined ? {} : { signal }),
           })
         : null;
+      throwIfCallerAborted(signal);
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_search', hostedScope);
       }
@@ -2007,6 +2021,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .orderBy(desc(orderColumn))
         .limit(hosted?.ok === true ? pageOffset + limit + 1 : limit + 1)
         .offset(hosted?.ok === true ? 0 : pageOffset);
+      throwIfCallerAborted(signal);
 
       const hostedRows =
         hosted?.ok === true

@@ -16,7 +16,7 @@ import { TRPCError } from '@trpc/server';
 import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { isUniqueViolation } from '@/lib/db-errors';
-import { isTransientRuntimeError } from '@/lib/session-trpc-errors';
+import { isTransientRuntimeError, throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import {
   SMART_FOLDER_WORKTREE_ORDER_LIMIT,
   smartFolderPresetSchema,
@@ -316,7 +316,8 @@ export const workspaceFoldersRouter = createTRPCRouter({
 
   list: cloudAgentSidebarReadScopeProcedure
     .output(z.object({ folders: z.array(folderOutputSchema) }))
-    .query(async ({ ctx }) => {
+    .query(async ({ ctx, signal }) => {
+      throwIfCallerAborted(signal);
       if (ctx.cloudAgentAuthority !== undefined) {
         // Scoped parents may choose a folder by metadata, but workspace IDs are
         // ordinary-user listing data and must not cross the authority boundary.
@@ -328,6 +329,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
             asc(cloud_agent_workspace_folders.position),
             asc(cloud_agent_workspace_folders.id)
           );
+        throwIfCallerAborted(signal);
         return {
           folders: rows.map(folder => ({ ...folder, manualWorktreeOrder: [], worktreeIds: [] })),
         };
@@ -363,6 +365,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
           asc(cloud_agent_workspace_folders.id),
           asc(cloud_agent_worktrees.worktree_id)
         );
+      throwIfCallerAborted(signal);
 
       const folders = new Map<
         string,

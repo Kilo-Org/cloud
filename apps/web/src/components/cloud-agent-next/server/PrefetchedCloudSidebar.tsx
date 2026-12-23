@@ -33,33 +33,55 @@ export async function PrefetchedCloudSidebar({
   children,
   ...scope
 }: SidebarScope & { children: ReactNode }) {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const controller = new AbortController();
   const deadlineAt = Date.now() + SIDEBAR_PREFETCH_TIMEOUT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let failed = false;
+  const prefetch = prefetchSidebar(queryClient, scope, deadlineAt, controller.signal).catch(
+    (error: unknown) => {
+      if (controller.signal.aborted || isAbortError(error)) return;
+      failed = true;
+      // The client fetches whatever is missing; still report real server failures.
+      Sentry.captureException(error);
+    }
+  );
   try {
-    await Promise.race([
-      prefetchSidebar(queryClient, scope, deadlineAt),
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, SIDEBAR_PREFETCH_TIMEOUT_MS);
+    const outcome = await Promise.race([
+      prefetch.then(() => 'done' as const),
+      new Promise<'timeout'>(resolve => {
+        timeout = setTimeout(() => {
+          controller.abort();
+          resolve('timeout');
+        }, SIDEBAR_PREFETCH_TIMEOUT_MS);
       }),
     ]);
-  } catch (error) {
-    // The client fetches whatever is missing; still report real server failures.
-    Sentry.captureException(error);
+    if (outcome === 'timeout' || failed) {
+      controller.abort();
+      await queryClient.cancelQueries();
+    }
   } finally {
     clearTimeout(timeout);
   }
   return <HydrationBoundary state={dehydrate(queryClient)}>{children}</HydrationBoundary>;
 }
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'CancelledError');
+}
+
 async function prefetchSidebar(
   queryClient: QueryClient,
   { userId, organizationId, updatedSince, preferences }: SidebarScope,
-  deadlineAt: number
+  deadlineAt: number,
+  signal: AbortSignal
 ): Promise<void> {
+  if (signal.aborted) return;
   const { platformFilter, projectFilter } = preferences ?? DEFAULT_SIDEBAR_PREFERENCES;
   const ctx = await createTRPCContext();
-  if (Date.now() >= deadlineAt) return;
+  if (signal.aborted || Date.now() >= deadlineAt) return;
   const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
   const filters = {
     organizationId,

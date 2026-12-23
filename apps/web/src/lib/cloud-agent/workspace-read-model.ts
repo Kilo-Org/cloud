@@ -18,6 +18,7 @@ import {
   type WorkspaceDestination,
 } from './workspace-activity';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
+import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import type { WorkspaceRegistryRow } from './worktree-session-manifest';
 import { DEFAULT_WORKSPACE_ORDER, type WorkspaceOrder } from './workspace-folders';
 import {
@@ -360,8 +361,10 @@ export async function listWorkspaceSummaries(
     limit?: number;
     cursor?: number;
     search?: string;
-  }
+  },
+  signal?: AbortSignal
 ) {
+  throwIfCallerAborted(signal);
   const search = normalizeWorkspaceSearch(input.search);
   const context = createWorkspaceReadContext();
   const [registry, folders, workspaceOrder] = await Promise.all([
@@ -369,6 +372,7 @@ export async function listWorkspaceSummaries(
     readWorkspaceFolders(scope),
     resolveWorkspaceOrder(scope.userId, input.sortMode),
   ]);
+  throwIfCallerAborted(signal);
   const compare = workspaceComparator(workspaceOrder);
   const offset = input.cursor ?? 0;
   const limit = input.limit ?? 100;
@@ -382,6 +386,7 @@ export async function listWorkspaceSummaries(
 
   if (!search || !canComputeDestinationsWithoutHydration || workspaceOrder === 'activity') {
     const rows = await readWorkspaceDirectory(scope, { ...input, search }, context);
+    throwIfCallerAborted(signal);
     const groups = classifyWorkspaces(rows, folders);
     const visible = selectVisibleWorkspaceGroups(groups);
     const matching = search
@@ -395,8 +400,10 @@ export async function listWorkspaceSummaries(
       : [...visible.groups]
           .sort((a, b) => compare(a.root, b.root))
           .flatMap(group => [group.root, ...group.layers]);
+    const workspaces = await hydrateWorkspaces(scope, selected, context);
+    throwIfCallerAborted(signal);
     return {
-      workspaces: await hydrateWorkspaces(scope, selected, context),
+      workspaces,
       workspaceOrder,
       destinationTotals: visible.totals,
       truncated: !search && visible.groups.length < groups.length,
@@ -420,6 +427,7 @@ export async function listWorkspaceSummaries(
         }),
     readRegistryStackRows(scope, manifestRegistry),
   ]);
+  throwIfCallerAborted(signal);
   // The stack query expands repository and PR families, so it can also return a manifest workspace
   // that shares a family with a legacy seed. Manifest workspaces are hydrated by their own path;
   // keeping them in the legacy set would duplicate their stack entries and destination totals.
@@ -472,6 +480,7 @@ export async function listWorkspaceSummaries(
   let matching: ClassifiedWorkspace[] = [];
   let index = 0;
   while (index < units.length) {
+    throwIfCallerAborted(signal);
     const batch: typeof units = [];
     let memberCount = 0;
     while (index < units.length && (batch.length === 0 || memberCount < batchSize)) {
@@ -500,6 +509,7 @@ export async function listWorkspaceSummaries(
         context,
         hydrateIds
       );
+      throwIfCallerAborted(signal);
       for (const row of rows) manifestById.set(row.worktreeId, row);
     }
     for (const unit of batch) {
@@ -524,8 +534,10 @@ export async function listWorkspaceSummaries(
     }
   }
   const selected = matching.slice(offset, offset + limit);
+  const workspaces = await hydrateWorkspaces(scope, selected, context);
+  throwIfCallerAborted(signal);
   return {
-    workspaces: await hydrateWorkspaces(scope, selected, context),
+    workspaces,
     workspaceOrder,
     destinationTotals,
     truncated: false,

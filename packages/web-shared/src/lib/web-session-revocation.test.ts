@@ -433,17 +433,17 @@ describe('web session revocation', () => {
         VERCEL_ENV: process.env.VERCEL_ENV,
         VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
       };
-      if (copyEnabled) {
-        delete process.env.VERCEL;
-        delete process.env.VERCEL_ENV;
-        delete process.env.VERCEL_TARGET_ENV;
-      } else {
-        process.env.VERCEL = '1';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_TARGET_ENV = 'preview';
-      }
-      expect(webAccountCopyEnabled()).toBe(copyEnabled);
       try {
+        if (copyEnabled) {
+          delete process.env.VERCEL;
+          delete process.env.VERCEL_ENV;
+          delete process.env.VERCEL_TARGET_ENV;
+        } else {
+          process.env.VERCEL = '1';
+          process.env.VERCEL_ENV = 'preview';
+          process.env.VERCEL_TARGET_ENV = 'preview';
+        }
+        expect(webAccountCopyEnabled()).toBe(copyEnabled);
         const user = await insertTestUser({ web_session_pepper: 'pre-signout-pepper' });
         const bystander = await insertTestUser({ web_session_pepper: 'bystander-pepper' });
         const expiresAt = new Date(Date.now() + 120_000).toISOString();

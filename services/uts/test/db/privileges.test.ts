@@ -1558,6 +1558,7 @@ describe('relation privileges', () => {
       app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
       app('uts.worktree_runtime_grants', 'SELECT'),
       app('uts.worktree_runtime_grants', 'INSERT'),
+      app('uts.worktree_runtime_grants', 'DELETE'),
       app('uts.worktree_runtime_grants(id)', 'UPDATE'),
       app('uts.worktree_runtime_grant_revocations(id)', 'SELECT'),
       app('uts.worktree_runtime_grant_revocations', 'INSERT'),
@@ -1566,6 +1567,7 @@ describe('relation privileges', () => {
       app('uts.workspace_sidebar_grant_revocations(parent_binding)', 'INSERT'),
       app('uts.workspace_sidebar_grants', 'SELECT'),
       app('uts.workspace_sidebar_grants', 'INSERT'),
+      app('uts.workspace_sidebar_grants', 'DELETE'),
       ...['browser_session_id', 'subject_issued_at', 'subject_kid', 'expires_at', 'ended_at'].map(
         col => app(`uts.workspace_sidebar_grants(${col})`, 'UPDATE')
       ),
@@ -1909,6 +1911,7 @@ describe('functions', () => {
       'uts.clear_deleted_pending_mailbox_move()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
+      'uts.deny_live_workspace_grant_delete()',
       'uts.deny_runtime_lock_column_update()',
       'uts.email_start_play_budget_day_valid(date,timestamp with time zone)',
       'uts.end_long_transactions()',

@@ -191,7 +191,8 @@ export type RowMaintenance =
   | keyof typeof ROW_MAINTENANCE
   | 'provider_sign_in_rows'
   | 'runtime_delegations'
-  | 'bot_runtime_delegations';
+  | 'bot_runtime_delegations'
+  | 'workspace_grants';
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -499,6 +500,14 @@ const expireRuntimeRows = {
     select environment, id from uts.bot_runtime_stops where expires_at <= now()
     order by expires_at limit 5000 for update skip locked
   )`,
+  worktree_runtime_grants: sql`delete from uts.worktree_runtime_grants where id in (
+    select id from uts.worktree_runtime_grants where deadline <= now()
+    order by deadline limit 5000 for update skip locked
+  )`,
+  workspace_sidebar_grants: sql`delete from uts.workspace_sidebar_grants where id in (
+    select id from uts.workspace_sidebar_grants where expires_at <= now()
+    order by expires_at limit 5000 for update skip locked
+  )`,
 };
 
 /** One call of a row-maintenance function. */
@@ -508,6 +517,16 @@ export async function maintainRows(
 ): Promise<OAuthStep[]> {
   if (which === 'provider_sign_in_rows') {
     return maintainProviderSignInRows(store);
+  }
+  if (which === 'workspace_grants') {
+    return store.transaction(async tx => {
+      const worktree = await tx.execute(expireRuntimeRows.worktree_runtime_grants);
+      const sidebar = await tx.execute(expireRuntimeRows.workspace_sidebar_grants);
+      return [
+        { kind: 'worktree_runtime_grants', deleted: worktree.rowCount ?? 0 },
+        { kind: 'workspace_sidebar_grants', deleted: sidebar.rowCount ?? 0 },
+      ];
+    });
   }
   if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
     return store.transaction(async tx => {

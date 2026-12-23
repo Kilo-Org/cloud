@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, type ReactNode } from 'react';
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Layers, Monitor, Search, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
@@ -12,6 +12,7 @@ import {
   organizationLockField,
   type NamedPolicyKind,
 } from './named-policy-ui';
+import { buildModelSearchIndex, filterModelSearchIndex } from './permission-policy-search';
 
 const executionOsOptions = [
   { value: 'all', label: 'All OS' },
@@ -64,7 +65,7 @@ function PolicySourceList({ label, policies }: { label: string; policies: Policy
   );
 }
 
-function ModelAccessInspection({
+const ModelAccessInspection = memo(function ModelAccessInspection({
   organizationId,
   userId,
 }: {
@@ -79,12 +80,17 @@ function ModelAccessInspection({
     )
   );
   const [search, setSearch] = useState('');
-  const terms = useDeferredValue(search).trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const models = modelsQuery.data ?? [];
-  const matching = models.filter(({ id, name }) => {
-    const haystack = `${name} ${id}`.toLowerCase();
-    return terms.every(term => haystack.includes(term));
-  });
+  const deferredSearch = useDeferredValue(search);
+  const terms = useMemo(
+    () => deferredSearch.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [deferredSearch]
+  );
+  const models = useMemo(() => modelsQuery.data ?? [], [modelsQuery.data]);
+  const catalog = useMemo(() => buildModelSearchIndex(models), [models]);
+  const matching = useMemo(
+    () => filterModelSearchIndex(catalog, terms, models),
+    [catalog, models, terms]
+  );
 
   return (
     <PolicySection title="Model access" icon={Layers}>
@@ -148,7 +154,7 @@ function ModelAccessInspection({
       )}
     </PolicySection>
   );
-}
+});
 
 export function PermissionPolicyDiagnostics({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();

@@ -387,7 +387,11 @@ describe('redactSensitive', () => {
       ['He said "unterminated password: " a=b', 'a=b'],
       ['He said: "unterminated password: " a=b', 'a=b'],
       ['msg="unterminated password: " a=b', 'a=b'],
+      ['msg="unterminated password: " a=b\n', 'a=b'],
+      [`msg="unterminated password: " a=b ${'x'.repeat(260)}`, 'a=b'],
       ['y=\\\\" password: " a=b', 'a=b'],
+      ['He said "unterminated password: " hunter2 token=" user="alice"', 'hunter2'],
+      ['He said "unterminated password: " aGVsbG8jwt=" user="alice"', 'aGVsbG8jwt'],
       ['msg="unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
       ['He said: "unterminated password: " aGVsbG8=" user="alice"', 'aGVsbG8='],
       ['msg="unterminated password: " aGVsbG8="\n', 'aGVsbG8='],
@@ -430,6 +434,11 @@ describe('redactSensitive', () => {
       [`note="bad token:" password="${'z'.repeat(280)}"`, 'z'.repeat(280)],
       [`note="bad token:" password=" ${'z'.repeat(280)}"`, 'z'.repeat(280)],
       ['level=warn msg="invalid token:" status=401\nlevel=info password="hunter2"', 'hunter2'],
+      ['msg: "invalid token:" status=401\npassword="hunter2"', 'hunter2'],
+      ['note="bad token:" signature="hunter2"', 'hunter2'],
+      ['note="bad token:" code="hunter2"', 'hunter2'],
+      ['note="bad token:" key="hunter2"', 'hunter2'],
+      ['"invalid token:" password="hunter2"', 'hunter2'],
       ["msg='pass', note='bad token:' password='hunter2'", 'hunter2'],
     ] as const) {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);

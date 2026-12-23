@@ -518,31 +518,62 @@ export function isClosingDelimiterQuote(
   // assignment that opens a subsequent quoted value (not a quoted secret like `password: " hunter2"`
   // or base64 `password: " aGVsbG8="` after an unmatched quote).
   const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
-  const openingQuotePrecededByEquals = (): boolean => {
-    let i = matchIndex - 1;
-    while (i >= 0 && text[i] !== '\n' && text[i] !== '\r') {
-      if (text[i] === quote) {
+  // Segment-bounded sensitive key check covering upstream `isSensitiveFieldKey`,
+  // `EQUALS_EXTRA_KEY_RE` (`key`, `signature`, `code`), and Sentry's `session` key,
+  // while rejecting random base64 tokens that merely end with substrings like `jwt`/`dsn`.
+  const isFollowupSensitiveKey = (key: string): boolean => {
+    const segments = key.toLowerCase().split(/[_.-]+/).filter(Boolean);
+    if (segments.length === 0) return false;
+    const last = segments[segments.length - 1] ?? '';
+    if (last === 'key' || last === 'signature' || last === 'code' || last === 'session') {
+      return true;
+    }
+    return segments.some(seg =>
+      /^(?:password|passwd|pwd|secret|token|tokens|apikey|auth|authorization|bearer|pat|jwt|dsn|cookie|cookies|credential|credentials|privatekey|accesskey|secretkey|signingkey|sessionkey|encryptionkey|masterkey|servicekey|hmackey|passphrase|clientsecret|apitoken|authtoken|accesstoken|refreshtoken|idtoken|sessionid|sessiontoken)$/.test(
+        seg
+      )
+    );
+  };
+  const STRUCTURED_TRAILING_KEY_RE =
+    /^[ \t]*(?:[,;}\])][ \t]*)*(?:[A-Za-z0-9_.-]+[ \t]*=[^\s,;}\])]+[ \t,;]*)*([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
+  const hasNextQuoteAfterSensitiveKey = (start: number): boolean => {
+    const scanLimit = Math.min(text.length, start + 4096);
+    let i = start;
+    while (i < scanLimit) {
+      const c = text[i];
+      if (c === '\\') {
         let bs = 0;
-        while (i - 1 - bs >= 0 && text[i - 1 - bs] === '\\') bs += 1;
-        if (bs === escapeDepth) {
-          const isWordApostrophe =
-            quote === "'" &&
-            escapeDepth === 0 &&
-            i > 0 &&
-            /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
-            /[A-Za-z]/.test(text[i + 1] ?? '');
-          if (isWordApostrophe) {
-            i -= 1;
-            continue;
+        while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
+        const after = text[i + bs];
+        if (after === quote) {
+          const matchesDepth =
+            (escapeDepth === 0 && bs % 2 === 0) ||
+            (escapeDepth === 1 && bs % 4 === 1) ||
+            (escapeDepth === 3 && bs % 8 === 3);
+          if (matchesDepth) {
+            const prefix = text.slice(Math.max(start, i - 64), i);
+            const m = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+            return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + bs + 1 < text.length;
           }
-          let before = i - escapeDepth - 1;
-          while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) before -= 1;
-          return text[before] === '=';
+          i += bs + 1;
+          continue;
         }
-        i -= bs + 1;
+        i += bs;
         continue;
       }
-      i -= 1;
+      if (c === quote && escapeDepth === 0) {
+        const isWordApostrophe =
+          quote === "'" &&
+          i > 0 &&
+          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
+          /[A-Za-z]/.test(text[i + 1] ?? '');
+        if (!isWordApostrophe) {
+          const prefix = text.slice(Math.max(start, i - 64), i);
+          const m = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(prefix);
+          return m !== null && isFollowupSensitiveKey(m[1] ?? '') && i + 1 < text.length;
+        }
+      }
+      i += 1;
     }
     return false;
   };
@@ -556,16 +587,15 @@ export function isClosingDelimiterQuote(
     const restOfLine = text.slice(afterQuote, lineEnd);
     return (
       INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
-      (lineEnd < text.length &&
-        openingQuotePrecededByEquals() &&
-        /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine))
+      (/^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine) &&
+        hasNextQuoteAfterSensitiveKey(afterQuote))
     );
   }
   if (nextQuote.kind === 'capped') {
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      (openingQuotePrecededByEquals() &&
-        /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head)) ||
+      (/^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head) &&
+        hasNextQuoteAfterSensitiveKey(afterQuote)) ||
       (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
@@ -573,14 +603,13 @@ export function isClosingDelimiterQuote(
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
   // Treat `valueStart` as closing a prior field before a subsequent `key="value"` assignment only
-  // when the trailing key is itself sensitive (so consuming `" key="` would otherwise destroy the
-  // next credential's key) and `nextQuote` has content following it. Non-sensitive base64/prose
-  // values ending in `=` (e.g. `msg="unterminated password: " aGVsbG8=" user="alice"`) therefore
-  // fail closed to redaction.
-  const trailingKeyMatch = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/.exec(between);
+  // when `between` consists exclusively of structured delimiters/key=value fields ending in a
+  // sensitive key (preventing `" key="` from being swallowed and destroying the next credential)
+  // and `nextQuote` has content following it.
+  const trailingKeyMatch = STRUCTURED_TRAILING_KEY_RE.exec(between);
   return (
     trailingKeyMatch !== null &&
-    isSensitiveFieldKey(trailingKeyMatch[1] ?? '') &&
+    isFollowupSensitiveKey(trailingKeyMatch[1] ?? '') &&
     nextQuote.index + quoteLen < text.length
   );
 }

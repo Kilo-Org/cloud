@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
 import {
   chatEventItemSchema,
@@ -21,6 +22,7 @@ const stub = {
 const requireChat = vi.fn();
 
 vi.mock('./chats.js', () => ({ requireChat: (...args: unknown[]) => requireChat(...args) }));
+vi.mock('../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 
 const { chatFeedHandlers } = await import('./chat-feed-routes.js');
 
@@ -46,11 +48,20 @@ function workflowAuth(revalidate: V1Auth['revalidate']): V1Auth {
 
 type TestContext = Context<HonoContext> & { v1Auth: V1Auth };
 
-function context(url: string, params: Record<string, string>, auth = owner): TestContext {
+function context(
+  url: string,
+  params: Record<string, string>,
+  auth = owner,
+  signal?: AbortSignal
+): TestContext {
   return {
     env: {},
     v1Auth: auth,
-    req: { url, raw: new Request(url), param: (name: string) => params[name] },
+    req: {
+      url,
+      raw: new Request(url, signal === undefined ? undefined : { signal }),
+      param: (name: string) => params[name],
+    },
   } as unknown as TestContext;
 }
 
@@ -64,12 +75,88 @@ async function failure(promise: Promise<Response>): Promise<V1Failure> {
   return error;
 }
 
+async function flushMicrotasks(turns = 32): Promise<void> {
+  for (let index = 0; index < turns; index += 1) await Promise.resolve();
+}
+
+function observe<T>(promise: Promise<T>) {
+  let settled = false;
+  const result = promise.then(
+    value => {
+      settled = true;
+      return { ok: true as const, value };
+    },
+    error => {
+      settled = true;
+      return { ok: false as const, error: error as unknown };
+    }
+  );
+  return {
+    result,
+    get settled() {
+      return settled;
+    },
+  };
+}
+
+function expectNoAvailabilityWarning(): void {
+  expect(logControlDiagnostic).not.toHaveBeenCalledWith(
+    'cloud_agent_sandbox_v1_chat_read_unavailable',
+    expect.anything(),
+    expect.anything()
+  );
+}
+
+async function expectAbortedFailure(
+  result: Promise<{ ok: true; value: Response } | { ok: false; error: unknown }>
+): Promise<void> {
+  const outcome = await result;
+  if (outcome.ok) throw new Error('Expected the chat feed read to abort');
+  if (!(outcome.error instanceof V1Failure)) throw new Error('Expected a V1Failure');
+  expect(outcome.error).toMatchObject({
+    status: 499,
+    code: 'request_aborted',
+    options: { retryable: false },
+  });
+  const response = outcome.error.response();
+  expect(response.status).toBe(499);
+  await expect(response.json()).resolves.toMatchObject({
+    error: {
+      kind: 'ClientClosed',
+      code: 'request_aborted',
+      retryable: false,
+    },
+  });
+}
+
+async function expectDeadlineFailure(
+  invoke: () => Promise<Response>,
+  deadlineMs: number
+): Promise<V1Failure> {
+  vi.useFakeTimers();
+  const observed = observe(invoke());
+  await flushMicrotasks();
+  await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+  expect(observed.settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  await flushMicrotasks();
+  expect(observed.settled).toBe(true);
+  const outcome = await observed.result;
+  if (outcome.ok) throw new Error('Expected a V1Failure');
+  if (!(outcome.error instanceof V1Failure)) throw new Error('Expected a V1Failure');
+  return outcome.error;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   requireChat.mockImplementation(async (_env: unknown, _auth: unknown, id: string) => {
     if (id !== 'chat-1') throw notFound('No such chat');
     return { sessionId: 'ses-1', cloudAgentSessionId: 'chat-1', worktreeId: 'w', stub };
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('the chat feed cursor', () => {
@@ -307,4 +394,114 @@ describe('GET /v1/chats/:id/turns/:messageId/digest', () => {
     );
     expect(error.status).toBe(400);
   });
+});
+
+describe('chat feed resilience', () => {
+  const events = withAuth(chatFeedHandlers['GET /v1/chats/:id/events']);
+  const tools = withAuth(chatFeedHandlers['GET /v1/chats/:id/tools/:ref']);
+  const digest = withAuth(chatFeedHandlers['GET /v1/chats/:id/turns/:messageId/digest']);
+  const stalled = () => new Promise<never>(() => {});
+  const stalledRoutes = [
+    {
+      name: 'events long-poll',
+      route: 'GET /v1/chats/:id/events',
+      deadlineMs: 30_000,
+      stall: () => stub.pollChatEvents.mockImplementation(stalled),
+      wasRead: () => stub.pollChatEvents.mock.calls.length,
+      invoke: (signal?: AbortSignal) =>
+        events(
+          context('https://x.test/v1/chats/chat-1/events?wait=25', { id: 'chat-1' }, owner, signal)
+        ),
+    },
+    {
+      name: 'turn digest',
+      route: 'GET /v1/chats/:id/turns/:messageId/digest',
+      deadlineMs: 5_000,
+      stall: () => stub.readTurnDigest.mockImplementation(stalled),
+      wasRead: () => stub.readTurnDigest.mock.calls.length,
+      invoke: (signal?: AbortSignal) =>
+        digest(
+          context(
+            'https://x.test/v1/chats/chat-1/turns/msg_1/digest',
+            { id: 'chat-1', messageId: 'msg_1' },
+            owner,
+            signal
+          )
+        ),
+    },
+    {
+      name: 'tool output',
+      route: 'GET /v1/chats/:id/tools/:ref',
+      deadlineMs: 5_000,
+      stall: () => stub.readToolRef.mockImplementation(stalled),
+      wasRead: () => stub.readToolRef.mock.calls.length,
+      invoke: (signal?: AbortSignal) =>
+        tools(
+          context(
+            'https://x.test/v1/chats/chat-1/tools/ref',
+            { id: 'chat-1', ref: 'ref' },
+            owner,
+            signal
+          )
+        ),
+    },
+  ];
+
+  it.each(stalledRoutes)(
+    '$name abandons a stalled Session DO RPC at its Worker-side deadline',
+    async route => {
+      route.stall();
+      const error = await expectDeadlineFailure(() => route.invoke(), route.deadlineMs);
+
+      expect(error.status).toBe(503);
+      expect(error.code).toBe('chat_unavailable');
+      expect(error.options).toMatchObject({ retryable: true, retryAfterSeconds: 1 });
+      expect(route.wasRead()).toBe(1);
+      expect(logControlDiagnostic).toHaveBeenCalledWith(
+        'cloud_agent_sandbox_v1_chat_read_unavailable',
+        { route: route.route, error: 'TimeoutError' },
+        'warn'
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+
+  it.each(stalledRoutes)(
+    '$name rejects a pre-aborted request before starting the Session DO RPC',
+    async route => {
+      vi.useFakeTimers();
+      route.stall();
+      const controller = new AbortController();
+      controller.abort();
+
+      const observed = observe(route.invoke(controller.signal));
+      await flushMicrotasks();
+      expect(observed.settled).toBe(true);
+      expect(route.wasRead()).toBe(0);
+      await expectAbortedFailure(observed.result);
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoAvailabilityWarning();
+    }
+  );
+
+  it.each(stalledRoutes)(
+    '$name rejects a mid-flight request abort and releases its deadline timer',
+    async route => {
+      vi.useFakeTimers();
+      route.stall();
+      const controller = new AbortController();
+      const observed = observe(route.invoke(controller.signal));
+
+      await flushMicrotasks();
+      expect(route.wasRead()).toBe(1);
+      expect(observed.settled).toBe(false);
+
+      controller.abort();
+      await flushMicrotasks();
+      expect(observed.settled).toBe(true);
+      await expectAbortedFailure(observed.result);
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoAvailabilityWarning();
+    }
+  );
 });

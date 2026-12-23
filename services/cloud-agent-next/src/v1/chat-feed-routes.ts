@@ -1,3 +1,4 @@
+import { withCallScope } from '@kilocode/worker-utils';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import { readChatEvents } from '../sandbox-session/session-rpc.js';
 import type { V1Auth } from './auth.js';
@@ -33,16 +34,28 @@ const NOT_FOUND_MESSAGES = {
   tool_not_found: 'No such tool call',
 } as const;
 
-/** A Session DO call that failed in transport, such as an eviction mid-wait, is retryable. */
+/** Worker-side deadline for a chat read, beyond any event long-poll wait. */
+const CHAT_READ_TIMEOUT_MS = 5_000;
+
+function requestAborted(): V1Failure {
+  return new V1Failure(499, 'request_aborted', 'The request was aborted', { retryable: false });
+}
+
+/**
+ * A Session DO call that exceeds its Worker-side deadline or fails in transport, such as an
+ * eviction mid-wait, is retryable. A request the client already cancelled is not.
+ */
 async function readSession<T>(
   route: ChatFeedRouteId,
   auth: V1Auth,
+  scope: { deadlineAt: number; signal: AbortSignal },
   read: () => Promise<T>
 ): Promise<T> {
   let result: T;
   try {
-    result = await read();
+    result = await withCallScope(scope, read);
   } catch (error) {
+    if (scope.signal.aborted) throw requestAborted();
     if (error instanceof V1Failure) throw error;
     logControlDiagnostic(
       'cloud_agent_sandbox_v1_chat_read_unavailable',
@@ -82,8 +95,12 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
       throw invalid('invalid_cursor', 'The cursor is not a cursor from this feed');
     }
     const chat = await chatFor(route, c, auth);
-    const result = await readSession(route, auth, () =>
-      readChatEvents(chat.stub, { cursor, waitMs: query.wait * 1000, limit: query.limit })
+    const waitMs = query.wait * 1000;
+    const result = await readSession(
+      route,
+      auth,
+      { deadlineAt: Date.now() + waitMs + CHAT_READ_TIMEOUT_MS, signal: c.req.raw.signal },
+      () => readChatEvents(chat.stub, { cursor, waitMs, limit: query.limit })
     );
     if (result.type === 'not-found') throw refused(route, 'chat_not_found');
     return json(
@@ -105,6 +122,7 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
     const digest = await readSession(
       route,
       auth,
+      { deadlineAt: Date.now() + CHAT_READ_TIMEOUT_MS, signal: c.req.raw.signal },
       async () => await chat.stub.readTurnDigest({ messageId, max })
     );
     if (digest.type === 'not-found') throw refused(route, 'turn_not_found');
@@ -117,7 +135,12 @@ export const chatFeedHandlers: Readonly<Record<ChatFeedRouteId, V1Handler>> = {
     const route = 'GET /v1/chats/:id/tools/:ref';
     const ref = c.req.param('ref') ?? '';
     const chat = await chatFor(route, c, auth);
-    const read = await readSession(route, auth, async () => await chat.stub.readToolRef(ref));
+    const read = await readSession(
+      route,
+      auth,
+      { deadlineAt: Date.now() + CHAT_READ_TIMEOUT_MS, signal: c.req.raw.signal },
+      async () => await chat.stub.readToolRef(ref)
+    );
     if (read.kind === 'not_found') throw refused(route, 'tool_not_found');
     return json(
       toolRefSchema.parse({

@@ -45,6 +45,7 @@ import { retireCreditBalance } from '@kilocode/web-shared/lib/creditAdjustments'
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateActiveKiloPassSeatSubscriptionCache } from '@/lib/kilo-pass-org/seat-subscription';
+import { DISPUTE_ENFORCEMENT_REASON } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   resolveStripeCustomerOwner,
   type StripeCustomerOwnerResolution as OwnerResolution,
@@ -113,7 +114,6 @@ export function isStripeDisputeCaseActionError(
 
 const DISPUTE_ACTION_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DISPUTE_KILOCLAW_DESTRUCTION_GRACE_DAYS = 7;
-const DISPUTE_ENFORCEMENT_REASON = 'stripe_dispute_accepted';
 
 const actionableStripeStatusValues = ['needs_response', 'warning_needs_response'];
 const actionableStripeStatuses = new Set(actionableStripeStatusValues);

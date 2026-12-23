@@ -37,6 +37,8 @@ import {
 import crypto from 'node:crypto';
 import Stripe from 'stripe';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
+import { chargeStanding } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 
 // Convert dollars to microdollars
 const toMicrodollars = (dollars: number) => dollars * 1_000_000;
@@ -46,6 +48,16 @@ const ORG_AUTO_TOP_UP_THRESHOLD_DOLLARS = DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENT
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAutoTopUpFailedEmail: jest.fn().mockResolvedValue({ sent: true }),
 }));
+
+jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/bouncer/charge-gate');
+  return { ...actual, chargeStanding: jest.fn() };
+});
+
+jest.mock('@kilocode/worker-utils/account-access', () => {
+  const actual = jest.requireActual('@kilocode/worker-utils/account-access');
+  return { ...actual, findOrganizationPayerFamily: jest.fn() };
+});
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
@@ -62,6 +74,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
 });
 
 const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
+
+beforeEach(() => {
+  jest.mocked(chargeStanding).mockResolvedValue(null);
+  jest.mocked(findOrganizationPayerFamily).mockResolvedValue(null);
+});
 
 // Helper to create UserForBalance from test user
 function toUserForBalance(user: User): UserForBalance {
@@ -1024,6 +1041,170 @@ describe('auto top-up card errors with empty decline codes', () => {
       expect(sendMock.mock.calls[0][1]).toMatchObject({ reason: '' });
     }
   );
+});
+
+describe('off-session charge enforcement', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    jest.clearAllMocks();
+    jest.mocked(chargeStanding).mockResolvedValue(null);
+    jest.mocked(findOrganizationPayerFamily).mockReset();
+    jest.mocked(findOrganizationPayerFamily).mockResolvedValue(null);
+  });
+
+  test.each(['stripe_dispute_accepted', 'stripe_dispute_accepted:dp_off_session'])(
+    'does not charge a config disabled by dispute reason "%s" and preserves the reason',
+    async reason => {
+      const user = await insertTestUser({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_dispute_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      });
+      await db.insert(auto_top_up_configs).values({
+        owned_by_user_id: user.id,
+        stripe_payment_method_id: 'pm_dispute_test',
+        amount_cents: 5000,
+        disabled_reason: reason,
+      });
+
+      await maybePerformAutoTopUp(toUserForBalance(user));
+
+      expect(client.invoices.create).not.toHaveBeenCalled();
+      expect(client.invoices.pay).not.toHaveBeenCalled();
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(updatedUser?.auto_top_up_enabled).toBe(false);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+      });
+      expect(config?.disabled_reason).toBe(reason);
+      expect(config?.attempt_started_at).toBeNull();
+      expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+    }
+  );
+
+  test('enforces chargeStanding for an organization using its payer family root and trust', async () => {
+    const owner = await insertTestUser({
+      auto_top_up_enabled: true,
+      stripe_customer_id: `cus_org_gate_${crypto.randomUUID()}`,
+    });
+    const org = await createOrganization('Gate Org', owner.id);
+    await db
+      .update(organizations)
+      .set({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_org_gate_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      })
+      .where(eq(organizations.id, org.id));
+    await db.insert(auto_top_up_configs).values({
+      owned_by_organization_id: org.id,
+      created_by_user_id: owner.id,
+      stripe_payment_method_id: 'pm_org_gate_test',
+      amount_cents: 5000,
+      disabled_reason: null,
+    });
+
+    const familyRootId = crypto.randomUUID();
+    jest.mocked(findOrganizationPayerFamily).mockResolvedValueOnce({
+      payerRootOrganizationId: familyRootId,
+      payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+      payerRootFreeTrialEndAt: null,
+      payerRootSsoDomain: 'trusted.example.com',
+      payerMicrodollarsUsed: 10_000_000,
+      payerTotalMicrodollarsAcquired: 0,
+      payerTrustedOrganization: true,
+    });
+    jest.mocked(chargeStanding).mockResolvedValueOnce({
+      enforced: true,
+      code: 'charge_blocked',
+      flags: [],
+    });
+
+    await maybePerformOrganizationAutoTopUp({
+      id: org.id,
+      auto_top_up_enabled: true,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+
+    expect(chargeStanding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: 'checkout',
+        requestId: expect.stringMatching(/^auto_topup:/),
+        accountId: `org:${familyRootId}`,
+        userId: owner.id,
+        flow: 'auto_topup',
+        trustedOrganization: true,
+      })
+    );
+    expect(client.invoices.create).not.toHaveBeenCalled();
+    expect(client.invoices.pay).not.toHaveBeenCalled();
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(updatedOrg?.auto_top_up_enabled).toBe(false);
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+    });
+    expect(config?.disabled_reason).toBe('charge_blocked');
+    expect(config?.attempt_started_at).toBeNull();
+    expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+  });
+
+  test('fails open when chargeStanding returns null', async () => {
+    const user = await insertTestUser({
+      auto_top_up_enabled: true,
+      stripe_customer_id: `cus_gate_open_${crypto.randomUUID()}`,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      stripe_payment_method_id: 'pm_gate_open_test',
+      amount_cents: 5000,
+      disabled_reason: null,
+    });
+    const invoiceId = `inv_gate_open_${crypto.randomUUID()}`;
+    (client.invoices.create as jest.Mock).mockResolvedValue({
+      id: invoiceId,
+      created: 1_700_000_000,
+    });
+    (client.invoices.update as jest.Mock).mockResolvedValue({
+      id: invoiceId,
+      created: 1_700_000_000,
+    });
+    (client.invoiceItems.create as jest.Mock).mockResolvedValue({
+      id: `ii_gate_open_${crypto.randomUUID()}`,
+    });
+    (client.invoices.pay as jest.Mock).mockResolvedValue({ id: invoiceId, status: 'paid' });
+
+    await maybePerformAutoTopUp(toUserForBalance(user));
+
+    expect(chargeStanding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: 'checkout',
+        accountId: `user:${user.id}`,
+        userId: user.id,
+        flow: 'auto_topup',
+      })
+    );
+    expect(client.invoices.pay).toHaveBeenCalledWith(invoiceId, {
+      payment_method: 'pm_gate_open_test',
+      off_session: true,
+    });
+    const updatedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updatedUser?.auto_top_up_enabled).toBe(true);
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+    });
+    expect(config?.disabled_reason).toBeNull();
+  });
 });
 
 describe('auto top-up failed email recipients for organizations', () => {

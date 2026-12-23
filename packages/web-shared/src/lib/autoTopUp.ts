@@ -21,6 +21,11 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { randomUUID } from 'crypto';
 import { reportChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
+import { bouncerAccountId } from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  chargeStanding,
+  CHARGE_GATE_BLOCKED_MESSAGE,
+} from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { sendAutoTopUpFailedEmail } from '@kilocode/web-shared/lib/email';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
@@ -31,6 +36,7 @@ import {
   AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   AUTO_TOP_UP_METADATA_TYPE,
   AUTO_TOP_UP_THRESHOLD_DOLLARS,
+  isDisputeEnforcementReason,
   MAX_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
   ORG_AUTO_TOP_UP_METADATA_TYPE,
   parseOrgAutoTopUpThresholdCents,
@@ -307,6 +313,7 @@ async function performAutoTopUpForEntity(
       threshold_cents: auto_top_up_configs.threshold_cents,
       attempt_started_at: auto_top_up_configs.attempt_started_at,
       created_by_user_id: auto_top_up_configs.created_by_user_id,
+      disabled_reason: auto_top_up_configs.disabled_reason,
     });
 
   if (!config) {
@@ -327,6 +334,23 @@ async function performAutoTopUpForEntity(
   // `invoice.paid` webhook posts the credits.
   let holdAttemptLock = false;
   try {
+    // An accepted-dispute disablement stays in force until a human clears it: do not overwrite
+    // disabled_reason, and do not charge.
+    if (isDisputeEnforcementReason(config.disabled_reason)) {
+      if (entity.type === 'user') {
+        await db
+          .update(kilocode_users)
+          .set({ auto_top_up_enabled: false })
+          .where(eq(kilocode_users.id, entity.user.id));
+      } else {
+        await db
+          .update(organizations)
+          .set({ auto_top_up_enabled: false })
+          .where(eq(organizations.id, entity.organization.id));
+      }
+      return failureResult(config.disabled_reason);
+    }
+
     // Re-check under the lock: another request may have funded the account.
     const {
       currentBalance_USD,
@@ -354,13 +378,28 @@ async function performAutoTopUpForEntity(
         ? entity.user.id
         : (config.created_by_user_id ?? SYSTEM_AUTO_TOP_UP_USER_ID);
     const bouncerOrgId = entity.type === 'organization' ? entity.organization.id : undefined;
-    // The off-session invoice is the most frequent organization charge, so its metadata names the
-    // family root too. A failed read leaves the field out rather than failing the top-up.
+    // The payer family is resolved once for both the charge gate and the invoice metadata. A
+    // failed read leaves the field out rather than failing the top-up.
+    const payerFamily =
+      entity.type === 'organization'
+        ? await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null)
+        : null;
     const rootOrganizationId =
       entity.type === 'organization'
-        ? ((await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null))
-            ?.payerRootOrganizationId ?? entity.organization.id)
+        ? (payerFamily?.payerRootOrganizationId ?? entity.organization.id)
         : undefined;
+    const verdict = await chargeStanding({
+      stage: 'checkout',
+      requestId: `auto_topup:${traceId}`,
+      accountId: bouncerAccountId(bouncerUserId, rootOrganizationId),
+      userId: bouncerUserId,
+      flow: 'auto_topup',
+      trustedOrganization: payerFamily?.payerTrustedOrganization,
+    });
+    if (verdict?.enforced) {
+      await disableAutoTopUpForEntity(entity, 'charge_blocked');
+      return failureResult('charge_blocked');
+    }
     // Read before the charge's try: a failed secret read is not a declined card, so it must not
     // disable the entity's auto top-up.
     const client = await getStripeClient();
@@ -548,6 +587,7 @@ const failureReasonMessages = {
   // Internal reasons
   no_payment_method_saved: 'No payment method is saved for auto-top-up.',
   unexpected_invoice_status: 'The payment requires additional verification.',
+  charge_blocked: CHARGE_GATE_BLOCKED_MESSAGE,
   unknown_error: '',
   // Stripe decline codes (observed in production)
   insufficient_funds: 'Your card has insufficient funds.',

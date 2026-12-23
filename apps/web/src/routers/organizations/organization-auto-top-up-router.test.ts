@@ -20,8 +20,13 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type Stripe from 'stripe';
+import { TRPCError } from '@trpc/server';
 import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
 import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
+import {
+  assertChargeAllowed,
+  CHARGE_GATE_BLOCKED_MESSAGE,
+} from '@kilocode/web-shared/lib/bouncer/charge-gate';
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -42,6 +47,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     },
   };
   return { client, getStripeClient: async () => client };
+});
+
+jest.mock('@kilocode/web-shared/lib/bouncer/charge-gate', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/bouncer/charge-gate');
+  return { ...actual, assertChargeAllowed: jest.fn() };
 });
 
 const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
@@ -99,6 +109,8 @@ describe('organization auto-top-up router', () => {
 
   beforeEach(async () => {
     invalidatePaymentMethodInfoCache();
+    jest.mocked(assertChargeAllowed).mockReset();
+    jest.mocked(client.checkout.sessions.create).mockClear();
     // Reset org state
     await db
       .update(organizations)
@@ -282,6 +294,77 @@ describe('organization auto-top-up router', () => {
         where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
       });
       expect(config?.disabled_reason).toBeNull();
+      expect(assertChargeAllowed).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: testOrg.id, flow: 'auto_topup' })
+      );
+    });
+
+    it.each(['stripe_dispute_accepted', 'stripe_dispute_accepted:dp_test_123'])(
+      'refuses to re-enable a saved payment method disabled by dispute reason "%s"',
+      async reason => {
+        await db.insert(auto_top_up_configs).values({
+          owned_by_organization_id: testOrg.id,
+          stripe_payment_method_id: 'pm_test_disputed',
+          amount_cents: 5000,
+          disabled_reason: reason,
+        });
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.toggle({
+            organizationId: testOrg.id,
+            currentEnabled: false,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE });
+
+        const org = await db.query.organizations.findFirst({
+          where: eq(organizations.id, testOrg.id),
+        });
+        expect(org?.auto_top_up_enabled).toBe(false);
+        const config = await db.query.auto_top_up_configs.findFirst({
+          where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+        });
+        expect(config?.disabled_reason).toBe(reason);
+      }
+    );
+
+    it('refuses to re-enable a saved payment method when bouncer blocks the charge', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        stripe_payment_method_id: 'pm_test_bouncer_blocked',
+        amount_cents: 5000,
+        disabled_reason: 'card_declined',
+      });
+      jest
+        .mocked(assertChargeAllowed)
+        .mockRejectedValueOnce(
+          new TRPCError({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE })
+        );
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE });
+
+      expect(assertChargeAllowed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: ownerUser.id,
+          organizationId: testOrg.id,
+          flow: 'auto_topup',
+        })
+      );
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBe('card_declined');
+      expect(client.checkout.sessions.create).not.toHaveBeenCalled();
     });
 
     it('returns redirectUrl when no payment method exists', async () => {

@@ -54,3 +54,14 @@ export const AUTO_TOP_UP_SETUP_METADATA_TYPE = 'auto-topup-setup';
 export const ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE = 'org-auto-topup-setup';
 export const AUTO_TOP_UP_METADATA_TYPE = 'auto-topup';
 export const ORG_AUTO_TOP_UP_METADATA_TYPE = 'org-auto-topup';
+
+// Set on auto_top_up_configs.disabled_reason when a Stripe dispute is accepted. The value is
+// either the exact constant or the constant followed by `:<disputeId>`.
+export const DISPUTE_ENFORCEMENT_REASON = 'stripe_dispute_accepted';
+
+export function isDisputeEnforcementReason(reason: string | null | undefined): reason is string {
+  return (
+    reason === DISPUTE_ENFORCEMENT_REASON ||
+    (reason != null && reason.startsWith(`${DISPUTE_ENFORCEMENT_REASON}:`))
+  );
+}

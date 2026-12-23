@@ -16,6 +16,7 @@ import {
   OrgAutoTopUpThresholdCentsSchema,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   isValidOrgAutoTopUpSettings,
+  isDisputeEnforcementReason,
   parseOrgAutoTopUpThresholdCents,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
@@ -31,7 +32,10 @@ import {
   ipCountryFromHeaders,
   ja4FromHeaders,
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
-import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
+import {
+  assertChargeAllowed,
+  CHARGE_GATE_BLOCKED_MESSAGE,
+} from '@kilocode/web-shared/lib/bouncer/charge-gate';
 
 /**
  * Durably enqueues the bouncer `charge.attempted` for an org auto-top-up setup checkout. Callers
@@ -143,6 +147,18 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
         assertValidSettings(selectedAmount, selectedThreshold);
 
+        if (isDisputeEnforcementReason(config?.disabled_reason)) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE });
+        }
+
+        await assertChargeAllowed({
+          userId: ctx.user.id,
+          organizationId,
+          flow: 'auto_topup',
+          ip: ctx.ip,
+          ja4: ja4FromHeaders(ctx.headersList),
+        });
+
         if (config?.stripe_payment_method_id) {
           // Has existing payment method - enable directly
           await db
@@ -162,14 +178,6 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         } else {
           // No payment method - redirect to Stripe checkout
           const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
-
-          await assertChargeAllowed({
-            userId: ctx.user.id,
-            organizationId,
-            flow: 'auto_topup',
-            ip: ctx.ip,
-            ja4: ja4FromHeaders(ctx.headersList),
-          });
 
           await reportOrgAutoTopUpAttempt({
             organizationId,

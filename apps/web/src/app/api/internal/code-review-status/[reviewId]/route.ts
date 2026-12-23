@@ -2529,15 +2529,20 @@ export async function POST(
     let ownerResolutionForFailure: TerminalOwnerResolution | undefined;
     let integration: PlatformIntegration | null;
     if (deferredLedgerSettlement) {
-      const [, resolvedOwnerResolution, resolvedIntegration] = await Promise.all([
-        deferredLedgerSettlement,
-        failureOwnerResolutionNeeded || status === 'completed'
-          ? getTerminalOwnerResolution()
-          : Promise.resolve(undefined),
-        getOwnerScopedIntegration(),
-      ]);
-      ownerResolutionForFailure = resolvedOwnerResolution;
-      integration = resolvedIntegration;
+      const [ledgerSettlement, ownerResolutionResult, integrationResult] = await Promise.allSettled(
+        [
+          deferredLedgerSettlement,
+          failureOwnerResolutionNeeded || status === 'completed'
+            ? getTerminalOwnerResolution()
+            : Promise.resolve(undefined),
+          getOwnerScopedIntegration(),
+        ]
+      );
+      if (ledgerSettlement.status === 'rejected') throw ledgerSettlement.reason;
+      if (ownerResolutionResult.status === 'rejected') throw ownerResolutionResult.reason;
+      if (integrationResult.status === 'rejected') throw integrationResult.reason;
+      ownerResolutionForFailure = ownerResolutionResult.value;
+      integration = integrationResult.value;
     } else {
       ownerResolutionForFailure = failureOwnerResolutionNeeded
         ? await getTerminalOwnerResolution()
@@ -2813,6 +2818,43 @@ export async function POST(
       }
     };
 
+    // Only trigger dispatch for terminal states (completed/failed/cancelled).
+    // This frees up a slot for the next pending review.
+    const triggerDispatch = async () => {
+      if (status !== 'completed' && status !== 'failed' && status !== 'cancelled') return;
+      const ownerResolution = await getTerminalOwnerResolution();
+      if (!ownerResolution?.canDispatch) return;
+      // Start dispatch immediately without waiting behind the remaining
+      // provider work, but hand the promise to `after()` so Vercel keeps the
+      // serverless invocation alive until it settles instead of freezing it
+      // once the response is sent. That freeze is what produced spurious
+      // worker-call/status-probe timeouts (in-flight fetches stall while the
+      // function is suspended).
+      const dispatchPromise = tryDispatchPendingReviews(ownerResolution.owner).catch(
+        dispatchError => {
+          errorExceptInTest(
+            '[code-review-status] Error dispatching pending reviews:',
+            dispatchError
+          );
+          captureException(dispatchError, {
+            tags: { source: 'code-review-status-dispatch' },
+            extra: { reviewId, owner: ownerResolution.owner },
+          });
+        }
+      );
+      after(dispatchPromise);
+
+      logExceptInTest('[code-review-status] Triggered dispatch for pending reviews', {
+        reviewId,
+        owner: ownerResolution.owner,
+      });
+    };
+
+    const updateGateCheckAndDispatch = async () => {
+      await updateGateCheck();
+      await triggerDispatch();
+    };
+
     const postCompletionEffects = async () => {
       if (status !== 'completed' && status !== 'failed') return;
       if (!integration) return;
@@ -2877,12 +2919,19 @@ export async function POST(
               )
             : Promise.resolve(null);
 
-          const [, usageData, fresh] = await Promise.all([
-            reactionTask,
-            usageTask,
-            freshCommentTask,
-            billingNoticeTask,
-          ]);
+          const [reactionResult, usageResult, freshResult, billingNoticeResult] =
+            await Promise.allSettled([
+              reactionTask,
+              usageTask,
+              freshCommentTask,
+              billingNoticeTask,
+            ]);
+          if (reactionResult.status === 'rejected') throw reactionResult.reason;
+          if (usageResult.status === 'rejected') throw usageResult.reason;
+          if (freshResult.status === 'rejected') throw freshResult.reason;
+          if (billingNoticeResult.status === 'rejected') throw billingNoticeResult.reason;
+          const usageData = usageResult.value;
+          const fresh = freshResult.value;
 
           // Summary history and footer (completed only)
           if (status === 'completed' && usageData) {
@@ -3078,10 +3127,32 @@ export async function POST(
       }
     };
 
-    // Thread resolution, gate publication and provider completion effects are
-    // independent once the publication outcome is recorded; run them together
-    // instead of paying each provider round trip in sequence.
-    await Promise.all([resolveFixedThreads(), updateGateCheck(), postCompletionEffects()]);
+    const settlePostPublicationTasks = async (tasks: Promise<unknown>[]) => {
+      const results = await Promise.allSettled(tasks);
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason;
+      }
+    };
+
+    if (status === 'failed' && reviewPlatform === PLATFORM.GITHUB) {
+      // Failed GitHub callbacks never ran recordCodeReviewPublicationOutcome, so
+      // the shared installation client scope is cold. Let the gate check evict
+      // a failed in-flight token mint before the completion effects ask again,
+      // instead of rejecting both on one transient mint failure.
+      await updateGateCheckAndDispatch();
+      await settlePostPublicationTasks([resolveFixedThreads(), postCompletionEffects()]);
+    } else {
+      // Thread resolution, gate publication (with terminal dispatch starting as
+      // soon as the gate check settles) and provider completion effects are
+      // independent once the publication outcome is recorded; run them together
+      // instead of paying each provider round trip in sequence. Await every task
+      // before rethrowing so a fast failure cannot orphan a still-pending task.
+      await settlePostPublicationTasks([
+        resolveFixedThreads(),
+        updateGateCheckAndDispatch(),
+        postCompletionEffects(),
+      ]);
+    }
 
     // Outcome notice for the PR thread. Only reasons with authored copy qualify:
     // the notice is published to a possibly public repository, so raw error
@@ -3149,37 +3220,6 @@ export async function POST(
       status,
       ...(terminalReason ? { terminalReason } : {}),
     });
-
-    // Only trigger dispatch for terminal states (completed/failed/cancelled)
-    // This frees up a slot for the next pending review
-    if (status === 'completed' || status === 'failed' || status === 'cancelled') {
-      const ownerResolution = await getTerminalOwnerResolution();
-      if (ownerResolution?.canDispatch) {
-        // Start dispatch immediately, but hand the promise to `after()` so Vercel
-        // keeps the serverless invocation alive until it settles instead of
-        // freezing it once the response is sent. That freeze is what
-        // produced spurious worker-call/status-probe timeouts (in-flight
-        // fetches stall while the function is suspended).
-        const dispatchPromise = tryDispatchPendingReviews(ownerResolution.owner).catch(
-          dispatchError => {
-            errorExceptInTest(
-              '[code-review-status] Error dispatching pending reviews:',
-              dispatchError
-            );
-            captureException(dispatchError, {
-              tags: { source: 'code-review-status-dispatch' },
-              extra: { reviewId, owner: ownerResolution.owner },
-            });
-          }
-        );
-        after(dispatchPromise);
-
-        logExceptInTest('[code-review-status] Triggered dispatch for pending reviews', {
-          reviewId,
-          owner: ownerResolution.owner,
-        });
-      }
-    }
 
     if (publicationWriteFailed) {
       return NextResponse.json(

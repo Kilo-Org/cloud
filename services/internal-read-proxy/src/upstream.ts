@@ -540,7 +540,7 @@ export function isClosingDelimiterQuote(
             i -= 1;
             continue;
           }
-          let before = i - bs - 1;
+          let before = i - escapeDepth - 1;
           while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) before -= 1;
           const prev = text[before];
           return prev === '=' || prev === ':';
@@ -577,89 +577,11 @@ export function isClosingDelimiterQuote(
   const between = text.slice(afterQuote, nextQuote.index);
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
-  // Distinguish `note="bad token:" password="aGVsbG8="` / `password=" foo\nbar"` / long values
-  // (nextQuote opens a new quoted value, so remaining matching quotes on the line—or across
-  // subsequent lines for multiline values—have odd parity) from `password: " aGVsbG8="` /
-  // `password: " aGVsbG8=" user="alice"` (nextQuote closes the value, so remaining quotes have
-  // even parity).
-  const afterNextQuote = nextQuote.index + quoteLen;
-  const otherQuote = quote === '"' ? "'" : '"';
-  const countRemainingQuotes = (
-    start: number,
-    stopAtNewline: boolean
-  ): { count: number; hitCap: boolean } => {
-    const scanLimit = Math.min(text.length, start + 4096);
-    let count = 0;
-    let inOtherQuote = false;
-    let i = start;
-    while (i < scanLimit) {
-      const ch = text[i];
-      if (ch === '\n' || ch === '\r') {
-        if (stopAtNewline || count > 0) {
-          return { count, hitCap: false };
-        }
-      }
-      if (ch === '\\') {
-        let bs = 0;
-        while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
-        const after = text[i + bs];
-        if (after === quote && !inOtherQuote) {
-          const matchesDepth =
-            (escapeDepth === 0 && bs % 2 === 0) ||
-            (escapeDepth === 1 && bs % 4 === 1) ||
-            (escapeDepth === 3 && bs % 8 === 3);
-          if (matchesDepth) count += 1;
-          i += bs + 1;
-          continue;
-        }
-        if (escapeDepth === 0 && after === otherQuote) {
-          if (bs % 2 === 0 && count % 2 === 1) inOtherQuote = !inOtherQuote;
-          i += bs + 1;
-          continue;
-        }
-        i += bs;
-        continue;
-      }
-      if (escapeDepth === 0 && ch === otherQuote && count % 2 === 1) {
-        const isOtherApostrophe =
-          otherQuote === "'" &&
-          i > 0 &&
-          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
-          (/[A-Za-z]/.test(text[i + 1] ?? '') ||
-            (!inOtherQuote &&
-              (text[i - 1] === 's' || text[i - 1] === 'S') &&
-              i > 1 &&
-              /[A-Za-z]/.test(text[i - 2] ?? '') &&
-              (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
-        if (!isOtherApostrophe) inOtherQuote = !inOtherQuote;
-        i += 1;
-        continue;
-      }
-      if (ch === quote && escapeDepth === 0 && !inOtherQuote) {
-        const isApostrophe =
-          quote === "'" &&
-          i > 0 &&
-          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
-          (/[A-Za-z]/.test(text[i + 1] ?? '') ||
-            (count % 2 === 1 &&
-              (text[i - 1] === 's' || text[i - 1] === 'S') &&
-              i > 1 &&
-              /[A-Za-z]/.test(text[i - 2] ?? '') &&
-              (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
-        if (!isApostrophe) count += 1;
-      }
-      i += 1;
-    }
-    return {
-      count,
-      hitCap: i < text.length && (!stopAtNewline || (text[i] !== '\n' && text[i] !== '\r')),
-    };
-  };
-  const sameLine = countRemainingQuotes(afterNextQuote, true);
-  if (sameLine.hitCap) return true;
-  if (sameLine.count > 0) return sameLine.count % 2 === 1;
-  const multiLine = countRemainingQuotes(afterNextQuote, false);
-  return multiLine.count % 2 === 1 || multiLine.hitCap;
+  // Treat `valueStart` as closing a structured `key="... token:"` field before a subsequent
+  // `key="value"` assignment only when the matching opening quote itself followed `=` or `:`
+  // (not an unmatched prose quote like `He said "unterminated password: " aGVsbG8=" ...`) and
+  // `nextQuote` has content following it rather than terminating at EOF.
+  return openingQuotePrecededByFieldAssign() && nextQuote.index + quoteLen < text.length;
 }
 
 export function skipConsumedSpanParity(

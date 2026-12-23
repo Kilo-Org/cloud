@@ -1,4 +1,5 @@
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { headers } from 'next/headers';
+import { getUserFromAuth, userOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
 import { CloudChatPageWrapperNext } from './CloudChatPageWrapperNext';
@@ -11,23 +12,39 @@ type PageProps = {
 };
 
 export default async function PersonalCloudChatPage({ searchParams }: PageProps) {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/cloud/chat');
+  const requestHeaders = await headers();
+  const resolvedAuth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
+  });
+  const user = await userOrRedirect(resolvedAuth, '/users/sign_in?callbackPath=/cloud/chat', {
+    requestHeaders,
+  });
   const { sessionId, at } = await searchParams;
 
   if (sessionId && !isNewSession(sessionId)) return <LegacySessionViewer sessionId={sessionId} />;
-  if (sessionId) {
-    await redirectToSessionScope({
-      sessionId,
-      userId: user.id,
-      organizationId: null,
-      anchorMessageId: at ?? null,
-    });
-  }
+  const resolvedSession = sessionId
+    ? await redirectToSessionScope({
+        sessionId,
+        userId: user.id,
+        organizationId: null,
+        anchorMessageId: at ?? null,
+        resolvedAuth,
+        requestHeaders,
+      })
+    : null;
 
   const knownModels = await readKnownModels(user.id);
   const page = <CloudChatPageWrapperNext currentUserId={user.id} knownModels={knownModels} />;
-  return sessionId ? (
-    <PrefetchedCloudChat sessionId={sessionId} organizationId={null}>
+  return sessionId && resolvedSession ? (
+    <PrefetchedCloudChat
+      sessionId={sessionId}
+      organizationId={null}
+      resolvedAuth={resolvedAuth}
+      requestHeaders={requestHeaders}
+      resolvedSession={resolvedSession}
+    >
       {page}
     </PrefetchedCloudChat>
   ) : (

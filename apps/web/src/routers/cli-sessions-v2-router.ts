@@ -67,12 +67,13 @@ import {
   type FirstPageStreamState,
 } from '@/lib/cloud-agent-next/first-page-stream-state';
 import {
-  readPersonalUtsSession,
   readPersonalUtsSessionParent,
-  readNativeUtsSession,
-  usesNativeUtsRuntimeRead,
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
+import {
+  prepareRuntimeSessionRead,
+  readCliSessionRuntimeState,
+} from '@/lib/cloud-agent-next/session-runtime-state';
 import {
   fetchSessionSnapshot,
   fetchSessionMessagesPage,
@@ -199,11 +200,7 @@ import {
   type HostedSessionCandidate,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
-import {
-  isSessionNotFoundError,
-  isTransientRuntimeError,
-  sessionTrpcErrorCode,
-} from '@/lib/session-trpc-errors';
+import { isSessionNotFoundError, sessionTrpcErrorCode } from '@/lib/session-trpc-errors';
 
 function isSessionConflictError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'CONFLICT';
@@ -211,27 +208,6 @@ function isSessionConflictError(err: unknown): boolean {
 
 function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
-}
-
-async function prepareRuntimeSessionRead(
-  ctx: TRPCContext,
-  organizationId: string | null,
-  cloudAgentSessionId: string
-) {
-  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-    headers: ctx.headersList,
-    organizationId: organizationId ?? undefined,
-    tokenSource: 'cloud-agent',
-  });
-  // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
-  const client =
-    ctx.userBearerFamily === 'uts'
-      ? createCloudAgentNextClient(token, { forwardedUtsBearer: true })
-      : createCloudAgentNextClient(token);
-  return () =>
-    organizationId === null
-      ? client.getSessionIfPresent(cloudAgentSessionId)
-      : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
 }
 
 async function readRuntimeSessionFromWorker(
@@ -2551,58 +2527,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertCliSessionTenant(ctx, session.organization_id);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
-      let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
-
-      if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
-        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
-        const cloudAgentSessionId = session.cloud_agent_session_id;
-        const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
-        // Mint the control token before entering the Worker-error catch so local
-        // resource-delegation refusals (401/403/503) propagate unchanged instead
-        // of being translated to INTERNAL_SERVER_ERROR. A native UTS bearer reading an
-        // organization session forwards itself as that control token, which rechecks the
-        // organization binding, membership and SSO policy.
-        const readRuntime = nativeUts
-          ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
-          : useUts
-            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId)
-            : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
-        try {
-          runtimeState = await readRuntime();
-        } catch (error) {
-          if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
-          // Only swallow "not found" errors - these indicate legacy sessions
-          // For transient errors (network, timeout, 5xx), re-throw so the client can retry
-          if (isSessionNotFoundError(error)) {
-            console.log(
-              `Session ${session_id} not found in cloud-agent DO - treating as legacy session`
-            );
-            // runtimeState stays null
-          } else if (isTransientRuntimeError(error)) {
-            console.error(
-              `Session runtime state temporarily unavailable for session ${session_id}:`,
-              error instanceof Error ? error.message : error
-            );
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'Session runtime state is temporarily unavailable',
-              cause: error,
-            });
-          } else {
-            console.error(
-              `Failed to fetch runtime state for session ${session_id}:`,
-              error instanceof Error ? error.message : error
-            );
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Failed to fetch session runtime state',
-              cause: error,
-            });
-          }
-        }
-      } else if (session.cloud_agent_session_id) {
-        console.debug('Stored runtime identifier is unsupported; returning historical metadata');
-      }
+      const runtimeState = await readCliSessionRuntimeState(ctx, session);
 
       return {
         session_id: session.session_id,

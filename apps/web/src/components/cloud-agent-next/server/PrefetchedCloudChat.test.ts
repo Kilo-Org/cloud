@@ -2,6 +2,7 @@ import React from 'react';
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import type { PrefetchedCloudChat as PrefetchedCloudChatComponent } from './PrefetchedCloudChat';
 
 Object.assign(globalThis, { React });
@@ -15,10 +16,15 @@ const mockIngestPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<unknown>>();
+const mockRuntimeState = jest.fn<(ctx: unknown, session: unknown) => Promise<unknown>>();
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
+}));
+jest.mock('@/lib/cloud-agent-next/session-runtime-state', () => ({
+  readCliSessionRuntimeState: (ctx: unknown, session: unknown) => mockRuntimeState(ctx, session),
 }));
 jest.mock('@/routers/root-router', () => ({
   rootRouter: {
@@ -83,17 +89,29 @@ function previewPage() {
   };
 }
 
-async function seededPage(organization: string | null) {
+async function seededPage(
+  organization: string | null,
+  props: {
+    resolvedAuth?: GetAuthResponse;
+    requestHeaders?: Headers;
+    resolvedSession?: {
+      session_id: string;
+      organization_id: string | null;
+      cloud_agent_session_id: string | null;
+    } | null;
+  } = {}
+) {
   const element = await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: organization,
+    ...props,
     children: null,
   });
   const { QueryClient, hydrate } = await import('@tanstack/react-query');
   const client = new QueryClient();
   hydrate(client, element.props.state);
   const { transcriptCacheKey, transcriptCacheScope } = await import('../session-transcript-cache');
-  const page = client.getQueryData<{ messages: unknown[] }>(
+  const page = client.getQueryData<{ messages: unknown[]; sessionConfig?: unknown }>(
     transcriptCacheKey(transcriptCacheScope('oauth/test', organization), kiloSessionId)
   );
   client.clear();
@@ -107,6 +125,10 @@ describe('chat server prefetch', () => {
     mockIngestPage.mockReset();
     mockCloudPage.mockReset();
     mockOrgCloudPage.mockReset();
+    mockCreateTRPCContext.mockReset();
+    mockRuntimeState.mockReset();
+    mockCreateTRPCContext.mockResolvedValue({ user: { id: 'oauth/test' } });
+    mockRuntimeState.mockResolvedValue(null);
     mockCloudPage.mockResolvedValue(previewPage());
     mockOrgCloudPage.mockResolvedValue(previewPage());
   });
@@ -188,5 +210,74 @@ describe('chat server prefetch', () => {
 
     expect(await seededPage(null)).toBeUndefined();
     expect(mockCaptureException).toHaveBeenCalledWith(error);
+  });
+
+  it('reuses resolved auth and session and reads runtime state and transcript in parallel', async () => {
+    const resolvedAuth = {
+      user: { id: 'oauth/test' },
+      authFailedResponse: null,
+    } as unknown as GetAuthResponse;
+    const requestHeaders = new Headers({ cookie: 'session=1' });
+    const resolvedSession = {
+      session_id: kiloSessionId,
+      organization_id: null,
+      cloud_agent_session_id: cloudAgentSessionId,
+    };
+    let resolveRuntime!: (value: unknown) => void;
+    const runtime = new Promise(resolve => {
+      resolveRuntime = resolve;
+    });
+    mockRuntimeState.mockReturnValue(runtime);
+    let pageStarted = false;
+    mockCloudPage.mockImplementation(async () => {
+      pageStarted = true;
+      return previewPage();
+    });
+
+    const pending = seededPage(null, { resolvedAuth, requestHeaders, resolvedSession });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pageStarted).toBe(true);
+    resolveRuntime({
+      mode: 'code',
+      model: 'kilo/fake',
+      variant: 'fast',
+      githubRepo: 'org/repo',
+      runtimeAgents: [],
+    });
+    const page = await pending;
+
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth, requestHeaders });
+    expect(mockRuntimeState).toHaveBeenCalledWith({ user: { id: 'oauth/test' } }, resolvedSession);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(page?.sessionConfig).toEqual({
+      sessionId: cloudAgentSessionId,
+      repository: 'org/repo',
+      mode: 'code',
+      model: 'kilo/fake',
+      providerID: null,
+      variant: 'fast',
+      runtimeAgents: [],
+    });
+  });
+
+  it('skips prefetch work when the session is absent from the current scope', async () => {
+    const element = await PrefetchedCloudChat({
+      sessionId: kiloSessionId,
+      organizationId: null,
+      resolvedAuth: {
+        user: { id: 'oauth/test' },
+        authFailedResponse: null,
+      } as unknown as GetAuthResponse,
+      requestHeaders: new Headers(),
+      resolvedSession: null,
+      children: null,
+    });
+
+    expect(element.props.state.queries).toEqual([]);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockRuntimeState).not.toHaveBeenCalled();
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockIngestPage).not.toHaveBeenCalled();
+    expect(mockCloudPage).not.toHaveBeenCalled();
   });
 });

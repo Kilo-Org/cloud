@@ -83,6 +83,8 @@ type AuthorizedOrgData = {
   browserSessionFamily?: 'uts';
   utsBrowserSession?: GetAuthResponse['utsBrowserSession'];
   browserSessionSsoOrganization?: string;
+  /** The resolved auth payload for this request, reusable by server-side children. */
+  resolvedAuth?: GetAuthResponse;
 };
 const UUIDSchema = z.uuid();
 
@@ -342,6 +344,7 @@ export async function getAuthorizedOrgContext(
           ...(membershipSso === undefined ? {} : { membershipSso }),
           ...utsBearer,
           ...browserSession(auth),
+          resolvedAuth: auth,
         },
       });
     }
@@ -432,6 +435,7 @@ export async function getAuthorizedOrgContext(
       access,
       ...utsBearer,
       ...browserSession(auth),
+      resolvedAuth: auth,
     },
   });
 }

@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
@@ -44,14 +45,18 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
   const { sessionId, at } = await searchParams;
 
   if (!sessionId || isNewSession(sessionId)) {
-    if (sessionId) {
-      await redirectToSessionScope({
-        sessionId,
-        userId: result.data.user.id,
-        organizationId,
-        anchorMessageId: at ?? null,
-      });
-    }
+    const requestHeaders = sessionId ? await headers() : undefined;
+    const resolvedSession =
+      sessionId && requestHeaders
+        ? await redirectToSessionScope({
+            sessionId,
+            userId: result.data.user.id,
+            organizationId,
+            anchorMessageId: at ?? null,
+            resolvedAuth: result.data.resolvedAuth,
+            requestHeaders,
+          })
+        : null;
     const knownModels = await readKnownModels(result.data.user.id);
     const page = (
       <CloudChatPageWrapperNext
@@ -62,8 +67,14 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
         knownModels={knownModels}
       />
     );
-    return sessionId ? (
-      <PrefetchedCloudChat sessionId={sessionId} organizationId={organizationId}>
+    return sessionId && resolvedSession && requestHeaders ? (
+      <PrefetchedCloudChat
+        sessionId={sessionId}
+        organizationId={organizationId}
+        resolvedAuth={result.data.resolvedAuth}
+        requestHeaders={requestHeaders}
+        resolvedSession={resolvedSession}
+      >
         {page}
       </PrefetchedCloudChat>
     ) : (

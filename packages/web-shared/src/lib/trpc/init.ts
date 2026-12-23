@@ -6,7 +6,9 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -308,6 +310,14 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * An authentication result the caller already resolved for this request. Ignored
+   * when `uts` is set or a self-cleanup admission applies, so those paths keep
+   * their own credential and refusal handling.
+   */
+  resolvedAuth?: GetAuthResponse;
+  /** The request headers captured alongside `resolvedAuth`, when the caller has them. */
+  requestHeaders?: Headers;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -464,17 +474,32 @@ export function readContextAuth(opts: {
  * budget remains.
  */
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
-  const headersList = opts?.req?.headers ?? (await headers());
+  const headersList = opts?.req?.headers ?? opts?.requestHeaders ?? (await headers());
   const startedAt = performance.now();
+  const resolvedAuth =
+    opts?.resolvedAuth !== undefined && opts.uts === undefined && !admitsRefusedAccount(opts.info)
+      ? opts.resolvedAuth
+      : undefined;
+  const auth =
+    resolvedAuth ??
+    (await readContextAuth({
+      headersList,
+      requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+      info: opts?.info,
+      startedAt,
+      uts: opts?.uts,
+    }));
+  const blockedResolvedUser =
+    resolvedAuth !== undefined && resolvedAuth.user !== null && isBlockedAccount(resolvedAuth.user);
   const {
-    user,
+    user: resolvedUser,
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
     internalApiUse,
     webSessionId,
     webSessionPepper,
-    refusalReason,
+    refusalReason: authRefusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
     utsPasskeyVerifiedAt,
@@ -494,13 +519,9 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } = auth;
+  const user = blockedResolvedUser ? null : resolvedUser;
+  const refusalReason = blockedResolvedUser ? 'account_blocked' : authRefusalReason;
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),

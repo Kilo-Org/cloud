@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { NextResponse } from 'next/server';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { AccountBlockedError, AuthContextError, trpcErrorFormatter } from './transport';
@@ -439,5 +440,67 @@ describe('createTRPCContext revoked-account admission', () => {
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
       expect.objectContaining({ allowRefusedAccountSelfCleanup: false })
     );
+  });
+});
+
+describe('createTRPCContext resolved auth reuse', () => {
+  const activeUser = { id: 'user-1', blocked_at: null, blocked_reason: null } as never;
+
+  test('reuses a resolved auth payload without authenticating again', async () => {
+    const context = await createTRPCContext({
+      resolvedAuth: { user: activeUser, authFailedResponse: null },
+      requestHeaders: new Headers(),
+    });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context).toMatchObject({ user: { id: 'user-1' } });
+  });
+
+  test('still refuses a blocked account carried by resolved auth', async () => {
+    const blockedUser = { id: 'user-1', blocked_at: new Date(), blocked_reason: 'abuse' } as never;
+
+    const error = await caught(
+      createTRPCContext({
+        resolvedAuth: { user: blockedUser, authFailedResponse: null },
+        requestHeaders: new Headers({ 'x-kilo-client': 'mobile' }),
+      })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect((error as TRPCError).cause).toBeInstanceOf(AccountBlockedError);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('ignores resolved auth when self-cleanup admission applies', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-2' } as never,
+      authFailedResponse: null,
+    });
+
+    const context = await createTRPCContext({
+      req: requestAt('/api/trpc/user.revokeCurrentDeviceSession'),
+      info: { type: 'mutation', calls: [{ path: 'user.revokeCurrentDeviceSession' }] } as never,
+      resolvedAuth: { user: activeUser, authFailedResponse: null },
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(context).toMatchObject({ user: { id: 'user-2' } });
+  });
+
+  test('ignores resolved auth when a UTS scope is set', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'uts-user' } as never,
+      authFailedResponse: null,
+    });
+
+    const context = await createTRPCContext({
+      resolvedAuth: { user: activeUser, authFailedResponse: null },
+      requestHeaders: new Headers(),
+      uts: { scope: KILO_API_UTS_SCOPES.profileRead },
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(context).toMatchObject({ user: { id: 'uts-user' } });
   });
 });

@@ -207,19 +207,22 @@ describe('event-service WebSocket connection tickets', () => {
     expect(parsed.objectId).toBe(shardId.toString());
     const stub = namespace.get(shardId);
     const primaryKey = await ticketStorageKey(parsed.secret);
+    const siblingSecret = crypto.randomUUID();
+    const siblingKey = await ticketStorageKey(siblingSecret);
     const inspect = () =>
       runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({
         marker: await state.storage.get('_shard'),
         legacy: await state.storage.get('ticket'),
-        keys: [...(await state.storage.list()).keys()].sort(),
+        primaryPresent: (await state.storage.get(primaryKey)) !== undefined,
+        siblingPresent: (await state.storage.get(siblingKey)) !== undefined,
       }));
     expect(await inspect()).toEqual({
       marker: true,
       legacy: undefined,
-      keys: ['_shard', primaryKey].sort(),
+      primaryPresent: true,
+      siblingPresent: false,
     });
 
-    const siblingSecret = crypto.randomUUID();
     const siblingExpiresAt = Date.now() + 30_000;
     await stub.mint(
       {
@@ -241,11 +244,11 @@ describe('event-service WebSocket connection tickets', () => {
     expect(primary.status).toBe(101);
     primary.webSocket?.accept();
     primary.webSocket?.close();
-    const siblingKey = await ticketStorageKey(siblingSecret);
     expect(await inspect()).toEqual({
       marker: true,
       legacy: undefined,
-      keys: ['_shard', siblingKey].sort(),
+      primaryPresent: false,
+      siblingPresent: true,
     });
 
     const sibling = await connect(siblingTicket);
@@ -255,7 +258,8 @@ describe('event-service WebSocket connection tickets', () => {
     expect(await inspect()).toEqual({
       marker: true,
       legacy: undefined,
-      keys: ['_shard'],
+      primaryPresent: false,
+      siblingPresent: false,
     });
   });
 

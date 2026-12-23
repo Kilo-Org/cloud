@@ -52,15 +52,16 @@ function secretsMatch(stored: string, presented: string): boolean {
 }
 
 /**
- * One object per ticket. The Worker addresses it with `newUniqueId()`, so the
- * object id is not a secret on its own: a ticket is the object id joined with
- * its own `secret`. The mint path in `index.ts` builds both in one place and
- * returns them in one response to the authenticated caller, so the object id
- * never travels apart from its secret.
- *
- * A ticket is single use: any redemption attempt burns it, whether or not the
- * presented secret matches, so a wrong secret cannot be retried. Only a
+ * Warm named shards (`ticket-shard-0..15`) store single-use connection tickets
+ * under per-secret SHA-256 storage keys (`ticket:<sha256(secret)>`) alongside a
+ * durable `_shard` marker and a 10s-bucketed expiry sweep alarm. Each sharded
+ * redemption consumes only the matching secret's key inside a storage
+ * transaction, leaving sibling tickets and the warm shard intact; only a
  * matching, unexpired secret returns the `userId`.
+ *
+ * Pre-cutover `newUniqueId()` objects without `_shard` remain supported: any
+ * redemption burns and `deleteAll()`s the legacy object so in-flight tickets
+ * drain cleanly across deploys and rollbacks.
  */
 export class ConnectionTicketDO extends DurableObject<Env> {
   private isShardCached = false;

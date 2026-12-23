@@ -1,5 +1,4 @@
 import {
-  UTS_DEVICE_VERIFICATION_PATH,
   UTS_SIGNUP_PATH,
   UTS_SIGNUP_JA4_DIGEST_RE,
   UTS_SIGNUP_STEP_UP_PROVIDERS,
@@ -10,8 +9,8 @@ import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
 import {
-  DEVICE_CONTINUATION_PARAM,
   continuedReturnPath,
+  hasSealedContinuation,
   openReturnPath,
   plainReturnPath,
 } from '../device/continuation';
@@ -106,19 +105,6 @@ function safeReturnTo(raw: string, issuerOrigin: string): string | null {
     return null;
   }
   return url.origin === issuerOrigin ? raw : null;
-}
-
-/** True for a device-page return path that holds a code the email hash key must open. */
-function sealedContinuation(raw: string, issuerOrigin: string): boolean {
-  try {
-    const url = new URL(raw, issuerOrigin);
-    return (
-      url.pathname === UTS_DEVICE_VERIFICATION_PATH &&
-      url.searchParams.has(DEVICE_CONTINUATION_PARAM)
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -391,7 +377,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         if (!(UTS_SIGNUP_STEP_UP_PROVIDERS as readonly string[]).includes(provider)) return [];
         return methods.settings.providers[provider].status === 'on' ? [provider] : [];
       });
-      const destination = await stepUpDestination(methods, pending, origin);
+      const destination = await stepUpDestination(methods, pending);
       if (destination === null) return upstreamFailurePage(true, retry);
       await consumePending(request, pending.id, methods);
       if (providers.length === 0) {
@@ -473,11 +459,10 @@ async function createOAuth(
  */
 async function stepUpDestination(
   methods: SignInMethods,
-  pending: PendingSignUp,
-  origin: string
+  pending: PendingSignUp
 ): Promise<{ returnTo: string; cookies: string[] } | null> {
   if (pending.provider !== 'email') return continuedReturnPath(pending.returnTo);
-  if (sealedContinuation(pending.returnTo, origin)) {
+  if (hasSealedContinuation(pending.returnTo)) {
     if (methods.emailHashKey === undefined) return null;
     return await openReturnPath(methods.emailHashKey, pending.returnTo);
   }
@@ -502,10 +487,9 @@ async function settle(
   withCleared: (response: Response) => Response
 ): Promise<Response> {
   if (pending.provider === 'workos') return withCleared(expiredPage());
-  const origin = new URL(methods.config.endpoints.issuer).origin;
   if (
     pending.provider === 'email' &&
-    sealedContinuation(pending.returnTo, origin) &&
+    hasSealedContinuation(pending.returnTo) &&
     methods.emailHashKey === undefined
   ) {
     // Keep the row: a retry after the key is restored still carries the device code.

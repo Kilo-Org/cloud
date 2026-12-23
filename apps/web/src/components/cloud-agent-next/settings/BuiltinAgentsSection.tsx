@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { cn } from '@/lib/utils';
 import {
   useSetBuiltinAgentsMutation,
@@ -29,12 +30,22 @@ type BuiltinAgentsSectionProps = {
   settings: CloudAgentSettingsData;
 };
 
+const CLOUD_AGENT_METADATA_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
+
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
+  const [catalogRequested, setCatalogRequested] = useState(false);
+  const hasSavedModelOverrides = Object.values(settings.builtinAgents).some(
+    override => override?.model !== undefined
+  );
+  const catalogEnabled = hasSavedModelOverrides || catalogRequested;
   const {
     data: modelsData,
     isLoading: modelsLoading,
     error: modelsError,
-  } = useModelSelectorList(undefined);
+  } = useModelSelectorList(undefined, catalogEnabled, 'member', CLOUD_AGENT_METADATA_CACHE_OPTIONS);
   const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
   const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
 
@@ -44,29 +55,35 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
 
   const modelOptions = useMemo<ModelOption[]>(
     () =>
-      (modelsData?.data ?? []).map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })),
-    [modelsData]
+      catalogEnabled
+        ? (modelsData?.data ?? []).map(model => ({
+            id: model.id,
+            name: modelNameWithRetirement(model),
+            isFree: model.isFree,
+            mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+            hasUserByokAvailable: model.hasUserByokAvailable,
+            variants: findModelVariantKeys(model.opencode, model.id),
+          }))
+        : [],
+    [catalogEnabled, modelsData]
   );
 
   // Only a successful catalog response proves a saved model is gone. While the
   // list loads, or a refresh fails while React Query keeps the last response,
   // the saved override may still be usable.
-  const catalogLoaded = modelsData !== undefined && !modelsError;
-  const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
+  const catalogLoaded = catalogEnabled && modelsData !== undefined && !modelsError;
+  const modelById = useMemo(
+    () => (catalogEnabled ? new Map(modelOptions.map(model => [model.id, model])) : new Map()),
+    [catalogEnabled, modelOptions]
+  );
+  const modelIds = useMemo(() => new Set(modelById.keys()), [modelById]);
 
   // A variant saved by the v1 picker must not reach the v2 agent config: keep a key the saved
   // model still lists, migrate legacy `instant` to `none`, and drop anything else. While the
   // catalog loads or fails, a saved variant cannot be judged and stays as it is.
   const variantFor = (override: BuiltinAgentOverride | undefined) => {
     if (!override || !catalogLoaded || override.variant === undefined) return override;
-    const model = modelOptions.find(option => option.id === override.model);
+    const model = modelById.get(override.model);
     if (!model) return override;
     const variants = model.variants ?? [];
     if (variants.includes(override.variant)) return override;
@@ -216,9 +233,7 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
               savedModelUnavailable && savedModel !== undefined
                 ? [...modelOptions, { id: savedModel, name: savedModel, unavailable: true }]
                 : modelOptions;
-            const variants = savedModel
-              ? (modelOptions.find(model => model.id === savedModel)?.variants ?? [])
-              : [];
+            const variants = savedModel ? (modelById.get(savedModel)?.variants ?? []) : [];
             return (
               <div
                 key={agent.slug}
@@ -239,6 +254,7 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
                       })
                     }
                     isLoading={modelsLoading}
+                    onLoadModels={() => setCatalogRequested(true)}
                     disabled={setBuiltinAgents.isPending}
                     variant="compact"
                     placeholder="Session model"

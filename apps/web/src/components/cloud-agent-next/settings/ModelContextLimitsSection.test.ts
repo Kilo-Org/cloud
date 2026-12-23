@@ -16,14 +16,13 @@ const mockMutate =
       options: { onError: (error: Error) => void }
     ) => void
   >();
-const mockToastError = jest.fn();
-
-jest.mock('@/hooks/useCloudAgentSettings', () => ({
-  useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: mockMutate }),
-}));
-
-jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
+const mockUseModelSelectorList = jest.fn(
+  (
+    _organizationId: string | undefined,
+    _enabled?: boolean,
+    _audience?: string,
+    _cacheOptions?: { staleTime: number; gcTime: number }
+  ) => ({
     data: {
       data: [
         { id: MODEL, name: 'Example', context_length: 32_000 },
@@ -32,22 +31,49 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
       ],
     },
     isLoading: false,
-  }),
+  })
+);
+const mockToastError = jest.fn();
+
+jest.mock('@/hooks/useCloudAgentSettings', () => ({
+  useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: mockMutate }),
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useModelSelectorList: (
+    organizationId: string | undefined,
+    enabled?: boolean,
+    audience?: string,
+    cacheOptions?: { staleTime: number; gcTime: number }
+  ) => mockUseModelSelectorList(organizationId, enabled, audience, cacheOptions),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
   ModelCombobox: ({
     models,
     onValueChange,
+    onLoadModels,
     triggerAriaLabel,
   }: {
     models: ModelOption[];
     onValueChange: (id: string) => void;
+    onLoadModels?: () => void;
     triggerAriaLabel: string;
   }) =>
     React.createElement(
       'div',
       { role: 'group', 'aria-label': triggerAriaLabel },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'aria-label': `Load models for ${triggerAriaLabel}`,
+          onClick: onLoadModels,
+          onPointerEnter: onLoadModels,
+          onFocus: onLoadModels,
+        },
+        'Load models'
+      ),
       models.map(({ id }) =>
         React.createElement(
           'button',
@@ -150,10 +176,38 @@ describe('ModelContextLimitsSection', () => {
       await render();
       const picker = container.querySelector('[aria-label="Add a model context limit"]');
       expect(picker?.textContent).not.toContain(SMALL_MODEL);
+      click('[aria-label="Load models for Add a model context limit"]');
       click(`[aria-label="Add ${model}"]`);
       expect(mockMutate).toHaveBeenCalledWith({ limits: { [model]: limit } }, expect.anything());
     }
   );
+
+  it('defers the catalog and uses bounded cache options without saved limits', async () => {
+    await render();
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, false, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+    expect(container.querySelector(`[aria-label="Add ${MODEL}"]`)).toBeNull();
+
+    click('[aria-label="Load models for Add a model context limit"]');
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, true, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+    expect(container.querySelector(`[aria-label="Add ${MODEL}"]`)).not.toBeNull();
+  });
+
+  it('loads immediately with bounded cache options when saved limits exist', async () => {
+    await render({ [MODEL]: 30_000 });
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, true, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+  });
 
   it('keeps an invalid draft, describes the allowed range, and saves only the corrected value', async () => {
     await render({ [MODEL]: 30_000 });

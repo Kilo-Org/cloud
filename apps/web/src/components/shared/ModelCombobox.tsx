@@ -129,13 +129,14 @@ export function ModelCombobox({
     [onValueChange]
   );
 
+  const deferredLoading = onLoadModels !== undefined;
   const selectedModel = [pinnedModel, ...models].find(model => model?.id === value);
   const isCompact = variant === 'compact';
   const showLabel = !isCompact && label;
   const selectedCollectsData =
     selectedModel?.showGatewayMetadata !== false && mayTrainOnYourPrompts(selectedModel);
 
-  if (isLoading) {
+  if (isLoading && !deferredLoading) {
     if (isCompact) {
       return <Skeleton className={cn('h-9 w-40 pointer-coarse:min-h-11', className)} />;
     }
@@ -189,7 +190,7 @@ export function ModelCombobox({
     );
   }
 
-  if ((!models || models.length === 0) && !pinnedModel) {
+  if ((!models || models.length === 0) && !pinnedModel && !deferredLoading) {
     if (isCompact) {
       return (
         <Button
@@ -264,6 +265,9 @@ export function ModelCombobox({
             onSelect={handleSelectModel}
             searchPlaceholder={searchPlaceholder}
             noResultsText={noResultsText}
+            emptyStateText={emptyStateText}
+            loadingText={loadingText}
+            isLoading={isLoading === true}
           />
         </PopoverContent>
       </Popover>
@@ -324,6 +328,9 @@ export function ModelCombobox({
             onSelect={handleSelectModel}
             searchPlaceholder={searchPlaceholder}
             noResultsText={noResultsText}
+            emptyStateText={emptyStateText}
+            loadingText={loadingText}
+            isLoading={isLoading === true}
           />
         </PopoverContent>
       </Popover>
@@ -365,6 +372,9 @@ type ModelComboboxContentProps = {
   onSelect: (modelId: string) => void;
   searchPlaceholder: string;
   noResultsText: string;
+  emptyStateText: string;
+  loadingText: string;
+  isLoading: boolean;
 };
 
 function ModelComboboxContent({
@@ -381,6 +391,9 @@ function ModelComboboxContent({
   onSelect,
   searchPlaceholder,
   noResultsText,
+  emptyStateText,
+  loadingText,
+  isLoading,
 }: ModelComboboxContentProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const pendingStarFocusRef = useRef<string | null>(null);
@@ -491,8 +504,15 @@ function ModelComboboxContent({
       {favorites && favoritesError && (
         <FavoritesReadError message={favoritesError} onRetry={onRetryFavorites} />
       )}
-      {!showPinned && modelLayout.entries.length === 0 && (
-        <div className="py-6 text-center text-sm">{noResultsText}</div>
+      {models.length === 0 && !pinnedModel ? (
+        <div className="text-muted-foreground py-6 text-center text-sm">
+          {isLoading ? loadingText : emptyStateText}
+        </div>
+      ) : (
+        !showPinned &&
+        modelLayout.entries.length === 0 && (
+          <div className="py-6 text-center text-sm">{noResultsText}</div>
+        )
       )}
       <CommandList ref={listRef} className="max-h-64 overflow-auto">
         {pinnedModel && showPinned && (

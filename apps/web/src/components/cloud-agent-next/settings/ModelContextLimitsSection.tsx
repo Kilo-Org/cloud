@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { formatShortModelDisplayName } from '@/lib/format-model-name';
 import {
   useSetModelContextLimitsMutation,
@@ -29,6 +30,10 @@ type ModelContextLimitsSectionProps = {
 };
 
 const DEFAULT_CONTEXT_LIMIT = 200_000;
+const CLOUD_AGENT_METADATA_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
 
 function advertisedWindow(contextLength: number | undefined): number | undefined {
   return contextLength !== undefined && Number.isFinite(contextLength) && contextLength > 0
@@ -47,7 +52,15 @@ export function ModelContextLimitsSection({
   organizationId,
   settings,
 }: ModelContextLimitsSectionProps) {
-  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(undefined);
+  const [catalogRequested, setCatalogRequested] = useState(false);
+  const hasSavedLimits = Object.keys(settings.modelContextLimits).length > 0;
+  const catalogEnabled = hasSavedLimits || catalogRequested;
+  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(
+    undefined,
+    catalogEnabled,
+    'member',
+    CLOUD_AGENT_METADATA_CACHE_OPTIONS
+  );
   const setModelContextLimits = useSetModelContextLimitsMutation(organizationId);
   const [limits, setLimits] = useState<ModelContextLimits>(settings.modelContextLimits);
 
@@ -55,8 +68,14 @@ export function ModelContextLimitsSection({
     if (!setModelContextLimits.isPending) setLimits(settings.modelContextLimits);
   }, [settings.modelContextLimits, setModelContextLimits.isPending]);
 
-  const catalog = useMemo(() => modelsData?.data ?? [], [modelsData]);
-  const modelById = useMemo(() => new Map(catalog.map(model => [model.id, model])), [catalog]);
+  const catalog = useMemo(
+    () => (catalogEnabled ? (modelsData?.data ?? []) : []),
+    [catalogEnabled, modelsData]
+  );
+  const modelById = useMemo(
+    () => (catalogEnabled ? new Map(catalog.map(model => [model.id, model])) : new Map()),
+    [catalogEnabled, catalog]
+  );
 
   const addOptions = useMemo<ModelOption[]>(
     () =>
@@ -182,6 +201,7 @@ export function ModelContextLimitsSection({
               });
             }}
             isLoading={modelsLoading}
+            onLoadModels={() => setCatalogRequested(true)}
             disabled={setModelContextLimits.isPending}
             variant="compact"
             placeholder="Add a model…"

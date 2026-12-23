@@ -22,6 +22,18 @@ let mockCatalog: CatalogResponse;
 let mockCatalogLoading: boolean;
 let mockCatalogError: Error | null;
 
+const mockUseModelSelectorList = jest.fn(
+  (
+    _organizationId: string | undefined,
+    _enabled?: boolean,
+    _audience?: string,
+    _cacheOptions?: { staleTime: number; gcTime: number }
+  ) => ({
+    data: mockCatalog,
+    isLoading: mockCatalogLoading,
+    error: mockCatalogError,
+  })
+);
 const mockMutate = jest.fn<(input: { agents: AgentSettings }, options: unknown) => void>();
 const mockToastError = jest.fn();
 
@@ -30,11 +42,12 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
-    data: mockCatalog,
-    isLoading: mockCatalogLoading,
-    error: mockCatalogError,
-  }),
+  useModelSelectorList: (
+    organizationId: string | undefined,
+    enabled?: boolean,
+    audience?: string,
+    cacheOptions?: { staleTime: number; gcTime: number }
+  ) => mockUseModelSelectorList(organizationId, enabled, audience, cacheOptions),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
@@ -42,16 +55,29 @@ jest.mock('@/components/shared/ModelCombobox', () => ({
     models,
     value,
     onValueChange,
+    onLoadModels,
     triggerAriaLabel,
   }: {
     models: ModelOption[];
     value?: string;
     onValueChange: (id: string) => void;
+    onLoadModels?: () => void;
     triggerAriaLabel: string;
   }) =>
     React.createElement(
       'div',
       { 'data-testid': triggerAriaLabel, 'data-value': value ?? '' },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': `${triggerAriaLabel}-load`,
+          onClick: onLoadModels,
+          onPointerEnter: onLoadModels,
+          onFocus: onLoadModels,
+        },
+        'Load models'
+      ),
       models.map(model =>
         React.createElement(
           'button',
@@ -175,6 +201,37 @@ describe('BuiltinAgentsSection background model availability', () => {
       button.dispatchEvent(new Event('click', { bubbles: true }));
     });
   }
+
+  it('defers the catalog and uses bounded cache options without saved model overrides', async () => {
+    await render({});
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, false, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+    expect(combobox('Explore').querySelector('[data-model]')).toBeNull();
+
+    const loadButton = combobox('Explore').querySelector('[data-testid="Model for Explore-load"]');
+    if (!(loadButton instanceof HTMLElement)) throw new Error('Missing model load trigger');
+    React.act(() => {
+      loadButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, true, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+    expect(combobox('Explore').querySelector(`[data-model="${AVAILABLE_MODEL}"]`)).not.toBeNull();
+  });
+
+  it('loads immediately with bounded cache options when saved model overrides exist', async () => {
+    await render({ explore: { model: AVAILABLE_MODEL } });
+
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(undefined, true, 'member', {
+      staleTime: 15 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+    });
+  });
 
   it('marks a saved model missing from the catalog as unavailable and resets it', async () => {
     await render({

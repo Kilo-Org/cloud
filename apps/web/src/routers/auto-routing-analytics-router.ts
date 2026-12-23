@@ -69,6 +69,7 @@ import {
   UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
+import { resolveUserBreakdownLabels } from '@/routers/usage-analytics-router';
 
 function ratioSafe(numerator: number, denominator: number): number {
   return denominator === 0 ? 0 : numerator / denominator;
@@ -382,11 +383,20 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       });
       // Percentages are relative to the *returned* rows (limited by input.limit).
       const totalValue = values.reduce((s, r) => s + r.value, 0);
+      const labelsByKey =
+        input.dimension === 'user'
+          ? await resolveUserBreakdownLabels({
+              filters: input,
+              plan,
+              keys: values.map(r => r.key),
+              userId: ctx.user.id,
+            })
+          : new Map<string, string>();
 
       return {
         breakdown: values.map(r => ({
           key: r.key,
-          label: r.key,
+          label: labelsByKey.get(r.key) ?? r.key,
           value: r.value,
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),

@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { and, eq, sql } from 'drizzle-orm';
 
 import {
   kilocode_users,
+  microdollar_usage,
   organization_membership_removals,
   organization_memberships,
   organization_sso_domains,
@@ -18,6 +21,7 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import {
   insertUsageHourly,
@@ -1531,6 +1535,174 @@ describe('scopes', () => {
 
     test('allows the caller own id in the personal scope', async () => {
       await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
+    });
+  });
+});
+
+describe('breakdown user labels', () => {
+  async function createChildOrganization(name: string, parentId: string) {
+    const child = await createTestOrganization(name, user.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
+
+  function legacyId(testUser: TestUser): string {
+    return `oauth/google:google-${testUser.id}`;
+  }
+
+  async function recordOrgUsage(
+    testUser: TestUser,
+    organization: { organization_numeric_id: number | null },
+    requestCount = 1
+  ) {
+    await insertUsageHourly({
+      hour: HOUR_10,
+      userNumericId: numericId(testUser),
+      organizationNumericId: organization.organization_numeric_id,
+      requestCount,
+    });
+  }
+
+  async function labelsFor(input: Record<string, unknown>, as: TestUser = user) {
+    const { breakdown } = await callerFor(as).getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+      ...input,
+    });
+    return Object.fromEntries(breakdown.map(item => [item.key, item.label]));
+  }
+
+  test('resolves visible member labels and hides unrelated users in an org scope', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Child', parent.id);
+    const current = await insertTestUserAndGoogleAuth({
+      google_user_email: 'current@example.test',
+      google_user_name: 'Current Name',
+    });
+    const former = await insertTestUserAndGoogleAuth({
+      google_user_email: 'former@example.test',
+      google_user_name: 'Former Name',
+    });
+    const unrelated = await insertTestUserAndGoogleAuth({
+      google_user_email: 'unrelated@example.test',
+      google_user_name: 'Unrelated Name',
+    });
+    const removedWithoutParent = await insertTestUserAndGoogleAuth({
+      google_user_email: 'removed@example.test',
+      google_user_name: 'Removed Name',
+    });
+    const aliasUser = await insertTestUser({ id: legacyId(former) });
+    await db.insert(organization_memberships).values([
+      { organization_id: child.id, kilo_user_id: current.id, role: 'member' },
+      { organization_id: parent.id, kilo_user_id: former.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values([
+      { organization_id: child.id, kilo_user_id: former.id, previous_role: 'member' },
+      {
+        organization_id: child.id,
+        kilo_user_id: removedWithoutParent.id,
+        previous_role: 'member',
+      },
+    ]);
+    await recordOrgUsage(current, child);
+    await recordOrgUsage(former, child);
+    await recordOrgUsage(unrelated, child);
+    await recordOrgUsage(removedWithoutParent, child);
+    await recordOrgUsage(aliasUser, child);
+
+    const labels = await labelsFor({
+      organizationId: child.id,
+      viewAs: 'org-wide',
+    });
+    expect(labels).toEqual({
+      [current.id]: 'current@example.test',
+      [former.id]: 'former@example.test',
+      [legacyId(former)]: 'former@example.test',
+      [unrelated.id]: unrelated.id,
+      [removedWithoutParent.id]: removedWithoutParent.id,
+    });
+
+    const multiOrgLabels = await labelsFor({ organizationIds: [parent.id, child.id] });
+    expect(multiOrgLabels).toEqual(labels);
+  });
+
+  test('keeps raw keys for former members of a soft-deleted parent and self view', async () => {
+    const parent = await createTestOrganization('Deleted parent', user.id, 0);
+    const child = await createChildOrganization('Child', parent.id);
+    const former = await insertTestUserAndGoogleAuth({
+      google_user_email: 'former@example.test',
+      google_user_name: 'Former Name',
+    });
+    const aliasUser = await insertTestUser({ id: legacyId(former) });
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: former.id,
+      role: 'member',
+    });
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: former.id,
+      previous_role: 'member',
+    });
+    await recordOrgUsage(former, child);
+    await recordOrgUsage(aliasUser, child);
+    await recordOrgUsage(user, child);
+
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
+
+    await expect(labelsFor({ organizationId: child.id, viewAs: 'org-wide' })).resolves.toEqual({
+      [former.id]: former.id,
+      [legacyId(former)]: legacyId(former),
+      [user.id]: user.google_user_email,
+    });
+
+    // Self view returns only the caller's row and resolves only the caller.
+    const selfLabels = await labelsFor({ organizationId: child.id, viewAs: 'self' }, user);
+    expect(selfLabels).toEqual({ [user.id]: user.google_user_email });
+  });
+
+  test('prefers display name in sales demo scopes and falls back to email', async () => {
+    const demo = await createTestOrganization(
+      'Sales demo',
+      user.id,
+      0,
+      demoOrganizationSettings(new Date(NOW))
+    );
+    const namedMember = await insertTestUserAndGoogleAuth({
+      google_user_email: 'named@example.test',
+      google_user_name: 'Named Member',
+    });
+    const emailMember = await insertTestUserAndGoogleAuth({
+      google_user_email: 'email@example.test',
+      google_user_name: '',
+    });
+    await db.insert(organization_memberships).values([
+      { organization_id: demo.id, kilo_user_id: namedMember.id, role: 'member' },
+      { organization_id: demo.id, kilo_user_id: emailMember.id, role: 'member' },
+    ]);
+    for (const member of [namedMember, emailMember]) {
+      await db.insert(microdollar_usage).values({
+        id: randomUUID(),
+        kilo_user_id: member.id,
+        organization_id: demo.id,
+        cost: 100,
+        input_tokens: 10,
+        output_tokens: 5,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: HOUR_10,
+        has_error: false,
+      });
+    }
+
+    await expect(labelsFor({ organizationId: demo.id, viewAs: 'org-wide' })).resolves.toEqual({
+      [namedMember.id]: 'Named Member',
+      [emailMember.id]: 'email@example.test',
     });
   });
 });

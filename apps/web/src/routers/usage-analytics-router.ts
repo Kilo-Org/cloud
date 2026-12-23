@@ -44,6 +44,7 @@ import {
   scopeOrganizationIds,
   stringValue,
   toSafeNumber,
+  type UsagePlan,
 } from '@/lib/usage-analytics/read';
 import {
   BreakdownInputSchema,
@@ -246,6 +247,153 @@ function orgUserLabelVisibility(organizationIds: string[]) {
   return or(exists(currentMembership), exists(formerChildMembership));
 }
 
+type OrgUserLabel = { id: string; name: string; email: string };
+
+/**
+ * Loads display labels for the visible users among the allowed ids, using
+ * visibility derived from the organization scope. `allowedIds === undefined`
+ * preloads every visible member (bounded); otherwise only the requested ids
+ * visible in the scope are resolved, plus legacy OAuth aliases when the caller
+ * may see all members.
+ */
+async function loadOrgUserLabels({
+  organizationIds,
+  allowedIds,
+  canSeeAllMembers,
+}: {
+  organizationIds: string[];
+  allowedIds: string[] | undefined;
+  canSeeAllMembers: boolean;
+}): Promise<Map<string, OrgUserLabel>> {
+  const visibility = orgUserLabelVisibility(organizationIds);
+  const columns = {
+    id: kilocode_users.id,
+    name: kilocode_users.google_user_name,
+    email: kilocode_users.google_user_email,
+  };
+  let rows: OrgUserLabel[];
+  if (allowedIds === undefined) {
+    const visibleMembers = orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
+    rows = await readDb
+      .select(columns)
+      .from(visibleMembers)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
+      .limit(MAX_USER_LABEL_LOOKUP_IDS);
+  } else {
+    rows = await readDb
+      .select(columns)
+      .from(kilocode_users)
+      .where(and(inArray(kilocode_users.id, allowedIds), visibility))
+      .limit(MAX_USER_LABEL_LOOKUP_IDS);
+  }
+
+  const usersById = new Map<string, OrgUserLabel>(
+    rows.map(r => [
+      r.id,
+      {
+        id: r.id,
+        name: r.name,
+        email: r.email,
+      },
+    ])
+  );
+
+  // An alias can map to a different account. Self-only lookups must use the canonical ID.
+  const legacyLookups = (allowedIds ?? [])
+    .filter(id => canSeeAllMembers && !usersById.has(id))
+    .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
+    .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
+      Boolean(lookup.parsed)
+    );
+
+  if (legacyLookups.length > 0) {
+    const legacyIdsByProviderKey = new Map(
+      legacyLookups.map(lookup => [
+        legacyOAuthProviderKey(lookup.parsed.provider, lookup.parsed.providerAccountId),
+        lookup.id,
+      ])
+    );
+    const legacyConditions = legacyLookups.map(lookup =>
+      and(
+        eq(user_auth_provider.provider, lookup.parsed.provider),
+        eq(user_auth_provider.provider_account_id, lookup.parsed.providerAccountId)
+      )
+    );
+    const legacyWhere = or(...legacyConditions);
+
+    if (legacyWhere) {
+      const legacyRows = await readDb
+        .select({
+          provider: user_auth_provider.provider,
+          providerAccountId: user_auth_provider.provider_account_id,
+          name: kilocode_users.google_user_name,
+          email: kilocode_users.google_user_email,
+        })
+        .from(user_auth_provider)
+        .innerJoin(kilocode_users, eq(user_auth_provider.kilo_user_id, kilocode_users.id))
+        .where(and(legacyWhere, visibility));
+
+      for (const row of legacyRows) {
+        const id = legacyIdsByProviderKey.get(
+          legacyOAuthProviderKey(row.provider, row.providerAccountId)
+        );
+        if (!id) continue;
+        usersById.set(id, {
+          id,
+          name: row.name,
+          email: row.email,
+        });
+      }
+    }
+  }
+
+  return usersById;
+}
+
+/**
+ * Resolves display labels for user breakdown keys in an organization scope.
+ * Callers must have already authorized the request and planned the read.
+ */
+export async function resolveUserBreakdownLabels({
+  filters,
+  plan,
+  keys,
+  userId,
+}: {
+  filters: Pick<UsageAnalyticsFilters, 'organizationId' | 'organizationIds' | 'viewAs'>;
+  plan: UsagePlan;
+  keys: string[];
+  userId: string;
+}): Promise<Map<string, string>> {
+  const labelsByKey = new Map<string, string>();
+  const organizationIds = scopeOrganizationIds(filters);
+  if (keys.length === 0 || !organizationIds) return labelsByKey;
+
+  const multiOrg = Boolean(filters.organizationIds && filters.organizationIds.length > 0);
+  const canSeeAllMembers = multiOrg || filters.viewAs !== 'self';
+  // Self view resolves only the caller, and never resolves legacy aliases.
+  const allowedIds = canSeeAllMembers ? keys : keys.filter(id => id === userId);
+  if (allowedIds.length === 0) return labelsByKey;
+
+  const usersById = await loadOrgUserLabels({
+    organizationIds: [...new Set(organizationIds.map(id => id.toLowerCase()))],
+    allowedIds,
+    canSeeAllMembers,
+  });
+  // Sales demo organizations display the account name first; other
+  // organizations display the email first.
+  const nameFirst = plan.mode === 'live';
+  for (const key of keys) {
+    const user = usersById.get(key);
+    if (!user) continue;
+    labelsByKey.set(
+      key,
+      nameFirst ? user.name || user.email || key : user.email || user.name || key
+    );
+  }
+  return labelsByKey;
+}
+
 // ---------------------------------------------------------------------------
 // Scope organizations (org usage page Scope selector)
 // ---------------------------------------------------------------------------
@@ -445,10 +593,23 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // They will not reflect the true share when the result set is capped.
       const totalValue = values.reduce((s, r) => s + r.value, 0);
 
+      // In an organization scope, user rows key on raw user IDs (or legacy
+      // OAuth aliases). Resolve their display labels here, reusing the access
+      // checks authorizeAndPlan already performed.
+      const labelsByKey =
+        input.dimension === 'user'
+          ? await resolveUserBreakdownLabels({
+              filters: input,
+              plan,
+              keys: values.map(r => r.key),
+              userId: ctx.user.id,
+            })
+          : new Map<string, string>();
+
       return {
         breakdown: values.map(r => ({
           key: r.key,
-          label: r.key,
+          label: labelsByKey.get(r.key) ?? r.key,
           value: r.value,
           percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
         })),
@@ -768,8 +929,6 @@ export const usageAnalyticsRouter = createTRPCRouter({
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
-      const visibility = orgUserLabelVisibility(organizationIds);
-
       // Omitting `userIds` asks for an initial bounded preload of every visible
       // member. Non-admin callers still only learn about themselves.
       const allowedIds: string[] | undefined = canSeeAllMembers
@@ -780,87 +939,11 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       if (allowedIds !== undefined && allowedIds.length === 0) return { users: [] };
 
-      const columns = {
-        id: kilocode_users.id,
-        name: kilocode_users.google_user_name,
-        email: kilocode_users.google_user_email,
-      };
-      let rows: { id: string; name: string; email: string }[];
-      if (allowedIds === undefined) {
-        const visibleMembers =
-          orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
-        rows = await readDb
-          .select(columns)
-          .from(visibleMembers)
-          .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
-          .limit(MAX_USER_LABEL_LOOKUP_IDS);
-      } else {
-        rows = await readDb
-          .select(columns)
-          .from(kilocode_users)
-          .where(and(inArray(kilocode_users.id, allowedIds), visibility))
-          .limit(MAX_USER_LABEL_LOOKUP_IDS);
-      }
-
-      const usersById = new Map(
-        rows.map(r => [
-          r.id,
-          {
-            id: r.id,
-            name: r.name,
-            email: r.email,
-          },
-        ])
-      );
-
-      // An alias can map to a different account. Self-only lookups must use the canonical ID.
-      const legacyLookups = (allowedIds ?? [])
-        .filter(id => canSeeAllMembers && !usersById.has(id))
-        .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
-        .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
-          Boolean(lookup.parsed)
-        );
-
-      if (legacyLookups.length > 0) {
-        const legacyIdsByProviderKey = new Map(
-          legacyLookups.map(lookup => [
-            legacyOAuthProviderKey(lookup.parsed.provider, lookup.parsed.providerAccountId),
-            lookup.id,
-          ])
-        );
-        const legacyConditions = legacyLookups.map(lookup =>
-          and(
-            eq(user_auth_provider.provider, lookup.parsed.provider),
-            eq(user_auth_provider.provider_account_id, lookup.parsed.providerAccountId)
-          )
-        );
-        const legacyWhere = or(...legacyConditions);
-
-        if (legacyWhere) {
-          const legacyRows = await readDb
-            .select({
-              provider: user_auth_provider.provider,
-              providerAccountId: user_auth_provider.provider_account_id,
-              name: kilocode_users.google_user_name,
-              email: kilocode_users.google_user_email,
-            })
-            .from(user_auth_provider)
-            .innerJoin(kilocode_users, eq(user_auth_provider.kilo_user_id, kilocode_users.id))
-            .where(and(legacyWhere, visibility));
-
-          for (const row of legacyRows) {
-            const id = legacyIdsByProviderKey.get(
-              legacyOAuthProviderKey(row.provider, row.providerAccountId)
-            );
-            if (!id) continue;
-            usersById.set(id, {
-              id,
-              name: row.name,
-              email: row.email,
-            });
-          }
-        }
-      }
+      const usersById = await loadOrgUserLabels({
+        organizationIds,
+        allowedIds,
+        canSeeAllMembers,
+      });
 
       if (allowedIds === undefined) {
         return { users: Array.from(usersById.values()) };

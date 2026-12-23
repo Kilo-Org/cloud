@@ -316,6 +316,32 @@ function expectSnapshotsEqual(
   }
 }
 
+/**
+ * Replaces resolved user display labels with their keys. User label formatting
+ * depends on whether the organization is a sales demo, which this source-parity
+ * suite changes between snapshots.
+ */
+function withoutResolvedUserLabels(
+  snapshot: Record<string, Record<string, unknown>>
+): Record<string, Record<string, unknown>> {
+  const normalized: Record<string, Record<string, unknown>> = {};
+  for (const [scope, results] of Object.entries(snapshot)) {
+    normalized[scope] = {};
+    for (const [name, result] of Object.entries(results)) {
+      if (name === 'breakdown user') {
+        const breakdown = (result as { breakdown: Array<Record<string, unknown>> }).breakdown;
+        normalized[scope][name] = {
+          ...(result as Record<string, unknown>),
+          breakdown: breakdown.map(item => ({ ...item, label: item.key })),
+        };
+      } else {
+        normalized[scope][name] = result;
+      }
+    }
+  }
+  return normalized;
+}
+
 function nonEmptyResults(results: Record<string, unknown>): number {
   return Object.values(results).filter(result => {
     const text = JSON.stringify(result);
@@ -909,7 +935,10 @@ describe('sales demo organizations', () => {
     await makeDemo(demo);
     await db.execute(sql`DELETE FROM usage_hourly`);
 
-    expectSnapshotsEqual(await snapshot(scopes, windows), fromRollup);
+    expectSnapshotsEqual(
+      withoutResolvedUserLabels(await snapshot(scopes, windows)),
+      withoutResolvedUserLabels(fromRollup)
+    );
   }, 180_000);
 
   test('read feature and mode of metadata without a created_at', async () => {

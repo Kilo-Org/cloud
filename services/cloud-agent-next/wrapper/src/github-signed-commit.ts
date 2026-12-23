@@ -266,6 +266,56 @@ async function resolveToken(
 
 type ApiResult = { status: number; body: unknown } | { error: string; unknown: boolean };
 
+/** 4xx is a definitive client rejection; 2xx and 5xx leave the remote outcome uncertain. */
+function isUncertainStatus(status: number): boolean {
+  return status < 400 || status >= 500;
+}
+
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  return new Error(typeof reason === 'string' && reason !== '' ? reason : 'request aborted');
+}
+
+/**
+ * Reads a response body without losing stream, timeout, or caller-abort errors.
+ * Cancelling the reader releases a stalled body as soon as either signal fires,
+ * and the abort listener is always detached before returning.
+ */
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) throw abortError(signal);
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const cancel = (reason: unknown): Promise<void> => reader.cancel(reason).catch(() => {});
+  const onAbort = (): void => {
+    void cancel(signal.reason);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw abortError(signal);
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    if (signal.aborted) throw abortError(signal);
+    return text;
+  } catch (error) {
+    void cancel(error);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
 async function requestGitHub(input: {
   path: string;
   token: string;
@@ -294,13 +344,32 @@ async function requestGitHub(input: {
       body: JSON.stringify(input.body),
       signal,
     });
-    let body: unknown;
+    let text: string;
     try {
-      body = await response.json();
-    } catch {
-      body = undefined;
+      text = await readResponseText(response, signal);
+    } catch (error) {
+      // A received 4xx status is a definitive rejection even when its body cannot be read.
+      if (!isUncertainStatus(response.status)) return { status: response.status, body: undefined };
+      throw error;
     }
-    return { status: response.status, body };
+    if (text.trim() === '') {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an empty response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
+    try {
+      return { status: response.status, body: JSON.parse(text) as unknown };
+    } catch {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an invalid JSON response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
   } catch (error) {
     if (input.signal?.aborted === true) return { error: 'cancelled', unknown: true };
     if (controller.signal.aborted) return { error: 'GitHub API request timed out', unknown: true };
@@ -852,7 +921,9 @@ export async function publishSignedCommit(
           return unavailable(
             'the local history is not on the remote, so the branch cannot be created through the API'
           );
-        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`);
+        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`, {
+          unknown: isUncertainStatus(created.status),
+        });
       }
     }
 
@@ -866,12 +937,26 @@ export async function publishSignedCommit(
     if ('error' in mutation) return failed(mutation.error, { unknown: mutation.unknown });
     const parsed = CommitMutationSchema.safeParse(mutation.body);
     if (!parsed.success)
-      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`);
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: isUncertainStatus(mutation.status),
+      });
     const failure = mutationError(parsed.data, mutation.status);
     const oid = parsed.data.data?.createCommitOnBranch?.commit.oid;
-    if (mutation.status < 200 || mutation.status >= 300 || oid === undefined)
+    if (mutation.status < 200 || mutation.status >= 300) {
+      const uncertain = isUncertainStatus(mutation.status);
+      return failed(failure.reason, {
+        unknown: uncertain,
+        remoteBranchChanged: !uncertain && failure.stale,
+      });
+    }
+    if ((parsed.data.errors ?? []).length > 0)
       return failed(failure.reason, { remoteBranchChanged: failure.stale });
-    if (!FULL_COMMIT_HASH.test(oid)) return failed('GitHub returned an invalid commit object');
+    if (oid === undefined)
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: true,
+      });
+    if (!FULL_COMMIT_HASH.test(oid))
+      return failed('GitHub returned an invalid commit object', { unknown: true });
 
     log(`auto-commit: GitHub created signed commit ${oid}`);
     const localSync = await syncLocal({

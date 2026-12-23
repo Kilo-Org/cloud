@@ -5,6 +5,7 @@ import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
+import { getCloudContextAuth } from './request-auth';
 import {
   createdOnPlatformForFilter,
   sidebarListInput,
@@ -58,7 +59,8 @@ async function prefetchSidebar(
   deadlineAt: number
 ): Promise<void> {
   const { platformFilter, projectFilter } = preferences ?? DEFAULT_SIDEBAR_PREFERENCES;
-  const ctx = await createTRPCContext();
+  const contextAuth = await getCloudContextAuth();
+  const ctx = await createTRPCContext(contextAuth);
   if (Date.now() >= deadlineAt) return;
   const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
   const filters = {

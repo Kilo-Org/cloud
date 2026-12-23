@@ -16,7 +16,9 @@ const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
 const mockAfter = jest.fn();
-const mockCreateTRPCContext = jest.fn<() => Promise<{ user: { id: string } }>>();
+const mockCreateTRPCContext = jest.fn<(opts: unknown) => Promise<{ user: { id: string } }>>();
+const mockGetCloudContextAuth =
+  jest.fn<() => Promise<{ requestHeaders: Headers; resolvedAuth: unknown }>>();
 const mockGetSessionOptions: Array<{ signal?: AbortSignal } | undefined> = [];
 const mockIngestPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
 const mockCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
@@ -25,7 +27,10 @@ const mockOrgCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
 jest.mock('next/server', () => ({ after: mockAfter }));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: () => mockCreateTRPCContext(),
+  createTRPCContext: (opts: unknown) => mockCreateTRPCContext(opts),
+}));
+jest.mock('./request-auth', () => ({
+  getCloudContextAuth: () => mockGetCloudContextAuth(),
 }));
 jest.mock('@/routers/root-router', () => ({
   rootRouter: {
@@ -129,6 +134,11 @@ describe('chat server prefetch', () => {
     mockAfter.mockClear();
     mockCreateTRPCContext.mockReset();
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'oauth/test' } });
+    mockGetCloudContextAuth.mockReset();
+    mockGetCloudContextAuth.mockResolvedValue({
+      requestHeaders: new Headers(),
+      resolvedAuth: { user: { id: 'oauth/test' }, authFailedResponse: null },
+    });
     mockGetSessionOptions.length = 0;
     mockIngestPageOptions.length = 0;
     mockCloudPageOptions.length = 0;
@@ -146,6 +156,10 @@ describe('chat server prefetch', () => {
 
     const page = await seededPage(null);
 
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+      requestHeaders: expect.any(Headers),
+      resolvedAuth: { user: { id: 'oauth/test' }, authFailedResponse: null },
+    });
     expect(mockCloudPage).toHaveBeenCalledWith({
       sessionId: cloudAgentSessionId,
       toolDisplay: 'preview',

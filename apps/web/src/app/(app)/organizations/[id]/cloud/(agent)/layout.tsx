@@ -4,7 +4,7 @@ import { CloudSidebarLayout } from '@/components/cloud-agent-next/CloudSidebarLa
 import { PrefetchedCloudSidebar } from '@/components/cloud-agent-next/server/PrefetchedCloudSidebar';
 import { readSidebarPreferences } from '@/components/cloud-agent-next/server/read-sidebar-preferences';
 import { sidebarUpdatedSince } from '@/components/cloud-agent-next/hooks/sidebar-queries';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getCloudUserOrRedirect } from '@/components/cloud-agent-next/server/request-auth';
 
 export default async function OrgCloudAgentLayout({
   children,
@@ -13,7 +13,7 @@ export default async function OrgCloudAgentLayout({
   children: React.ReactNode;
   params: Promise<{ id: string }>;
 }) {
-  const [{ id }, user] = await Promise.all([params, getUserFromAuthOrRedirect()]);
+  const [{ id }, user] = await Promise.all([params, getCloudUserOrRedirect()]);
   const organizationId = decodeURIComponent(id);
   const updatedSince = sidebarUpdatedSince(new Date());
   const preferences = await readSidebarPreferences(user.id);

@@ -1,4 +1,4 @@
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getCloudUserOrRedirect } from '@/components/cloud-agent-next/server/request-auth';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { sessionResumeSignInPath } from '@/lib/cloud-agent/session-resume-target';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
@@ -20,7 +20,7 @@ export default async function SessionResumePage({ params, searchParams }: PagePr
   // Read the anchor before the auth redirect so a signed-out visitor keeps the
   // position across sign-in and does not land on the session top.
   const { at } = await searchParams;
-  await getUserFromAuthOrRedirect(sessionResumeSignInPath(sessionId, at ?? null));
+  await getCloudUserOrRedirect(sessionResumeSignInPath(sessionId, at ?? null));
 
   if (!isNewSession(sessionId)) {
     return <LegacySessionViewer sessionId={sessionId} />;

@@ -6,6 +6,7 @@ import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/Prefet
 import { readKnownModels } from '@/components/cloud-agent-next/server/read-known-models';
 import { redirectToSessionScope } from '@/components/cloud-agent-next/server/redirect-to-session-scope';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import { getCloudContextAuth } from '@/components/cloud-agent-next/server/request-auth';
 import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
 import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
@@ -20,8 +21,10 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
   const { id } = await params;
   const organizationId = decodeURIComponent(id);
 
+  const { resolvedAuth } = await getCloudContextAuth();
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     surface: 'server-component',
+    ...(resolvedAuth !== undefined && { resolvedAuth }),
   });
   if (!result.success) {
     if (result.nextResponse.status === 401) {

@@ -107,6 +107,10 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
   return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
 });
 
+jest.mock('@/components/cloud-agent-next/server/request-auth', () => ({
+  getCloudContextAuth: jest.fn(async () => ({ requestHeaders: new Headers() })),
+}));
+
 jest.mock('@/lib/auth/kilo-token-signing', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {

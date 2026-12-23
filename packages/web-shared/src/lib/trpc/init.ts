@@ -2,11 +2,14 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
+import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -308,6 +311,14 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /** Request headers already resolved for this render; saves rereading `next/headers()`. */
+  requestHeaders?: Headers;
+  /**
+   * An authentication result already resolved for this request. Ignored for
+   * UTS-scoped routes, control-plane calls (`info`), and blocked accounts, so
+   * those paths keep their own verification and refusal.
+   */
+  resolvedAuth?: GetAuthResponse;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -464,8 +475,34 @@ export function readContextAuth(opts: {
  * budget remains.
  */
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
-  const headersList = opts?.req?.headers ?? (await headers());
+  const headersList = opts?.req?.headers ?? opts?.requestHeaders ?? (await headers());
   const startedAt = performance.now();
+  const resolvedAuth = opts?.resolvedAuth;
+  const resolvedUserBlocked =
+    resolvedAuth !== undefined &&
+    ((resolvedAuth.user !== null && isBlockedAccount(resolvedAuth.user)) ||
+      resolvedAuth.refusalReason !== undefined);
+  const reuseResolvedAuth =
+    resolvedAuth !== undefined &&
+    opts?.uts === undefined &&
+    opts?.info === undefined &&
+    !resolvedUserBlocked;
+  const auth = reuseResolvedAuth
+    ? resolvedAuth.user === null
+      ? {
+          ...resolvedAuth,
+          authFailedResponse: resolvedAuth.authFailedResponse.clone() as NextResponse<
+            FailureResult<string>
+          >,
+        }
+      : resolvedAuth
+    : await readContextAuth({
+        headersList,
+        requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+        info: opts?.info,
+        startedAt,
+        uts: opts?.uts,
+      });
   const {
     user,
     deviceSessionId,
@@ -494,13 +531,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } = auth;
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),

@@ -7,7 +7,10 @@ import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
-import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
+import {
+  signInUrlWithCallbackPath,
+  type GetAuthResponse,
+} from '@kilocode/web-shared/lib/user/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { Organization } from '@kilocode/db/schema';
 import { redirect } from 'next/navigation';
@@ -24,8 +27,11 @@ export async function OrganizationByPageLayout({
   fullBleed = false,
   roles,
   supportRead,
+  resolvedAuth,
 }: {
   params: Promise<{ id: string }>;
+  /** The authentication result already resolved for this request, when available. */
+  resolvedAuth?: GetAuthResponse;
   render: ({
     role,
     organization,
@@ -44,13 +50,13 @@ export async function OrganizationByPageLayout({
 }) {
   const { id } = await params;
   const organizationId = decodeURIComponent(id);
+  const authOptions = {
+    surface: 'server-component' as const,
+    ...(resolvedAuth !== undefined && { resolvedAuth }),
+  };
   const result = supportRead
-    ? await getAuthorizedOrgContextOrSupport(organizationId, supportRead, roles, {
-        surface: 'server-component',
-      })
-    : await getAuthorizedOrgContext(organizationId, roles, {
-        surface: 'server-component',
-      });
+    ? await getAuthorizedOrgContextOrSupport(organizationId, supportRead, roles, authOptions)
+    : await getAuthorizedOrgContext(organizationId, roles, authOptions);
   if (!result.success) {
     if (result.nextResponse.status === 401) {
       redirect(await signInUrlWithCallbackPath());

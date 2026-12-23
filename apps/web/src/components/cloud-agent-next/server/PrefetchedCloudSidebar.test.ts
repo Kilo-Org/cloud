@@ -7,8 +7,18 @@ const mockList = jest.fn<Promise<unknown>, [unknown]>();
 const mockWorkspaces = jest.fn<Promise<unknown>, [unknown]>();
 const mockDetails = jest.fn();
 const mockPreferences = jest.fn();
+const mockCreateTRPCContext = jest.fn<Promise<unknown>, [unknown]>();
+const mockGetCloudContextAuth = jest.fn<
+  Promise<{ requestHeaders: Headers; resolvedAuth: unknown }>,
+  []
+>();
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: async () => ({}) }));
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
+  createTRPCContext: (opts: unknown) => mockCreateTRPCContext(opts),
+}));
+jest.mock('./request-auth', () => ({
+  getCloudContextAuth: () => mockGetCloudContextAuth(),
+}));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: () => ({
@@ -44,6 +54,11 @@ const scope = {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
+  mockCreateTRPCContext.mockResolvedValue({});
+  mockGetCloudContextAuth.mockResolvedValue({
+    requestHeaders: new Headers(),
+    resolvedAuth: { user: { id: scope.userId }, authFailedResponse: null },
+  });
   mockList.mockResolvedValue({ cliSessions: [] });
   mockWorkspaces.mockResolvedValue({
     workspaces: [
@@ -63,6 +78,10 @@ afterEach(() => jest.useRealTimers());
 
 it('hydrates workspace counts and standalone sessions without details or a separate order request', async () => {
   const page = await PrefetchedCloudSidebar(scope);
+  expect(mockCreateTRPCContext).toHaveBeenCalledWith({
+    requestHeaders: expect.any(Headers),
+    resolvedAuth: { user: { id: scope.userId }, authFailedResponse: null },
+  });
   const client = new QueryClient();
   hydrate(client, page.props.state);
   expect(mockList).toHaveBeenCalledWith(expect.objectContaining({ standaloneOnly: true }));

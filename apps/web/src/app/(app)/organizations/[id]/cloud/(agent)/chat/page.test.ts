@@ -1,6 +1,9 @@
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: jest.fn(),
 }));
+jest.mock('@/components/cloud-agent-next/server/request-auth', () => ({
+  getCloudContextAuth: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   signInUrlWithCallbackPath: jest.fn(),
 }));
@@ -45,6 +48,7 @@ import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type * as OrganizationAuth from '@/lib/organizations/organization-auth';
+import type * as CloudRequestAuth from '@/components/cloud-agent-next/server/request-auth';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as NextNavigation from 'next/navigation';
 import OrganizationCloudChatPage from './page';
@@ -55,11 +59,15 @@ const previousReact = Reflect.get(globalThis, 'React');
 const { getAuthorizedOrgContext } = jest.requireMock<typeof OrganizationAuth>(
   '@/lib/organizations/organization-auth'
 );
+const { getCloudContextAuth } = jest.requireMock<typeof CloudRequestAuth>(
+  '@/components/cloud-agent-next/server/request-auth'
+);
 const { signInUrlWithCallbackPath } = jest.requireMock<typeof UserServer>(
   '@kilocode/web-shared/lib/user/server'
 );
 const { redirect } = jest.requireMock<typeof NextNavigation>('next/navigation');
 const mockAuth = jest.mocked(getAuthorizedOrgContext);
+const mockGetCloudContextAuth = jest.mocked(getCloudContextAuth);
 const mockSignInUrl = jest.mocked(signInUrlWithCallbackPath);
 const mockRedirect = jest.mocked(redirect);
 
@@ -88,8 +96,13 @@ describe('OrganizationCloudChatPage', () => {
 
   beforeEach(async () => {
     mockAuth.mockReset();
+    mockGetCloudContextAuth.mockReset();
     mockRedirect.mockClear();
     mockSignInUrl.mockReset();
+    mockGetCloudContextAuth.mockResolvedValue({
+      requestHeaders: new Headers(),
+      resolvedAuth: undefined,
+    });
     const owner = await insertTestUser();
     organization = await createTestOrganization('Chat org', owner.id, 0);
   });
@@ -100,6 +113,11 @@ describe('OrganizationCloudChatPage', () => {
 
   it('renders the chat for a member with the granted role', async () => {
     const member = await insertTestUser();
+    const resolvedAuth = { user: member, authFailedResponse: null } as never;
+    mockGetCloudContextAuth.mockResolvedValue({
+      requestHeaders: new Headers(),
+      resolvedAuth,
+    });
     mockAuth.mockResolvedValue({
       success: true,
       data: {
@@ -112,6 +130,10 @@ describe('OrganizationCloudChatPage', () => {
     const html = renderToStaticMarkup(await render(organization.id));
 
     expect(html).toContain('data-role="member"');
+    expect(mockAuth).toHaveBeenCalledWith(organization.id, undefined, {
+      surface: 'server-component',
+      resolvedAuth,
+    });
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 

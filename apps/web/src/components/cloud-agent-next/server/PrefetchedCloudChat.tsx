@@ -12,6 +12,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getCloudContextAuth } from './request-auth';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
@@ -149,7 +150,9 @@ async function seedCachedTranscript(
   signal: AbortSignal
 ): Promise<void> {
   if (signal.aborted) return;
-  const context = await createTRPCContext();
+  const contextAuth = await getCloudContextAuth();
+  if (signal.aborted) return;
+  const context = await createTRPCContext(contextAuth);
   if (signal.aborted) return;
   const caller = rootRouter.createCaller(context, { signal });
   const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });

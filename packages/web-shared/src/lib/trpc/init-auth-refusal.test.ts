@@ -5,7 +5,7 @@ import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { AccountBlockedError, AuthContextError, trpcErrorFormatter } from './transport';
-import { createTRPCContext } from './init';
+import { createTRPCContext, UtsBrowserSessionRefusal } from './init';
 
 // The context is the only place the blocked-account refusal is decided, so the
 // auth read is mocked at its module boundary; everything else (the budget
@@ -439,5 +439,93 @@ describe('createTRPCContext revoked-account admission', () => {
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
       expect.objectContaining({ allowRefusedAccountSelfCleanup: false })
     );
+  });
+});
+
+describe('createTRPCContext resolvedAuth', () => {
+  const requestHeaders = new Headers({ 'x-pathname': '/cloud' });
+
+  test('reuses a resolved auth result and request headers', async () => {
+    const user = { id: 'resolved-user' } as never;
+    const resolvedAuth = { user, authFailedResponse: null, deviceSessionId: 'device-1' } as never;
+
+    const context = await createTRPCContext({ requestHeaders, resolvedAuth });
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context.user).toBe(user);
+    expect(context.deviceSessionId).toBe('device-1');
+    expect(context.headersList).toBe(requestHeaders);
+  });
+
+  test('ignores resolvedAuth when the request carries control-plane info', async () => {
+    const freshUser = { id: 'fresh-user' } as never;
+    mockedGetUserFromAuth.mockResolvedValue({ user: freshUser, authFailedResponse: null });
+
+    const context = await createTRPCContext({
+      requestHeaders,
+      resolvedAuth: { user: { id: 'stale-user' }, authFailedResponse: null } as never,
+      info: { type: 'query', calls: [{ path: 'user.getMe' }] } as never,
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(context.user).toBe(freshUser);
+  });
+
+  test('ignores resolvedAuth when the route carries a UTS scope', async () => {
+    const freshUser = { id: 'fresh-user' } as never;
+    mockedGetUserFromAuth.mockResolvedValue({ user: freshUser, authFailedResponse: null });
+
+    const context = await createTRPCContext({
+      requestHeaders,
+      resolvedAuth: { user: { id: 'stale-user' }, authFailedResponse: null } as never,
+      uts: { scope: 'user' } as never,
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(context.user).toBe(freshUser);
+  });
+
+  test('ignores resolvedAuth when its user is blocked', async () => {
+    const blocked = { id: 'blocked-user', blocked_at: new Date(), blocked_reason: null } as never;
+    mockedGetUserFromAuth.mockResolvedValue(
+      failedAuthResponse({
+        authorizationRefused: true,
+        refusalReason: 'account_blocked',
+      })
+    );
+
+    const error = await caught(
+      createTRPCContext({
+        requestHeaders,
+        resolvedAuth: { user: blocked, authFailedResponse: null } as never,
+      })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect((error as TRPCError).cause).toBeInstanceOf(AuthContextError);
+  });
+
+  test('clones a reused failed auth response', async () => {
+    const original = NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const error = await caught(
+      createTRPCContext({
+        requestHeaders,
+        resolvedAuth: {
+          user: null,
+          authFailedResponse: original,
+          utsBrowserRefusal: true,
+        } as never,
+      })
+    );
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(UtsBrowserSessionRefusal);
+    expect((error as UtsBrowserSessionRefusal).response).not.toBe(original);
+    expect(original.bodyUsed).toBe(false);
+    expect(await (error as UtsBrowserSessionRefusal).response.json()).toEqual({
+      error: 'Unauthorized',
+    });
   });
 });

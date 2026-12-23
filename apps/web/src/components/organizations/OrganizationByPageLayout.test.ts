@@ -124,6 +124,34 @@ describe('OrganizationByPageLayout', () => {
     }
   );
 
+  it('forwards resolvedAuth to organization authorization', async () => {
+    const resolvedAuth = {
+      user: { id: 'user-1', role: 'owner', is_admin: false },
+      authFailedResponse: null,
+    } as never;
+    mockAuth.mockResolvedValue({
+      success: true,
+      data: {
+        user: { role: 'owner', is_admin: false },
+        organization,
+        access: { kind: 'member', role: 'owner' },
+      },
+    } as Awaited<ReturnType<typeof getAuthorizedOrgContext>>);
+    const render = jest.fn(({ role, isGlobalAdmin }: PageRenderProps) =>
+      React.createElement('div', null, `${role}:${isGlobalAdmin}`)
+    );
+
+    const html = renderToStaticMarkup(
+      await OrganizationByPageLayout({ params, render, resolvedAuth })
+    );
+
+    expect(mockAuth).toHaveBeenCalledWith('org-1', undefined, {
+      surface: 'server-component',
+      resolvedAuth,
+    });
+    expect(html).toContain('owner:false');
+  });
+
   it.each(['/organizations/[id]', '/organizations/[id]/usage-details'] as const)(
     'keeps support read access scoped to %s',
     async supportRead => {

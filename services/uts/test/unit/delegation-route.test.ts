@@ -80,6 +80,7 @@ function runtimeStore(overrides: Partial<RuntimeDelegations>): RuntimeDelegation
     create: vi.fn(),
     renew: vi.fn(),
     revoke: vi.fn(),
+    discard: vi.fn(),
     ...overrides,
   } as RuntimeDelegations;
 }

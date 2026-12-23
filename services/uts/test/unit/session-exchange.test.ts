@@ -85,6 +85,7 @@ type Call = {
   tables: string[];
   text: string;
   projection: string;
+  projectionFields: Record<string, string>;
   lock: string;
   params: readonly unknown[];
 };
@@ -134,11 +135,18 @@ function fakeTx(respond: (call: Call) => unknown) {
         return builder;
       },
       then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+        const projectionFields: Record<string, string> = {};
+        if (fields !== null && typeof fields === 'object' && !Array.isArray(fields)) {
+          for (const [key, value] of Object.entries(fields)) {
+            projectionFields[key] = sqlText(value);
+          }
+        }
         const call = record({
           kind: 'select',
           tables,
           text,
           projection: sqlText(fields),
+          projectionFields,
           lock,
           params: [],
         });
@@ -165,6 +173,7 @@ function fakeTx(respond: (call: Call) => unknown) {
           tables: [name],
           text: name,
           projection: '',
+          projectionFields: {},
           lock: '',
           params: [],
         });
@@ -180,6 +189,7 @@ function fakeTx(respond: (call: Call) => unknown) {
       tables: [],
       text: compiled.sql,
       projection: '',
+      projectionFields: {},
       lock: '',
       params: compiled.params,
     });
@@ -411,6 +421,99 @@ describe('personal authorization-code exchange authority fence', () => {
       call => call.kind === 'execute' && call.text.includes('pg_try_advisory_xact_lock_shared')
     );
     expect(lock?.params).toContain(ACCOUNT);
+    expect(calls.some(call => call.text.includes('UPDATE uts.authorization_codes'))).toBe(false);
+    expect(calls.some(call => call.text.includes('UPDATE uts.browser_sessions'))).toBe(false);
+  });
+
+  it('fences recovery session liveness at session creation time against both revocation cutoffs', async () => {
+    let selects = 0;
+    const { tx, calls } = fakeTx(call => {
+      if (call.kind === 'select') {
+        selects++;
+        if (selects === 1) {
+          return [
+            {
+              code: codeRow,
+              session: projection,
+              at: AT,
+              handleNewerThanCode: false,
+              sessionLive: true,
+              handleMatches: true,
+            },
+          ];
+        }
+        return [{ accountActive: true, accountHeld: false, preparedHold: false, stepAt: null }];
+      }
+      if (call.kind === 'insert') return [{ jti: ASSERTION.jti }];
+      if (call.text.includes('pg_try_advisory_xact_lock_shared')) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
+      if (call.text.includes('WITH consumed_code')) {
+        return { rows: [updatedSessionRow], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    const result = await exchangeWebCode(
+      tx,
+      { ...codeInput, recovery: { subject: ACCOUNT, freshAfter: FRESH_AFTER } },
+      null
+    );
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    const recoverySelect = calls.find(
+      call =>
+        call.kind === 'select' &&
+        call.tables.includes('authorization_codes') &&
+        call.tables.includes('browser_sessions') &&
+        call.lock.includes('browser_sessions')
+    );
+    expect(recoverySelect).toBeDefined();
+    const sessionLive = recoverySelect?.projectionFields.sessionLive ?? '';
+    expect(sessionLive).toContain('revocations');
+    expect(sessionLive).toContain('subject_cutoff');
+    expect(sessionLive).toContain('"browser_sessions"."created_at"');
+    expect(sessionLive).not.toContain('handle_issued_at');
+    expect(sessionLive).not.toContain('authorization_codes');
+  });
+
+  it('rejects a non-live recovery session after spending the assertion and subject lock without mutating', async () => {
+    const { tx, calls } = fakeTx(call => {
+      if (call.kind === 'select') {
+        return [
+          {
+            code: codeRow,
+            session: projection,
+            at: AT,
+            handleNewerThanCode: false,
+            sessionLive: false,
+            handleMatches: true,
+          },
+        ];
+      }
+      if (call.kind === 'insert') return [{ jti: ASSERTION.jti }];
+      if (call.text.includes('pg_try_advisory_xact_lock_shared')) {
+        return { rows: [{ locked: true }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    const result = await exchangeWebCode(
+      tx,
+      { ...codeInput, recovery: { subject: ACCOUNT, freshAfter: FRESH_AFTER } },
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_grant' });
+    expect(calls.some(call => call.kind === 'insert')).toBe(true);
+    const lock = calls.find(
+      call => call.kind === 'execute' && call.text.includes('pg_try_advisory_xact_lock_shared')
+    );
+    expect(lock).toBeDefined();
+    expect(lock?.params).toContain(ACCOUNT);
+    expect(calls.some(call => call.kind === 'select' && call.tables.includes('accounts'))).toBe(
+      false
+    );
     expect(calls.some(call => call.text.includes('UPDATE uts.authorization_codes'))).toBe(false);
     expect(calls.some(call => call.text.includes('UPDATE uts.browser_sessions'))).toBe(false);
   });

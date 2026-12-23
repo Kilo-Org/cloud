@@ -1,5 +1,4 @@
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 type LayoutRenderArgs = {
@@ -13,29 +12,27 @@ type LayoutProps = {
   params: Promise<{ id: string }>;
   render: (args: LayoutRenderArgs) => React.ReactNode;
 };
+type PanelProps = { userId: string; organizationId: string };
 
 const ORG_ID = 'org-123';
 const USER_ID = 'user-456';
+const previousReact = Reflect.get(globalThis, 'React');
 
-const mockGetUserFromAuthOrRedirect = jest.fn(async () => {
-  throw new Error('OrganizationCloudPage must not authenticate directly');
+beforeAll(() => {
+  Reflect.set(globalThis, 'React', React);
 });
-const mockNewSessionPanel = jest.fn((_props: { userId: string; organizationId: string }) =>
-  React.createElement('div', { 'data-testid': 'new-session-panel' })
-);
-let mockAuthorized = true;
-const mockOrganizationByPageLayout = jest.fn((props: LayoutProps) => {
-  if (!mockAuthorized) {
-    return React.createElement('div', { 'data-testid': 'denied' });
+
+afterAll(() => {
+  if (previousReact === undefined) {
+    Reflect.deleteProperty(globalThis, 'React');
+  } else {
+    Reflect.set(globalThis, 'React', previousReact);
   }
-  return props.render({
-    role: 'owner',
-    organization: { id: ORG_ID },
-    isGlobalAdmin: false,
-    isSupport: false,
-    auth: { user: { id: USER_ID } },
-  });
 });
+
+const mockGetUserFromAuthOrRedirect = jest.fn(async () => ({ id: USER_ID }));
+const mockNewSessionPanel = jest.fn((_props: PanelProps) => null);
+const mockOrganizationByPageLayout = jest.fn((_props: LayoutProps) => null);
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
@@ -52,54 +49,58 @@ async function loadPage() {
   return OrganizationCloudPage;
 }
 
+function renderArgs(overrides: Partial<LayoutRenderArgs> = {}): LayoutRenderArgs {
+  return {
+    role: 'owner',
+    organization: { id: ORG_ID },
+    isGlobalAdmin: false,
+    isSupport: false,
+    auth: { user: { id: USER_ID } },
+    ...overrides,
+  };
+}
+
 describe('OrganizationCloudPage', () => {
-  const previousReact = Reflect.get(globalThis, 'React');
-
-  beforeAll(() => {
-    Reflect.set(globalThis, 'React', React);
-  });
-
-  afterAll(() => {
-    if (previousReact === undefined) {
-      Reflect.deleteProperty(globalThis, 'React');
-    } else {
-      Reflect.set(globalThis, 'React', previousReact);
-    }
-  });
-
   beforeEach(() => {
     jest.clearAllMocks();
-    mockAuthorized = true;
   });
 
-  it('authenticates once via OrganizationByPageLayout and reuses its auth context', async () => {
+  it('delegates auth to the layout and maps its auth context onto the new-session panel', async () => {
     const params = Promise.resolve({ id: ORG_ID });
     const OrganizationCloudPage = await loadPage();
 
-    const page = await OrganizationCloudPage({ params });
+    const output = (await OrganizationCloudPage({ params })) as React.ReactElement<LayoutProps>;
+    const layout = output;
 
-    const markup = renderToStaticMarkup(page);
-
+    expect(layout.type).toBe(mockOrganizationByPageLayout);
+    expect(layout.props.params).toBe(params);
     expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
-    expect(mockOrganizationByPageLayout).toHaveBeenCalledTimes(1);
-    expect(markup).toContain('new-session-panel');
-    expect(mockNewSessionPanel).toHaveBeenCalledTimes(1);
-    expect(mockNewSessionPanel.mock.calls[0]?.[0]).toEqual({
-      userId: USER_ID,
-      organizationId: ORG_ID,
-    });
+    expect(mockOrganizationByPageLayout).not.toHaveBeenCalled();
+    expect(mockNewSessionPanel).not.toHaveBeenCalled();
+
+    const panel = layout.props.render(renderArgs()) as React.ReactElement<PanelProps>;
+
+    expect(panel.type).toBe(mockNewSessionPanel);
+    expect(panel.props).toEqual({ userId: USER_ID, organizationId: ORG_ID });
   });
 
-  it('does not render the panel when the layout denies access', async () => {
-    mockAuthorized = false;
+  it('uses the auth context supplied by the layout instead of a separate user lookup', async () => {
+    const layoutAuth = { user: { id: 'user-789' } };
+    const layoutOrganization = { id: 'org-999' };
     const OrganizationCloudPage = await loadPage();
 
-    const page = await OrganizationCloudPage({ params: Promise.resolve({ id: ORG_ID }) });
+    const output = (await OrganizationCloudPage({
+      params: Promise.resolve({ id: ORG_ID }),
+    })) as React.ReactElement<LayoutProps>;
+    const panel = output.props.render(
+      renderArgs({ auth: layoutAuth, organization: layoutOrganization })
+    ) as React.ReactElement<PanelProps>;
 
-    const markup = renderToStaticMarkup(page);
-
+    expect(panel.type).toBe(mockNewSessionPanel);
+    expect(panel.props).toEqual({
+      userId: layoutAuth.user.id,
+      organizationId: layoutOrganization.id,
+    });
     expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
-    expect(markup).toContain('denied');
-    expect(mockNewSessionPanel).not.toHaveBeenCalled();
   });
 });

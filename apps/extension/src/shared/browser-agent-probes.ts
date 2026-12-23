@@ -1781,6 +1781,11 @@ export const SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION = `(() => {
   return probe('field-boxes', '');
 })()`;
 
+interface SensitiveBoxesViewport {
+  readonly height: number;
+  readonly width: number;
+}
+
 interface SensitiveBoxesPayload {
   readonly boxes?:
     | readonly {
@@ -1794,14 +1799,23 @@ interface SensitiveBoxesPayload {
     | undefined;
   readonly scrollX?: number | undefined;
   readonly scrollY?: number | undefined;
+  readonly viewport?: SensitiveBoxesViewport | undefined;
 }
+
+const parseSensitiveBoxesViewport = (value: unknown): SensitiveBoxesViewport | undefined => {
+  if (!isRecord(value) || !isNumber(value['height']) || !isNumber(value['width'])) {
+    return;
+  }
+
+  return { height: value['height'], width: value['width'] };
+};
 
 const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value => {
   if (!isRecord(value)) {
     return;
   }
 
-  const { boxes, scrollX, scrollY } = value;
+  const { boxes, scrollX, scrollY, viewport } = value;
 
   if (scrollX !== undefined && !isNumber(scrollX)) {
     return;
@@ -1811,8 +1825,18 @@ const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value =
     return;
   }
 
+  const parsedViewport = viewport === undefined ? undefined : parseSensitiveBoxesViewport(viewport);
+
+  if (viewport !== undefined && parsedViewport === undefined) {
+    return;
+  }
+
   if (boxes === undefined) {
-    return { scrollX, scrollY };
+    return {
+      scrollX,
+      scrollY,
+      ...(parsedViewport === undefined ? {} : { viewport: parsedViewport }),
+    };
   }
 
   if (!Array.isArray(boxes)) {
@@ -1843,7 +1867,12 @@ const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value =
     parsed.push({ height: box['height'], width: box['width'], x: box['x'], y: box['y'] });
   }
 
-  return { boxes: parsed, scrollX, scrollY };
+  return {
+    boxes: parsed,
+    scrollX,
+    scrollY,
+    ...(parsedViewport === undefined ? {} : { viewport: parsedViewport }),
+  };
 };
 
 export interface FrameSensitiveBoxes {
@@ -1858,6 +1887,8 @@ export interface FrameSensitiveBoxes {
   }[];
   readonly scrollX: number;
   readonly scrollY: number;
+  /** The frame's own CSS viewport (`window.innerWidth/innerHeight`), used to detect CSS zoom on owners/ancestors. */
+  readonly viewport?: SensitiveBoxesViewport | undefined;
 }
 
 /** The sensitive field boxes of one readable frame; empty when the frame is gone. */
@@ -1879,6 +1910,7 @@ export const readFrameSensitiveBoxes = async (
       boxes: payload?.boxes ?? [],
       scrollX: payload?.scrollX ?? 0,
       scrollY: payload?.scrollY ?? 0,
+      ...(payload?.viewport === undefined ? {} : { viewport: payload.viewport }),
     };
   } catch {
     return { boxes: [], scrollX: 0, scrollY: 0 };

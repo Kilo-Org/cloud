@@ -1081,6 +1081,18 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
+const layoutMetricsSchema = z.object({
+  cssLayoutViewport: z
+    .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
+    .optional(),
+  cssVisualViewport: z
+    .object({ pageX: z.number().optional(), pageY: z.number().optional() })
+    .optional(),
+  layoutViewport: z
+    .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
+    .optional(),
+});
+
 const AXIS_ALIGNED_TOLERANCE = 1e-3;
 const SCALE_TOLERANCE = 0.5;
 
@@ -1093,6 +1105,19 @@ interface FrameContentBox {
   readonly box: ScreenshotBox;
   readonly transformed: boolean;
 }
+
+interface FrameViewport {
+  readonly height: number;
+  readonly width: number;
+}
+
+const viewportMatchesBox = (box: ScreenshotBox, viewport: FrameViewport): boolean =>
+  Number.isFinite(viewport.width) &&
+  Number.isFinite(viewport.height) &&
+  viewport.width > 0 &&
+  viewport.height > 0 &&
+  Math.abs(box.width - viewport.width) <= SCALE_TOLERANCE &&
+  Math.abs(box.height - viewport.height) <= SCALE_TOLERANCE;
 
 /**
  * Parses an 8-number CDP `DOM.Quad` (`[x0, y0, x1, y1, x2, y2, x3, y3]`) into
@@ -1280,6 +1305,86 @@ const readFrameContentBoxes = async (
   return boxes;
 };
 
+const readSessionRootViewport = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  sessionId: string
+): Promise<FrameViewport | undefined> => {
+  try {
+    const parsed = layoutMetricsSchema.safeParse(
+      await session.send('Page.getLayoutMetrics', undefined, sessionId)
+    );
+    const css = parsed.success ? parsed.data.cssLayoutViewport : undefined;
+
+    if (
+      css?.clientWidth === undefined ||
+      css.clientHeight === undefined ||
+      !Number.isFinite(css.clientWidth) ||
+      !Number.isFinite(css.clientHeight) ||
+      css.clientWidth <= 0 ||
+      css.clientHeight <= 0
+    ) {
+      return undefined;
+    }
+
+    return { height: css.clientHeight, width: css.clientWidth };
+  } catch {
+    return undefined;
+  }
+};
+
+interface SessionRootViewports {
+  readonly unverifiedSessionRoots: ReadonlySet<string>;
+  readonly viewportByFrame: ReadonlyMap<string, FrameViewport>;
+}
+
+/**
+ * Reads the unzoomed CSS layout viewport of each OOPIF ancestor that hosts a
+ * nested frame in `anchors`, so CSS `zoom` on that OOPIF's owner or ancestor is
+ * caught before translating child-session coordinates into root viewport space.
+ */
+const readSessionRootViewports = async (input: {
+  readonly anchors: readonly FrameOwnerAnchor[];
+  readonly knownViewports?: ReadonlyMap<string, FrameViewport> | undefined;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): Promise<SessionRootViewports> => {
+  const viewportByFrame = new Map<string, FrameViewport>(input.knownViewports);
+  const unverifiedSessionRoots = new Set<string>();
+  const needed = new Map<string, string>();
+
+  for (const anchor of input.anchors) {
+    if (
+      anchor.sessionRoot !== undefined &&
+      anchor.sessionId !== undefined &&
+      !viewportByFrame.has(anchor.sessionRoot) &&
+      !needed.has(anchor.sessionRoot)
+    ) {
+      needed.set(anchor.sessionRoot, anchor.sessionId);
+    }
+  }
+
+  if (needed.size === 0) {
+    return { unverifiedSessionRoots, viewportByFrame };
+  }
+
+  const entries = await Promise.all(
+    Array.from(
+      needed,
+      async ([frameId, sessionId]) =>
+        [frameId, await readSessionRootViewport(input.session, sessionId)] as const
+    )
+  );
+
+  for (const [frameId, viewport] of entries) {
+    if (viewport === undefined) {
+      unverifiedSessionRoots.add(frameId);
+    } else {
+      viewportByFrame.set(frameId, viewport);
+    }
+  }
+
+  return { unverifiedSessionRoots, viewportByFrame };
+};
+
 /**
  * Normalizes every frame in `chain` into root-viewport CSS pixels and clips
  * along the ancestor chain. On the main CDP session `DOM.getBoxModel` already
@@ -1292,6 +1397,8 @@ const resolveFrameChainGeometry = (input: {
   readonly boxByOwner: ReadonlyMap<string, FrameContentBox>;
   readonly chain: readonly string[];
   readonly owners: ReadonlyMap<string, FrameOwnerAnchor>;
+  readonly unverifiedSessionRoots?: ReadonlySet<string> | undefined;
+  readonly viewportByFrame?: ReadonlyMap<string, FrameViewport> | undefined;
 }): ResolvedFrameGeometry | undefined => {
   if (input.chain.length === 0) {
     return {
@@ -1347,10 +1454,13 @@ const resolveFrameChainGeometry = (input: {
     }
 
     const frameOrigin = { x: rootBox.left, y: rootBox.top };
+    const viewport = input.viewportByFrame?.get(frameId);
+    const viewportScaled = viewport !== undefined && !viewportMatchesBox(rootBox, viewport);
+    const unverifiedRoot = input.unverifiedSessionRoots?.has(frameId) === true;
 
     rootOriginByFrame.set(frameId, frameOrigin);
     origin = frameOrigin;
-    transformed ||= measured.transformed;
+    transformed ||= measured.transformed || viewportScaled || unverifiedRoot;
 
     if (transformed) {
       transformedFrames.add(frameId);
@@ -1484,11 +1594,20 @@ export const readWithheldFrameBoxes = async (
     }
   }
 
-  const boxByOwner = await readFrameContentBoxes(session, ownerAnchors);
+  const [boxByOwner, sessionViewports] = await Promise.all([
+    readFrameContentBoxes(session, ownerAnchors),
+    readSessionRootViewports({ anchors: ownerAnchors, session }),
+  ]);
   const boxes: ScreenshotBox[] = [];
 
   for (const { chain, frame } of chains) {
-    const geometry = resolveFrameChainGeometry({ boxByOwner, chain, owners });
+    const geometry = resolveFrameChainGeometry({
+      boxByOwner,
+      chain,
+      owners,
+      unverifiedSessionRoots: sessionViewports.unverifiedSessionRoots,
+      viewportByFrame: sessionViewports.viewportByFrame,
+    });
 
     if (geometry === undefined) {
       return {
@@ -1666,18 +1785,6 @@ export const captureAgentSnapshotView = async (
   };
 };
 
-const layoutMetricsSchema = z.object({
-  cssLayoutViewport: z
-    .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
-    .optional(),
-  cssVisualViewport: z
-    .object({ pageX: z.number().optional(), pageY: z.number().optional() })
-    .optional(),
-  layoutViewport: z
-    .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
-    .optional(),
-});
-
 export interface AgentScreenshotGeometry {
   /** Device pixels per CSS pixel, used to scale frame boxes onto the image. */
   readonly scale: number;
@@ -1796,6 +1903,7 @@ export const readSensitiveFieldBoxes = async (
     readonly probe: FrameSensitiveBoxes;
   }[] = [];
   const neededFrameIds = new Set<string>();
+  const knownViewports = new Map<string, FrameViewport>();
 
   for (const [index, frame] of readable.entries()) {
     const chain = frameChain(parents, frame.id);
@@ -1807,6 +1915,10 @@ export const readSensitiveFieldBoxes = async (
     }
 
     const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
+
+    if (probe.viewport !== undefined) {
+      knownViewports.set(frame.id, probe.viewport);
+    }
 
     if (probe.boxes.length > 0) {
       chains.push({ chain, frame, probe });
@@ -1844,11 +1956,20 @@ export const readSensitiveFieldBoxes = async (
     }
   }
 
-  const boxByOwner = await readFrameContentBoxes(session, ownerAnchors);
+  const [boxByOwner, sessionViewports] = await Promise.all([
+    readFrameContentBoxes(session, ownerAnchors),
+    readSessionRootViewports({ anchors: ownerAnchors, knownViewports, session }),
+  ]);
   const boxes: ScreenshotBox[] = [];
 
   for (const { chain, frame, probe } of chains) {
-    const geometry = resolveFrameChainGeometry({ boxByOwner, chain, owners });
+    const geometry = resolveFrameChainGeometry({
+      boxByOwner,
+      chain,
+      owners,
+      unverifiedSessionRoots: sessionViewports.unverifiedSessionRoots,
+      viewportByFrame: sessionViewports.viewportByFrame,
+    });
 
     if (geometry === undefined) {
       return {

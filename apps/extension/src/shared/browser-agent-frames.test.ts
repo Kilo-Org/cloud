@@ -44,6 +44,7 @@ const sessionScopedKey = (sessionId: string | undefined, key: string): string =>
 
 const createSessionScopedBoxHandlers = (input: {
   readonly boxModels: ReadonlyMap<string, Record<string, unknown>>;
+  readonly layoutMetrics?: ReadonlyMap<string, Record<string, unknown>>;
   readonly owners: ReadonlyMap<string, number>;
 }): Record<string, CdpHandler> => ({
   'DOM.getBoxModel': (params, sessionId) =>
@@ -51,6 +52,8 @@ const createSessionScopedBoxHandlers = (input: {
   'DOM.getFrameOwner': (params, sessionId) => ({
     backendNodeId: input.owners.get(sessionScopedKey(sessionId, String(params?.['frameId']))),
   }),
+  'Page.getLayoutMetrics': (_params, sessionId) =>
+    input.layoutMetrics?.get(sessionScopedKey(sessionId, 'metrics')),
 });
 
 interface FakeSession {
@@ -779,6 +782,12 @@ describe('screenshot geometry', () => {
             },
           ],
         ]),
+        layoutMetrics: new Map<string, Record<string, unknown>>([
+          [
+            'child-session-mid:metrics',
+            { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
+          ],
+        ]),
         owners: new Map<string, number>([
           [':mid', 10],
           ['child-session-mid:inner', 20],
@@ -831,6 +840,12 @@ describe('screenshot geometry', () => {
             },
           ],
         ]),
+        layoutMetrics: new Map<string, Record<string, unknown>>([
+          [
+            'child-session-mid:metrics',
+            { cssLayoutViewport: { clientHeight: 200, clientWidth: 200 } },
+          ],
+        ]),
         owners: new Map<string, number>([
           [':mid', 10],
           ['child-session-mid:leaf', 20],
@@ -847,6 +862,84 @@ describe('screenshot geometry', () => {
       )
     ).resolves.toStrictEqual({
       boxes: [{ height: 280, left: 0, top: 20, width: 280 }],
+    });
+  });
+
+  it('masks a zoomed or unverified OOPIF whole when it holds a withheld nested frame', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'leaf',
+        origin: 'https://pay.example.com',
+        parentId: 'mid',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const childSessions = new Map([['mid', 'child-session-mid']]);
+    const createZoomedOopifSession = (
+      layoutMetrics: ReadonlyMap<string, Record<string, unknown>>
+    ) =>
+      createFakeSession(
+        createSessionScopedBoxHandlers({
+          boxModels: new Map<string, Record<string, unknown>>([
+            [
+              ':10',
+              {
+                model: {
+                  border: [100, 200, 340, 200, 340, 400, 100, 400],
+                  content: [100, 200, 340, 200, 340, 400, 100, 400],
+                  height: 200,
+                  width: 240,
+                },
+              },
+            ],
+            [
+              'child-session-mid:20',
+              {
+                model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 },
+              },
+            ],
+          ]),
+          layoutMetrics,
+          owners: new Map<string, number>([
+            [':mid', 10],
+            ['child-session-mid:leaf', 20],
+          ]),
+        })
+      );
+
+    await expect(
+      readWithheldFrameBoxes(
+        createZoomedOopifSession(
+          new Map([
+            [
+              'child-session-mid:metrics',
+              { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
+            ],
+          ])
+        ),
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 200, left: 100, top: 200, width: 240 }],
+    });
+    await expect(
+      readWithheldFrameBoxes(
+        createZoomedOopifSession(new Map()),
+        frames,
+        [{ frameId: 'leaf', origin: 'https://pay.example.com' }],
+        { childSessions }
+      )
+    ).resolves.toStrictEqual({
+      boxes: [{ height: 200, left: 100, top: 200, width: 240 }],
     });
   });
 
@@ -1248,6 +1341,67 @@ describe('sensitive field masking', () => {
     ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 50, top: 80, width: 80 }] });
   });
 
+  it('masks the full AABB when CSS zoom scales a readable iframe or its ancestor', async () => {
+    const readWithViewport = (
+      model: Record<string, unknown>,
+      viewport: { readonly height: number; readonly width: number }
+    ) =>
+      readSensitiveFieldBoxes(
+        createFakeSession({
+          'DOM.getBoxModel': () => ({ model }),
+          'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+          'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+          'Runtime.evaluate': () => ({
+            result: {
+              value: JSON.stringify({
+                // prettier-ignore
+                boxes: [{ height: 20, width: 80, 'x': 10, 'y': 20 }],
+                scrollX: 0,
+                scrollY: 0,
+                viewport,
+              }),
+            },
+          }),
+        }),
+        FRAMES,
+        ['https://pay.example.com']
+      );
+
+    await expect(
+      readWithViewport(
+        {
+          border: [40, 60, 440, 60, 440, 260, 40, 260],
+          content: [40, 60, 440, 60, 440, 260, 40, 260],
+          height: 200,
+          width: 400,
+        },
+        { height: 100, width: 200 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 200, left: 40, top: 60, width: 400 }] });
+    await expect(
+      readWithViewport(
+        {
+          border: [0, 0, 200, 0, 200, 1001, 0, 1001],
+          content: [0, 0, 200, 0, 200, 1001, 0, 1001],
+          height: 1001,
+          width: 200,
+        },
+        { height: 1000, width: 200 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 1001, left: 0, top: 0, width: 200 }] });
+    await expect(
+      readWithViewport(
+        {
+          border: [40, 60, 440, 60, 440, 260, 40, 260],
+          content: [40, 60, 440, 60, 440, 260, 40, 260],
+          height: 200,
+          width: 400,
+        },
+        { height: 200, width: 400 }
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 20, left: 50, top: 80, width: 80 }] });
+  });
+
   it('translates nested sensitive fields from root-viewport owner boxes and clips to the ancestor chain', async () => {
     const frames: readonly BrowserAgentFrame[] = [
       { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
@@ -1348,6 +1502,12 @@ describe('sensitive field masking', () => {
               {
                 model: { content: [20, 30, 160, 30, 160, 120, 20, 120], height: 90, width: 140 },
               },
+            ],
+          ]),
+          layoutMetrics: new Map<string, Record<string, unknown>>([
+            [
+              'child-session-mid:metrics',
+              { cssLayoutViewport: { clientHeight: 100, clientWidth: 120 } },
             ],
           ]),
           owners: new Map<string, number>([

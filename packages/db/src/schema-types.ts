@@ -3501,21 +3501,7 @@ export const OpenRouterProvidersResponse = z.union([
   z.array(OpenRouterProvider),
 ]);
 
-export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: OpenRouterProvider.shape.icon,
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3523,6 +3509,8 @@ export const NormalizedProvider = z.object({
   byokOnly: z.literal(true).optional(),
   models: z.array(OpenRouterModel),
 });
+
+export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
 
 export const OpenRouterTrainingRestrictions = z.array(
   z.object({

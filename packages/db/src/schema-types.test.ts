@@ -55,6 +55,7 @@ import {
   VercelModelsSchema,
   OpenRouterPricing,
   OpenRouterProvider,
+  NormalizedProvider,
   ReasoningDetailsTransformSchema,
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
@@ -145,6 +146,46 @@ describe('OpenRouterProvider', () => {
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+});
+
+describe('NormalizedProvider', () => {
+  const provider = {
+    name: 'Anthropic',
+    displayName: 'Anthropic',
+    slug: 'anthropic',
+    headquarters: 'US',
+    datacenters: ['us-east-1'],
+    dataPolicy: {
+      training: false,
+      retainsPrompts: true,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    },
+    icon: {
+      url: 'https://example.test/icon.svg',
+      className: 'rounded-sm',
+      treatment: 'light',
+      darkUrl: 'https://example.test/icon-dark.svg',
+    },
+    byokOnly: true as const,
+    models: [],
+  };
+
+  it('extends the canonical provider contract with byokOnly and models', () => {
+    for (const key of Object.keys(OpenRouterProvider.shape)) {
+      expect(Object.keys(NormalizedProvider.shape)).toContain(key);
+    }
+
+    const parsed = NormalizedProvider.parse(provider);
+
+    expect(parsed.icon).toStrictEqual(provider.icon);
+    expect(parsed.byokOnly).toBe(true);
+    expect(parsed.headquarters).toBe('US');
+    expect(parsed.datacenters).toEqual(['us-east-1']);
+    expect(parsed.dataPolicy).toStrictEqual(provider.dataPolicy);
+    expect(parsed.models).toEqual([]);
   });
 });
 

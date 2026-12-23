@@ -370,6 +370,7 @@ function createR2Mock(options: {
   headSizes?: Map<string, number>;
   missing?: Set<string>;
   getErrors?: Set<string>;
+  onHead?: (key: string) => void;
 }) {
   const cancelCounts = new Map<string, number>();
   const getCalls: string[] = [];
@@ -377,6 +378,7 @@ function createR2Mock(options: {
   let maxInFlight = 0;
   const head = vi.fn(async (key: string) => {
     if (options.missing?.has(key)) return null;
+    options.onHead?.(key);
     const body = options.bodies?.get(key);
     const size =
       options.headSizes?.get(key) ??
@@ -669,6 +671,86 @@ describe('Kilo SDK page R2 prefetch', () => {
       });
       expect(r2.head).not.toHaveBeenCalled();
       expect(r2.get).not.toHaveBeenCalled();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('re-reads compact inline message infos replaced during bounded enumeration R2 prefetch', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>([['reader-info', messageInfo('msg_reader', 200)]]);
+      // The inline message is inserted second so it is scanned before the R2-backed one,
+      // exposing compact_item_data projected before the prefetch await.
+      seedSession(sqlite, [
+        { id: 'msg_reader', created: 200, infoR2Key: 'reader-info', parts: [] },
+        { id: 'msg_stale', created: 100, parts: [] },
+      ]);
+      const updatedInfo = { ...messageInfo('msg_stale', 100), system: 'updated' };
+      const r2 = createR2Mock({
+        bodies,
+        onHead: key => {
+          if (key !== 'reader-info') return;
+          sqlite
+            .prepare('UPDATE ingest_items SET item_data = ? WHERE item_id = ?')
+            .run(JSON.stringify(updatedInfo), 'message/msg_stale');
+        },
+      });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({
+        messages: [
+          { info: updatedInfo, parts: [] },
+          { info: messageInfo('msg_reader', 200), parts: [] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('re-reads a compact inline part replaced during part-hydration R2 prefetch', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>([
+        ['part-r2', partInfo('msg_parts', 'prt_002', 'r2 text')],
+      ]);
+      seedSession(sqlite, [
+        {
+          id: 'msg_parts',
+          created: 100,
+          parts: [
+            { partId: 'prt_001', text: 'stale text' },
+            { partId: 'prt_002', text: 'r2 text', r2Key: 'part-r2' },
+          ],
+        },
+      ]);
+      const updatedPart = { ...partInfo('msg_parts', 'prt_001', 'updated text') };
+      const r2 = createR2Mock({
+        bodies,
+        onHead: key => {
+          if (key !== 'part-r2') return;
+          sqlite
+            .prepare('UPDATE ingest_items SET item_data = ? WHERE item_id = ?')
+            .run(JSON.stringify(updatedPart), 'part/msg_parts/prt_001');
+        },
+      });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({
+        messages: [
+          {
+            info: messageInfo('msg_parts', 100),
+            parts: [updatedPart, partInfo('msg_parts', 'prt_002', 'r2 text')],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
     } finally {
       sqlite.close();
     }

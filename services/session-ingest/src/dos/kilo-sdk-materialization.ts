@@ -619,6 +619,9 @@ async function enumerateBoundedKiloSdkMessageInfos(
         plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
           ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
           : undefined;
+      // The await above can interleave a concurrent DO write, so rows projected before it
+      // must re-read their inline bodies instead of trusting compact_item_data.
+      if (prefetch !== undefined) compactInlineEligible = false;
       try {
         for (const row of chunk) {
           const storageIdentity = parsePersistedKiloSdkMessageStorageIdentity(row.item_id);
@@ -981,6 +984,9 @@ async function hydrateKiloSdkMessageParts(
       plan.keys.length > 0 && budgetHasRoomForCandidate(budget)
         ? await createR2PrefetchWindow(r2, plan.keys, plan.maximumBytesByKey)
         : undefined;
+    // Chunk rows (and the stream's internal buffer) projected compact_item_data before this
+    // await, so a concurrent DO write may have replaced them; re-read inline parts via SQL.
+    if (localPrefetch !== undefined) compactInlineEligible = false;
     const chunkPrefetch: R2PrefetchLookup | undefined =
       prefetch !== undefined || localPrefetch !== undefined
         ? {

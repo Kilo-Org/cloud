@@ -46,7 +46,7 @@ const attempt = {
   owner_type: 'org' as const,
   owner_id: organizationId,
   github_app_type: 'standard' as const,
-  selected_installation_id: '44',
+  selected_installation_id: '44' as string | null,
   github_user_id: '12',
   eligible_installations: [candidate],
   completed_integration_id: null,
@@ -80,6 +80,7 @@ let consoleErrorSpy: jest.SpyInstance;
 beforeEach(() => {
   jest.resetAllMocks();
   consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  attempt.selected_installation_id = '44';
   mockedGetUser.mockResolvedValue({
     user: { id: 'oauth/user' },
     authFailedResponse: null,
@@ -98,7 +99,6 @@ test('records only server-authorized discovery candidates', async () => {
     stage: 'discover',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedDiscover.mockResolvedValue({
     identity: { id: '12', login: 'owner' },
@@ -129,7 +129,6 @@ test('rechecks GitHub and Kilo authority before completing confirmation', async 
     stage: 'confirm',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedVerify.mockResolvedValue({ identity: { id: '12', login: 'owner' }, candidate });
   mockedComplete.mockImplementation(async input => {
@@ -251,7 +250,6 @@ test('captures database failures while recording discovery', async () => {
     stage: 'discover',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedDiscover.mockResolvedValue({
     identity: { id: '12', login: 'owner' },
@@ -306,6 +304,23 @@ test('fails closed when destination administration was revoked', async () => {
   );
 });
 
+test('rejects confirmation when the attempt has no selected installation', async () => {
+  attempt.selected_installation_id = null;
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
+  );
+  expect(response.headers.get('location')).toContain('github_connection_error=invalid_selection');
+  expect(mockedVerify).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+});
+
 test('redirects a known organization attempt failure to its integration page', async () => {
   mockedConsumeState.mockResolvedValue({
     attemptId,
@@ -330,7 +345,6 @@ test('reports the discovery listing outcome at the page bound', async () => {
     stage: 'discover',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedDiscover.mockRejectedValue(
     new GitHubListingBudgetExceededError(
@@ -377,7 +391,6 @@ test('reports the confirmation listing outcome at the page bound', async () => {
     stage: 'confirm',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedVerify.mockRejectedValue(
     new GitHubListingBudgetExceededError(
@@ -404,7 +417,6 @@ test('reports a membership read at the bound as a generic connection failure', a
     stage: 'discover',
     verifierRef: 'ref',
     codeVerifier: 'verifier',
-    selectedInstallationId: candidate.installationId,
   });
   mockedDiscover.mockRejectedValue(
     new GitHubListingBudgetExceededError(

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
+import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   consumeGitHubConnectionOAuthState,
   createGitHubConnectionOAuthState,
@@ -42,11 +43,7 @@ describe('GitHub connection OAuth state', () => {
   test.each(['discover', 'confirm'] as const)(
     'round-trips a single-use %s state bound to its attempt and user',
     async stage => {
-      const created = await createGitHubConnectionOAuthState(
-        stage === 'confirm'
-          ? { attemptId, userId, stage, selectedInstallationId: '123' }
-          : { attemptId, userId, stage }
-      );
+      const created = await createGitHubConnectionOAuthState({ attemptId, userId, stage });
       const verifier = mockedSet.mock.calls[0]?.[1];
       if (typeof verifier !== 'string') throw new Error('Expected string verifier');
       expect(created.codeChallenge).toBe(createHash('sha256').update(verifier).digest('base64url'));
@@ -55,11 +52,35 @@ describe('GitHub connection OAuth state', () => {
         stage,
         verifierRef: expect.any(String),
         codeVerifier: verifier,
-        ...(stage === 'confirm' ? { selectedInstallationId: '123' } : {}),
       });
       await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toBeNull();
     }
   );
+
+  test('consumes a legacy confirm state that still carries selectedInstallationId', async () => {
+    const verifierRef = 'legacy-verifier-ref';
+    const legacyVerifier = 'legacy-verifier';
+    verifiers.set(githubConnectionPkceRedisKey(verifierRef), legacyVerifier);
+    const payload = Buffer.from(
+      JSON.stringify({
+        attemptId,
+        stage: 'confirm',
+        verifierRef,
+        selectedInstallationId: '123',
+      })
+    ).toString('base64url');
+    const state = await createOAuthState(`github-connection:${payload}`, userId, undefined, {
+      provider: 'github',
+    });
+
+    await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toEqual({
+      attemptId,
+      stage: 'confirm',
+      verifierRef,
+      selectedInstallationId: '123',
+      codeVerifier: legacyVerifier,
+    });
+  });
 
   test('does not consume state presented by another Kilo user', async () => {
     const created = await createGitHubConnectionOAuthState({

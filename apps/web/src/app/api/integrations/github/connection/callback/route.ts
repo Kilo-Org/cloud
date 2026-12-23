@@ -147,11 +147,7 @@ export async function GET(request: NextRequest) {
       url.searchParams.set('github_connection_attempt', attempt.id);
       return NextResponse.redirect(url);
     }
-    if (
-      !attempt.selected_installation_id ||
-      state.selectedInstallationId !== attempt.selected_installation_id
-    )
-      return redirect(path, 'invalid_selection');
+    if (!attempt.selected_installation_id) return redirect(path, 'invalid_selection');
     stage = 'verify_installation_authorization';
     const proof = await verifyGitHubInstallationAuthorization({
       accessToken: oauth.accessToken,

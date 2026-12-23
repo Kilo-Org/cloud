@@ -185,11 +185,13 @@ export function disconnectSequentially(
   return step(0);
 }
 
-async function closeSftpQuietly(ssh: SshModule, sftpId: string): Promise<void> {
+async function closeSftpQuietly(ssh: SshModule, sftpId: string): Promise<boolean> {
   try {
     await ssh.closeSftp(sftpId);
+    return true;
   } catch {
     // SFTP channel already closed or native method unavailable.
+    return false;
   }
 }
 
@@ -231,13 +233,17 @@ export async function disconnectNativeSessions(
   }
 
   const forwardResults: boolean[] = [];
+  const sftpResults: boolean[] = [];
   await Promise.all([
     ...[...forwardIds].map(async forwardId => {
       forwardResults.push(await stopForwardQuietly(ssh, forwardId));
     }),
-    ...[...sftpIds].map(sftpId => closeSftpQuietly(ssh, sftpId)),
+    ...[...sftpIds].map(async sftpId => {
+      sftpResults.push(await closeSftpQuietly(ssh, sftpId));
+    }),
   ]);
   const forwardsStopped = forwardResults.every(Boolean);
+  const sftpsClosed = sftpResults.every(Boolean);
 
   let forwardsVerified = false;
   if (forwardIds.size === 0) {
@@ -268,5 +274,5 @@ export async function disconnectNativeSessions(
     }
   }
 
-  return forwardsStopped && forwardsVerified && sessionsVerified;
+  return forwardsStopped && sftpsClosed && forwardsVerified && sessionsVerified;
 }

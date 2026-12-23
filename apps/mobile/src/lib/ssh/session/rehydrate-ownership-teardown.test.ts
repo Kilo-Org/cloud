@@ -401,6 +401,7 @@ describe('SSH rehydration ownership teardown invariants', () => {
     const authEpoch = currentAuthEpoch();
     live.set('stable-app', liveEntry('stable-app', authEpoch, 'stable-native'));
     live.set('changed-app', liveEntry('changed-app', authEpoch, 'old-native'));
+    live.set('stale-app', liveEntry('stale-app', authEpoch, 'gone-native'));
 
     const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
     await listStarted.promise;
@@ -413,10 +414,11 @@ describe('SSH rehydration ownership teardown invariants', () => {
 
     const result = await pending;
 
-    expect(result.closed).toBe(0);
+    expect(result.closed).toBe(1);
     expect(live.get('stable-app')?.nativeSessionId).toBe('stable-native');
     expect(live.get('changed-app')).toBe(changed);
     expect(changed.nativeSessionId).toBe('fresh-native');
+    expect(live.get('stale-app')?.nativeSessionId).toBeNull();
   });
 
   it('omits an adopted session closed before owner verification and stops its forwards as orphans', async () => {

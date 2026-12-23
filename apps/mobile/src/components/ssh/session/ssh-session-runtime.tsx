@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 
 import { useAuth } from '@/lib/auth/auth-context';
 import { startSshBackgroundSessions } from '@/lib/ssh/background';
@@ -29,24 +30,38 @@ export function SshSessionRuntime() {
     }
     setActiveSshAccountUserId(utsUserId);
     let cancelled = false;
+    let inFlight = false;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const run = async (): Promise<void> => {
-      await rehydrateSshSessions({ ownerUserId: utsUserId, authEpoch });
-      if (cancelled || sessionsRehydrated()) {
+      if (cancelled || inFlight) {
         return;
       }
-      if (retries >= MAX_REHYDRATION_RETRIES) {
+      inFlight = true;
+      try {
+        await rehydrateSshSessions({ ownerUserId: utsUserId, authEpoch });
+      } finally {
+        inFlight = false;
+      }
+      if (cancelled || sessionsRehydrated() || retries >= MAX_REHYDRATION_RETRIES) {
         return;
       }
       retries += 1;
       timer = setTimeout(() => {
+        timer = null;
         void run();
       }, reconnectDelayMs(retries));
     };
+    const appStateSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active' && !cancelled && !sessionsRehydrated() && timer === null) {
+        retries = 0;
+        void run();
+      }
+    });
     void run();
     return () => {
       cancelled = true;
+      appStateSub.remove();
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;

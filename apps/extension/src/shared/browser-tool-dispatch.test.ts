@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies, max-classes-per-file, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
+/* eslint-disable import/max-dependencies, max-classes-per-file, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test -- Fake browser-tool sessions and isolated probes return verbatim responses per request kind for assertions, and the coverage test inspects every handler family's tool names. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
@@ -664,9 +664,12 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
       toolName: 'browser_take_screenshot',
     });
 
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toStrictEqual({
+      ok: true,
+      value: { dataUrl: 'data:image/png;base64,bWFza2Vk', mediaType: 'image/png' },
+    });
     expect(staleReadFrames).not.toHaveBeenCalled();
-    expect(fillRect).toHaveBeenCalledWith(10, 20, 30, 40);
+    expect(fillRect).toHaveBeenCalledExactlyOnceWith(10, 20, 30, 40);
   });
 
   it('fails closed when the viewport resizes between the pre- and post-capture mask probes', async () => {

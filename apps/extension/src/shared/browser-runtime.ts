@@ -4370,12 +4370,26 @@ export const createBrowserRuntime = ({
 
   const withheldOriginsFor = async (
     readFrames: () => Promise<AgentFrameInventory>,
-    authorized: readonly BrowserGrant[]
-  ): Promise<readonly string[]> => {
-    const { frames } = await readFrames();
+    authorized: readonly BrowserGrant[],
+    fallbackReadFrames?: () => Promise<AgentFrameInventory>
+  ): Promise<readonly string[] | undefined> => {
     const readable = authorized.filter(grant => grant.class === 'read').map(grant => grant.origin);
+    const fresh = await readFrames();
 
-    return withheldFramesOf(frames, readable).map(frame => frame.origin);
+    if (fresh.complete) {
+      return withheldFramesOf(fresh.frames, readable).map(frame => frame.origin);
+    }
+
+    // A failed read cannot prove there are no withheld frames: keep the call's earlier complete inventory when it has one.
+    if (fallbackReadFrames !== undefined) {
+      const fallback = await fallbackReadFrames();
+
+      if (fallback.complete) {
+        return withheldFramesOf(fallback.frames, readable).map(frame => frame.origin);
+      }
+    }
+
+    return undefined;
   };
 
   /**
@@ -6299,16 +6313,20 @@ export const createBrowserRuntime = ({
 
           // The navigation ran on a tab this call opened, so the agent's withheld frames are read from it: a plain
           // Return here would tell the model nothing about the frames it could not read.
-          return agentContext === undefined
-            ? { kind: 'result', result: { ok: true, value: opened } }
-            : {
-                kind: 'result',
-                result: { ok: true, value: opened },
-                withheldFrames: await withheldOriginsFor(
-                  createAgentFrameReader(runSession),
-                  agentContext.authorized
-                ),
-              };
+          if (agentContext === undefined) {
+            return { kind: 'result', result: { ok: true, value: opened } };
+          }
+
+          const openedWithheld = await withheldOriginsFor(
+            createAgentFrameReader(runSession),
+            agentContext.authorized
+          );
+
+          return {
+            kind: 'result',
+            result: { ok: true, value: opened },
+            ...(openedWithheld === undefined ? {} : { withheldFrames: openedWithheld }),
+          };
         }
 
         // An approved navigate to an attachment keeps its file and still answers `ERR_ABORTED`: that is a success with no page change, not a failure.
@@ -6405,12 +6423,18 @@ export const createBrowserRuntime = ({
         }
 
         // Frames can attach or navigate while any tool runs, so the withheld report reads the tree fresh after the call.
+        // A failed fresh read falls back to the call's preflight inventory when the call drove the same tab.
         const withheldReader = createAgentFrameReader(runSession);
+        const withheldFrames = await withheldOriginsFor(
+          withheldReader,
+          agentContext.authorized,
+          runTabId === tabId ? readFrames : undefined
+        );
 
         return {
           kind: 'result',
           result: finalResult,
-          withheldFrames: await withheldOriginsFor(withheldReader, agentContext.authorized),
+          ...(withheldFrames === undefined ? {} : { withheldFrames }),
         };
       } catch (error) {
         // A throw before the tool ran leaves the tab this call opened unused: close it rather than orphan it.

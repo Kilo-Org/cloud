@@ -765,6 +765,36 @@ describe('agent browser calls', () => {
     ]);
   });
 
+  it('keeps the preflight withheldFrames when the post-call frame tree read fails', async () => {
+    const { cdp, runtime } = await createHarness();
+    let frameTreeReads = 0;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': () => {
+        frameTreeReads += 1;
+
+        if (frameTreeReads === 1) {
+          return frameTreePayload(`${MAIN_ORIGIN}/dashboard`);
+        }
+
+        throw new Error('Page.getFrameTree failed');
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    const { result, withheldFrames } = expectResult(outcome, 'expected a snapshot result');
+
+    expect(String(result.value)).toContain(`[origin withheld: ${FRAME_ORIGIN}]`);
+    expect(withheldFrames).toStrictEqual([FRAME_ORIGIN]);
+  });
+
   it('splices the iframe in once its origin is approved and still drops its withheld console entries', async () => {
     const { cdp, runtime } = await createHarness();
     const authorized = [readGrant, { class: 'read' as const, origin: FRAME_ORIGIN }];

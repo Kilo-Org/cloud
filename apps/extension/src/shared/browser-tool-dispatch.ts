@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One dispatch table owns handler coverage, contract validation and backend routing; splitting it would scatter the tool boundary. */
+/* eslint-disable import/max-dependencies, max-lines -- One dispatch table owns handler coverage, contract validation and backend routing, and shares its agent frame and screenshot helpers across tool families; splitting it would scatter the tool boundary. */
 import { BROWSER_TOOL_CONTRACT, KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolContractEntry } from './browser-tool-contract';
 import {
@@ -321,7 +321,11 @@ export const runKiloBrowserTool = async ({
       // The pre-capture probe overlaps the capture; the post-capture probe runs once the pixels exist.
       const prePromise = probeFresh();
       const capturePromise = session.callTool(toolName, parsedArgs.data, baseScope);
-      const postPromise = capturePromise.then(() => probeFresh());
+      const postPromise = (async () => {
+        await capturePromise;
+
+        return probeFresh();
+      })();
       const [result, pre, post] = await Promise.all([capturePromise, prePromise, postPromise]);
 
       if (!result.ok) {

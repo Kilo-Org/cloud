@@ -398,6 +398,7 @@ describe('redactSensitive', () => {
       ['note="bad token:" password="hunter2" dir="C:\\\\"', 'hunter2'],
       ["note='bad token:' password='hunter2' msg=\"don't\"", 'hunter2'],
       ["note='bad token:' password='hunter2' info=can't", 'hunter2'],
+      [`note='can't token:' status=ok ${'a'.repeat(260)} password='hunter2'`, 'hunter2'],
       ["note='bad token:' password='my-pass'", 'my-pass'],
       ["note='bad token:' password='hunter2' status='success'", 'hunter2'],
       ['note="bad token:" password="hunter2" status=\'success\' note2="\'"', 'hunter2'],

@@ -529,6 +529,17 @@ export function isClosingDelimiterQuote(
           (escapeDepth === 1 && bs % 4 === 1) ||
           (escapeDepth === 3 && bs % 8 === 3);
         if (matchesDepth) {
+          const isWordApostrophe =
+            quote === "'" &&
+            escapeDepth === 0 &&
+            bs === 0 &&
+            i > 0 &&
+            /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
+            /[A-Za-z]/.test(text[i + 1] ?? '');
+          if (isWordApostrophe) {
+            i -= 1;
+            continue;
+          }
           let before = i - bs - 1;
           while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) before -= 1;
           const prev = text[before];

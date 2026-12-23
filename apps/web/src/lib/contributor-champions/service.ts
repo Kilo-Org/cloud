@@ -75,6 +75,7 @@ const CONTRIBUTOR_TIER_SCHEMA = z.enum([
 type ContributorTier = (typeof CONTRIBUTOR_TIERS)[keyof typeof CONTRIBUTOR_TIERS];
 
 import { TIER_CREDIT_USD } from './constants';
+import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
 
@@ -975,9 +976,7 @@ export async function upsertContributorSelectedTier(input: {
 
 export async function getContributorChampionReviewQueue(): Promise<LeaderboardRow[]> {
   const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(
-    row => row.enrolledTier === null && row.enrolledAt === null && row.contributions90d > 0
-  );
+  return leaderboard.filter(isReviewQueueContributorRow);
 }
 
 export async function enrollContributorChampion(input: {
@@ -1118,7 +1117,7 @@ export async function upgradeContributorChampionTier(input: {
 
 export async function getEnrolledContributorChampions(): Promise<LeaderboardRow[]> {
   const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(row => row.enrolledTier !== null || row.enrolledAt !== null);
+  return leaderboard.filter(isEnrolledContributorRow);
 }
 
 export async function refreshContributorChampionCredits(): Promise<CreditRefreshSummary> {

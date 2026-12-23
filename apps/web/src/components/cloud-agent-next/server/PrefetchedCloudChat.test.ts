@@ -10,52 +10,33 @@ const kiloSessionId = 'ses_12345678901234567890123456';
 const cloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000001';
 const organizationId = '00000000-0000-4000-8000-0000000000aa';
 
-const mockGetSession = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockIngestPage = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
-const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockLoadAuthorizedCliSession = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockReadRuntimeState = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockBuildSession = jest.fn<(...args: unknown[]) => unknown>();
+const mockReadCliMessagesPage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockReadPersonalPage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockReadOrgPage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
 const mockAfter = jest.fn();
 const mockCreateTRPCContext = jest.fn<() => Promise<{ user: { id: string } }>>();
-const mockGetSessionOptions: Array<{ signal?: AbortSignal } | undefined> = [];
-const mockIngestPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
-const mockCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
-const mockOrgCloudPageOptions: Array<{ signal?: AbortSignal } | undefined> = [];
 
 jest.mock('next/server', () => ({ after: mockAfter }));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: () => mockCreateTRPCContext(),
 }));
-jest.mock('@/routers/root-router', () => ({
-  rootRouter: {
-    createCaller: (_context: unknown, options?: { signal?: AbortSignal }) => ({
-      cliSessionsV2: {
-        getWithRuntimeState: (input: unknown) => {
-          mockGetSessionOptions.push(options);
-          return mockGetSession(input);
-        },
-        getSessionMessagesPage: (input: unknown) => {
-          mockIngestPageOptions.push(options);
-          return mockIngestPage(input);
-        },
-      },
-      cloudAgentNext: {
-        getSessionMessagesPage: (input: unknown) => {
-          mockCloudPageOptions.push(options);
-          return mockCloudPage(input);
-        },
-      },
-      organizations: {
-        cloudAgentNext: {
-          getSessionMessagesPage: (input: unknown) => {
-            mockOrgCloudPageOptions.push(options);
-            return mockOrgCloudPage(input);
-          },
-        },
-      },
-    }),
-  },
+jest.mock('@/routers/cli-sessions-v2-router', () => ({
+  loadAuthorizedCliSession: (...args: unknown[]) => mockLoadAuthorizedCliSession(...args),
+  readCliSessionRuntimeState: (...args: unknown[]) => mockReadRuntimeState(...args),
+  buildCliSessionWithRuntimeState: (...args: unknown[]) => mockBuildSession(...args),
+  readCliSessionMessagesPageForSession: (...args: unknown[]) => mockReadCliMessagesPage(...args),
+}));
+jest.mock('@/routers/cloud-agent-next-router', () => ({
+  readCloudAgentSessionMessagesPageForSession: (...args: unknown[]) =>
+    mockReadPersonalPage(...args),
+}));
+jest.mock('@/routers/organizations/organization-cloud-agent-next-router', () => ({
+  readOrganizationCloudAgentSessionMessagesPage: (...args: unknown[]) => mockReadOrgPage(...args),
 }));
 
 let PrefetchedCloudChat: typeof PrefetchedCloudChatComponent;
@@ -64,8 +45,9 @@ beforeAll(async () => {
   ({ PrefetchedCloudChat } = await import('./PrefetchedCloudChat'));
 });
 
-function session(overrides: Record<string, unknown> = {}) {
+function sessionRow(overrides: Record<string, unknown> = {}) {
   return {
+    session_id: kiloSessionId,
     cloud_agent_session_id: cloudAgentSessionId,
     title: 'Chat',
     organization_id: null,
@@ -77,6 +59,10 @@ function session(overrides: Record<string, unknown> = {}) {
     total_cost_microdollars: 0,
     ...overrides,
   };
+}
+
+function loaded(overrides: Record<string, unknown> = {}) {
+  return { session: sessionRow(overrides) };
 }
 
 function previewPage() {
@@ -106,6 +92,10 @@ function previewPage() {
   };
 }
 
+async function flushTicks(count = 12) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
+}
+
 async function seededPage(organization: string | null) {
   const element = await PrefetchedCloudChat({
     sessionId: kiloSessionId,
@@ -129,81 +119,123 @@ describe('chat server prefetch', () => {
     mockAfter.mockClear();
     mockCreateTRPCContext.mockReset();
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'oauth/test' } });
-    mockGetSessionOptions.length = 0;
-    mockIngestPageOptions.length = 0;
-    mockCloudPageOptions.length = 0;
-    mockOrgCloudPageOptions.length = 0;
-    mockGetSession.mockReset();
-    mockIngestPage.mockReset();
-    mockCloudPage.mockReset();
-    mockOrgCloudPage.mockReset();
-    mockCloudPage.mockResolvedValue(previewPage());
-    mockOrgCloudPage.mockResolvedValue(previewPage());
+    mockLoadAuthorizedCliSession.mockReset();
+    mockLoadAuthorizedCliSession.mockResolvedValue(loaded());
+    mockReadRuntimeState.mockReset();
+    mockReadRuntimeState.mockResolvedValue(null);
+    mockBuildSession.mockReset();
+    mockBuildSession.mockImplementation((row, runtimeState) => ({
+      ...(row as ReturnType<typeof loaded>).session,
+      runtimeState: runtimeState ?? null,
+      associatedPr: null,
+    }));
+    mockReadCliMessagesPage.mockReset();
+    mockReadPersonalPage.mockReset();
+    mockReadOrgPage.mockReset();
+    mockReadPersonalPage.mockResolvedValue(previewPage());
+    mockReadOrgPage.mockResolvedValue(previewPage());
   });
 
   it('seeds a Cloud Agent chat from the preview history the browser reads', async () => {
-    mockGetSession.mockResolvedValue(session());
-
     const page = await seededPage(null);
 
-    expect(mockCloudPage).toHaveBeenCalledWith({
-      sessionId: cloudAgentSessionId,
-      toolDisplay: 'preview',
-      limit: 100,
-    });
-    expect(mockIngestPage).not.toHaveBeenCalled();
+    expect(mockLoadAuthorizedCliSession).toHaveBeenCalledTimes(1);
+    expect(mockReadPersonalPage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rootKiloSessionId: kiloSessionId,
+        input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 100 },
+      })
+    );
+    expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
     expect(page?.messages).toHaveLength(1);
   });
 
-  it('reads an organization Cloud Agent chat through the organization procedure', async () => {
-    mockGetSession.mockResolvedValue(session({ organization_id: organizationId }));
+  it('reads an organization Cloud Agent chat through the organization helper', async () => {
+    mockLoadAuthorizedCliSession.mockResolvedValue(loaded({ organization_id: organizationId }));
 
     await seededPage(organizationId);
 
-    expect(mockOrgCloudPage).toHaveBeenCalledWith({
-      sessionId: cloudAgentSessionId,
-      toolDisplay: 'preview',
-      limit: 100,
-      organizationId,
-    });
-    expect(mockCloudPage).not.toHaveBeenCalled();
+    expect(mockReadOrgPage).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        sessionId: cloudAgentSessionId,
+        toolDisplay: 'preview',
+        limit: 100,
+        organizationId,
+      },
+      expect.anything()
+    );
+    expect(mockReadPersonalPage).not.toHaveBeenCalled();
+  });
+
+  it('starts runtime-state and transcript reads concurrently for Cloud Agent sessions', async () => {
+    const runtime = Promise.withResolvers<unknown>();
+    const transcript = Promise.withResolvers<unknown>();
+    mockReadRuntimeState.mockReturnValue(runtime.promise);
+    mockReadPersonalPage.mockReturnValue(transcript.promise);
+
+    const pending = seededPage(null);
+    try {
+      await flushTicks();
+      // Both legs must be in flight before either one resolves.
+      expect(mockReadRuntimeState).toHaveBeenCalledTimes(1);
+      expect(mockReadPersonalPage).toHaveBeenCalledTimes(1);
+      expect(mockReadPersonalPage.mock.calls[0]?.[1]).toMatchObject({
+        rootKiloSessionId: kiloSessionId,
+      });
+
+      runtime.resolve({ environmentId: 'env_1' });
+      transcript.resolve(previewPage());
+      const page = await pending;
+      expect(page?.messages).toHaveLength(1);
+    } finally {
+      runtime.resolve(null);
+      transcript.resolve(previewPage());
+      await pending.catch(() => undefined);
+    }
   });
 
   it('keeps the session-ingest page for chats without a Cloud Agent workspace', async () => {
-    mockGetSession.mockResolvedValue(session({ cloud_agent_session_id: null }));
-    mockIngestPage.mockResolvedValue({
+    mockLoadAuthorizedCliSession.mockResolvedValue(loaded({ cloud_agent_session_id: null }));
+    mockReadCliMessagesPage.mockResolvedValue({
       kiloSessionId,
       history: { messages: [], nextCursor: null, omittedItemCount: 0 },
     });
 
     await seededPage(null);
 
-    expect(mockIngestPage).toHaveBeenCalledTimes(1);
-    expect(mockCloudPage).not.toHaveBeenCalled();
+    expect(mockReadRuntimeState).not.toHaveBeenCalled();
+    expect(mockReadCliMessagesPage).toHaveBeenCalledTimes(1);
+    expect(mockReadCliMessagesPage.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ session_id: kiloSessionId })
+    );
+    expect(mockReadPersonalPage).not.toHaveBeenCalled();
   });
 
   it('seeds nothing for a chat in another account context', async () => {
-    mockGetSession.mockResolvedValue(session({ organization_id: organizationId }));
+    mockLoadAuthorizedCliSession.mockResolvedValue(null);
 
     expect(await seededPage(null)).toBeUndefined();
-    expect(mockCloudPage).not.toHaveBeenCalled();
-    expect(mockOrgCloudPage).not.toHaveBeenCalled();
+    expect(mockReadRuntimeState).not.toHaveBeenCalled();
+    expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
+    expect(mockReadPersonalPage).not.toHaveBeenCalled();
+    expect(mockReadOrgPage).not.toHaveBeenCalled();
   });
 
   it('seeds nothing when the history read answers a typed failure', async () => {
-    mockGetSession.mockResolvedValue(session());
-    mockCloudPage.mockResolvedValue({
+    mockReadPersonalPage.mockResolvedValue({
       kind: 'invalid_data',
       message: 'Session history is unavailable',
     });
 
     expect(await seededPage(null)).toBeUndefined();
-    expect(mockCloudPage).toHaveBeenCalledTimes(1);
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(1);
   });
 
   it('does not capture a typed transcript timeout if it rejects before the prefetch cutoff', async () => {
-    mockGetSession.mockResolvedValue(session({ cloud_agent_session_id: null }));
-    mockIngestPage.mockRejectedValue(
+    mockLoadAuthorizedCliSession.mockResolvedValue(loaded({ cloud_agent_session_id: null }));
+    mockReadCliMessagesPage.mockRejectedValue(
       new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause: new ServiceFetchTimeoutError(8_000) })
     );
 
@@ -212,64 +244,92 @@ describe('chat server prefetch', () => {
   });
 
   it('still captures unexpected transcript unavailability', async () => {
-    mockGetSession.mockResolvedValue(session({ cloud_agent_session_id: null }));
+    mockLoadAuthorizedCliSession.mockResolvedValue(loaded({ cloud_agent_session_id: null }));
     const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-    mockIngestPage.mockRejectedValue(error);
+    mockReadCliMessagesPage.mockRejectedValue(error);
 
     expect(await seededPage(null)).toBeUndefined();
     expect(mockCaptureException).toHaveBeenCalledWith(error);
   });
 
-  it('aborts the in-flight runtime read at the deadline without scheduling after()', async () => {
+  it('aborts both in-flight legs at the deadline without scheduling after()', async () => {
     const runtime = Promise.withResolvers<unknown>();
-    mockGetSession.mockReturnValue(runtime.promise);
+    const transcript = Promise.withResolvers<unknown>();
+    mockReadRuntimeState.mockReturnValue(runtime.promise);
+    mockReadPersonalPage.mockReturnValue(transcript.promise);
     jest.useFakeTimers();
     try {
       const pending = seededPage(null);
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushTicks();
+      expect(mockReadRuntimeState).toHaveBeenCalledTimes(1);
+      expect(mockReadPersonalPage).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1_500);
 
       expect(await pending).toBeUndefined();
       expect(mockAfter).not.toHaveBeenCalled();
-      expect(mockGetSessionOptions[0]?.signal?.aborted).toBe(true);
+      const runtimeSignal = mockReadRuntimeState.mock.calls[0]?.[2] as AbortSignal | undefined;
+      expect(runtimeSignal?.aborted).toBe(true);
+      const transcriptOptions = mockReadPersonalPage.mock.calls[0]?.[1] as {
+        signal?: AbortSignal;
+      };
+      expect(transcriptOptions.signal?.aborted).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();
 
-      runtime.resolve(session());
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(mockCloudPage).not.toHaveBeenCalled();
-      expect(mockIngestPage).not.toHaveBeenCalled();
+      runtime.resolve({ environmentId: 'env_1' });
+      transcript.resolve(previewPage());
+      await flushTicks();
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
+      runtime.resolve(null);
+      transcript.resolve(previewPage());
       jest.useRealTimers();
     }
   });
 
-  it('aborts an in-flight transcript read at the deadline and skips continuation pages', async () => {
-    mockGetSession.mockResolvedValue(session());
+  it('aborts the sibling leg and reports an unexpected early failure', async () => {
+    const runtime = Promise.withResolvers<unknown>();
     const transcript = Promise.withResolvers<unknown>();
-    mockCloudPage.mockReturnValue(transcript.promise);
-    jest.useFakeTimers();
+    const error = new Error('runtime exploded');
+    mockReadRuntimeState.mockReturnValue(runtime.promise);
+    mockReadPersonalPage.mockReturnValue(transcript.promise);
     try {
       const pending = seededPage(null);
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await jest.advanceTimersByTimeAsync(1_500);
+      await flushTicks();
+      expect(mockReadRuntimeState).toHaveBeenCalledTimes(1);
+      expect(mockReadPersonalPage).toHaveBeenCalledTimes(1);
 
+      runtime.reject(error);
       expect(await pending).toBeUndefined();
-      expect(mockAfter).not.toHaveBeenCalled();
-      expect(mockCloudPageOptions[0]?.signal?.aborted).toBe(true);
-      expect(mockCaptureException).not.toHaveBeenCalled();
-
+      const transcriptOptions = mockReadPersonalPage.mock.calls[0]?.[1] as {
+        signal?: AbortSignal;
+      };
+      expect(transcriptOptions.signal?.aborted).toBe(true);
+      expect(mockCaptureException).toHaveBeenCalledWith(error);
+    } finally {
       transcript.resolve(previewPage());
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(mockCloudPage).toHaveBeenCalledTimes(1);
+      await flushTicks();
+    }
+  });
+
+  it('aborts the sibling leg without reporting or seeding on an expected early failure', async () => {
+    const runtime = Promise.withResolvers<unknown>();
+    const transcript = Promise.withResolvers<unknown>();
+    mockReadRuntimeState.mockReturnValue(runtime.promise);
+    mockReadPersonalPage.mockReturnValue(transcript.promise);
+    try {
+      const pending = seededPage(null);
+      await flushTicks();
+      expect(mockReadRuntimeState).toHaveBeenCalledTimes(1);
+      expect(mockReadPersonalPage).toHaveBeenCalledTimes(1);
+
+      transcript.reject(new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' }));
+      expect(await pending).toBeUndefined();
+      const runtimeSignal = mockReadRuntimeState.mock.calls[0]?.[2] as AbortSignal | undefined;
+      expect(runtimeSignal?.aborted).toBe(true);
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
-      jest.useRealTimers();
+      runtime.resolve(null);
+      await flushTicks();
     }
   });
 
@@ -286,9 +346,8 @@ describe('chat server prefetch', () => {
       expect(mockAfter).not.toHaveBeenCalled();
 
       context.resolve({ user: { id: 'oauth/test' } });
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(mockGetSession).not.toHaveBeenCalled();
+      await flushTicks();
+      expect(mockLoadAuthorizedCliSession).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();

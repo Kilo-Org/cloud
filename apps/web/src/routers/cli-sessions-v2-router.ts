@@ -56,6 +56,7 @@ import {
 } from '@/lib/cloud-agent-next/scoped-personal-delete';
 import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -220,8 +221,7 @@ async function prepareRuntimeSessionRead(
   organizationId: string | null,
   cloudAgentSessionId: string
 ) {
-  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-    headers: ctx.headersList,
+  const token = await createCloudAgentControlToken(ctx.user, ctx.headersList, {
     organizationId: organizationId ?? undefined,
     tokenSource: 'cloud-agent',
   });
@@ -715,6 +715,310 @@ async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenan
   const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
   return session;
+}
+
+type RuntimeSessionState = z.infer<typeof baseGetSessionNextOutputSchema> | null;
+
+async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
+  const [row] = await db
+    .select({
+      session: cli_sessions_v2,
+      ...latestRunFields,
+      ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+    })
+    .from(cli_sessions_v2)
+    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
+    .limit(1);
+  return row;
+}
+
+export type AuthorizedCliSessionRow = NonNullable<
+  Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
+>;
+
+/**
+ * Loads a user's session row and verifies access to its tenant once. Returns
+ * null when the row belongs to another account scope, before any tenant or
+ * upstream read runs.
+ */
+export async function loadAuthorizedCliSession(
+  ctx: TRPCContext,
+  sessionId: string,
+  organizationId: string | null
+): Promise<AuthorizedCliSessionRow | null> {
+  const row = await loadCliSessionWithMetadata(sessionId, ctx.user.id);
+  if (!row) throw sessionNotFound();
+  if ((row.session.organization_id ?? null) !== organizationId) return null;
+  await assertCliSessionTenant(ctx, row.session.organization_id);
+  return row;
+}
+
+export function buildCliSessionWithRuntimeState(
+  row: AuthorizedCliSessionRow,
+  runtimeState: RuntimeSessionState
+) {
+  const { session } = row;
+  return {
+    session_id: session.session_id,
+    title: session.title,
+    cloud_agent_session_id: session.cloud_agent_session_id,
+    cloud_agent_worktree_id: session.cloud_agent_worktree_id
+      ? cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id)
+      : null,
+    organization_id: session.organization_id ?? null,
+    profile_id: session.profile_id ?? null,
+    git_url: session.git_url ?? null,
+    git_branch: session.git_branch ?? runtimeState?.branchName ?? null,
+    created_on_platform: session.created_on_platform,
+    created_at: session.created_at,
+    updated_at: session.updated_at,
+    version: session.version,
+    total_cost_microdollars: session.total_cost_microdollars,
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+    runtimeState,
+    prLinkVerificationKey:
+      row.pr_from_workspace === true ? undefined : getPrLinkVerificationKey(session),
+    associatedPr: formatAssociatedPr(
+      {
+        platform: session.platform,
+        pr_url: session.pr_url,
+        pr_number: session.pr_number,
+        updated_at: session.updated_at,
+        git_url: session.git_url,
+        pr_link_verified_at: session.pr_link_verified_at,
+      },
+      row
+    ),
+  };
+}
+
+/**
+ * Reads the Durable Object runtime state for an already-authorized session.
+ * Failures follow the public procedure's error contract: missing runtimes are
+ * null, transient failures are SERVICE_UNAVAILABLE, and other failures are
+ * INTERNAL_SERVER_ERROR.
+ */
+export async function readCliSessionRuntimeState(
+  ctx: TRPCContext,
+  session: CliSessionV2,
+  signal?: AbortSignal
+): Promise<RuntimeSessionState> {
+  throwIfCallerAborted(signal);
+  let runtimeState: RuntimeSessionState = null;
+
+  if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
+    const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
+    const cloudAgentSessionId = session.cloud_agent_session_id;
+    const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
+    // Mint the control token before entering the Worker-error catch so local
+    // resource-delegation refusals (401/403/503) propagate unchanged instead
+    // of being translated to INTERNAL_SERVER_ERROR. A native UTS bearer reading an
+    // organization session forwards itself as that control token, which rechecks the
+    // organization binding, membership and SSO policy.
+    const readRuntime = nativeUts
+      ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
+      : useUts
+        ? () => readPersonalUtsSession(ctx, cloudAgentSessionId, signal)
+        : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
+    throwIfCallerAborted(signal);
+    try {
+      const runtimeRead = readRuntime();
+      runtimeState =
+        signal === undefined || useUts
+          ? await runtimeRead
+          : await untilAborted(runtimeRead, signal);
+    } catch (error) {
+      throwIfCallerAborted(signal, error);
+      if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
+      // Only swallow "not found" errors - these indicate legacy sessions
+      // For transient errors (network, timeout, 5xx), re-throw so the client can retry
+      if (isSessionNotFoundError(error)) {
+        console.log(
+          `Session ${session.session_id} not found in cloud-agent DO - treating as legacy session`
+        );
+        // runtimeState stays null
+      } else if (isTransientRuntimeError(error)) {
+        console.error(
+          `Session runtime state temporarily unavailable for session ${session.session_id}:`,
+          error instanceof Error ? error.message : error
+        );
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session runtime state is temporarily unavailable',
+          cause: error,
+        });
+      } else {
+        console.error(
+          `Failed to fetch runtime state for session ${session.session_id}:`,
+          error instanceof Error ? error.message : error
+        );
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch session runtime state',
+          cause: error,
+        });
+      }
+    }
+  } else if (session.cloud_agent_session_id) {
+    console.debug('Stored runtime identifier is unsupported; returning historical metadata');
+  }
+
+  return runtimeState;
+}
+
+/**
+ * Reads one bounded transcript page for an already-authorized session.
+ * Parses the input through the procedure schema so continuation inputs keep
+ * its defaults.
+ */
+export async function readCliSessionMessagesPageForSession(
+  ctx: TRPCContext,
+  session: CliSessionV2,
+  rawInput: z.input<typeof getSessionMessagesPageInputSchema>,
+  signal?: AbortSignal
+) {
+  const input = getSessionMessagesPageInputSchema.parse(rawInput);
+  throwIfCallerAborted(signal);
+
+  // The first page also carries what the stream would replay first: the
+  // event-log watermark, so the transport can use `fromId` on its first
+  // WebSocket connect instead of `replay=false`, and the preparation
+  // attempts, so the transcript shows those rows before the stream does.
+  // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
+  // opted-in UTS reads fail the request rather than falling back to legacy.
+  const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
+  const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
+    ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
+    : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
+
+  // One upstream deadline covers the credential mint and the transcript
+  // fetch: a cold UTS mint spends the same budget as the fetch, and the two
+  // serialized would each get a fresh one and break the live CLI's 15s
+  // replay deadline. The stream-state read above is independent and starts
+  // beside them, not after the mint. A mobile caller's procedure window may
+  // already be partly spent; the read may not end after it.
+  const fetchStartedAt = Date.now();
+  const mobileReadBudgetMs = controlPlaneReadBudgetMs(ctx);
+  const fetchDeadlineAt = Math.min(
+    fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+    mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
+  );
+
+  const pagePromise = (async () => {
+    try {
+      const credentialWork = withinBudget(
+        sessionIngestUserCredential(ctx, session.organization_id, 'read'),
+        fetchDeadlineAt - Date.now(),
+        'credential'
+      );
+      const credential =
+        signal === undefined ? await credentialWork : await untilAborted(credentialWork, signal);
+      return await fetchSessionMessagesPage(input.session_id, credential, {
+        limit: input.limit,
+        ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+        ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+        budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
+        ...(signal === undefined ? {} : { signal }),
+      });
+    } catch (error) {
+      // A caller that gave up is not an upstream failure: answer its abort
+      // as a filtered client error without logging a timeout or a defect.
+      throwIfCallerAborted(signal, error);
+      // A refusal from the credential helper already carries its own
+      // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
+      if (error instanceof TRPCError) throw error;
+      // Match the existing `getSessionMessages` error contract: surface a
+      // stable code the client can map without inferring retry semantics
+      // from the worker's text — a budget expiry or a worker 503 as the
+      // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
+      // anything else as `INTERNAL_SERVER_ERROR`.
+      if (error instanceof ServiceFetchTimeoutError) {
+        console.log(
+          JSON.stringify({
+            type: 'session_ingest_timeout',
+            route: '/api/session/:sessionId/messages',
+            stage: error.stage,
+            budget: 'control_plane_upstream',
+            durationMs: Date.now() - fetchStartedAt,
+            outcome: 'timeout',
+          })
+        );
+      } else if (error instanceof SessionIngestUnavailableError) {
+        // The worker's 503 on this read is its documented retryable answer:
+        // a cold UTS key set names a retry window and the app retries
+        // instead of failing. One structured line per occurrence keeps the
+        // count, with no user, session or input value. The class and the
+        // server `beforeSend` keep the answer out of the error tracker; the
+        // generic line below would carry the session id.
+        console.log(
+          JSON.stringify({
+            type: 'session_ingest_unavailable',
+            procedure: SESSION_MESSAGES_PAGE_PROCEDURE,
+            endpoint: 'messagesPage',
+            cause: SESSION_INGEST_UNAVAILABLE_ERROR_NAME,
+            ...(error.retryAfterSeconds === null
+              ? {}
+              : { retryAfterSeconds: error.retryAfterSeconds }),
+          })
+        );
+      } else {
+        console.error(
+          `Failed to fetch session messages page for session ${input.session_id}:`,
+          error instanceof Error ? error.message : error
+        );
+      }
+      throw sessionIngestTrpcError('Failed to fetch session messages page', error);
+    } finally {
+      if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
+    }
+  })();
+
+  const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
+    pagePromise,
+    streamStatePromise,
+  ]);
+
+  // The worker returns `null` only for sessions the user cannot read; the
+  // router's own access check above already enforces this, so the only
+  // remaining `null` is an unexpected worker state. Surface it as a
+  // NOT_FOUND rather than letting the tRPC caller see `null` in the middle
+  // of a valid access-checked path.
+  if (result === null) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Session not found',
+    });
+  }
+
+  // Project the session goal from the snapshot metadata so clients can
+  // restore the fixed goal section on open and on reconnect. The raw
+  // session metadata stays server-side; only the validated goal is
+  // returned, so no private CLI metadata leaks to the client.
+  const { sessionMetadata, ...pageResult } = result;
+  const sessionGoal = projectSessionGoal(sessionMetadata);
+
+  return {
+    ...(session.cloud_agent_worktree_id
+      ? projectGroupedSessionTranscript(
+          pageResult,
+          input.session_id,
+          pageResult.history && 'messages' in pageResult.history
+            ? pageResult.history.messages.map(message => message.info)
+            : []
+        )
+      : pageResult),
+    watermarkEventId,
+    preparationAttempts,
+    // The access check already read the row, so the page can answer the
+    // session's parent without a second full-session query. Always
+    // present: `null` means a root session, and a client that opens this
+    // session has no further read to make.
+    parentSessionId: session.parent_session_id,
+    ...(sessionGoal === undefined ? {} : { sessionGoal }),
+  };
 }
 
 const sessionActivityTime = sql<string>`coalesce(${cli_sessions_v2.last_activity_at}, ${cli_sessions_v2.created_at})`;
@@ -2307,145 +2611,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       throwIfCallerAborted(signal);
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
       throwIfCallerAborted(signal);
-
-      // The first page also carries what the stream would replay first: the
-      // event-log watermark, so the transport can use `fromId` on its first
-      // WebSocket connect instead of `replay=false`, and the preparation
-      // attempts, so the transcript shows those rows before the stream does.
-      // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
-      // opted-in UTS reads fail the request rather than falling back to legacy.
-      const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
-      const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
-        ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
-        : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
-
-      // One upstream deadline covers the credential mint and the transcript
-      // fetch: a cold UTS mint spends the same budget as the fetch, and the two
-      // serialized would each get a fresh one and break the live CLI's 15s
-      // replay deadline. The stream-state read above is independent and starts
-      // beside them, not after the mint. A mobile caller's procedure window may
-      // already be partly spent; the read may not end after it.
-      const fetchStartedAt = Date.now();
-      const mobileReadBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const fetchDeadlineAt = Math.min(
-        fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-        mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
-      );
-
-      const pagePromise = (async () => {
-        try {
-          const credentialWork = withinBudget(
-            sessionIngestUserCredential(ctx, session.organization_id, 'read'),
-            fetchDeadlineAt - Date.now(),
-            'credential'
-          );
-          const credential =
-            signal === undefined
-              ? await credentialWork
-              : await untilAborted(credentialWork, signal);
-          return await fetchSessionMessagesPage(input.session_id, credential, {
-            limit: input.limit,
-            ...(input.cursor !== undefined ? { before: input.cursor } : {}),
-            ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
-            budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
-            ...(signal === undefined ? {} : { signal }),
-          });
-        } catch (error) {
-          // A caller that gave up is not an upstream failure: answer its abort
-          // as a filtered client error without logging a timeout or a defect.
-          throwIfCallerAborted(signal, error);
-          // A refusal from the credential helper already carries its own
-          // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
-          if (error instanceof TRPCError) throw error;
-          // Match the existing `getSessionMessages` error contract: surface a
-          // stable code the client can map without inferring retry semantics
-          // from the worker's text — a budget expiry or a worker 503 as the
-          // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
-          // anything else as `INTERNAL_SERVER_ERROR`.
-          if (error instanceof ServiceFetchTimeoutError) {
-            console.log(
-              JSON.stringify({
-                type: 'session_ingest_timeout',
-                route: '/api/session/:sessionId/messages',
-                stage: error.stage,
-                budget: 'control_plane_upstream',
-                durationMs: Date.now() - fetchStartedAt,
-                outcome: 'timeout',
-              })
-            );
-          } else if (error instanceof SessionIngestUnavailableError) {
-            // The worker's 503 on this read is its documented retryable answer:
-            // a cold UTS key set names a retry window and the app retries
-            // instead of failing. One structured line per occurrence keeps the
-            // count, with no user, session or input value. The class and the
-            // server `beforeSend` keep the answer out of the error tracker; the
-            // generic line below would carry the session id.
-            console.log(
-              JSON.stringify({
-                type: 'session_ingest_unavailable',
-                procedure: SESSION_MESSAGES_PAGE_PROCEDURE,
-                endpoint: 'messagesPage',
-                cause: SESSION_INGEST_UNAVAILABLE_ERROR_NAME,
-                ...(error.retryAfterSeconds === null
-                  ? {}
-                  : { retryAfterSeconds: error.retryAfterSeconds }),
-              })
-            );
-          } else {
-            console.error(
-              `Failed to fetch session messages page for session ${input.session_id}:`,
-              error instanceof Error ? error.message : error
-            );
-          }
-          throw sessionIngestTrpcError('Failed to fetch session messages page', error);
-        } finally {
-          if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
-        }
-      })();
-
-      const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
-        pagePromise,
-        streamStatePromise,
-      ]);
-
-      // The worker returns `null` only for sessions the user cannot read; the
-      // router's own access check above already enforces this, so the only
-      // remaining `null` is an unexpected worker state. Surface it as a
-      // NOT_FOUND rather than letting the tRPC caller see `null` in the middle
-      // of a valid access-checked path.
-      if (result === null) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
-      }
-
-      // Project the session goal from the snapshot metadata so clients can
-      // restore the fixed goal section on open and on reconnect. The raw
-      // session metadata stays server-side; only the validated goal is
-      // returned, so no private CLI metadata leaks to the client.
-      const { sessionMetadata, ...pageResult } = result;
-      const sessionGoal = projectSessionGoal(sessionMetadata);
-
-      return {
-        ...(session.cloud_agent_worktree_id
-          ? projectGroupedSessionTranscript(
-              pageResult,
-              input.session_id,
-              pageResult.history && 'messages' in pageResult.history
-                ? pageResult.history.messages.map(message => message.info)
-                : []
-            )
-          : pageResult),
-        watermarkEventId,
-        preparationAttempts,
-        // The access check already read the row, so the page can answer the
-        // session's parent without a second full-session query. Always
-        // present: `null` means a root session, and a client that opens this
-        // session has no further read to make.
-        parentSessionId: session.parent_session_id,
-        ...(sessionGoal === undefined ? {} : { sessionGoal }),
-      };
+      return readCliSessionMessagesPageForSession(ctx, session, input, signal);
     }),
 
   /**
@@ -2530,21 +2696,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // 1. Fetch from DB with ownership check, LEFT JOINing the PR cache by PR
       //    identity through the shared predicate. A session with no verified
       //    stored link joins nothing and shows no PR.
-      const [row] = await db
-        .select({
-          session: cli_sessions_v2,
-          ...latestRunFields,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-        })
-        .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPr, sql`true`)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, session_id),
-            eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-          )
-        )
-        .limit(1);
+      const row = await loadCliSessionWithMetadata(session_id, ctx.user.id);
 
       if (!row) {
         throw new TRPCError({
@@ -2563,99 +2715,8 @@ export const cliSessionsV2Router = createTRPCRouter({
       throwIfCallerAborted(signal);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
-      let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
-
-      if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
-        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
-        const cloudAgentSessionId = session.cloud_agent_session_id;
-        const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
-        // Mint the control token before entering the Worker-error catch so local
-        // resource-delegation refusals (401/403/503) propagate unchanged instead
-        // of being translated to INTERNAL_SERVER_ERROR. A native UTS bearer reading an
-        // organization session forwards itself as that control token, which rechecks the
-        // organization binding, membership and SSO policy.
-        const readRuntime = nativeUts
-          ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
-          : useUts
-            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId, signal)
-            : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
-        throwIfCallerAborted(signal);
-        try {
-          const runtimeRead = readRuntime();
-          runtimeState =
-            signal === undefined || useUts
-              ? await runtimeRead
-              : await untilAborted(runtimeRead, signal);
-        } catch (error) {
-          throwIfCallerAborted(signal, error);
-          if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
-          // Only swallow "not found" errors - these indicate legacy sessions
-          // For transient errors (network, timeout, 5xx), re-throw so the client can retry
-          if (isSessionNotFoundError(error)) {
-            console.log(
-              `Session ${session_id} not found in cloud-agent DO - treating as legacy session`
-            );
-            // runtimeState stays null
-          } else if (isTransientRuntimeError(error)) {
-            console.error(
-              `Session runtime state temporarily unavailable for session ${session_id}:`,
-              error instanceof Error ? error.message : error
-            );
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'Session runtime state is temporarily unavailable',
-              cause: error,
-            });
-          } else {
-            console.error(
-              `Failed to fetch runtime state for session ${session_id}:`,
-              error instanceof Error ? error.message : error
-            );
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Failed to fetch session runtime state',
-              cause: error,
-            });
-          }
-        }
-      } else if (session.cloud_agent_session_id) {
-        console.debug('Stored runtime identifier is unsupported; returning historical metadata');
-      }
-
-      return {
-        session_id: session.session_id,
-        title: session.title,
-        cloud_agent_session_id: session.cloud_agent_session_id,
-        cloud_agent_worktree_id: session.cloud_agent_worktree_id
-          ? cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id)
-          : null,
-        organization_id: session.organization_id ?? null,
-        profile_id: session.profile_id ?? null,
-        git_url: session.git_url ?? null,
-        git_branch: session.git_branch ?? runtimeState?.branchName ?? null,
-        created_on_platform: session.created_on_platform,
-        created_at: session.created_at,
-        updated_at: session.updated_at,
-        version: session.version,
-        total_cost_microdollars: session.total_cost_microdollars,
-        latest_run_status: row.latest_run_status,
-        latest_run_failure_kind: row.latest_run_failure_kind,
-        latest_run_terminal_at: row.latest_run_terminal_at,
-        runtimeState,
-        prLinkVerificationKey:
-          row.pr_from_workspace === true ? undefined : getPrLinkVerificationKey(session),
-        associatedPr: formatAssociatedPr(
-          {
-            platform: session.platform,
-            pr_url: session.pr_url,
-            pr_number: session.pr_number,
-            updated_at: session.updated_at,
-            git_url: session.git_url,
-            pr_link_verified_at: session.pr_link_verified_at,
-          },
-          row
-        ),
-      };
+      const runtimeState = await readCliSessionRuntimeState(ctx, session, signal);
+      return buildCliSessionWithRuntimeState(row, runtimeState);
     }),
 
   /**

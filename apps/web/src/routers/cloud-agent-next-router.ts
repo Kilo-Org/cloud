@@ -4,7 +4,11 @@ import {
   controlPersonalRuntime,
   usesLegacyPersonalRuntimeControl,
 } from '@/lib/cloud-agent-next/personal-runtime-control';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { sandboxSelectionCapabilitiesSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -401,6 +405,83 @@ const artifactProcedure = personalProcedure.use(async ({ getRawInput, next }) =>
   observeArtifactPathRefusal(await getRawInput());
   return next();
 });
+
+type PersonalSessionMessagesPageInput = z.infer<typeof baseGetSessionMessagesPageNextSchema>;
+
+/**
+ * Reads one Cloud Agent transcript page for a session whose ownership was
+ * already verified. Public callers still enforce ownership before delegating.
+ */
+export async function readCloudAgentSessionMessagesPageForSession(
+  ctx: TRPCContext,
+  params: {
+    rootKiloSessionId: string;
+    input: PersonalSessionMessagesPageInput;
+    signal?: AbortSignal;
+    authToken?: string;
+  }
+) {
+  const { rootKiloSessionId, input, signal } = params;
+  const scopedSession =
+    ctx.scopedUtsBrowserSession === true && ctx.cloudAgentAuthority === undefined;
+  // A first page may import stored history, so the scoped path asks for the hydration scope.
+  // Scoped hydration reads only the workspace root; a child session keeps the existing
+  // child-history path, chosen here and never as a retry after a scoped refusal.
+  const scoped =
+    scopedSession &&
+    (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
+  // A native UTS bearer forwards its own hydration-scoped token; a delegated authority is
+  // refused here rather than falling back to the legacy control token.
+  let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
+  if (ctx.userBearerFamily === 'uts') {
+    if (ctx.cloudAgentAuthority !== undefined) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      });
+    }
+    client = createNativeUtsSessionClient(ctx);
+  } else {
+    client = scoped
+      ? null
+      : createCloudAgentNextClient(
+          params.authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList))
+        );
+  }
+
+  const readStartedAt = performance.now();
+  try {
+    return await withControlPlaneReadBudget({
+      clock: ctx,
+      message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      read: budget =>
+        client === null
+          ? queryScopedSessionMessagesPage(
+              ctx,
+              input,
+              sessionMessagesUnavailable,
+              signal === undefined ? budget : AbortSignal.any([signal, budget])
+            )
+          : signal === undefined
+            ? client.getSessionMessagesPage(input)
+            : client.getSessionMessagesPage(input, undefined, {
+                signal: AbortSignal.any([signal, budget]),
+              }),
+    });
+  } catch (error) {
+    throwIfCallerAborted(signal, error);
+    throw (
+      sessionReadTrpcError(
+        error,
+        {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+        },
+        { path: ctx.trpcPath, startedAt: readStartedAt }
+      ) ?? error
+    );
+  }
+}
 
 /**
  * Cloud Agent Next Router (Personal Context)
@@ -1520,64 +1601,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
       } else {
         ownership = await assertUserOwnsSession(ctx.user.id, input.sessionId);
       }
-      const { kiloSessionId: rootKiloSessionId } = ownership;
-      // A first page may import stored history, so the scoped path asks for the hydration scope.
-      // Scoped hydration reads only the workspace root; a child session keeps the existing
-      // child-history path, chosen here and never as a retry after a scoped refusal.
-      const scoped =
-        scopedSession &&
-        (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
-      // A native UTS bearer forwards its own hydration-scoped token; a delegated authority is
-      // refused here rather than falling back to the legacy control token.
-      let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
-      if (ctx.userBearerFamily === 'uts') {
-        if (ctx.cloudAgentAuthority !== undefined) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          });
-        }
-        client = createNativeUtsSessionClient(ctx);
-      } else {
-        client = scoped
-          ? null
-          : createCloudAgentNextClient(
-              legacyAuthToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList))
-            );
-      }
-
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          read: budget =>
-            client === null
-              ? queryScopedSessionMessagesPage(
-                  ctx,
-                  input,
-                  sessionMessagesUnavailable,
-                  signal === undefined ? budget : AbortSignal.any([signal, budget])
-                )
-              : signal === undefined
-                ? client.getSessionMessagesPage(input)
-                : client.getSessionMessagesPage(input, undefined, {
-                    signal: AbortSignal.any([signal, budget]),
-                  }),
-        });
-      } catch (error) {
-        throwIfCallerAborted(signal, error);
-        throw (
-          sessionReadTrpcError(
-            error,
-            {
-              notFound: SESSION_NOT_FOUND_MESSAGE,
-              unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-            },
-            { path: ctx.trpcPath, startedAt: readStartedAt }
-          ) ?? error
-        );
-      }
+      return readCloudAgentSessionMessagesPageForSession(ctx, {
+        rootKiloSessionId: ownership.kiloSessionId,
+        input,
+        ...(signal === undefined ? {} : { signal }),
+        ...(legacyAuthToken === undefined ? {} : { authToken: legacyAuthToken }),
+      });
     }),
 
   getBackgroundActivity: personalProcedure

@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { NextResponse } from 'next/server';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { AccountBlockedError, AuthContextError, trpcErrorFormatter } from './transport';
 import { createTRPCContext } from './init';
 
@@ -439,5 +439,81 @@ describe('createTRPCContext revoked-account admission', () => {
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
       expect.objectContaining({ allowRefusedAccountSelfCleanup: false })
     );
+  });
+});
+
+describe('createTRPCContext resolvedAuth reuse', () => {
+  const signedInUser = { id: 'user-1' } as never;
+  const signedInAuth: GetAuthResponse = { user: signedInUser, authFailedResponse: null };
+
+  test('reuses an unblocked resolvedAuth without reading auth again', async () => {
+    const context = (await createTRPCContext({
+      req: requestAt('/api/trpc/user.getMe'),
+      resolvedAuth: signedInAuth,
+    })) as { user: { id: string } };
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context.user).toEqual({ id: 'user-1' });
+  });
+
+  test('ignores resolvedAuth for a blocked account and keeps the refusal', async () => {
+    const blockedAuth = {
+      user: { id: 'user-1', blocked_at: new Date(), blocked_reason: null } as never,
+      authFailedResponse: null,
+    } as GetAuthResponse;
+    mockedGetUserFromAuth.mockResolvedValue(
+      failedAuthResponse({
+        authorizationRefused: true,
+        refusalReason: 'account_blocked',
+      })
+    );
+
+    const error = await caught(
+      createTRPCContext({
+        req: requestAt('/api/trpc/user.getMe', 'mobile'),
+        resolvedAuth: blockedAuth,
+      })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect((error as TRPCError).cause).toBeInstanceOf(AccountBlockedError);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+  });
+
+  test('ignores resolvedAuth when a UTS scope is set', async () => {
+    mockedGetUserFromAuth.mockResolvedValue(signedInAuth as never);
+
+    await createTRPCContext({
+      req: requestAt('/api/trpc/user.getMe'),
+      uts: { scope: 'kilo-api:profile.read' },
+      resolvedAuth: signedInAuth,
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
+    );
+  });
+
+  test('ignores resolvedAuth on self-cleanup mutations', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: signedInUser,
+      deviceSessionId: 'device-1',
+      authFailedResponse: null,
+    } as never);
+
+    const context = (await createTRPCContext({
+      req: requestAt('/api/trpc/user.revokeCurrentDeviceSession'),
+      info: {
+        type: 'mutation',
+        calls: [{ path: 'user.revokeCurrentDeviceSession' }],
+      } as never,
+      resolvedAuth: signedInAuth,
+    })) as { deviceSessionId?: string };
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ allowRefusedAccountSelfCleanup: true })
+    );
+    expect(context.deviceSessionId).toBe('device-1');
   });
 });

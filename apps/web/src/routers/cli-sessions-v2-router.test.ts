@@ -2,6 +2,7 @@ import React from 'react';
 import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
+import type * as ServerComponentAuth from '@/lib/auth/server-component-auth';
 import {
   createBearerCallerForUser,
   createCallerForUser,
@@ -105,6 +106,17 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
   const actual = jest.requireActual<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
   return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
+});
+
+jest.mock('@/lib/auth/server-component-auth', () => {
+  const actual = jest.requireActual<typeof ServerComponentAuth>('@/lib/auth/server-component-auth');
+  return {
+    ...actual,
+    createServerComponentTRPCContext: async (...args: unknown[]) => {
+      const init = jest.requireMock<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
+      return init.createTRPCContext(...(args as Parameters<typeof init.createTRPCContext>));
+    },
+  };
 });
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {

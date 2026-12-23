@@ -17,8 +17,8 @@ const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  createServerComponentTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
 }));
 jest.mock('@/routers/root-router', () => ({
   rootRouter: {

@@ -1,4 +1,4 @@
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
 import { CloudChatPageWrapperNext } from './CloudChatPageWrapperNext';
@@ -11,7 +11,7 @@ type PageProps = {
 };
 
 export default async function PersonalCloudChatPage({ searchParams }: PageProps) {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/cloud/chat');
+  const user = await getServerComponentUserOrRedirect('/users/sign_in?callbackPath=/cloud/chat');
   const { sessionId, at } = await searchParams;
 
   if (sessionId && !isNewSession(sessionId)) return <LegacySessionViewer sessionId={sessionId} />;

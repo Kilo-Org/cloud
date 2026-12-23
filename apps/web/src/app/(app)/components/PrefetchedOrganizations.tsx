@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { toClientUser, type ClientUser } from '@/lib/user/client-user';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { createServerComponentTRPCContext } from '@/lib/auth/server-component-auth';
 import { rootRouter } from '@/routers/root-router';
 import { SeedUserQuery } from './SeedUserQuery';
 
@@ -24,7 +24,7 @@ export async function PrefetchedOrganizations({ children }: { children: ReactNod
   let user: ClientUser | null = null;
 
   try {
-    const ctx = await createTRPCContext();
+    const ctx = await createServerComponentTRPCContext();
     // Same user `GET /api/user` returns; `useUser()` fetches that route on the client.
     user = ctx.user ? toClientUser(ctx.user) : null;
     const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });

@@ -1,6 +1,8 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
@@ -222,23 +224,42 @@ export async function getAuthorizedOrgContext(
     }
     presentedOrganizationId = await utsSignedOrganizationId(authorization);
   }
-  const auth: GetAuthResponse =
-    options.uts === undefined && options.resolvedAuth !== undefined
-      ? options.resolvedAuth
-      : await getUserFromAuthFn({
-          adminOnly: false,
-          requestMethod,
-          requestHeaders: options.requestHeaders,
-          // A signed organization binds the token to the path organization, as on the
-          // tRPC receiver. A personal token carries no organization: it reaches the
-          // route without one and the membership check below decides, again as there.
-          ...(utsScope !== undefined && {
-            uts: {
-              scope: utsScope,
-              ...(presentedOrganizationId !== undefined && { organizationId: id }),
-            },
-          }),
-        });
+  const runAuth = () =>
+    getUserFromAuthFn({
+      adminOnly: false,
+      requestMethod,
+      requestHeaders: options.requestHeaders,
+      // A signed organization binds the token to the path organization, as on the
+      // tRPC receiver. A personal token carries no organization: it reaches the
+      // route without one and the membership check below decides, again as there.
+      ...(utsScope !== undefined && {
+        uts: {
+          scope: utsScope,
+          ...(presentedOrganizationId !== undefined && { organizationId: id }),
+        },
+      }),
+    });
+  const isReusableAuth = (candidate: GetAuthResponse) =>
+    candidate.user === null || !isBlockedAccount(candidate.user);
+  let auth: GetAuthResponse;
+  if (
+    options.uts === undefined &&
+    options.resolvedAuth !== undefined &&
+    isReusableAuth(options.resolvedAuth)
+  ) {
+    auth = options.resolvedAuth;
+  } else if (
+    options.uts === undefined &&
+    auditSurface === 'server-component' &&
+    options.getUserFromAuthOverride === undefined &&
+    options.requestHeaders === undefined &&
+    options.requestMethod === undefined
+  ) {
+    const serverComponentAuth = await getServerComponentAuth();
+    auth = isReusableAuth(serverComponentAuth) ? serverComponentAuth : await runAuth();
+  } else {
+    auth = await runAuth();
+  }
   if (auth.authFailedResponse) {
     return {
       success: false,

@@ -12,7 +12,7 @@ import {
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { createServerComponentTRPCContext } from '@/lib/auth/server-component-auth';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
@@ -133,7 +133,7 @@ async function seedCachedTranscript(
   sessionId: KiloSessionId,
   organizationId: string | null
 ): Promise<void> {
-  const context = await createTRPCContext();
+  const context = await createServerComponentTRPCContext();
   const caller = rootRouter.createCaller(context);
   const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
   if (session.organization_id !== organizationId) return;

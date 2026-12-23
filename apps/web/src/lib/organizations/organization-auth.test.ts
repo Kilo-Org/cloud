@@ -448,6 +448,40 @@ describe('getAuthorizedOrgContext', () => {
       if (!result.success) expect(result.nextResponse.status).toBe(404);
     });
 
+    test('does not reuse a blocked resolvedAuth and re-runs authentication', async () => {
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      let calls = 0;
+      const result = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        resolvedAuth: {
+          user: {
+            ...member,
+            blocked_at: new Date().toISOString(),
+            blocked_reason: 'account_blocked',
+          },
+          authFailedResponse: null,
+        },
+        getUserFromAuthOverride: async () => {
+          calls += 1;
+          return {
+            user: null,
+            authFailedResponse: NextResponse.json(failureResult('Access denied'), { status: 403 }),
+            authorizationRefused: true,
+            refusalReason: 'account_blocked',
+          };
+        },
+      });
+
+      expect(calls).toBe(1);
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.nextResponse.status).toBe(403);
+    });
+
     test('should allow non-admin users with correct role when roles are specified', async () => {
       const regularUser = await insertTestUser({ is_admin: false });
 

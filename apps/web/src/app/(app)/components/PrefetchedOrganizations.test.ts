@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { createServerComponentTRPCContext } from '@/lib/auth/server-component-auth';
 import { PrefetchedOrganizations } from './PrefetchedOrganizations';
 
 // The component relies on the automatic JSX runtime; jest's classic transform
@@ -10,7 +10,9 @@ import { PrefetchedOrganizations } from './PrefetchedOrganizations';
 // `SidebarUserFooter.test.ts` does.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({ createTRPCContext: jest.fn() }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  createServerComponentTRPCContext: jest.fn(),
+}));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@trpc/tanstack-react-query', () => ({
@@ -26,12 +28,12 @@ describe('PrefetchedOrganizations user seed', () => {
     'only seeds a resolved user: %s',
     async state => {
       const user = { id: 'user-1' };
-      const context = jest.mocked(createTRPCContext);
+      const context = jest.mocked(createServerComponentTRPCContext);
       if (state === 'context-failed')
         context.mockRejectedValueOnce(new Error('Transient context failure'));
       else
         context.mockResolvedValueOnce({ user: state === 'signed-out' ? null : user } as Awaited<
-          ReturnType<typeof createTRPCContext>
+          ReturnType<typeof createServerComponentTRPCContext>
         >);
       if (state === 'org-prefetch-failed') {
         jest.mocked(createTRPCOptionsProxy).mockImplementationOnce(() => {

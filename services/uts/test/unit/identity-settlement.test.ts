@@ -5,6 +5,7 @@ import { createUtsDb } from '../../src/db/client';
 import {
   openBrowserSession,
   signInWithMethod,
+  ssoDecisionForAccount,
   ssoRequiredForSignIn,
 } from '../../src/signin/identity-settlement';
 
@@ -320,5 +321,89 @@ describe('signInWithMethod', () => {
     await expect(settle(db)).resolves.toEqual({ outcome: 'account_missing' });
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toMatch(/for no key update/i);
+  });
+
+  it('re-resolves domain SSO post-lock so a concurrent optional->required flip refuses non-SSO sign-in', async () => {
+    let enforcement: 'optional' | 'required' = 'optional';
+    const liveSso = async () => ({
+      outcome: 'ok' as const,
+      appOrganizationId: '11111111-1111-4111-8111-111111111111',
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos_acme',
+      workosConnectionIds: ['conn_workos_acme'],
+      workosConnectionId: 'conn_workos_acme',
+      verifiedDomains: ['example.com'],
+      enforcement,
+    });
+    // Prefetch observes `optional` (`required: false`) before the transaction opens.
+    const prefetched = await ssoDecisionForAccount(liveSso, {
+      id: ACCOUNT,
+      email: 'user@example.com',
+    });
+    expect(prefetched.required).toBe(false);
+
+    // Concurrent admin action flips the domain policy to `required` before post-lock check runs.
+    enforcement = 'required';
+    const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
+
+    await expect(
+      signInWithMethod(
+        db,
+        sessionInput,
+        {
+          provider: 'email',
+          subject: 'user@example.com',
+          email: 'user@example.com',
+          connectionId: null,
+          workosOrganizationId: null,
+        },
+        'email_code',
+        undefined,
+        prefetched,
+        null,
+        null
+      )
+    ).resolves.toEqual({ outcome: 'sso_required' });
+    // Session must never be inserted once post-lock re-resolution observes `required`.
+    expect(
+      queries.some(query => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text))
+    ).toBe(false);
+  });
+
+  it('fails closed retryably when post-lock domain SSO re-resolution is unavailable', async () => {
+    let call = 0;
+    const flakySso = async () => {
+      call += 1;
+      if (call === 1) return { outcome: 'not_found' as const };
+      return { outcome: 'retry' as const };
+    };
+    const prefetched = await ssoDecisionForAccount(flakySso, {
+      id: ACCOUNT,
+      email: 'user@example.com',
+    });
+    expect(prefetched.required).toBe(false);
+
+    const { db, queries } = fakeDb({ settled: settledRow({ touchLastUsedAt: false }) });
+    await expect(
+      signInWithMethod(
+        db,
+        sessionInput,
+        {
+          provider: 'email',
+          subject: 'user@example.com',
+          email: 'user@example.com',
+          connectionId: null,
+          workosOrganizationId: null,
+        },
+        'email_code',
+        undefined,
+        prefetched,
+        null,
+        null
+      )
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(
+      queries.some(query => /insert into\s+(?:"uts"\.)?"browser_sessions"/i.test(query.text))
+    ).toBe(false);
   });
 });

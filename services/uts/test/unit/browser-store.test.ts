@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MintInput } from '../../src/bff/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
-import { mintBrowserToken } from '../../src/token/browser-store';
+import { mintBrowserToken, prepareBrowserToken } from '../../src/token/browser-store';
 import { fakeDatabase as database, type Query } from '../fake-database-support';
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -643,5 +643,71 @@ describe('mintBrowserToken staff step-up purpose binding', () => {
     expect(queries.some(isTouchClaim)).toBe(true);
     expect(queries.some(isAudit)).toBe(false);
     expect(queries.some(isTouchUpdate)).toBe(false);
+  });
+
+  it('honors personal-domain SSO mode on personal browser token mint and preflight (observe allows with telemetry, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainSso = {
+      kind: 'ok' as const,
+      appOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      orgName: 'Acme',
+      workosOrganizationId: 'org_workos_1',
+      workosConnectionIds: ['conn_workos_1'],
+      workosConnectionId: 'conn_workos_1',
+      verifiedDomains: ['acme.example'],
+      enforcement: 'required' as const,
+    };
+    const makeDb = () =>
+      database(query => {
+        if (isSnapshot(query)) return [snapshot(false)];
+        const control = controlRows(query);
+        if (control !== undefined) return control;
+        if (isShareLock(query)) return [[SESSION_ID, IDLE_DEADLINE, false]];
+        if (isAudit(query)) return [];
+        return undefined;
+      });
+    try {
+      const observedMint = await mintBrowserToken(makeDb().db, input, null, null, {
+        mode: 'observe',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(observedMint.outcome).toBe('issued');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'browser_token',
+        mode: 'observe',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const enforcedDb = makeDb();
+      const enforcedMint = await mintBrowserToken(enforcedDb.db, input, null, null, {
+        mode: 'enforce',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(enforcedMint).toEqual({ outcome: 'invalid_session' });
+      expect(enforcedDb.queries.some(isAudit)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'browser_token',
+        mode: 'enforce',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const enforcedPreflight = await prepareBrowserToken(makeDb().db, input, null, null, {
+        mode: 'enforce',
+        sessionSso: null,
+        domainSso,
+      });
+      expect(enforcedPreflight).toEqual({ outcome: 'invalid_session' });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

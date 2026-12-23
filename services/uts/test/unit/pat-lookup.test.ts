@@ -1077,4 +1077,92 @@ describe('the credential hash lookup', () => {
       expect(result).toEqual({ status: 'not_found' });
     }
   });
+
+  it('checks personal PAT primary-email domain SSO honoring mode (observe logs and allows, enforce blocks)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const domainRequests: string[] = [];
+    const sso: SsoAuthority = async input => {
+      if (input.kind === 'domain') domainRequests.push(input.domain);
+      return liveSso();
+    };
+    const row = patRow('pat-personal-domain');
+    const primaryEmailLookup = vi.fn(async () => 'alice@corp.example');
+    try {
+      const observed = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', primaryEmailLookup }
+      );
+      expect(observed.status).toBe('found');
+      expect(domainRequests).toEqual(['corp.example']);
+      expect(primaryEmailLookup).toHaveBeenCalledWith(row.accountId, expect.any(Number));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_lookup',
+        mode: 'observe',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const enforced = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'enforce', primaryEmailLookup }
+      );
+      expect(enforced).toEqual({ status: 'not_found' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_lookup',
+        mode: 'enforce',
+        hasProof: false,
+      });
+
+      warn.mockClear();
+      const failingEmailLookup = async () => {
+        throw new Error('replica hiccup');
+      };
+      const observedOnLookupFailure = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', primaryEmailLookup: failingEmailLookup }
+      );
+      expect(observedOnLookupFailure.status).toBe('found');
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_unavailable',
+        flow: 'pat_lookup',
+        mode: 'observe',
+      });
+
+      const enforcedOnLookupFailure = await lookupPatHash(
+        HASH,
+        async () => row,
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'enforce', primaryEmailLookup: failingEmailLookup }
+      );
+      expect(enforcedOnLookupFailure).toMatchObject({ status: 'unavailable' });
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

@@ -24,12 +24,11 @@ import {
 import {
   type SsoDecision,
   accountSignInDenied,
-  authorityUnavailable,
   bytes,
   col,
   lockAccount,
   openBrowserSession,
-  ssoDomain,
+  resolvePostLockSsoDecision,
 } from '../identity-settlement';
 import type {
   AssertionInput,
@@ -481,11 +480,10 @@ export async function completeSignIn(
   const accountId = row.account_id;
   if (!accountId) return { outcome: 'counter_conflict' };
   if (row.status !== 'active' || row.email === null) return { outcome: 'account_inactive' };
-  // The policy was read before the account's lock. Its mailbox is the gate, so the current
-  // domain must still be the one that was checked; a change is a retry, never an admission.
-  if (sso.checkedAccountId !== accountId || ssoDomain(row.email) !== sso.checkedDomain)
-    throw authorityUnavailable();
-  if (sso.required) {
+  // Re-validate and re-resolve the prefetched domain SSO policy after acquiring the account lock
+  // so neither a mailbox move nor a concurrent `optional -> required` domain flip can bypass SSO.
+  const settledSso = await resolvePostLockSsoDecision(sso, accountId, row.email);
+  if (settledSso.required) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
       passkeyId: input.passkeyId,

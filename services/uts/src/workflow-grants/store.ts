@@ -37,6 +37,17 @@ import {
   workflowGrants,
   workSources,
 } from '../db/schema';
+import {
+  resolvePersonalDomainSsoMode,
+  type PersonalDomainSsoMode,
+} from '../grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  personalGrantSsoDecision,
+  resolvePersonalGrantSso,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
@@ -215,6 +226,8 @@ export type WorkflowGrantAccess = <Result>(
   work: (store: WorkflowGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
+export type WorkflowGrantStoreOptions = { personalDomainSsoMode?: PersonalDomainSsoMode };
+
 const MAX_STORED_SCOPES = 64;
 const MIN_TOKEN_LIFETIME_SECONDS = 60;
 
@@ -245,7 +258,8 @@ export async function admitWorkflowAuthorizer(
   tx: UtsDb,
   input: WorkflowGrantInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<{ outcome: 'admitted'; live: WorkflowAuthorizer } | WorkflowGrantRefusal> {
   if (
     !UTS_SERVICE_NAME_PATTERN.test(input.purpose) ||
@@ -280,23 +294,38 @@ export async function admitWorkflowAuthorizer(
   if (input.orgId !== null) await assertAuthorityFence(tx, live.accountId, authority);
   // A session whose original WorkOS connection has been disabled or rotated mints nothing,
   // for personal grants too: `browserSessionSatisfiesOrgSso` below passes open/personal orgs
-  // without ever asking whether that connection is still live.
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: live.ssoConnectionId,
-      organization: live.ssoOrganizationId,
-    })
-  )
-    return { outcome: 'invalid_session' };
+  // without ever asking whether that connection is still live. Personal grants also check the
+  // account's primary-email domain SSO policy honoring `UTS_PERSONAL_DOMAIN_SSO_MODE`.
+  const proof = {
+    connection: live.ssoConnectionId,
+    organization: live.ssoOrganizationId,
+  };
   const { orgId, scopes } = input;
   if (orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    const decision = personalGrantSsoDecision(effectivePersonal, proof, {
+      flow: 'workflow_grant',
+      clientKind: 'first_party',
+      grantId: live.id,
+    });
+    if (!decision.ok) {
+      return {
+        outcome: decision.reason === 'original_connection' ? 'invalid_session' : 'org_denied',
+      };
+    }
     if (!roleAllowsScopes(scopes, null)) return { outcome: 'org_denied' };
-  } else if (
-    !orgAuthorityIsMember(authority) ||
-    !roleAllowsScopes(scopes, orgAuthorityRole(authority)) ||
-    !browserSessionSatisfiesOrgSso(authority, live)
-  ) {
-    return { outcome: 'org_denied' };
+  } else {
+    if (!originalConnectionLive(sessionSso, proof)) return { outcome: 'invalid_session' };
+    if (
+      !orgAuthorityIsMember(authority) ||
+      !roleAllowsScopes(scopes, orgAuthorityRole(authority)) ||
+      !browserSessionSatisfiesOrgSso(authority, live)
+    ) {
+      return { outcome: 'org_denied' };
+    }
   }
   return { outcome: 'admitted', live };
 }
@@ -836,31 +865,50 @@ async function revokeMigratedGitForgeGrant(
 
 export function identityStoreWorkflowGrants(
   store: IdentityStore,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: WorkflowGrantStoreOptions = {}
 ): WorkflowGrantStore {
+  const personalMode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
   return {
     async create(input) {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
       const accountId =
         target?.accountId ?? (await store.drizzle(db => handleAccountId(db, input.handleHash)));
-      const authority =
-        accountId === null ? null : resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
-      const sessionSso: Promise<OrgAuthority> | null | undefined =
-        target === null
-          ? undefined
-          : target.connection === null
+      let resolvedAuthority: OrgAuthorityAnswer | null = null;
+      let resolvedSessionSso: OrgAuthority | null | undefined = undefined;
+      let resolvedPersonal: PersonalGrantSso = noPersonalGrantSso;
+      if (input.orgId === null) {
+        resolvedPersonal = await resolvePersonalGrantSso(
+          ports,
+          target === null
             ? null
-            : ssoAuthorityForConnection(ports.sso, target.connection);
-      const [resolvedAuthority, resolvedSessionSso]: [
-        OrgAuthorityAnswer | null,
-        OrgAuthority | null | undefined,
-      ] = await Promise.all([authority, sessionSso]);
+            : {
+                accountId: target.accountId,
+                orgId: null,
+                ssoConnectionId: target.connection,
+                primaryEmail: target.primaryEmail ?? null,
+              },
+          personalMode
+        );
+        resolvedSessionSso = target === null ? undefined : resolvedPersonal.sessionSso;
+      } else {
+        const authority =
+          accountId === null ? null : resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+        const sessionSso: Promise<OrgAuthority> | null | undefined =
+          target === null
+            ? undefined
+            : target.connection === null
+              ? null
+              : ssoAuthorityForConnection(ports.sso, target.connection);
+        [resolvedAuthority, resolvedSessionSso] = await Promise.all([authority, sessionSso]);
+      }
       return store.transaction(async tx => {
         const admission = await admitWorkflowAuthorizer(
           tx,
           input,
           resolvedAuthority,
-          resolvedSessionSso
+          resolvedSessionSso,
+          resolvedPersonal
         );
         if (admission.outcome !== 'admitted') return admission;
         const { live } = admission;
@@ -998,14 +1046,20 @@ export function identityStoreWorkflowGrants(
     }
     let authority: OrgAuthorityAnswer | null = null;
     let sessionSso: OrgAuthority | null | undefined = undefined;
+    let personal: PersonalGrantSso = noPersonalGrantSso;
     if (binding !== null) {
-      const connection = binding.ssoConnectionId ?? null;
-      [authority, sessionSso] = await Promise.all([
-        resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
-        connection === null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ports.sso, connection),
-      ]);
+      if (binding.orgId === null) {
+        personal = await resolvePersonalGrantSso(ports, binding, personalMode);
+        sessionSso = personal.sessionSso;
+      } else {
+        const connection = binding.ssoConnectionId ?? null;
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+          connection === null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, connection),
+        ]);
+      }
     }
     return store.transaction(async tx => {
       const { workload, scope, purposes } = input;
@@ -1071,7 +1125,19 @@ export function identityStoreWorkflowGrants(
           !roleAllowsScopes([scope], orgAuthorityRole(authority)))
       )
         return deny('membership_denied');
-      if (!originalConnectionLive(sessionSso, sso)) return deny('grant_inactive');
+      if (grant.orgId === null) {
+        if (
+          !personalGrantSsoAllows(personal, sso, {
+            flow: 'workflow_grant',
+            clientKind: 'first_party',
+            grantId,
+          })
+        ) {
+          return deny('grant_inactive');
+        }
+      } else if (!originalConnectionLive(sessionSso, sso)) {
+        return deny('grant_inactive');
+      }
       return complete(tx, grant, null, factory);
     });
   }
@@ -1081,10 +1147,11 @@ export function identityStoreWorkflowGrants(
 export function workflowGrantAccess(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: WorkflowGrantStoreOptions = {}
 ): WorkflowGrantAccess {
   return work =>
     withIdentityStore(connectionString, context, store =>
-      work(identityStoreWorkflowGrants(store, ports))
+      work(identityStoreWorkflowGrants(store, ports, options))
     );
 }

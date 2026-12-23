@@ -71,6 +71,7 @@ const bytes = (value: Uint8Array): Buffer =>
   Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 const parentGrant = alias(workflowGrants, 'parent_grant');
 const parentWorkSource = alias(workSources, 'parent_work_source');
+const parentAccounts = alias(accounts, 'parent_accounts');
 
 /** The account and organization an authorization code binds. */
 export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgBinding | null> {
@@ -141,8 +142,10 @@ export async function liveHandleAuthorityTarget(db: UtsDb, handleHash: Uint8Arra
       accountId: browserSessions.accountId,
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(
       and(
         eq(browserSessions.handleHash, bytes(handleHash)),
@@ -195,8 +198,51 @@ export async function accountSessionTarget(
 }
 
 /**
+ * The original WorkOS connection and primary email an account session carries, for personal PAT
+ * creation before its transaction.
+ */
+export async function accountPersonalTarget(
+  db: UtsDb,
+  input: { accountId: string; grantId: string }
+) {
+  const { rows } = await db.execute<{
+    connection: string | null;
+    organization: string | null;
+    primaryEmail: string | null;
+  }>(sql`
+    select targets.connection, targets.organization, a.primary_email as "primaryEmail"
+    from (
+      select ${browserSessions.ssoConnectionId} as connection,
+        ${browserSessions.ssoOrganizationId} as organization,
+        0 as priority
+      from ${browserSessions}
+      where ${browserSessions.id} = ${input.grantId}
+        and ${browserSessions.accountId} = ${input.accountId}
+      union all
+      select ${refreshGrants.selectedSsoConnection} as connection,
+        ${refreshGrants.selectedSsoOrganization} as organization,
+        1 as priority
+      from ${refreshGrants}
+      where ${refreshGrants.id} = ${input.grantId}
+        and ${refreshGrants.accountId} = ${input.accountId}
+      order by priority asc
+      limit 1
+    ) as targets
+    inner join ${accounts} as a on a.id = ${input.accountId}
+  `);
+  const [row] = rows;
+  return row === undefined
+    ? null
+    : {
+        connection: row.connection,
+        organization: row.organization,
+        primaryEmail: row.primaryEmail,
+      };
+}
+
+/**
  * The account, organization, session and original WorkOS connection an authorization code binds,
- * read in one lookup before its transaction without joining the account row.
+ * read in one lookup before its transaction alongside the account's primary email.
  */
 export async function codeSessionTarget(db: UtsDb, codeHash: Uint8Array) {
   const [row] = await db
@@ -205,9 +251,11 @@ export async function codeSessionTarget(db: UtsDb, codeHash: Uint8Array) {
       orgId: authorizationCodes.orgId,
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(authorizationCodes)
     .innerJoin(browserSessions, eq(browserSessions.id, authorizationCodes.browserSessionId))
+    .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
     .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
   return row ?? null;
 }
@@ -218,8 +266,10 @@ export async function browserSessionConnectionById(db: UtsDb, sessionId: string)
     .select({
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(eq(browserSessions.id, sessionId));
   return row ?? null;
 }
@@ -236,6 +286,7 @@ export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
       connection: sql<
         string | null
       >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
+      primaryEmail: accounts.primaryEmail,
       status: tickets.status,
       unexpired: sql<boolean>`${tickets.expiresAt} > now()`,
       audience: tickets.audience,
@@ -245,6 +296,7 @@ export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
     .from(tickets)
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
     .leftJoin(refreshGrants, eq(refreshGrants.id, tickets.grantId))
+    .innerJoin(accounts, eq(accounts.id, tickets.accountId))
     .where(eq(tickets.ticketHash, bytes(ticketHash)));
   return row ?? null;
 }
@@ -261,10 +313,12 @@ export async function previewSessionAuthorityTarget(db: UtsDb, credentialHash: U
       orgId: tickets.orgId,
       sessionId: browserSessions.id,
       connection: browserSessions.ssoConnectionId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(previewSessions)
     .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .innerJoin(accounts, eq(accounts.id, tickets.accountId))
     .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
   return row ?? null;
 }
@@ -275,9 +329,11 @@ export async function worktreeSessionConnection(db: UtsDb, grantId: string) {
     .select({
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(worktreeRuntimeGrants)
     .innerJoin(browserSessions, eq(browserSessions.id, worktreeRuntimeGrants.browserSessionId))
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(eq(worktreeRuntimeGrants.id, grantId));
   return row ?? null;
 }
@@ -288,9 +344,11 @@ export async function sidebarSessionConnection(db: UtsDb, grantId: string) {
     .select({
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(workspaceSidebarGrants)
     .innerJoin(browserSessions, eq(browserSessions.id, workspaceSidebarGrants.browserSessionId))
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .where(eq(workspaceSidebarGrants.id, grantId));
   return row ?? null;
 }
@@ -450,9 +508,11 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
       ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(workflowGrants)
     .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+    .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   return row ?? null;
 }
@@ -563,21 +623,28 @@ export async function workSourceChain(db: UtsDb, grantId: string) {
     .select({
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
-      ssoConnectionId: workSources.ssoConnectionId,
+      ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
+      primaryEmail: accounts.primaryEmail,
       parentAccountId: parentGrant.accountId,
       parentOrgId: parentGrant.orgId,
-      parentSsoConnectionId: parentWorkSource.ssoConnectionId,
+      parentSsoConnectionId: sql<
+        string | null
+      >`COALESCE(${parentWorkSource.ssoConnectionId}, ${parentGrant.ssoConnectionId})`,
+      parentPrimaryEmail: parentAccounts.primaryEmail,
     })
     .from(workflowGrants)
     .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+    .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
     .leftJoin(parentGrant, eq(parentGrant.id, workSources.parentGrantId))
     .leftJoin(parentWorkSource, eq(parentWorkSource.grantId, parentGrant.id))
+    .leftJoin(parentAccounts, eq(parentAccounts.id, parentGrant.accountId))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   if (row === undefined) return [];
   const self = {
     accountId: row.accountId,
     orgId: row.orgId,
     ssoConnectionId: row.ssoConnectionId,
+    primaryEmail: row.primaryEmail,
   };
   return row.parentAccountId === null
     ? [self]
@@ -587,6 +654,7 @@ export async function workSourceChain(db: UtsDb, grantId: string) {
           accountId: row.parentAccountId,
           orgId: row.parentOrgId,
           ssoConnectionId: row.parentSsoConnectionId,
+          primaryEmail: row.parentPrimaryEmail,
         },
       ];
 }

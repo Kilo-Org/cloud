@@ -124,7 +124,52 @@ export type SsoDecision = {
    * that organization's SSO only through its own WorkOS organization and connection.
    */
   domainAuthority?: OrgAuthority;
+  /**
+   * Optional post-lock domain SSO re-resolver, evaluated strictly after the account row lock so an
+   * `optional -> required` domain SSO flip cannot race with a prefetched `required: false` answer.
+   */
+  recheckDomainSso?: () => Promise<OrgAuthority>;
 };
+
+/**
+ * Keeps the live `SsoAuthority` port associated with a prefetched `SsoDecision` off its enumerable
+ * fields so callers and equality checks see only the plain decision shape while post-lock
+ * settlement can re-resolve `required: false` against Web after acquiring the account lock.
+ */
+const decisionSsoPort = new WeakMap<SsoDecision, SsoAuthority>();
+
+/**
+ * Re-validates a prefetched `SsoDecision` strictly after locking the account row: verifies that
+ * the account and primary-email domain match the prefetched decision, and when the prefetched
+ * decision said `required: false`, re-resolves the live domain authority so a concurrent
+ * `optional -> required` flip cannot admit a non-SSO sign-in.
+ */
+export async function resolvePostLockSsoDecision(
+  sso: SsoDecision,
+  accountId: string,
+  email: string | null
+): Promise<{ required: boolean; domainAuthority: OrgAuthority | undefined }> {
+  const currentDomain = ssoDomain(email);
+  if (sso.checkedAccountId !== accountId || currentDomain !== sso.checkedDomain) {
+    throw authorityUnavailable();
+  }
+  if (sso.required || currentDomain === '') {
+    return { required: sso.required, domainAuthority: sso.domainAuthority };
+  }
+  const port = decisionSsoPort.get(sso);
+  const recheck =
+    sso.recheckDomainSso ??
+    (port === undefined ? undefined : () => ssoAuthorityForDomain(port, currentDomain));
+  if (recheck === undefined) {
+    return { required: false, domainAuthority: sso.domainAuthority };
+  }
+  const freshAuthority = await recheck();
+  if (freshAuthority.kind === 'unavailable') throw authorityUnavailable();
+  return {
+    required: requiresSsoAuthority(freshAuthority),
+    domainAuthority: freshAuthority,
+  };
+}
 
 /**
  * The explicit sign-in admission for an imported account, read from Web before the transaction:
@@ -226,12 +271,15 @@ export async function ssoDecisionForAccount(
   if (domain === '' || account.email === null)
     return { checkedAccountId: account.id, checkedDomain: domain, required: false };
   const domainAuthority = await liveDomainAuthority(sso, account.email);
-  return {
+  const required = requiresSsoAuthority(domainAuthority);
+  const decision: SsoDecision = {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required: requiresSsoAuthority(domainAuthority),
+    required,
     domainAuthority,
   };
+  if (!required && sso !== null) decisionSsoPort.set(decision, sso);
+  return decision;
 }
 
 export async function ssoRequiredForSignIn(
@@ -495,18 +543,16 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  // The policy decision was read before the lock. The account's mailbox is the gate, so its
-  // current domain proves the decision still applies; a change (or an account the read did not
-  // find) is a retry, never an admission on the stale answer. A WorkOS sign-in checks it too, so a
-  // `required: false` read before a concurrent mailbox move never skips the check below.
-  if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
-    throw authorityUnavailable();
-  if (identity.provider === 'workos' && sso.required) {
+  // Re-validate and re-resolve the prefetched domain SSO policy after acquiring the account lock:
+  // a concurrent mailbox move throws retryable, and a concurrent `optional -> required` domain
+  // SSO flip is observed live before opening a session.
+  const settledSso = await resolvePostLockSsoDecision(sso, accountId, known.email);
+  if (identity.provider === 'workos' && settledSso.required) {
     // The account's primary domain requires SSO: only an identity from that organization's own
     // WorkOS organization and connection is its SSO. A WorkOS identity linked through another
     // organization's connection is not.
     if (
-      !proofMatches(sso.domainAuthority ?? { kind: 'absent' }, {
+      !proofMatches(settledSso.domainAuthority ?? { kind: 'absent' }, {
         connection: identity.connectionId,
         organization: identity.workosOrganizationId,
       })
@@ -515,7 +561,7 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  if (identity.provider !== 'workos' && sso.required) {
+  if (identity.provider !== 'workos' && settledSso.required) {
     await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
     return { outcome: 'sso_required' };
   }

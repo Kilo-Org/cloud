@@ -10,6 +10,11 @@ import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter, recentSignInInterval } from '../bff/session-queries';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
@@ -189,7 +194,8 @@ export async function createPat(
   input: CreatePatInput,
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
-  authorityVersion?: number
+  authorityVersion?: number,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, lifetimeDays } = input;
@@ -200,13 +206,28 @@ export async function createPat(
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
   if (orgId !== null && !bffOrgAuthority(held)) return { outcome: 'org_denied' };
-  if (
-    !originalConnectionLive(sessionSso, {
-      connection: held.selectedSsoConnection,
-      organization: held.selectedSsoOrganization,
-    })
-  )
+  const proof = {
+    connection: held.selectedSsoConnection,
+    organization: held.selectedSsoOrganization,
+  };
+  if (orgId === null) {
+    const effectivePersonal =
+      personal === noPersonalGrantSso && sessionSso !== undefined
+        ? { ...personal, sessionSso }
+        : personal;
+    const decision = personalGrantSsoDecision(effectivePersonal, proof, {
+      flow: 'pat_create',
+      clientKind: 'first_party',
+      grantId: input.grantId,
+    });
+    if (!decision.ok) {
+      return {
+        outcome: decision.reason === 'original_connection' ? 'invalid_session' : 'org_sso_required',
+      };
+    }
+  } else if (!originalConnectionLive(sessionSso, proof)) {
     return { outcome: 'invalid_session' };
+  }
   // Fence the prefetched membership admission inside the transaction, after the blocking locks:
   // a prepared hold or a subject operation newer than the admission's version refuses retryable
   // instead of minting an org-bound PAT for a since-removed member.

@@ -20,6 +20,12 @@ const state = vi.hoisted(() => ({
   startSshBackgroundSessions: vi.fn(() => () => undefined),
 }));
 
+vi.mock('react-native', () => ({
+  AppState: {
+    currentState: 'active',
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+}));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => state.auth,
 }));

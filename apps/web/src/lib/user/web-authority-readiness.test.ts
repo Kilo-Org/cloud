@@ -4,19 +4,20 @@ import { inArray, sql } from 'drizzle-orm';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
-  uts_web_authority_sender_fences,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import {
+  renewWebAuthorityReadiness,
+  withWebAuthorityReadiness,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 
 const actor = 'system:readiness-fixture';
 const fixtureIds: string[] = [];
 
 afterEach(async () => {
   const ids = fixtureIds.splice(0);
-  await db.execute(sql`DELETE FROM ${uts_web_authority_sender_fences}`);
   if (ids.length === 0) return;
   await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
@@ -83,7 +84,7 @@ it('stays ready while only retired rows are queued', async () => {
   expect(heartbeat).toHaveBeenCalledTimes(1);
 });
 
-it('waits for a live row of the same subject', async () => {
+it('stays ready while a fresh live outbox row is within the lag threshold', async () => {
   const subject = await seedUser();
   await db.insert(uts_web_authority_outbox).values([
     ...retireRows(subject),
@@ -100,8 +101,116 @@ it('waits for a live row of the same subject', async () => {
 
   await expect(
     renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+  ).resolves.toBe(true);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+});
+
+it('stays ready during an active first-attempt delivery lease', async () => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'revoke',
+    body: { actor, reason: 'access_block' },
+    attempts: 1,
+    lease_id: randomUUID(),
+    due_at: sql`clock_timestamp() + interval '30 seconds'`,
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+  ).resolves.toBe(true);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['overdue unclaimed row', 0, false, `clock_timestamp() - interval '61 seconds'`],
+  ['failed first attempt in backoff', 1, false, `clock_timestamp() + interval '300 seconds'`],
+  ['retrying second attempt', 2, true, `clock_timestamp() + interval '30 seconds'`],
+  ['expired first-attempt lease', 1, true, `clock_timestamp() - interval '1 second'`],
+] as const)('blocks readiness on %s', async (_label, attempts, leased, dueAtExpr) => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'revoke',
+    body: { actor, reason: 'access_block' },
+    attempts,
+    lease_id: leased ? randomUUID() : null,
+    due_at: sql.raw(dueAtExpr),
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
   ).resolves.toBe(false);
   expect(heartbeat).not.toHaveBeenCalled();
+});
+
+it('blocks hold readiness on a credential_recovery_required row for the same subject', async () => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'credential-removal',
+    body: { actor, credential: { kind: 'passkey', credential_id: 'readiness-fixture' } },
+    dead_reason: 'credential_recovery_required',
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    withWebAuthorityReadiness(
+      AbortSignal.timeout(5_000),
+      async () => 'prepared' as const,
+      { intentId: randomUUID(), subject },
+      async () => undefined,
+      heartbeat
+    )
+  ).resolves.toBeUndefined();
+  expect(heartbeat).not.toHaveBeenCalled();
+});
+
+it('blocks hold readiness on a fresh live outbox row for the same subject while allowing an unrelated subject', async () => {
+  const subject = await seedUser();
+  const other = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 7,
+    kind: 'revoke',
+    body: { actor, reason: 'access_block' },
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    withWebAuthorityReadiness(
+      AbortSignal.timeout(5_000),
+      async () => 'prepared' as const,
+      { intentId: randomUUID(), subject },
+      async () => undefined,
+      heartbeat
+    )
+  ).resolves.toBeUndefined();
+  expect(heartbeat).not.toHaveBeenCalled();
+
+  await expect(
+    withWebAuthorityReadiness(
+      AbortSignal.timeout(5_000),
+      async () => 'prepared' as const,
+      { intentId: randomUUID(), subject: other },
+      async () => undefined,
+      heartbeat
+    )
+  ).resolves.toBe('prepared');
+  expect(heartbeat).toHaveBeenCalledTimes(1);
 });
 
 it('treats a committed recovery-required hold intent as settled', async () => {

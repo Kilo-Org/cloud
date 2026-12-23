@@ -544,7 +544,7 @@ beforeEach(async () => {
 });
 
 describe('handleKiloPassInvoicePaid', () => {
-  test('settles a routine paid invoice while the authority fence is active', async () => {
+  test('settles a routine paid invoice when authority holds are enabled', async () => {
     // Load the handler after beforeEach has installed the fixture price IDs.
     const { handleKiloPassInvoicePaid } =
       await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
@@ -570,12 +570,7 @@ describe('handleKiloPassInvoicePaid', () => {
       UTS_BROWSER_SESSIONS: 'on',
       UTS_WEB_AUTHORITY_HOLD: 'on',
     });
-    const renewalId = randomUUID();
     try {
-      await db.execute(sql`
-        INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
-        VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
-      `);
       await handleKiloPassInvoicePaid({
         eventId: `evt_routine_${randomUUID()}`,
         invoice: makeStripeInvoice({
@@ -591,11 +586,6 @@ describe('handleKiloPassInvoicePaid', () => {
           subscriptions: { retrieve: jest.fn(async () => subscription) },
         } as unknown as Stripe,
       });
-      const { rows } = await db.execute<{ live: boolean }>(sql`
-        SELECT held_until > clock_timestamp() AS live
-        FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
-      `);
-      expect(rows).toEqual([{ live: true }]);
       await expect(
         db.query.kilo_pass_issuances.findFirst({
           where: eq(kilo_pass_issuances.stripe_invoice_id, invoiceId),
@@ -603,10 +593,6 @@ describe('handleKiloPassInvoicePaid', () => {
       ).resolves.toMatchObject({ source: KiloPassIssuanceSource.StripeInvoice });
     } finally {
       flags.restore();
-      await db.execute(sql`
-        DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-        WHERE renewal_id = ${renewalId}::uuid
-      `);
     }
   }, 15_000);
 

@@ -58,9 +58,8 @@ export function webAuthorityHoldEnabled(): boolean {
 }
 
 /**
- * Whether authority writers wait out the sender fence. Readiness arms that fence whenever a hold
- * may prepare, so a copy-mode writer must honor it then too, or it could land between the settled
- * read and the prepare it guards.
+ * Whether outbox writes require `withWebAuthorityWriter` transaction validation (enforcing
+ * `UnfencedWebAuthorityWriterError` on unmarked direct writes and epoch invalidation on commit).
  */
 export function fencedWebAuthorityWriters(): boolean {
   return webAuthorityHoldEnabled();

@@ -1,0 +1,442 @@
+import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearOidcJwksCache, fetchIssuerJwksWithStatus } from '../../src/oidc-exchange/ssrf-jwks';
+import {
+  clearBackchannelJwksCache,
+  readConfiguredJwks,
+} from '../../src/signin/providers/backchannel-logout';
+import { verifyIdToken } from '../../src/signin/providers/exchange';
+import { PROVIDER_SPECS, type OidcSpec } from '../../src/signin/providers/specs';
+
+const ISSUER = 'https://idp.test';
+const CLIENT_ID = 'client-1';
+const JWKS_URL = 'https://idp.test/.well-known/jwks.json';
+
+const base = PROVIDER_SPECS.google;
+if (base.protocol !== 'oidc') throw new Error('expected OpenID Connect provider');
+
+const spec: OidcSpec = {
+  ...base,
+  endpoints: { ...base.endpoints, issuers: [ISSUER], jwks: JWKS_URL },
+};
+
+async function signingKey(kid: string) {
+  const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
+  const jwk: JWK = { ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' };
+  return { privateKey, jwk };
+}
+
+async function idToken(key: CryptoKey, kid: string): Promise<string> {
+  return await new SignJWT({ sub: 'u', nonce: 'n-1' })
+    .setProtectedHeader({ alg: 'RS256', kid })
+    .setIssuer(ISSUER)
+    .setAudience(CLIENT_ID)
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(key);
+}
+
+function jsonKeys(keys: readonly JWK[]): Response {
+  return Response.json({ keys });
+}
+
+afterEach(() => {
+  clearOidcJwksCache();
+  clearBackchannelJwksCache();
+  vi.restoreAllMocks();
+});
+
+describe('canonical isolate JWKS cache', () => {
+  it('shares a refreshed key set between sign-in verification and backchannel logout', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonKeys([first.jwk]));
+
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Backchannel logout reads the same canonical entry without its own fetch.
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    const shared = await readConfiguredJwks(JWKS_URL, false, unexpected);
+    expect(shared).toEqual({ keys: [first.jwk], refreshed: false });
+    expect(unexpected).not.toHaveBeenCalled();
+
+    // A forced refresh through backchannel logout updates canonical keys for sign-in.
+    const rotated = await readConfiguredJwks(JWKS_URL, true, async () =>
+      jsonKeys([first.jwk, second.jwk])
+    );
+    expect(rotated).toEqual({ keys: [first.jwk, second.jwk], refreshed: true });
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(second.privateKey, 'k2'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    clearOidcJwksCache();
+    let refetched = 0;
+    const afterClear = await readConfiguredJwks(JWKS_URL, false, async () => {
+      refetched += 1;
+      return jsonKeys([first.jwk]);
+    });
+    expect(refetched).toBe(1);
+    expect(afterClear).toEqual({ keys: [first.jwk], refreshed: true });
+  });
+
+  it('makes an invalidation from sign-in verification visible to backchannel logout', async () => {
+    const first = await signingKey('k1');
+    const spare = await signingKey('spare');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonKeys([first.jwk, spare.jwk]));
+    await verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'));
+
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(spare.privateKey, 'spare'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+    importKey.mockRestore();
+
+    await expect(
+      readConfiguredJwks(JWKS_URL, false, async () => {
+        throw new Error('unexpected JWKS fetch');
+      })
+    ).rejects.toThrow('jwks_negative_cache');
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+  });
+
+  it('rejects a stale consumer fetch overwriting newer keys', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    const providerFetch = Promise.withResolvers<Response>();
+    const providerStarted = Promise.withResolvers<void>();
+    const backchannelFetch = Promise.withResolvers<Response>();
+    const backchannelStarted = Promise.withResolvers<void>();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      providerStarted.resolve();
+      return await providerFetch.promise;
+    });
+
+    const signIn = verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'));
+    await providerStarted.promise;
+
+    const backchannel = readConfiguredJwks(JWKS_URL, false, async () => {
+      backchannelStarted.resolve();
+      return await backchannelFetch.promise;
+    });
+    await backchannelStarted.promise;
+
+    // The newer backchannel fetch settles first with the rotated key set.
+    backchannelFetch.resolve(jsonKeys([first.jwk, second.jwk]));
+    expect(await backchannel).toEqual({ keys: [first.jwk, second.jwk], refreshed: true });
+
+    // The older provider fetch settles later with stale keys and must not overwrite the rotation.
+    providerFetch.resolve(jsonKeys([first.jwk]));
+    await expect(signIn).resolves.toMatchObject({ sub: 'u' });
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(second.privateKey, 'k2'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const observedByBackchannel = await readConfiguredJwks(JWKS_URL, false, async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    expect(observedByBackchannel.keys).toEqual([first.jwk, second.jwk]);
+  });
+
+  it('honors an invalidation that lands while a backchannel fetch is in flight', async () => {
+    const first = await signingKey('k1');
+    const spare = await signingKey('spare');
+    const deferred = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonKeys([first.jwk, spare.jwk]));
+
+    await verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'));
+
+    const pending = readConfiguredJwks(JWKS_URL, true, async () => {
+      started.resolve();
+      return await deferred.promise;
+    });
+    await started.promise;
+
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(spare.privateKey, 'spare'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+    importKey.mockRestore();
+
+    deferred.resolve(jsonKeys([first.jwk, spare.jwk]));
+    await expect(pending).rejects.toThrow('jwks_negative_cache');
+    await expect(
+      readConfiguredJwks(JWKS_URL, false, async () => {
+        throw new Error('unexpected JWKS fetch');
+      })
+    ).rejects.toThrow('jwks_negative_cache');
+  });
+
+  it('honors an invalidation that lands while an issuer fetch is in flight', async () => {
+    const first = await signingKey('k1');
+    const spare = await signingKey('spare');
+    const deferred = Promise.withResolvers<Response>();
+    const jwksStarted = Promise.withResolvers<void>();
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let deferJwks = false;
+
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      if (url !== JWKS_URL) throw new Error(`unexpected URL ${url}`);
+      if (!deferJwks) return jsonKeys([first.jwk, spare.jwk]);
+      jwksStarted.resolve();
+      return await deferred.promise;
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    await verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'));
+
+    deferJwks = true;
+    const pending = fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      forceRefresh: true,
+      now: () => now,
+    });
+    await jwksStarted.promise;
+
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(spare.privateKey, 'spare'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+    importKey.mockRestore();
+
+    deferred.resolve(jsonKeys([first.jwk, spare.jwk]));
+    await expect(pending).rejects.toThrow('cached failure');
+  });
+
+  it('shares issuer keys and invalidations before refetching expired discovery metadata', async () => {
+    const first = await signingKey('k1');
+    const spare = await signingKey('spare');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const discoveryCalls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      discoveryCalls.push(url);
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      if (url === JWKS_URL) return jsonKeys([first.jwk, spare.jwk]);
+      throw new Error(`unexpected URL ${url}`);
+    }) as typeof fetch;
+
+    const seeded = await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(seeded.jwks.keys).toEqual([first.jwk, spare.jwk]);
+    expect(discoveryCalls).toHaveLength(2);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Expire the issuer metadata, then invalidate the shared canonical entry through sign-in.
+    now += 5 * 60 * 1000 + 1_000;
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new TypeError('unusable key material'));
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(spare.privateKey, 'spare'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+    importKey.mockRestore();
+
+    const callsBefore = discoveryCalls.length;
+    await expect(fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now })).rejects.toThrow(
+      'cached failure'
+    );
+    await expect(
+      fetchIssuerJwksWithStatus(ISSUER, { fetcher, forceRefresh: true, now: () => now })
+    ).rejects.toThrow('cached failure');
+    expect(discoveryCalls).toHaveLength(callsBefore);
+  });
+
+  it('keeps the issuer five-minute key TTL aligned with discovery metadata', async () => {
+    const first = await signingKey('k1');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const calls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      calls.push(url);
+      return url.endsWith('/.well-known/openid-configuration')
+        ? Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL })
+        : jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(calls).toHaveLength(2);
+
+    now += 5 * 60 * 1000 + 1_000;
+    const refreshed = await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(refreshed.refreshed).toBe(true);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('records issuer keys with the completion time of the fetch', async () => {
+    const first = await signingKey('k1');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let calls = 0;
+    let advanceDuringJwks = true;
+    const fetcher = (async (input: string | URL | Request) => {
+      calls += 1;
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      if (advanceDuringJwks) {
+        advanceDuringJwks = false;
+        now += 4 * 60 * 1000;
+      }
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(calls).toBe(2);
+    now += 2 * 60 * 1000;
+    const cached = await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(cached.refreshed).toBe(false);
+    expect(calls).toBe(2);
+  });
+
+  it('suppresses an issuer forced refresh when another consumer just refreshed the same JWKS', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const discoveryCalls: string[] = [];
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      discoveryCalls.push(url);
+      return url.endsWith('/.well-known/openid-configuration')
+        ? Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL })
+        : jsonKeys([first.jwk, second.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    const forced = await readConfiguredJwks(JWKS_URL, true, async () =>
+      jsonKeys([first.jwk, second.jwk])
+    );
+    expect(forced).toEqual({ keys: [first.jwk, second.jwk], refreshed: true });
+
+    const callsBefore = discoveryCalls.length;
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const result = await fetchIssuerJwksWithStatus(ISSUER, {
+      fetcher,
+      forceRefresh: true,
+      now: () => now,
+    });
+    expect(result.refreshed).toBe(false);
+    expect(discoveryCalls).toHaveLength(callsBefore);
+    const outcomes = info.mock.calls.map(([line]) => {
+      const parsed = JSON.parse(String(line)) as { outcome?: string };
+      return parsed.outcome;
+    });
+    expect(outcomes).not.toContain('force_refresh');
+    expect(outcomes).toContain('hit');
+  });
+
+  it('shares a sign-in forced refresh cooldown with backchannel logout', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonKeys([first.jwk]))
+      .mockResolvedValueOnce(jsonKeys([first.jwk, second.jwk]));
+
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    now += 31_000;
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(second.privateKey, 'k2'))
+    ).resolves.toMatchObject({ sub: 'u' });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected JWKS fetch');
+    });
+    const result = await readConfiguredJwks(JWKS_URL, true, unexpected);
+    expect(result).toEqual({
+      keys: [first.jwk, second.jwk],
+      refreshed: false,
+      retryAfterSeconds: 30,
+    });
+    expect(unexpected).not.toHaveBeenCalled();
+  });
+
+  it('invalidates keys cached by another consumer when sign-in validation fails', async () => {
+    const first = await signingKey('k1');
+    const privateJwk = { ...first.jwk, kid: 'private-key', d: 'private-material' };
+    const backchannel = await readConfiguredJwks(JWKS_URL, false, async () =>
+      jsonKeys([first.jwk, privateJwk as JWK])
+    );
+    expect(backchannel).toEqual({ keys: [first.jwk, privateJwk], refreshed: true });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await expect(
+      verifyIdToken(spec, CLIENT_ID, await idToken(first.privateKey, 'k1'))
+    ).rejects.toMatchObject({ failure: { kind: 'refused', reason: 'jwks_invalid' } });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    await expect(
+      readConfiguredJwks(JWKS_URL, false, async () => {
+        throw new Error('unexpected JWKS fetch');
+      })
+    ).rejects.toThrow('jwks_negative_cache');
+  });
+
+  it('keeps algorithm-specific derived key sets separate for one JWKS URL', async () => {
+    const rsa = await signingKey('rsa-1');
+    const ecPair = await generateKeyPair('ES256', { extractable: true });
+    const ecJwk: JWK = {
+      ...(await exportJWK(ecPair.publicKey)),
+      kid: 'ec-1',
+      alg: 'ES256',
+      use: 'sig',
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonKeys([rsa.jwk, ecJwk]));
+
+    const rsaSpec: OidcSpec = { ...spec, idTokenAlgorithms: ['RS256'] };
+    const ecSpec: OidcSpec = { ...spec, idTokenAlgorithms: ['ES256'] };
+    await expect(
+      verifyIdToken(rsaSpec, CLIENT_ID, await idToken(rsa.privateKey, 'rsa-1'))
+    ).resolves.toMatchObject({ sub: 'u' });
+
+    const ecToken = await new SignJWT({ sub: 'u', nonce: 'n-1' })
+      .setProtectedHeader({ alg: 'ES256', kid: 'ec-1' })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(ecPair.privateKey);
+    await expect(verifyIdToken(ecSpec, CLIENT_ID, ecToken)).resolves.toMatchObject({ sub: 'u' });
+  });
+});

@@ -6,8 +6,8 @@ import {
   UTS_KEYS_REVOKE_KID_PATH,
   type RevokeKidAnswer,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { readAuthorityRefusal } from './authority-error';
 import { postUtsStaffRequest } from './uts-staff-post';
 import { readBoundedAuthorityJson } from './web-authority-transport';
 
@@ -32,7 +32,6 @@ export type UtsSigningKeyOperator = {
   revokeKid(input: { kid: string; staffAccessToken: string }): Promise<RevokeUtsSigningKeyResult>;
 };
 
-const ErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 /** Clean refusals the operator can act on; every other status is a retryable unavailability. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404]);
 
@@ -69,13 +68,9 @@ export function createUtsSigningKeyOperator({
         }
         return { outcome: 'revoked', answer: answer.data };
       }
-      if (REFUSAL_STATUSES.has(response.status)) {
-        const body = ErrorBodySchema.safeParse(await readBoundedAuthorityJson(response));
-        return {
-          outcome: 'refused',
-          error: body.success ? body.data.error : 'refused',
-          httpStatus: response.status,
-        };
+      const refusal = await readAuthorityRefusal(response, REFUSAL_STATUSES);
+      if (refusal.refused) {
+        return { outcome: 'refused', error: refusal.error, httpStatus: response.status };
       }
       return { outcome: 'unavailable' };
     },

@@ -56,6 +56,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import { utsErrorCodeOr } from '@kilocode/web-shared/lib/uts-bff/authority-error';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import {
   renderUtsHandoffPage,
@@ -1082,7 +1083,7 @@ export async function completeBrowserSignIn(
     return {
       kind: 'failed',
       reason: 'authorization_refused',
-      code: error !== null && /^[a-z_]{1,64}$/.test(error) ? error : 'unrecognized',
+      code: utsErrorCodeOr(error, 'unrecognized'),
       setCookies: [clearTransaction],
     };
   }

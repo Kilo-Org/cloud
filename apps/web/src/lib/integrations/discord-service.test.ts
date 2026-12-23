@@ -613,7 +613,6 @@ describe('discord-service rebind result', () => {
 
 describe('discord-service previous guild release', () => {
   const guildId = '111111111111111111';
-  const otherOwner = { type: 'user', id: 'user-2' } satisfies Owner;
   const lockState = { depth: 0 };
 
   beforeEach(() => {
@@ -635,8 +634,8 @@ describe('discord-service previous guild release', () => {
     });
   });
 
-  it('leaves a server that is not exclusively its own alone', async () => {
-    mockLimit.mockResolvedValueOnce([buildDiscordIntegration({ owned_by_user_id: otherOwner.id })]);
+  it('leaves a server that any connection still records alone', async () => {
+    mockLimit.mockResolvedValueOnce([{ id: 'integration-recorded' }]);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     await expect(releasePreviousDiscordGuild(owner, guildId)).resolves.toBeUndefined();
@@ -671,10 +670,10 @@ describe('discord-service previous guild release', () => {
     expect(
       statements.some(text => text.includes(`lock_timeout = '${INSTALLATION_LOCK_WAIT_MS}ms'`))
     ).toBe(true);
-    // A statement budget is per statement, and the guard read runs up to two
-    // lookups: the canonical query and the legacy account-column fallback.
+    // The locked section runs one recorded-guild lookup and the bounded
+    // Discord removal request.
     expect(
-      2 * INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + DISCORD_RELEASE_REMOVAL_TIMEOUT_MS
+      INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + DISCORD_RELEASE_REMOVAL_TIMEOUT_MS
     ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
   });
 
@@ -698,6 +697,24 @@ describe('discord-service previous guild release', () => {
       statements.some(text => text.includes(`lock_timeout = '${INSTALLATION_LOCK_WAIT_MS}ms'`))
     ).toBe(true);
     expect(statements.some(text => text.includes("lock_timeout = '5s'"))).toBe(false);
+  });
+
+  it('serializes the recorded-guild lookup and Discord removal under the server lock', async () => {
+    const events: string[] = [];
+    mockLimit.mockImplementation(async () => {
+      events.push(`lookup:${lockState.depth}`);
+      return [];
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      events.push(`fetch:${lockState.depth}`);
+      return new Response(null, { status: 204 });
+    });
+
+    await expect(releasePreviousDiscordGuild(owner, guildId)).resolves.toBeUndefined();
+
+    // Both the recorded-guild lookup and the Discord removal hold the
+    // per-server lock so no concurrent connect can claim the guild in between.
+    expect(events).toEqual(['lookup:1', 'fetch:1']);
   });
 
   it.each([204, 404])('leaves the server without reporting a %i answer', async status => {
@@ -910,7 +927,7 @@ describe('discord-service uninstall', () => {
       mockTxReadLimit.mockResolvedValue([buildDiscordIntegration()]);
       const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
       const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-        expect(lockState.depth).toBe(1);
+        expect(lockState.depth).toBe(0);
         return new Response(null, { status });
       });
       const deleteDepths: number[] = [];
@@ -1037,6 +1054,41 @@ describe('discord-service uninstall', () => {
     });
   });
 
+  it('calls Discord outside the locks and deletes the row under a fresh lock', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration()]);
+    mockTxReadLimit.mockResolvedValue([buildDiscordIntegration()]);
+    const events: string[] = [];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      events.push(`fetch:${lockState.depth}`);
+      return new Response(null, { status: 204 });
+    });
+    mockDeleteWhere.mockImplementation(async () => {
+      events.push(`delete:${lockState.depth}`);
+    });
+
+    await expect(uninstallApp(owner)).resolves.toEqual({ success: true });
+
+    expect(events).toEqual(['fetch:0', 'delete:1']);
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the row and the bot grants when the row is re-authorized during removal', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration({ updated_at: 'before' })]);
+    mockTxReadLimit
+      .mockResolvedValueOnce([buildDiscordIntegration({ updated_at: 'before' })])
+      .mockResolvedValueOnce([buildDiscordIntegration({ updated_at: 'after' })]);
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+
+    await expect(uninstallApp(owner)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
+    });
+
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+    expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockBotGrantUpdateWhere).not.toHaveBeenCalled();
+  });
+
   it('names the owner and the server in the guarded delete', async () => {
     mockLimit.mockResolvedValue([buildDiscordIntegration()]);
     mockTxReadLimit.mockResolvedValue([buildDiscordIntegration()]);
@@ -1056,16 +1108,16 @@ describe('discord-service uninstall', () => {
 
   it('follows the row to the server it moved to before removing anything', async () => {
     mockLimit.mockResolvedValue([buildDiscordIntegration()]);
-    mockTxReadLimit
-      .mockResolvedValueOnce([buildDiscordIntegration({ platform_installation_id: movedGuildId })])
-      .mockResolvedValueOnce([buildDiscordIntegration({ platform_installation_id: movedGuildId })]);
+    mockTxReadLimit.mockResolvedValue([
+      buildDiscordIntegration({ platform_installation_id: movedGuildId }),
+    ]);
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 204 }));
 
     await expect(uninstallApp(owner)).resolves.toEqual({ success: true });
 
-    expect(mockTransaction).toHaveBeenCalledTimes(2);
+    expect(mockTransaction).toHaveBeenCalledTimes(3);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(
       `https://discord.com/api/v10/users/%40me/guilds/${movedGuildId}`,
@@ -1078,17 +1130,18 @@ describe('discord-service uninstall', () => {
     expect(rendered.params).not.toContain(guildId);
     expectRetiredIntegrationIds('integration-1');
 
-    // The second section names the server the row recorded, not the one the
-    // pre-read saw.
+    // The second check names the server the row recorded, not the one the
+    // pre-read saw, and the delete follows in a fresh section for that server.
     const serverLocks = mockTxExecute.mock.calls
       .map(([statement]) => statementText(statement))
       .filter(
         text =>
           text.includes('pg_advisory_xact_lock') && !text.includes('integration-installation-owner')
       );
-    expect(serverLocks).toHaveLength(2);
+    expect(serverLocks).toHaveLength(3);
     expect(serverLocks[0]).toContain(`integration-installation:discord:${guildId}`);
     expect(serverLocks[1]).toContain(`integration-installation:discord:${movedGuildId}`);
+    expect(serverLocks[2]).toContain(`integration-installation:discord:${movedGuildId}`);
   });
 
   it('stops following a row that is still moving and reports the retryable answer', async () => {
@@ -1121,27 +1174,30 @@ describe('discord-service uninstall', () => {
     const lockIndexes = ran
       .map((text, index) => (text.includes('pg_advisory_xact_lock') ? index : -1))
       .filter(index => index >= 0);
-    expect(lockIndexes).toHaveLength(2);
-    expect(ran[lockIndexes[0]]).toContain(
-      `integration-installation-owner:discord:user:${owner.id}`
-    );
-    expect(ran[lockIndexes[1]]).toContain(`integration-installation:discord:${guildId}`);
+    expect(lockIndexes).toHaveLength(4);
+    for (const pair of [0, 2]) {
+      expect(ran[lockIndexes[pair]]).toContain(
+        `integration-installation-owner:discord:user:${owner.id}`
+      );
+      expect(ran[lockIndexes[pair + 1]]).toContain(`integration-installation:discord:${guildId}`);
 
-    const budgetIndex = ran.findIndex(text => text.includes('statement_timeout'));
-    expect(budgetIndex).toBeGreaterThanOrEqual(0);
-    expect(budgetIndex).toBeGreaterThan(lockIndexes[1]);
-    expect(ran[budgetIndex]).toContain(`'${INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS}ms'`);
+      const budgetIndex = ran.findIndex(
+        (text, index) => index > lockIndexes[pair + 1] && text.includes('statement_timeout')
+      );
+      expect(budgetIndex).toBeGreaterThan(lockIndexes[pair + 1]);
+      expect(ran[budgetIndex]).toContain(`'${INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS}ms'`);
+    }
     expect(ran.some(text => text.includes(`lock_timeout = '${INSTALLATION_LOCK_WAIT_MS}ms'`))).toBe(
       true
     );
   });
 
-  it('budgets the section below the lock wait', () => {
-    // Three statements run inside the locks: the row read, the ownership
-    // check, and the delete.
-    expect(
-      3 * INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS
-    ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
+  it('budgets each locked section below the lock wait', () => {
+    // Each locked section runs at most two statements: row read + ownership
+    // check, then row read + delete. The Discord request runs outside both.
+    expect(2 * INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS).toBeLessThan(
+      INSTALLATION_LOCK_WAIT_MS
+    );
   });
 });
 

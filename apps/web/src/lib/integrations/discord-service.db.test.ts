@@ -1,6 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Owner } from './core/types';
 import { INTEGRATION_STATUS, PLATFORM } from './core/constants';
 import { isPlatformIntegrationActive } from './core/health';
@@ -12,6 +12,7 @@ import {
   getInstallation,
   getInstallationByGuildId,
   getOwnerFromInstallation,
+  releasePreviousDiscordGuild,
   uninstallApp,
   upsertDiscordInstallation,
 } from './discord-service';
@@ -554,5 +555,140 @@ describe('Discord re-authorization of a recorded association', () => {
     expect(reauthorized.integration.suspended_at).toBeNull();
     expect(reauthorized.integration.suspended_by).toBeNull();
     expect(isPlatformIntegrationActive(reauthorized.integration)).toBe(true);
+  });
+});
+
+describe('Discord previous guild release serialization', () => {
+  const userId = crypto.randomUUID();
+  const otherUserId = crypto.randomUUID();
+  const guildIds = ['100000000000000001', '100000000000000002'];
+
+  beforeAll(async () => {
+    for (const id of [userId, otherUserId]) {
+      await db.insert(kilocode_users).values({
+        id,
+        google_user_email: `${id}@example.test`,
+        google_user_name: 'Discord Release Test',
+        google_user_image_url: 'https://example.test/avatar.png',
+        stripe_customer_id: `cus_discord_release_${id}`,
+      });
+    }
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await db
+      .delete(platform_integrations)
+      .where(inArray(platform_integrations.owned_by_user_id, [userId, otherUserId]));
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, [userId, otherUserId]));
+  });
+
+  function oauthResponse(guild: { id: string; name: string; icon: string | null }) {
+    return {
+      access_token: 'test-access',
+      refresh_token: 'test-refresh',
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: 'bot guilds',
+      guild,
+    };
+  }
+
+  it('blocks a concurrent connect on the per-server lock until bot removal finishes', async () => {
+    const owner: Owner = { type: 'user', id: userId };
+    const otherOwner: Owner = { type: 'user', id: otherUserId };
+    const releasedGuild = { id: guildIds[0]!, name: 'Released Server', icon: null };
+    const currentGuild = { id: guildIds[1]!, name: 'Current Server', icon: null };
+    await insertDiscordRow(owner, currentGuild);
+
+    const events: string[] = [];
+    const fetchStarted = Promise.withResolvers<void>();
+    const finishFetch = Promise.withResolvers<void>();
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      events.push('release:fetch-started');
+      fetchStarted.resolve();
+      await finishFetch.promise;
+      events.push('release:fetch-finishing');
+      return new Response(null, { status: 204 });
+    });
+
+    const releasePromise = releasePreviousDiscordGuild(owner, releasedGuild.id);
+    await fetchStarted.promise;
+
+    const connectPromise = withWorkspaceInstallationLock(
+      'discord',
+      otherOwner,
+      releasedGuild.id,
+      async tx => {
+        events.push('connect:acquired');
+        return upsertDiscordInstallation(otherOwner, oauthResponse(releasedGuild), {}, tx);
+      }
+    );
+
+    try {
+      let blocked = false;
+      for (let i = 0; i < 200 && !blocked; i++) {
+        const { rows } = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND wait_event_type = 'Lock'
+            AND wait_event = 'advisory'
+            AND array_length(pg_blocking_pids(pid), 1) > 0`);
+        blocked = rows.length > 0;
+        if (!blocked) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+      expect(blocked).toBe(true);
+      expect(events).toEqual(['release:fetch-started']);
+    } finally {
+      finishFetch.resolve();
+      await Promise.all([releasePromise, connectPromise]);
+    }
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      'release:fetch-started',
+      'release:fetch-finishing',
+      'connect:acquired',
+    ]);
+  });
+
+  it('does not remove a server that another owner recorded before the release', async () => {
+    const owner: Owner = { type: 'user', id: userId };
+    const otherOwner: Owner = { type: 'user', id: otherUserId };
+    const releasedGuild = { id: guildIds[0]!, name: 'Claimed Server', icon: null };
+    await insertDiscordRow(otherOwner, releasedGuild);
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await releasePreviousDiscordGuild(owner, releasedGuild.id);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const stillRecorded = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.platform_installation_id, releasedGuild.id));
+    expect(stillRecorded).toHaveLength(1);
+  });
+
+  it('does not remove a server that the same owner reconnected to before the release', async () => {
+    const owner: Owner = { type: 'user', id: userId };
+    const releasedGuild = { id: guildIds[0]!, name: 'Reconnected Server', icon: null };
+    await insertDiscordRow(owner, releasedGuild);
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await releasePreviousDiscordGuild(owner, releasedGuild.id);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const stillRecorded = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.platform_installation_id, releasedGuild.id));
+    expect(stillRecorded).toHaveLength(1);
   });
 });

@@ -1,5 +1,9 @@
 import { TRPCError } from '@trpc/server';
-import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
+import {
+  type BrowserRecoveryClearTarget,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
+} from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   decodeBrowserSessionCookie,
@@ -39,7 +43,12 @@ function staleBrowserSession(): TRPCError {
 /** Mints one issuer-gated staff scope from the browser session the admin guard admitted. */
 export async function mintOperatorBrowserToken(
   ctx: StaffBrowserContext,
-  params: { scope: string; revokeKid?: string; unavailable: () => TRPCError }
+  params: {
+    scope: string;
+    revokeKid?: string;
+    recoveryClear?: BrowserRecoveryClearTarget;
+    unavailable: () => TRPCError;
+  }
 ): Promise<string> {
   const setup = existingBrowserSessionSetup();
   // The STS grant and the staff token both exist only for the production issuer.
@@ -80,6 +89,7 @@ export async function mintOperatorBrowserToken(
     target: {
       scope: params.scope,
       ...(params.revokeKid === undefined ? {} : { revokeKid: params.revokeKid }),
+      ...(params.recoveryClear === undefined ? {} : { recoveryClear: params.recoveryClear }),
     },
     setup,
     requireSessionDeadline: true,
@@ -92,6 +102,17 @@ export async function mintOperatorBrowserToken(
         binding === undefined ||
         binding.action !== 'revoke_kid' ||
         binding.kid !== params.revokeKid)
+    ) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
+    }
+    if (
+      (params.recoveryClear !== undefined && params.scope !== UTS_RECOVERY_CLEAR_SCOPE) ||
+      (params.scope === UTS_RECOVERY_CLEAR_SCOPE &&
+        binding !== undefined &&
+        (params.recoveryClear === undefined ||
+          binding.action !== 'recovery_clear' ||
+          binding.subject !== params.recoveryClear.subject ||
+          binding.operation_id !== params.recoveryClear.operation_id))
     ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
     }

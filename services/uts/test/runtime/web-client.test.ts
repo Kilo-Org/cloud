@@ -7,16 +7,19 @@ import {
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  ClearCredentialRecoveryAnswerSchema,
   DeviceListSchema,
   DeviceRevokeSchema,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   RevokeKidAnswerSchema,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -43,6 +46,7 @@ import { developmentServiceTokens } from '../../src/dev';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsConfig } from '../../src/env';
 import { handleRevokeKid } from '../../src/keys/revoke-kid';
+import { handleClearCredentialRecovery } from '../../src/recovery/clear';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
@@ -2651,6 +2655,236 @@ describe('revoke-kid staff mint', () => {
     const { response, calls } = await mintRevokeKid({
       revoke_kid: otherKid,
       decision_binding: JSON.stringify({ action: 'revoke_kid', kid: otherKid }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('recovery-clear staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const resource = resourceOriginOf(config.environment, 'uts');
+  const targetSubject = 'oauth/quarantined-1';
+  const otherSubject = 'oauth/quarantined-2';
+  const operationId = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const otherOperationId = '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const target = { subject: targetSubject, operation_id: operationId };
+
+  async function mintRecoveryClear(
+    fields: Record<string, string | string[]>,
+    scope: string = UTS_RECOVERY_CLEAR_SCOPE
+  ) {
+    if (!resource) throw new Error('test environment needs a UTS resource');
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === UTS_RECOVERY_CLEAR_SCOPE && input.recoveryClear !== undefined
+          ? {
+              decisionBinding: {
+                action: 'recovery_clear' as const,
+                subject: input.recoveryClear.subject,
+                operation_id: input.recoveryClear.operation_id,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a target-bound decision_binding token that recovery/clear accepts only for that exact subject and operation', async () => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      recoveryClear: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      aud: 'uts',
+      decision_binding: {
+        action: 'recovery_clear',
+        subject: targetSubject,
+        operation_id: operationId,
+      },
+    });
+
+    const jwks = await keySet();
+    const keys: AccessTokenKeys = async kid => {
+      const key = jwks.keys.find(entry => entry.kid === kid);
+      return key ? { status: 'found', key } : { status: 'unknown' };
+    };
+    const verified = await checkAccountBearer(
+      `Bearer ${access_token}`,
+      UTS_RECOVERY_CLEAR_SCOPE,
+      config,
+      keys,
+      Math.floor(Date.now() / 1000)
+    );
+    expect(verified).toMatchObject({
+      status: 'ok',
+      caller: {
+        accountId: SUBJECT,
+        grantId: SESSION_ID,
+        decisionBinding: {
+          action: 'recovery_clear',
+          subject: targetSubject,
+          operation_id: operationId,
+        },
+      },
+    });
+    if (verified.status !== 'ok') return;
+
+    const recorded: unknown[] = [];
+    const staff = async () => ({
+      status: 'ok' as const,
+      accountId: verified.caller.accountId,
+      sessionId: verified.caller.grantId,
+      ...(verified.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: verified.caller.decisionBinding }),
+    });
+    const clearRequest = (subject: string, opId: string) =>
+      new Request(`${ISSUER}${UTS_RECOVERY_CLEAR_PATH}`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer uts-dev-sts:web:uts:recovery.clear',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ subject, source_version: 41, operation_id: opId }),
+      });
+    const routeDeps = {
+      callers: developmentServiceTokens,
+      staff,
+      record: async (input: unknown) => {
+        recorded.push(input);
+        return { status: 'cleared' as const, entries: [], replayed: false };
+      },
+      publish: async () => 'published' as const,
+    };
+
+    const wrongSubject = await handleClearCredentialRecovery(
+      clearRequest(otherSubject, operationId),
+      routeDeps
+    );
+    expect(wrongSubject.status).toBe(403);
+    expect(await wrongSubject.json()).toEqual({ error: 'decision_binding_mismatch' });
+
+    const wrongOp = await handleClearCredentialRecovery(
+      clearRequest(targetSubject, otherOperationId),
+      routeDeps
+    );
+    expect(wrongOp.status).toBe(403);
+    expect(await wrongOp.json()).toEqual({ error: 'decision_binding_mismatch' });
+    expect(recorded).toEqual([]);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const cleared = await handleClearCredentialRecovery(
+        clearRequest(targetSubject, operationId),
+        routeDeps
+      );
+      expect(cleared.status).toBe(200);
+      expect(ClearCredentialRecoveryAnswerSchema.parse(await cleared.json())).toEqual({
+        subject: targetSubject,
+        replayed: false,
+      });
+      expect(recorded).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps dual-accepting an unbound uts:recovery.clear mint when recovery_clear is omitted', async () => {
+    const { response, calls } = await mintRecoveryClear({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('recoveryClear');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['missing subject', JSON.stringify({ operation_id: operationId })],
+    ['missing operation_id', JSON.stringify({ subject: targetSubject })],
+    ['empty subject', JSON.stringify({ subject: '', operation_id: operationId })],
+    [
+      'whitespace-padded subject',
+      JSON.stringify({ subject: ` ${targetSubject} `, operation_id: operationId }),
+    ],
+    ['non-UUID operation_id', JSON.stringify({ subject: targetSubject, operation_id: 'not-uuid' })],
+    [
+      'extra property',
+      JSON.stringify({ subject: targetSubject, operation_id: operationId, extra: true }),
+    ],
+    [
+      'repeated recovery_clear',
+      [
+        JSON.stringify(target),
+        JSON.stringify({ subject: otherSubject, operation_id: otherOperationId }),
+      ],
+    ],
+  ] as const)('rejects invalid recovery_clear (%s) with invalid_request', async (_label, value) => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: typeof value === 'string' ? value : [...value],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects recovery_clear on non-recovery scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintRecoveryClear(
+        { ...extraParams, [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'recovery_clear names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on uts:recovery.clear', async () => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({
+        action: 'recovery_clear',
+        subject: targetSubject,
+        operation_id: operationId,
+      }),
     });
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_request');

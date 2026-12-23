@@ -4,6 +4,7 @@ import {
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
@@ -1285,6 +1286,65 @@ describe('read and token', () => {
       staff: { accountIds: new Set([accountId]) },
     });
     expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
+  });
+
+  it('binds recovery_clear into decisionBinding when provided while dual-accepting unbound mints', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `SELECT handle_auth_time AS auth_time FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      recoveryClear,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: 'recovery_clear',
+        subject: recoveryClear.subject,
+        operation_id: recoveryClear.operation_id,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    const nonStaff = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      recoveryClear,
+      staff: { accountIds: new Set(['someone-else']) },
+    });
+    expect(nonStaff).toEqual({ outcome: 'staff_required' });
   });
 
   it('refuses an idle, expired or blocked session', async () => {

@@ -4,6 +4,7 @@ import {
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   type UtsDecisionBinding,
@@ -142,7 +143,18 @@ function stepUpForMint(
   live: BrowserSessionProjection,
   freshPasskey: boolean
 ): { outcome: MintRefusalOutcome } | { decisionBinding?: UtsDecisionBinding } {
-  if (input.scope !== UTS_KEYS_REVOKE_KID_SCOPE && !input.stepUp) return {};
+  if (input.scope !== UTS_KEYS_REVOKE_KID_SCOPE && !input.stepUp) {
+    if (input.scope === UTS_RECOVERY_CLEAR_SCOPE && input.recoveryClear !== undefined) {
+      return {
+        decisionBinding: {
+          action: 'recovery_clear',
+          subject: input.recoveryClear.subject,
+          operation_id: input.recoveryClear.operation_id,
+        },
+      };
+    }
+    return {};
+  }
   // Only the staff step-up ceremony's own proof for this exact scope opens a step-up-gated
   // staff scope: a generic step-up, a legacy unbound `staff` proof, or a proof for another
   // scope never does.

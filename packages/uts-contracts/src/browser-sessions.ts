@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
 import { TicketResponseSchema } from './signin';
+import { SubjectSchema } from './subjects';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
@@ -57,6 +58,17 @@ export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 
 /** The signing-key kid a `uts:keys.revoke-kid` browser-session mint binds to. */
 export const UTS_BROWSER_REVOKE_KID_PARAM = 'revoke_kid';
+
+/**
+ * The credential-recovery clear target a `uts:recovery.clear` browser-session mint binds to: one
+ * subject and one operation id, JSON-encoded in the `recovery_clear` form field.
+ */
+export const UTS_BROWSER_RECOVERY_CLEAR_PARAM = 'recovery_clear';
+export const BrowserRecoveryClearTargetSchema = z.strictObject({
+  subject: SubjectSchema.refine(value => value.trim() === value, 'subject must be trimmed'),
+  operation_id: z.uuid(),
+});
+export type BrowserRecoveryClearTarget = z.infer<typeof BrowserRecoveryClearTargetSchema>;
 
 /**
  * An effective membership in the organization named by the form's `org` field. The value is a

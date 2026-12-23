@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 import {
   KILO_WEB_CLIENT_ID,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
 import { mintFromRequestSession, type BrowserSessionSetup } from './browser-session';
@@ -380,6 +381,153 @@ describe('mintFromRequestSession', () => {
     expect(b.kind === 'issued' && b.claims.decision_binding).toEqual({
       action: 'revoke_kid',
       kid: kidB,
+    });
+  });
+
+  test('validates recovery_clear decision_binding when present while dual-accepting unbound tokens', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const otherOperationId = '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+    const target: AccountTokenTarget = { scope: UTS_RECOVERY_CLEAR_SCOPE, recoveryClear };
+
+    const bound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        decision_binding: { action: 'recovery_clear', ...recoveryClear },
+      }),
+    });
+    expect(bound.kind).toBe('issued');
+
+    const unbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({ scope: UTS_RECOVERY_CLEAR_SCOPE }),
+    });
+    expect(unbound.kind).toBe('issued');
+
+    const unexpectedBindingWithoutTarget = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: UTS_RECOVERY_CLEAR_SCOPE },
+      setup: issuedSetup({
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        decision_binding: { action: 'recovery_clear', ...recoveryClear },
+      }),
+    });
+    expect(unexpectedBindingWithoutTarget).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+
+    const wrongSubject = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        decision_binding: {
+          action: 'recovery_clear',
+          subject: 'oauth/other',
+          operation_id: recoveryClear.operation_id,
+        },
+      }),
+    });
+    expect(wrongSubject).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+
+    const wrongOperation = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target,
+      setup: issuedSetup({
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        decision_binding: {
+          action: 'recovery_clear',
+          subject: recoveryClear.subject,
+          operation_id: otherOperationId,
+        },
+      }),
+    });
+    expect(wrongOperation).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+
+    const wrongScopeUnbound = await mintFromRequestSession({
+      session,
+      userId: USER,
+      webSessionId: SID,
+      target: { scope: 'uts:pats.manage', recoveryClear },
+      setup: issuedSetup({ scope: 'uts:pats.manage' }),
+    });
+    expect(wrongScopeUnbound).toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'decision_binding',
+    });
+  });
+
+  test('never coalesces concurrent mints across distinct recoveryClear targets', async () => {
+    const targetA = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const targetB = {
+      subject: 'oauth/quarantined-2',
+      operation_id: '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const mint = jest.fn(async (_handle: string, target: AccountTokenTarget) => ({
+      kind: 'ok' as const,
+      value: {
+        token: await token({
+          scope: UTS_RECOVERY_CLEAR_SCOPE,
+          decision_binding: { action: 'recovery_clear', ...target.recoveryClear },
+        }),
+        sessionDeadline: DEADLINE,
+      },
+    }));
+    const setup = setupWith(mint as unknown as () => Promise<KiloWebOutcome<MintedToken>>);
+
+    const [a, b] = await Promise.all([
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: UTS_RECOVERY_CLEAR_SCOPE, recoveryClear: targetA },
+        setup,
+      }),
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: { scope: UTS_RECOVERY_CLEAR_SCOPE, recoveryClear: targetB },
+        setup,
+      }),
+    ]);
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(a.kind === 'issued' && a.claims.decision_binding).toEqual({
+      action: 'recovery_clear',
+      ...targetA,
+    });
+    expect(b.kind === 'issued' && b.claims.decision_binding).toEqual({
+      action: 'recovery_clear',
+      ...targetB,
     });
   });
 });

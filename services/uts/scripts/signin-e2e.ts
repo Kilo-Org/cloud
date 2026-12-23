@@ -28,12 +28,15 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  DeviceAuthorizationResponseSchema,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   KILO_MOBILE_REDIRECT_URI,
   KILO_NATIVE_LOOPBACK_CALLBACK_PATH,
+  OAuthErrorSchema,
   SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  TokenResponseSchema,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
@@ -132,24 +135,6 @@ function scaledLayout(page: Page, size: number) {
     })()`)
     .then(result => ScaledLayoutSchema.parse(result));
 }
-
-const TokenSchema = z.looseObject({
-  access_token: z.string(),
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), audience: z.string(), scope: z.string() })
-  ),
-  refresh_token: z.string().optional(),
-  refresh_token_expires_in: z.number().optional(),
-});
-const ErrorSchema = z.looseObject({ error: z.string() });
-const DeviceAuthorizationSchema = z.object({
-  device_code: z.string(),
-  user_code: z.string(),
-  verification_uri: z.string(),
-  verification_uri_complete: z.string(),
-  expires_in: z.number(),
-  interval: z.number(),
-});
 
 async function post(path: string, fields: Record<string, string>, proof?: string) {
   const response = await fetch(new URL(path, base), {
@@ -327,7 +312,7 @@ async function main() {
     },
     await mobile.proof('/token')
   );
-  const mobileTokens = TokenSchema.parse(exchanged.body);
+  const mobileTokens = TokenResponseSchema.parse(exchanged.body);
   const mobileGrant = z.string().parse(mobileTokens.refresh_token);
   secrets.push(mobileGrant, ...mobileTokens.issued_tokens.map(item => item.access_token));
   const claims = decodeJwt(mobileTokens.access_token);
@@ -362,7 +347,7 @@ async function main() {
     },
     await mobile.proof('/token')
   );
-  const refreshedTokens = TokenSchema.parse(refreshed.body);
+  const refreshedTokens = TokenResponseSchema.parse(refreshed.body);
   secrets.push(...refreshedTokens.issued_tokens.map(item => item.access_token));
   log('2 native refresh (DPoP)', {
     status: refreshed.status,
@@ -443,7 +428,7 @@ async function main() {
       scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     });
     check(started.status === 200, 'device authorization');
-    const parsed = DeviceAuthorizationSchema.parse(started.body);
+    const parsed = DeviceAuthorizationResponseSchema.parse(started.body);
     secrets.push(parsed.device_code, parsed.user_code);
     return parsed;
   };
@@ -616,11 +601,11 @@ async function main() {
   const pending = await poll();
   const tooSoon = await poll();
   log('4 polls before approval', {
-    first: ErrorSchema.parse(pending.body).error,
-    immediate: ErrorSchema.parse(tooSoon.body).error,
+    first: OAuthErrorSchema.parse(pending.body).error,
+    immediate: OAuthErrorSchema.parse(tooSoon.body).error,
   });
-  check(ErrorSchema.parse(pending.body).error === 'authorization_pending', 'pending');
-  check(ErrorSchema.parse(tooSoon.body).error === 'slow_down', 'slow_down');
+  check(OAuthErrorSchema.parse(pending.body).error === 'authorization_pending', 'pending');
+  check(OAuthErrorSchema.parse(tooSoon.body).error === 'slow_down', 'slow_down');
 
   // A link of the query form issued before the fragment form, with a wrong code, only fills the
   // page: nothing is looked up or counted, and the code leaves the URL at once (303 to
@@ -706,7 +691,7 @@ async function main() {
 
   await sleep(10_500);
   const deviceTokensResponse = await poll();
-  const deviceTokens = TokenSchema.parse(deviceTokensResponse.body);
+  const deviceTokens = TokenResponseSchema.parse(deviceTokensResponse.body);
   secrets.push(z.string().parse(deviceTokens.refresh_token), deviceTokens.access_token);
   const deviceClaims = decodeJwt(deviceTokens.access_token);
   check(deviceTokensResponse.status === 200, 'device token');
@@ -717,7 +702,7 @@ async function main() {
     jti: deviceClaims.jti,
   });
   const retried = await poll();
-  const retriedTokens = TokenSchema.parse(retried.body);
+  const retriedTokens = TokenResponseSchema.parse(retried.body);
   secrets.push(z.string().parse(retriedTokens.refresh_token), retriedTokens.access_token);
   const thief = await dpopKey({ issuer, alg: 'ES256' });
   const stolen = await post(
@@ -736,7 +721,7 @@ async function main() {
   check(retried.status === 200 && stolen.status === 400, 'retry with the key, refusal without it');
   log('4 device code used again', {
     sameKeyRetry: retried.status,
-    otherKey: { status: stolen.status, error: ErrorSchema.parse(stolen.body).error },
+    otherKey: { status: stolen.status, error: OAuthErrorSchema.parse(stolen.body).error },
     grantAfterOtherKey: deviceGrant.rows[0]?.status,
   });
 

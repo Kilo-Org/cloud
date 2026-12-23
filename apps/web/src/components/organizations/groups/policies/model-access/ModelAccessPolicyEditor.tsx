@@ -138,9 +138,11 @@ export function ModelAccessPolicyEditor({
           {
             trains: row.trains,
             retainsPrompts: row.retainsPrompts,
-            openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
-            byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
-            hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+            requirements: byokRules && {
+              openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
+              byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+              hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+            },
           },
           providerFilters
         )
@@ -155,6 +157,7 @@ export function ModelAccessPolicyEditor({
       );
     });
   }, [
+    byokRules,
     locations,
     providerFilters,
     providerRows,

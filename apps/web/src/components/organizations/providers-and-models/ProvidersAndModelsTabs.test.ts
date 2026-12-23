@@ -47,7 +47,7 @@ jest.mock('@tanstack/react-query', () => ({
     data: {
       editor: { policyType: 'model_access', catalog: { providers: mockProviders } },
       gateway: { available: true },
-      byokRules: { rules: mockByokRules },
+      byokRules: mockByokRules && { rules: mockByokRules },
     }[query],
   }),
 }));
@@ -61,7 +61,7 @@ const defaultProviders = [
   },
 ];
 let mockProviders = defaultProviders;
-let mockByokRules: unknown[] = [];
+let mockByokRules: unknown[] | undefined = [];
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
@@ -759,6 +759,30 @@ describe('providers and models tabs', () => {
     expect(container.textContent).not.toContain('Shown provider');
     expect(container.textContent).toContain('Mixed provider');
     expect(container.textContent).not.toContain('Unknown provider');
+  });
+
+  it.each([
+    { rules: [], shown: true },
+    { rules: undefined, shown: false },
+  ])('filters providers by requirement only with known BYOK rules: %j', ({ rules, shown }) => {
+    mockByokRules = rules;
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+        },
+        onSave: jest.fn(),
+        onCancel: jest.fn(),
+      })
+    );
+    const providers = () => container.querySelectorAll('[aria-label="Providers"] tbody tr').length;
+    expect(providers()).toBe(1);
+    click(button(container, 'None'));
+    expect(providers()).toBe(shown ? 1 : 0);
+    click(button(container, 'OpenRouter or BYOK'));
+    expect(providers()).toBe(0);
   });
 
   it('saves the full model catalog and hidden selections from both tabs', () => {

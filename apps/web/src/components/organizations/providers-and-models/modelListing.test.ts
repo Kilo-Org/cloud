@@ -40,9 +40,7 @@ it.each<[RequirementFilter, string[]]>([
     name,
     trains: false,
     retainsPrompts: false,
-    openRouterRequired,
-    byokRequired,
-    hasUnrestrictedRoute,
+    requirements: { openRouterRequired, byokRequired, hasUnrestrictedRoute },
   });
   const rows = [
     row('plain', false, false, true),
@@ -56,4 +54,19 @@ it.each<[RequirementFilter, string[]]>([
       .filter(item => matchesPolicyFilters(item, { ...NO_POLICY_FILTERS, requirement }))
       .map(item => item.name)
   ).toEqual(expected);
+});
+
+it.each([
+  { requirement: 'openrouter' },
+  { requirement: 'byok' },
+  { requirement: 'either' },
+  { requirement: 'none' },
+  { trains: 'yes' },
+  { trains: 'no' },
+  { retainsPrompts: 'yes' },
+  { retainsPrompts: 'no' },
+] as const)('never selects rows with unknown values by %j', filter => {
+  const unknown = { trains: undefined, retainsPrompts: undefined, requirements: undefined };
+  expect(matchesPolicyFilters(unknown, NO_POLICY_FILTERS)).toBe(true);
+  expect(matchesPolicyFilters(unknown, { ...NO_POLICY_FILTERS, ...filter })).toBe(false);
 });

@@ -136,6 +136,7 @@ function EnterpriseModelAccess({
   } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
+  const hasByokRules = kiloByokOnlyProviderRules !== undefined;
   const isKiloByokOnlyOffering = useMemo(
     () =>
       kiloByokOnlyProviderRules
@@ -296,11 +297,13 @@ function EnterpriseModelAccess({
       if (
         !matchesPolicyFilters(
           {
-            trains: policy?.trains ?? true,
-            retainsPrompts: policy?.retainsPrompts ?? true,
-            openRouterRequired: showGatewayAvailability && policy?.openRouterRequired === true,
-            byokRequired: policy?.byokRequired === true,
-            hasUnrestrictedRoute: policy?.hasUnrestrictedRoute === true,
+            // Without an enabled provider the row shows dashes, and there is no route to classify.
+            trains: hasByokRules ? (policy?.trains ?? true) : undefined,
+            retainsPrompts: hasByokRules ? (policy?.retainsPrompts ?? true) : undefined,
+            requirements: policy && {
+              ...policy,
+              openRouterRequired: showGatewayAvailability && policy.openRouterRequired,
+            },
           },
           state.modelFilters
         )
@@ -328,6 +331,7 @@ function EnterpriseModelAccess({
     });
   }, [
     allowedModelIds,
+    hasByokRules,
     modelRows,
     routePolicyByModelId,
     showGatewayAvailability,
@@ -439,9 +443,13 @@ function EnterpriseModelAccess({
           {
             trains: row.trains,
             retainsPrompts: row.retainsPrompts,
-            openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
-            byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
-            hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+            requirements: hasByokRules
+              ? {
+                  openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
+                  byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+                  hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+                }
+              : undefined,
           },
           state.providerFilters
         )
@@ -474,6 +482,7 @@ function EnterpriseModelAccess({
     });
   }, [
     enabledProviderSlugs,
+    hasByokRules,
     showGatewayAvailability,
     state.enabledProvidersOnly,
     state.providerLocationsFilter,

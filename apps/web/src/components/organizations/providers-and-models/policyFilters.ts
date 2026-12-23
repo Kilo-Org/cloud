@@ -13,30 +13,50 @@ export const NO_POLICY_FILTERS: PolicyFilters = {
   requirement: 'all',
 };
 
+type Requirements = {
+  openRouterRequired: boolean;
+  byokRequired: boolean;
+  hasUnrestrictedRoute: boolean;
+};
+
+/**
+ * Unknown values are `undefined` and match only `all`. Bulk actions apply to the filtered rows, so
+ * a filter must not select rows on missing data.
+ */
 export function matchesPolicyFilters(
   row: {
-    trains: boolean;
-    retainsPrompts: boolean;
-    openRouterRequired: boolean;
-    byokRequired: boolean;
-    hasUnrestrictedRoute: boolean;
+    trains: boolean | undefined;
+    retainsPrompts: boolean | undefined;
+    requirements: Requirements | undefined;
   },
   filters: PolicyFilters
 ): boolean {
-  if (filters.trains !== 'all' && row.trains !== (filters.trains === 'yes')) return false;
-  if (filters.retainsPrompts !== 'all' && row.retainsPrompts !== (filters.retainsPrompts === 'yes'))
-    return false;
-  switch (filters.requirement) {
-    case 'all':
-      return true;
+  return (
+    matchesPolicy(row.trains, filters.trains) &&
+    matchesPolicy(row.retainsPrompts, filters.retainsPrompts) &&
+    matchesRequirement(row.requirements, filters.requirement)
+  );
+}
+
+function matchesPolicy(value: boolean | undefined, filter: ProviderPolicyFilter): boolean {
+  return filter === 'all' || value === (filter === 'yes');
+}
+
+function matchesRequirement(
+  requirements: Requirements | undefined,
+  filter: RequirementFilter
+): boolean {
+  if (filter === 'all') return true;
+  if (!requirements) return false;
+  switch (filter) {
     case 'openrouter':
-      return row.openRouterRequired;
+      return requirements.openRouterRequired;
     case 'byok':
-      return row.byokRequired;
+      return requirements.byokRequired;
     // Some rows mix routes that need OpenRouter with routes that need a key, and match neither alone.
     case 'either':
-      return row.openRouterRequired || row.byokRequired || !row.hasUnrestrictedRoute;
+      return !requirements.hasUnrestrictedRoute;
     case 'none':
-      return row.hasUnrestrictedRoute;
+      return requirements.hasUnrestrictedRoute;
   }
 }

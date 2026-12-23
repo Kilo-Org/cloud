@@ -26,7 +26,7 @@ jobs:
     # Pull requests, merge groups, and main pushes scan only the commit diff
     # using the pinned native TruffleHog binary (no Docker/dissociate overhead).
     # The daily full-history scan is non-blocking and runs on flex scheduling.
-    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 30
     permissions:
       contents: read

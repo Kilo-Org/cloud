@@ -29,6 +29,7 @@ export async function loadAvailableModelsForOrganization(params: {
   organizationId: string;
   audience: OrganizationModelAudience;
   scopeProvidersToMember?: boolean;
+  includeEnkrypt?: boolean;
   allowNonMember?: boolean;
   headersList?: Headers;
   fromDb?: ModelStatsLoadClient;
@@ -50,6 +51,7 @@ export async function loadAvailableModelsForOrganization(params: {
       countryCode: requestCountryCode(headersList),
       fromDb,
       scopeProvidersToMember: params.scopeProvidersToMember,
+      includeEnkrypt: params.includeEnkrypt,
     }
   );
   const routers = await listUsableCustomRouters({

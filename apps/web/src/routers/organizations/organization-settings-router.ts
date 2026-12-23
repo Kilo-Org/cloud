@@ -13,7 +13,10 @@ import {
   organizationAdminMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
+import {
+  listAvailableModelsProcedure,
+  loadAvailableModelsForOrganization,
+} from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -29,6 +32,8 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
+import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
+import { summarizeProvidersAndModels } from '@/lib/organizations/providers-and-models-summary';
 import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
@@ -494,6 +499,18 @@ const SettingsResponseSchema = z.object({
   settings: z.custom<OrganizationSettings>(),
 });
 
+const ProvidersAndModelsSummarySchema = z.object({
+  modelCount: z.number().int().nonnegative(),
+  providers: z.array(
+    z.object({
+      slug: z.string(),
+      displayName: z.string(),
+      modelCount: z.number().int().nonnegative(),
+    })
+  ),
+  providersAvailable: z.boolean(),
+});
+
 const UpdateBrowserControlInputSchema = OrganizationIdInputSchema.extend({
   browserControl: OrganizationBrowserControlSchema,
   browserAllowedOrigins: z
@@ -596,6 +613,24 @@ async function withOrganizationSettingsWrite<T>(
 
 export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
+
+  getProvidersAndModelsSummary: organizationMemberProcedure
+    .output(ProvidersAndModelsSummarySchema)
+    .query(async ({ input, ctx }) => {
+      const [availableModels, snapshot] = await Promise.all([
+        loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          audience: 'member',
+          scopeProvidersToMember: true,
+          includeEnkrypt: false,
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        }),
+        getModelsByProviderSnapshot().catch(() => null),
+      ]);
+      return summarizeProvidersAndModels({ snapshot, availableModels: availableModels.data });
+    }),
 
   /** The BYOK-only provider rules that apply to the organization, by whether it is a non-trial enterprise. */
   getKiloByokOnlyProviderRules: organizationMemberProcedure

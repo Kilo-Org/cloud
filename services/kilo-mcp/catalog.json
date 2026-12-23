@@ -41684,6 +41684,32 @@
     ],
     "searchBlob": "organizations.settings.getModelGatewayAvailability List which AI gateways (Vercel and OpenRouter) serve a given model. Use this to see if a model is reachable before configuring gateway or model routing settings. organizations settings getmodelgatewayavailability organizationid modelid organizationId modelId"
   },
+  "organizations.settings.getProvidersAndModelsSummary": {
+    "path": "organizations.settings.getProvidersAndModelsSummary",
+    "kind": "query",
+    "summary": "Get compact provider and model counts for an organization's dashboard summary.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "settings",
+      "getprovidersandmodelssummary",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.settings.getProvidersAndModelsSummary Get compact provider and model counts for an organization's dashboard summary. organizations settings getprovidersandmodelssummary organizationid organizationId"
+  },
   "organizations.settings.listAvailableModels": {
     "path": "organizations.settings.listAvailableModels",
     "kind": "query",

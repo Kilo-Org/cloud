@@ -40,6 +40,13 @@ describe('support access allowlists', () => {
     expect(
       findSupportAllowEntry({
         surface: 'trpc',
+        key: 'organizations.settings.getProvidersAndModelsSummary',
+        actionClass: 'support_read',
+      })?.key
+    ).toBe('organizations.settings.getProvidersAndModelsSummary');
+    expect(
+      findSupportAllowEntry({
+        surface: 'trpc',
         key: 'organizations.usageStats',
         actionClass: 'support_write',
       })

@@ -270,11 +270,20 @@ const useInvalidateOrganizationDataAndDefaults = () => {
 
 export function useUpdateOrganizationSettings() {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const onSuccess = useInvalidateOrganizationDataAndDefaults();
 
   return useMutation(
     trpc.organizations.settings.updateAllowLists.mutationOptions({
-      onSuccess,
+      onSuccess: (result, variables) => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        });
+        onSuccess(result, variables);
+      },
     })
   );
 }
@@ -288,6 +297,9 @@ export function useUpdateOrganizationDataCollection() {
         // Denying data collection also hides models, so refresh the model lists and default model.
         void queryClient.invalidateQueries({
           queryKey: trpc.organizations.settings.listAvailableModels.pathKey(),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
         });
         void queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() });
         void queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] });
@@ -684,6 +696,13 @@ export function useOrganizationAvailableModels(
       { organizationId, scopeProvidersToMember: true },
       options
     )
+  );
+}
+
+export function useOrganizationProvidersAndModelsSummary(organizationId: string) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.settings.getProvidersAndModelsSummary.queryOptions({ organizationId })
   );
 }
 

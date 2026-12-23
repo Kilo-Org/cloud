@@ -1,218 +1,120 @@
-import { describe, test, expect } from '@jest/globals';
-import { computeProviderSelectionsForSummaryCard } from './OrganizationProvidersAndModelsConfigurationCard';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import React, { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { OrganizationProvidersAndModelsConfigurationCard as CardComponent } from './OrganizationProvidersAndModelsConfigurationCard';
 
-describe('computeProviderSelectionsForSummaryCard', () => {
-  test('shows available models even when no provider allowlist has been saved', () => {
-    const openRouterProviders = [
-      {
-        slug: 'anthropic',
-        models: [
-          { slug: 'anthropic/claude-3-opus', endpoint: 'chat' },
-          { slug: 'anthropic/claude-3-sonnet', endpoint: 'chat' },
+const mockUseOrganizationWithMembers = jest.fn();
+const mockUseOrganizationProvidersAndModelsSummary = jest.fn();
+const mockUseOrganizationAvailableModels = jest.fn();
+const mockUseOpenRouterModelsAndProviders = jest.fn();
+
+jest.mock('@/app/api/organizations/hooks', () => ({
+  useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
+  useOrganizationProvidersAndModelsSummary: (...args: unknown[]) =>
+    mockUseOrganizationProvidersAndModelsSummary(...args),
+  useOrganizationAvailableModels: (...args: unknown[]) =>
+    mockUseOrganizationAvailableModels(...args),
+}));
+
+jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useOpenRouterModelsAndProviders: (...args: unknown[]) =>
+    mockUseOpenRouterModelsAndProviders(...args),
+}));
+
+jest.mock('@/components/ui/card.client', () => ({
+  CardLinkFooter: () => null,
+}));
+
+jest.mock('./providers-and-models/DefaultModelDialog', () => ({
+  DefaultModelDialog: () => null,
+}));
+
+jest.mock('./providers-and-models/AvailableModelsDialog', () => ({
+  AvailableModelsDialog: () => null,
+}));
+
+const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+let Card: typeof CardComponent;
+
+beforeAll(async () => {
+  Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
+  const loadedModule = await import('./OrganizationProvidersAndModelsConfigurationCard');
+  Card = loadedModule.OrganizationProvidersAndModelsConfigurationCard;
+});
+
+afterAll(() => {
+  if (originalReact) Object.defineProperty(globalThis, 'React', originalReact);
+  else Reflect.deleteProperty(globalThis, 'React');
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockUseOpenRouterModelsAndProviders.mockImplementation(() => {
+    throw new Error('useOpenRouterModelsAndProviders must not be called by the summary card');
+  });
+  mockUseOrganizationWithMembers.mockReturnValue({
+    data: { settings: { default_model: 'openai/gpt-4o' }, plan: 'teams' },
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  });
+});
+
+function renderCard() {
+  return renderToStaticMarkup(
+    createElement(Card, {
+      organizationId: 'org-1',
+      readonly: false,
+    })
+  );
+}
+
+describe('OrganizationProvidersAndModelsConfigurationCard', () => {
+  it('renders compact summary counts without fetching the catalog or eager model list', () => {
+    mockUseOrganizationProvidersAndModelsSummary.mockReturnValue({
+      data: {
+        modelCount: 3,
+        providers: [
+          { slug: 'anthropic', displayName: 'Anthropic', modelCount: 2 },
+          { slug: 'openai', displayName: 'OpenAI', modelCount: 1 },
         ],
+        providersAvailable: true,
       },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [
-        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic'] },
-        { id: 'anthropic/claude-3-sonnet', inference_provider_ids: ['anthropic'] },
-      ],
+      isLoading: false,
+      isError: false,
     });
 
-    expect(selections).toEqual([
-      { slug: 'anthropic', models: ['anthropic/claude-3-opus', 'anthropic/claude-3-sonnet'] },
-    ]);
+    const html = renderCard();
+
+    expect(mockUseOrganizationProvidersAndModelsSummary).toHaveBeenCalledWith('org-1');
+    expect(mockUseOpenRouterModelsAndProviders).not.toHaveBeenCalled();
+    expect(mockUseOrganizationAvailableModels).not.toHaveBeenCalled();
+    expect(html).toContain('2 providers and');
+    expect(html).toContain('3 models');
+    expect(html).toContain('Anthropic');
+    expect(html).toContain('OpenAI');
+    expect(html).toContain('2 models');
+    expect(html).toContain('1 model');
+    expect(html).toContain('openai/gpt-4o');
   });
 
-  test('shows no providers when the member has no available models', () => {
-    const openRouterProviders = [
-      {
-        slug: 'anthropic',
-        models: [{ slug: 'anthropic/claude-3-opus', endpoint: 'chat' }],
+  it('degrades to the provider fallback while keeping the available model count', () => {
+    mockUseOrganizationProvidersAndModelsSummary.mockReturnValue({
+      data: {
+        modelCount: 2,
+        providers: [],
+        providersAvailable: false,
       },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [],
+      isLoading: false,
+      isError: false,
     });
 
-    expect(selections).toEqual([]);
-  });
+    const html = renderCard();
 
-  test('a group provider grant does not admit other providers serving the same model', () => {
-    const openRouterProviders = [
-      {
-        slug: 'anthropic',
-        models: [{ slug: 'anthropic/claude', endpoint: 'chat' }],
-      },
-      {
-        slug: 'amazon-bedrock',
-        models: [{ slug: 'anthropic/claude', endpoint: 'chat' }],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [{ id: 'anthropic/claude', inference_provider_ids: ['anthropic'] }],
-    });
-
-    expect(selections).toEqual([
-      {
-        slug: 'anthropic',
-        models: ['anthropic/claude'],
-      },
-    ]);
-  });
-
-  test('matches a mixed-case eligible provider slug to the catalog slug', () => {
-    const openRouterProviders = [
-      {
-        slug: 'openai',
-        models: [{ slug: 'openai/gpt-4', endpoint: 'chat' }],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [{ id: 'openai/gpt-4', inference_provider_ids: ['OpenAI'] }],
-    });
-
-    expect(selections).toEqual([
-      {
-        slug: 'openai',
-        models: ['openai/gpt-4'],
-      },
-    ]);
-  });
-
-  test('applies provider eligibility per model rather than across the whole catalog', () => {
-    const openRouterProviders = [
-      {
-        slug: 'anthropic',
-        models: [
-          { slug: 'anthropic/claude-3-opus', endpoint: 'chat' },
-          { slug: 'anthropic/claude-3-sonnet', endpoint: 'chat' },
-        ],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [
-        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['amazon-bedrock'] },
-        { id: 'anthropic/claude-3-sonnet', inference_provider_ids: ['anthropic'] },
-      ],
-    });
-
-    expect(selections).toEqual([
-      {
-        slug: 'anthropic',
-        models: ['anthropic/claude-3-sonnet'],
-      },
-    ]);
-  });
-
-  test('snapshot models Kilo does not offer are not listed under an allowed provider', () => {
-    const openRouterProviders = [
-      {
-        slug: 'elevenlabs',
-        models: [{ slug: 'elevenlabs/eleven-v3', endpoint: 'speech' }],
-      },
-      {
-        slug: 'openai',
-        models: [
-          { slug: 'openai/gpt-4', endpoint: 'chat' },
-          { slug: 'openai/text-embedding-3-small', endpoint: 'embeddings' },
-        ],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [
-        { id: 'openai/gpt-4', inference_provider_ids: ['openai'] },
-        { id: 'kilo-auto/balanced' },
-      ],
-    });
-
-    expect(selections).toEqual([{ slug: 'openai', models: ['openai/gpt-4'] }]);
-  });
-
-  test('lists an available model under every allowed provider that serves it', () => {
-    const openRouterProviders = [
-      { slug: 'anthropic', models: [{ slug: 'anthropic/claude-3-opus', endpoint: 'chat' }] },
-      { slug: 'amazon-bedrock', models: [{ slug: 'anthropic/claude-3-opus', endpoint: 'chat' }] },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [
-        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic', 'amazon-bedrock'] },
-      ],
-    });
-
-    expect(selections).toEqual([
-      { slug: 'anthropic', models: ['anthropic/claude-3-opus'] },
-      { slug: 'amazon-bedrock', models: ['anthropic/claude-3-opus'] },
-    ]);
-  });
-
-  test('matches available variant ids to the unsuffixed snapshot slug', () => {
-    const openRouterProviders = [
-      { slug: 'nvidia', models: [{ slug: 'nvidia/nemotron', endpoint: 'chat' }] },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [{ id: 'nvidia/nemotron:free', inference_provider_ids: ['nvidia'] }],
-    });
-
-    expect(selections).toEqual([{ slug: 'nvidia', models: ['nvidia/nemotron'] }]);
-  });
-
-  test('a model available only through a private key adds no public provider rows', () => {
-    const openRouterProviders = [
-      {
-        slug: 'openai',
-        models: [{ slug: 'openai/gpt-4', endpoint: 'chat' }],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [{ id: 'openai/gpt-4', inference_provider_ids: [] }],
-    });
-
-    expect(selections).toEqual([]);
-  });
-
-  test('models without endpoint are excluded', () => {
-    const openRouterProviders = [
-      {
-        slug: 'anthropic',
-        models: [
-          { slug: 'anthropic/claude-3-opus', endpoint: 'chat' },
-          { slug: 'anthropic/disabled-model' },
-        ],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      availableModels: [
-        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic'] },
-        { id: 'anthropic/disabled-model', inference_provider_ids: ['anthropic'] },
-      ],
-    });
-
-    expect(selections).toEqual([
-      {
-        slug: 'anthropic',
-        models: ['anthropic/claude-3-opus'],
-      },
-    ]);
+    expect(mockUseOpenRouterModelsAndProviders).not.toHaveBeenCalled();
+    expect(mockUseOrganizationAvailableModels).not.toHaveBeenCalled();
+    expect(html).toContain('Could not load providers.');
+    expect(html).toContain('2 models');
+    expect(html).toContain('available to you');
   });
 });

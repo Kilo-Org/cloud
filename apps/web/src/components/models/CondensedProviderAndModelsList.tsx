@@ -1,59 +1,37 @@
 'use client';
 
 import { useMemo } from 'react';
-import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Settings, Lock } from 'lucide-react';
-import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
-import type { ProviderSelection } from './util';
+import type { ProviderModelCount } from '@/lib/organizations/providers-and-models-summary';
 
 interface CondensedProviderAndModelsListProps {
-  selections: ProviderSelection[];
+  providers: ReadonlyArray<ProviderModelCount>;
   defaultModel?: string;
   onDefaultModelClick: () => void;
   readonly?: boolean;
 }
 
-/**
- * The gateway snapshot's display names, keyed by the canonical provider slug
- * that a provider selection carries. The slug rule and the first-name-wins
- * dedupe live in `providerDisplayNames`.
- */
-export function displayNamesBySlug(
-  providers: ReadonlyArray<{ slug: string; displayName: string }>
-): Map<string, string> {
-  return new Map(providerDisplayNames({ providers }).map(name => [name.slug, name.displayName]));
-}
-
 export function CondensedProviderAndModelsList({
-  selections,
+  providers,
   defaultModel,
   onDefaultModelClick,
   readonly = false,
 }: CondensedProviderAndModelsListProps) {
-  const { providers, isLoading } = useOpenRouterModelsAndProviders();
-
-  const providerNamesBySlug = useMemo(() => displayNamesBySlug(providers), [providers]);
-
-  // Filter selections to only include providers with selected models
   const providersWithSelections = useMemo(() => {
-    return selections
-      .filter(selection => selection.models.length > 0)
-      .map(selection => ({
-        slug: selection.slug,
-        displayName: providerNamesBySlug.get(selection.slug) || selection.slug,
-        modelCount: selection.models.length,
+    return providers
+      .filter(provider => provider.modelCount > 0)
+      .map(provider => ({
+        slug: provider.slug,
+        displayName: provider.displayName || provider.slug,
+        modelCount: provider.modelCount,
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [selections, providerNamesBySlug]);
+  }, [providers]);
 
   const visibleProviders = providersWithSelections.slice(0, 4);
   const remainingCount = providersWithSelections.length - visibleProviders.length;
-
-  if (isLoading) {
-    return <div className="text-muted-foreground text-sm">Loading providers...</div>;
-  }
 
   return (
     <div className="space-y-2">

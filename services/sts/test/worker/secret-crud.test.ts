@@ -905,17 +905,23 @@ describe('secret-crud approval state machine', () => {
 
 describe('axiom delete gate', () => {
   it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
-    expect(relaySignalsApl('production')).toBe(
+    const apl = relaySignalsApl('production');
+    expect(apl).toBe(
       [
         `['cloudflare-logpush']`,
         `| where _time > ago(744h)`,
         `| where ScriptName == 'audit-relay'`,
         `| project _time, Logs`,
         `| mv-expand Logs`,
-        `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
+        `| extend msg = tostring(Logs.Message[0])`,
+        `| where msg contains_cs 'sts:production:bundle:' and (msg contains_cs 'audit_relay.dead_letter_axiom_owed' or msg contains_cs 'audit_relay.sequence_hole' or msg contains_cs 'audit_relay.hole_check_failed' or msg contains_cs 'audit_relay.batch_delivery_lost' or msg contains_cs 'audit_relay.custody_register_failed')`,
+        `| extend event = parse_json(msg), log_time = _time`,
         `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
         `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
       ].join(' ')
+    );
+    expect(apl.indexOf(`msg contains_cs 'sts:production:bundle:'`)).toBeLessThan(
+      apl.indexOf('parse_json(msg)')
     );
   });
 
@@ -927,13 +933,18 @@ describe('axiom delete gate', () => {
       `| where ScriptName == 'audit-relay'`,
       `| project Logs`,
       `| mv-expand Logs`,
-      `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
-      `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+      `| extend msg = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| where msg contains_cs 'audit_relay.hole_sweep'`,
       `| where isnotnull(sweep_ms)`,
+      `| extend event = parse_json(msg)`,
+      `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
       `| top 1 by sweep_ms desc`,
       `| extend clean = sweep_ms >= ${cutoff} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
       `| summarize fresh_clean_sweeps = countif(clean)`,
     ].join(' ');
+    expect(expected.indexOf(`msg contains_cs 'audit_relay.hole_sweep'`)).toBeLessThan(
+      expected.indexOf('parse_json(msg)')
+    );
     const clean = fetcherFor(0, NOW - 60_000);
     const fetcher = vi.fn<typeof fetch>((_input, init) => clean('', init));
     await expect(
@@ -951,6 +962,133 @@ describe('axiom delete gate', () => {
       JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
     );
     expect(bodies).toContainEqual(expect.objectContaining({ apl: expected }));
+  });
+
+  it('derives the watermark from the max-sequence scan when workloads are present', async () => {
+    const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+    const rowsBody = (fields: string[], columns: unknown[][]) =>
+      JSON.stringify({
+        status: { isPartial: false },
+        tables: [{ name: '0', fields: fields.map(name => ({ name })), columns }],
+      });
+    const scalar = (field: string, value: unknown) => rowsBody([field], [[value]]);
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      const apl =
+        typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+      if (apl.includes('axiom_max_seq')) {
+        return new Response(
+          rowsBody(
+            ['workload', 'axiom_max_seq', 'latest'],
+            [
+              ['', 'fly-app'],
+              [9, 42],
+              [new Date(NOW - 5 * 60_000).toISOString(), new Date(NOW - 2 * 60_000).toISOString()],
+            ]
+          )
+        );
+      }
+      return new Response(
+        apl.includes('fresh_clean_sweeps')
+          ? scalar('fresh_clean_sweeps', 1)
+          : apl.includes('summarize signals')
+            ? scalar('signals', 0)
+            : scalar('reads', 0)
+      );
+    });
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        workloads: ['fly-app'],
+        fetcher,
+        now: NOW,
+      })
+    ).resolves.toEqual({
+      ok: true,
+      reads: 0,
+      watermarkMs: NOW - 2 * 60_000,
+      axiomMaxSeqByWorkload: { 'fly-app': 42 },
+    });
+    const apls = fetcher.mock.calls.map(([, init]) => {
+      const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      return typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+    });
+    expect(apls).toHaveLength(4);
+    expect(apls.some(apl => apl.includes('summarize latest = max(_time)'))).toBe(false);
+    expect(apls.filter(apl => apl.includes('axiom_max_seq'))).toHaveLength(1);
+  });
+
+  it('fails closed when the max-sequence scan cannot prove a fresh watermark', async () => {
+    const NOW = Date.parse('2026-12-08T12:00:00.000Z');
+    const rowsBody = (fields: string[], columns: unknown[][]) =>
+      JSON.stringify({
+        status: { isPartial: false },
+        tables: [{ name: '0', fields: fields.map(name => ({ name })), columns }],
+      });
+    const scalar = (field: string, value: unknown) => rowsBody([field], [[value]]);
+    const cases: { name: string; maxSeq: string }[] = [
+      {
+        name: 'zero rows',
+        maxSeq: rowsBody(['workload', 'axiom_max_seq', 'latest'], [[], [], []]),
+      },
+      {
+        name: 'missing latest',
+        maxSeq: rowsBody(['workload', 'axiom_max_seq'], [['fly-app'], [1]]),
+      },
+      {
+        name: 'unparsable latest',
+        maxSeq: rowsBody(
+          ['workload', 'axiom_max_seq', 'latest'],
+          [['fly-app'], [1], ['not-a-time']]
+        ),
+      },
+      {
+        name: 'stale latest',
+        maxSeq: rowsBody(
+          ['workload', 'axiom_max_seq', 'latest'],
+          [['fly-app'], [1], [new Date(NOW - 16 * 60_000).toISOString()]]
+        ),
+      },
+      {
+        name: 'invalid max seq',
+        maxSeq: rowsBody(
+          ['workload', 'axiom_max_seq', 'latest'],
+          [['fly-app'], [null], [new Date(NOW - 60_000).toISOString()]]
+        ),
+      },
+    ];
+    for (const testCase of cases) {
+      const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('axiom_max_seq')) return new Response(testCase.maxSeq);
+        return new Response(
+          apl.includes('fresh_clean_sweeps')
+            ? scalar('fresh_clean_sweeps', 1)
+            : apl.includes('summarize signals')
+              ? scalar('signals', 0)
+              : scalar('reads', 0)
+        );
+      });
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          workloads: ['fly-app'],
+          fetcher,
+          now: NOW,
+        }),
+        testCase.name
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+    }
   });
 
   it('parameterizes dataset and relay script by deployment and matches array elements exactly', () => {
@@ -2362,14 +2500,21 @@ describe('secret-crud serve flow', () => {
           : '';
       if (apl.includes('axiom_max_seq')) {
         const workloads = Object.keys(maxSeqByWorkload);
+        // An empty-workload row keeps the response well-formed and fresh when no reader
+        // workload rows are configured; such rows are ignored for sequence coverage.
+        const rows = workloads.length > 0 ? workloads : [''];
         return new Response(
           JSON.stringify({
             status: { isPartial: false },
             tables: [
               {
                 name: '0',
-                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }],
-                columns: [workloads, workloads.map(w => maxSeqByWorkload[w])],
+                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+                columns: [
+                  rows,
+                  rows.map(w => maxSeqByWorkload[w] ?? 0),
+                  rows.map(() => new Date(NOW - 60_000).toISOString()),
+                ],
               },
             ],
           }),

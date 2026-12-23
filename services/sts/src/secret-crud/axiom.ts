@@ -108,14 +108,17 @@ export function relaySignalsApl(
   stsEnvironment: StsEnvironment,
   scriptOverride?: string | null
 ): string {
+  const streamPrefix = `sts:${stsEnvironment}:bundle:`;
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project _time, Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
-    `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
+    `| extend msg = tostring(Logs.Message[0])`,
+    `| where msg contains_cs '${streamPrefix}' and (msg contains_cs 'audit_relay.dead_letter_axiom_owed' or msg contains_cs 'audit_relay.sequence_hole' or msg contains_cs 'audit_relay.hole_check_failed' or msg contains_cs 'audit_relay.batch_delivery_lost' or msg contains_cs 'audit_relay.custody_register_failed')`,
+    `| extend event = parse_json(msg), log_time = _time`,
+    `| where tostring(event.stream) startswith '${streamPrefix}'`,
     `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
   ].join(' ');
 }
@@ -140,9 +143,11 @@ export function relaySweepApl(
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
-    `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+    `| extend msg = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
+    `| where msg contains_cs 'audit_relay.hole_sweep'`,
     `| where isnotnull(sweep_ms)`,
+    `| extend event = parse_json(msg)`,
+    `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
     `| top 1 by sweep_ms desc`,
     `| extend clean = sweep_ms >= ${minSweepMs} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
@@ -165,7 +170,7 @@ export function axiomMaxSeqApl(
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where source == '${stsSource(stsEnvironment)}'`,
     `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
-    `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
+    `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))), latest = max(_time) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
   ].join(' ');
 }
 
@@ -228,6 +233,29 @@ export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, numb
     byWorkload[workload] = maxSeq;
   }
   return byWorkload;
+}
+
+/** Per-workload max sequence plus the newest row timestamp, or null when not provable. */
+function axiomMaxSeqAndWatermarkFromAxiomResponse(
+  body: unknown
+): { axiomMaxSeqByWorkload: Record<string, number>; watermarkMs: number } | null {
+  const rows = tabularRows(body);
+  if (rows === null || rows.length === 0) return null;
+  const byWorkload: Record<string, number> = {};
+  let watermarkMs = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    const latest = row.latest;
+    if (typeof latest !== 'string') return null;
+    const parsedLatest = Date.parse(latest);
+    if (!Number.isFinite(parsedLatest)) return null;
+    watermarkMs = Math.max(watermarkMs, parsedLatest);
+    const workload = row.workload;
+    if (typeof workload !== 'string' || workload.length === 0) continue;
+    const maxSeq = row.axiom_max_seq;
+    if (typeof maxSeq !== 'number' || !Number.isFinite(maxSeq) || maxSeq < 0) return null;
+    byWorkload[workload] = maxSeq;
+  }
+  return { axiomMaxSeqByWorkload: byWorkload, watermarkMs };
 }
 
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
@@ -301,6 +329,7 @@ export async function checkAxiomZeroReads(params: {
   let signals: number | null;
   let freshCleanSweeps: number | null;
   let axiomMaxSeqByWorkload: Record<string, number> | null;
+  const hasWorkloads = (params.workloads?.length ?? 0) > 0;
   try {
     const [readsBody, watermarkBody, signalsBody, sweepBody, maxSeqBody] = await Promise.all([
       aplQuery(
@@ -317,14 +346,16 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
-      aplQuery(
-        params.endpoint,
-        params.token,
-        watermarkApl(params.stsEnvironment, params.auditDataset),
-        window,
-        fetcher,
-        params.deadlineMs
-      ),
+      hasWorkloads
+        ? Promise.resolve(null)
+        : aplQuery(
+            params.endpoint,
+            params.token,
+            watermarkApl(params.stsEnvironment, params.auditDataset),
+            window,
+            fetcher,
+            params.deadlineMs
+          ),
       aplQuery(
         params.endpoint,
         params.token,
@@ -341,7 +372,7 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
-      (params.workloads?.length ?? 0) > 0
+      hasWorkloads
         ? aplQuery(
             params.endpoint,
             params.token,
@@ -354,10 +385,17 @@ export async function checkAxiomZeroReads(params: {
         : Promise.resolve(null),
     ]);
     reads = readsFromAxiomResponse(readsBody);
-    watermark = watermarkFromAxiomResponse(watermarkBody);
     signals = countAggregate(signalsBody, 'signals');
     freshCleanSweeps = countAggregate(sweepBody, 'fresh_clean_sweeps');
-    axiomMaxSeqByWorkload = maxSeqBody === null ? {} : axiomMaxSeqFromAxiomResponse(maxSeqBody);
+    if (hasWorkloads) {
+      const parsed =
+        maxSeqBody === null ? null : axiomMaxSeqAndWatermarkFromAxiomResponse(maxSeqBody);
+      watermark = parsed?.watermarkMs ?? null;
+      axiomMaxSeqByWorkload = parsed?.axiomMaxSeqByWorkload ?? null;
+    } else {
+      watermark = watermarkFromAxiomResponse(watermarkBody);
+      axiomMaxSeqByWorkload = {};
+    }
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };
   }

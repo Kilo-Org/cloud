@@ -1,9 +1,13 @@
 import type { Metadata } from 'next';
-import { requireAppShellUser } from '@/lib/app-shell/session';
+import { TRPCError } from '@trpc/server';
+import { readActiveAppShellSession } from '@/lib/app-shell/session';
 import { loadAppShellOrganization } from '@/lib/app-shell/guards';
 import { organization_sso_domains } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type {
   OrganizationSsoConfigView,
   OrganizationSsoPolicyView,
@@ -38,8 +42,8 @@ export default async function AppShellOrganizationSsoPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const user = await requireAppShellUser();
-  if (!user) {
+  const active = await readActiveAppShellSession();
+  if (!active) {
     return (
       <ShellOutcome
         kind="failure"
@@ -49,13 +53,37 @@ export default async function AppShellOrganizationSsoPage({
     );
   }
 
-  const access = await loadAppShellOrganization(user, id);
+  const access = await loadAppShellOrganization(active.user, id);
   if (!access) {
     return (
       <ShellOutcome
         kind="failure"
         title="No access to this organization"
         description="You are not a member of this organization. Close this window and start again from the Kilo App."
+      />
+    );
+  }
+
+  // Enforce the organization's live SSO policy against the shell session's
+  // verified browser provenance before reading its SSO configuration. A legacy
+  // shell session carries no provenance, so it is represented as an empty
+  // browserSso context and SSO-required organizations fail closed.
+  try {
+    await assertOrganizationSso(
+      { browserSso: active.browserSso ?? {} },
+      access.organization.id.toLowerCase()
+    );
+  } catch (error) {
+    const requiresSso = error instanceof TRPCError && error.code === 'FORBIDDEN';
+    return (
+      <ShellOutcome
+        kind="failure"
+        title={requiresSso ? 'SSO sign-in required' : 'Could not verify organization access'}
+        description={
+          requiresSso
+            ? 'This organization requires SSO sign-in. Close this window and start again from the Kilo App.'
+            : 'The organization sign-in requirement could not be verified. Close this window and try again from the Kilo App.'
+        }
       />
     );
   }

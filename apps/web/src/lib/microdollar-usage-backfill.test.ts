@@ -22,7 +22,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { KNOWN_READ_REPLICA_NAMES } from '@kilocode/web-shared/lib/read-replicas';
 import { backfillUsageBatch, runUsageBackfill } from '@/lib/microdollar-usage-backfill';
 import { populateSalesDemoUsage } from '@/lib/organizations/sales-demo-usage';
-import { collectReplicationHealth } from '@/lib/replication-health';
+import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 import { prepareUsageOrganizationIndex } from '@/lib/usage-v2-organization-indexes';
 import { backfillEstimate, createBackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
@@ -427,7 +427,7 @@ describe('backfillUsageBatch', () => {
     expect(await backfillUsageBatch(db)).toEqual({ status: 'complete' });
   });
 
-  function healthyReplicas() {
+  function healthyReplicas(): ReplicationHealthReport {
     return {
       healthy: true,
       timestamp: end,
@@ -708,6 +708,66 @@ describe('backfillUsageBatch', () => {
       expect(await runUsageBackfill(db)).toMatchObject({ status: 'unsafe', stop: 'replication' });
       expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
       expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+      await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
+      await runFinalBatch(1);
+    }
+  );
+
+  test.each([
+    {
+      reason: 'null replay delay',
+      unhealthy: false,
+      mutate: (health: ReplicationHealthReport) => {
+        health.replicas[0].replay_delay_seconds = null;
+      },
+      replicaLog: { replayDelaySeconds: null, replayGapBytes: 0 },
+    },
+    {
+      reason: 'null replay gap',
+      unhealthy: false,
+      mutate: (health: ReplicationHealthReport) => {
+        health.replicas[0].receive_replay_gap_bytes = null;
+      },
+      replicaLog: { replayDelaySeconds: 0.1, replayGapBytes: null },
+    },
+    {
+      reason: 'unhealthy replication',
+      unhealthy: true,
+      mutate: (health: ReplicationHealthReport) => {
+        health.healthy = false;
+      },
+      replicaLog: { replayDelaySeconds: 0.1, replayGapBytes: 0 },
+    },
+  ])(
+    'fails closed on $reason until replication recovers',
+    async ({ unhealthy, mutate, replicaLog }) => {
+      await db.insert(microdollar_usage).values(usage());
+      const health = healthyReplicas();
+      const badHealth = structuredClone(health);
+      mutate(badHealth);
+      jest
+        .mocked(collectReplicationHealth)
+        .mockResolvedValueOnce(badHealth)
+        .mockResolvedValue(health);
+      const telemetry = createBackfillTelemetry();
+      const events = jest.spyOn(telemetry, 'log');
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'replication',
+      });
+      expect(events).toHaveBeenCalledWith(
+        'replication',
+        expect.objectContaining({
+          healthy: !unhealthy,
+          safeToCopy: false,
+          replicas: expect.arrayContaining([expect.objectContaining(replicaLog)]),
+        })
+      );
+      expect(await db.select().from(microdollar_usage_v2)).toEqual([]);
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { paused: true, scanned: 0, inserted: 0 },
+      ]);
+      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
       await db.execute(sql`UPDATE microdollar_usage_v2_backfill SET paused = false`);
       await runFinalBatch(1);
     }

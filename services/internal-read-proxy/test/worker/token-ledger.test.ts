@@ -205,6 +205,171 @@ describe('TokenLedgerDO', () => {
     ).toBe('ok');
   });
 
+  it('throttles last_used_at updates on authenticated requests but records first use and later intervals', async () => {
+    const stub = ledgerStub('test-ledger-last-used');
+    const now = Date.UTC(2026, 11, 10, 12, 30, 0);
+    const lastUsedAtOf = (tokenId: string) =>
+      runInDurableObject(stub, (_inst, state) => {
+        const rows = state.storage.sql
+          .exec<{ tokenId: string; lastUsedAt: number | null }>(
+            'SELECT token_id AS tokenId, last_used_at AS lastUsedAt FROM read_proxy_token'
+          )
+          .toArray();
+        return rows.find(row => row.tokenId === tokenId)?.lastUsedAt ?? null;
+      });
+
+    const minted = await stub.mint({
+      subject: 'user-last-used',
+      service: 'db',
+      name: 'Last Used',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    const tokenHash = await sha256Hex(minted.token);
+    expect(await lastUsedAtOf(tokenId)).toBeNull();
+
+    // Unauthenticated requests do not touch last_used_at.
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: '0'.repeat(64),
+        service: 'db',
+        nowMs: now + 500,
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await lastUsedAtOf(tokenId)).toBeNull();
+
+    // First authenticated use persists immediately.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 1_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 1_000);
+
+    // Subsequent requests inside the throttling interval skip the update.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 10_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 1_000);
+
+    // A request exactly at lastUsedAt + interval advances it again.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 61_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 61_000);
+
+    // The warm-path admission RPC throttles identically.
+    const mintedAdmit = await stub.mint({
+      subject: 'user-last-used-admit',
+      service: 'db',
+      name: 'Last Used Admit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (mintedAdmit.status !== 'minted') throw new Error('expected minted');
+    const admitTokenId = mintedAdmit.summary.tokenId;
+    const admitBase = {
+      tokenHash: await sha256Hex(mintedAdmit.token),
+      service: 'db' as const,
+      expectedTokenId: admitTokenId,
+      expectedSubject: 'user-last-used-admit',
+      expectedPermissionGeneration: 1,
+      verifiedPermissionGeneration: 1,
+    };
+    const admitOnce = async (nowMs: number) => {
+      const result = await stub.authenticateAdmitAndConfirm({
+        ...admitBase,
+        nowMs,
+        verifiedAtMs: nowMs,
+      });
+      expect(result.status).toBe('acquired');
+      if (result.status === 'acquired') {
+        await stub.releaseConcurrencyLease({
+          subject: 'user-last-used-admit',
+          leaseId: result.leaseId,
+          service: 'db',
+          nowMs,
+        });
+      }
+    };
+    expect(await lastUsedAtOf(admitTokenId)).toBeNull();
+    await admitOnce(now + 2_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 2_000);
+    await admitOnce(now + 20_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 2_000);
+    await admitOnce(now + 62_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 62_000);
+  });
+
+  it('coalesces feed watermark writes within the interval while preserving coverage-gap enforcement', async () => {
+    const stub = ledgerStub('test-ledger-watermark-coalesce');
+    const now = Date.UTC(2026, 11, 10, 12, 45, 0);
+    const watermarkOf = (tokenId: string) =>
+      runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${tokenId}`)
+      );
+    const sweepOk = (tokenId: string, verifiedAtMs: number) =>
+      stub.applyFeedSweepBatch({
+        service: 'db',
+        checks: [{ tokenId, kind: 'ok', verifiedAtMs }],
+        nowMs: verifiedAtMs,
+      });
+
+    const minted = await stub.mint({
+      subject: 'user-wm-coalesce',
+      service: 'db',
+      name: 'WM Coalesce',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    expect(await watermarkOf(tokenId)).toBeUndefined();
+
+    // First verified check persists the watermark immediately.
+    expect(await sweepOk(tokenId, now + 5_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 5_000);
+
+    // Checks within the interval skip KV writes.
+    expect(await sweepOk(tokenId, now + 20_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 5_000);
+
+    // A check at stored + interval advances the watermark.
+    expect(await sweepOk(tokenId, now + 65_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 65_000);
+
+    // Coverage gaps remain fail-closed and revoke, even after coalescing.
+    expect(await sweepOk(tokenId, now + 65_000 + 60 * 60 * 1000 + 1)).toEqual({ revoked: 1 });
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: await sha256Hex(minted.token),
+        service: 'db',
+        nowMs: now + 65_000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
+
   it('deletes feed coverage watermarks on management revocation and alarm expiry pruning', async () => {
     const stub = ledgerStub('test-ledger-watermarks');
     const now = Date.now();
@@ -412,12 +577,12 @@ describe('TokenLedgerDO', () => {
         nowMs: now + 3_000,
       })
     ).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
-    // Watermark was recorded by the successful admissions.
+    // Watermark is recorded by the first successful admission and coalesced within the interval.
     expect(
       await runInDurableObject(stub, (_inst, state) =>
         state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
       )
-    ).toBe(now + 3_000);
+    ).toBe(now + 1_000);
     if (a1.status === 'acquired') {
       await stub.releaseConcurrencyLease({ subject: 'user-admit', leaseId: a1.leaseId });
     }

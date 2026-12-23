@@ -517,6 +517,23 @@ describe('normalizeGuardrailConfig', () => {
     ).toMatchObject({
       version_spec: 'not a range',
       version_spec_invalid: true,
+      min_version: null,
+    });
+  });
+
+  it('derives the minimum version from the range instead of a stale stored floor', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: '^2.0.0 || >=3.0.3',
+        min_version: '1.0.0',
+      })
+    ).toMatchObject({
+      version_spec: '^2.0.0 || >=3.0.3',
+      min_version: '2.0.0',
+      version_spec_invalid: undefined,
     });
   });
 });

@@ -853,9 +853,8 @@ describe('response classes', () => {
       }
     });
 
-    it('holds the cursor without calling the app when production STS cannot mint', async () => {
+    it('holds the cursor without calling the app when production STS cannot mint, and never parks past UNAVAILABLE_MAX_ATTEMPTS', async () => {
       const target = stub('sts-no-binding');
-      const io = harness({ pages: [[directoryEvent('evt_1')]] });
       const configured = env as unknown as StsEnv;
       const originalSts = configured.STS;
       const originalEnvironment = configured.ENVIRONMENT;
@@ -864,12 +863,24 @@ describe('response classes', () => {
       configured.STS = { getBundle: fakeSts.getBundle };
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const result = await runInDurableObject(target, instance => instance.poll());
+        for (let attempt = 1; attempt <= UNAVAILABLE_MAX_ATTEMPTS + 1; attempt += 1) {
+          const io = harness({ pages: [[directoryEvent('evt_1')]] });
+          const result = await runInDurableObject(target, instance => instance.poll());
 
-        expect(io.calls).toEqual([]);
-        expect(result.heldFailure).toMatchObject({ lastClass: 'unavailable', lastStatus: null });
-        expect(result.eventsParked).toBe(0);
-        expect(result.eventsApplied).toBe(0);
+          expect(io.calls).toEqual([]);
+          expect(result.heldFailure).toMatchObject({
+            eventId: 'evt_1',
+            attempts: attempt,
+            lastClass: 'unavailable',
+            lastStatus: null,
+          });
+          expect(result.eventsParked).toBe(0);
+          expect(result.eventsApplied).toBe(0);
+        }
+
+        const state = await readState(target);
+        expect(state.parked).toEqual([]);
+        expect(state.rows[CURSOR_KEY]).toBeUndefined();
       } finally {
         configured.ENVIRONMENT = originalEnvironment;
         configured.STS = originalSts;

@@ -37,10 +37,10 @@ export class VerifiedDomainLookupError extends Error {}
  *
  * Distinct from `VerifiedDomainLookupError` because it is a *completed*
  * answer. Retrying cannot produce an organization that does not exist, so the
- * caller turns this into a terminal conflict and the event parks — rather than
- * a 500, which the Worker classifies `unavailable` and never parks, holding
- * the one shared cursor and stalling every other directory behind it
- * (`.specs/organization-sso.md`, Directory Sync rule 7).
+ * caller turns this into a terminal conflict and the event parks immediately —
+ * rather than a 500, which the Worker classifies `unavailable` and retries
+ * across its backoff budget before parking, stalling every other directory
+ * behind it (`.specs/organization-sso.md`, Directory Sync rule 7).
  */
 export class VerifiedDomainOwnerMissingError extends Error {}
 
@@ -89,9 +89,9 @@ export async function listVerifiedDomains(workOSOrganizationId: string): Promise
   } catch (error) {
     // A 404 is a completed answer, not an outage. The organization is gone, or
     // the binding is stale, and no retry changes that — so it must not become
-    // a lookup failure: the caller turns those into a 500, the Worker reads a
-    // 5xx as `unavailable`, and that class never parks, which would hold the
-    // single shared cursor forever and stall every other directory
+    // a lookup failure: the caller turns those into a 500, which the Worker
+    // classifies `unavailable` and retries across its backoff budget before
+    // parking, stalling every other directory behind it
     // (`.specs/organization-sso.md`, Directory Sync rule 7).
     if (isNotFound(error)) {
       throw new VerifiedDomainOwnerMissingError(

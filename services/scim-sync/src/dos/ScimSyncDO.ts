@@ -13,7 +13,12 @@ import {
 import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
 import { applyEvent, directoryIdOf } from '../dispatch/apply-event';
-import type { AppCallContext, AttemptClass, AttemptOutcome } from '../dispatch/app-client';
+import {
+  CREDENTIAL_UNAVAILABLE_CODE,
+  type AppCallContext,
+  type AttemptClass,
+  type AttemptOutcome,
+} from '../dispatch/app-client';
 import { isDsyncActivation } from '../dsync-events';
 import type { EventFailureState, PollResult, ScimSyncDOStatus } from '../types';
 import {
@@ -358,9 +363,10 @@ export class ScimSyncDO extends DurableObject<Env> {
    * hiccups, outages, and deploy skew recover without discarding events, then
    * parks once an event exhausts `UNAVAILABLE_MAX_ATTEMPTS` consecutive
    * `unavailable` failures so a single poison event (such as a payload causing
-   * a persistent 500) cannot wedge the shared cursor forever. Auth failures
-   * (401/403) happen before any event payload is read and stay held so a
-   * misconfigured secret never discards events.
+   * a persistent 500) cannot wedge the shared cursor forever. Auth and
+   * credential failures (401/403 and `credential_unavailable` from STS or
+   * secret configuration) happen before any event payload is read and stay
+   * held so a misconfigured secret or STS outage never discards events.
    *
    * `conflict` names a dependency an event *behind* the cursor can supply, so it
    * is retried — but only within two bounds, because the cursor is shared by
@@ -388,10 +394,17 @@ export class ScimSyncDO extends DurableObject<Env> {
     }
 
     if (outcome.class === 'unavailable') {
-      // Auth failures (401/403) come from the Worker's own credential before
-      // any event payload is read, so they cannot be a poison event; keep
-      // holding the cursor rather than discarding events over a secret mismatch.
-      if (outcome.status === 401 || outcome.status === 403) return null;
+      // Auth and credential failures (401/403 or an unmintable/missing app
+      // credential) occur before any event payload is read, so they cannot be
+      // a poison event; keep holding the cursor rather than discarding events
+      // over a secret mismatch or STS outage.
+      if (
+        outcome.status === 401 ||
+        outcome.status === 403 ||
+        outcome.code === CREDENTIAL_UNAVAILABLE_CODE
+      ) {
+        return null;
+      }
 
       if (failure.attempts >= UNAVAILABLE_MAX_ATTEMPTS) {
         const reason = outcome.reason ?? 'the app remained unavailable';

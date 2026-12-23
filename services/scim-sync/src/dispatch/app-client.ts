@@ -24,17 +24,20 @@ import { REQUEST_TIMEOUT_MS } from '../util/constants';
  *   response classifies the event as a structured conflict or terminal
  *   rejection. Hold the cursor and retry with exponential backoff up to
  *   `UNAVAILABLE_MAX_ATTEMPTS` consecutive failures (except 401/403 auth
- *   failures, which hold indefinitely because they occur before any payload is
- *   read), then park so a poison event causing persistent 5xxs cannot wedge
- *   the shared cursor forever.
+ *   failures and unavailable app credentials, which hold indefinitely because
+ *   they occur before any payload is read), then park so a poison event
+ *   causing persistent 5xxs cannot wedge the shared cursor forever.
  */
 export type AttemptClass = 'applied' | 'conflict' | 'terminal' | 'unavailable';
 
+/** Machine-readable code for `unavailable` outcomes caused by missing/unmintable credentials. */
+export const CREDENTIAL_UNAVAILABLE_CODE = 'credential_unavailable';
+
 export type AttemptOutcome = {
   class: AttemptClass;
-  /** Null for a failure with no response: a network error or a timeout. */
+  /** Null for a failure with no response: a network error, timeout, or unavailable credential. */
   status: number | null;
-  /** Present only for `conflict` and a terminal conflict. */
+  /** Machine-readable code for `conflict`, terminal conflicts, or credential unavailability. */
   code: string | null;
   /**
    * Why the attempt is not `applied`. Never an event's `data`: the reason is
@@ -83,21 +86,19 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
   // Validate the body against the same schema the app parses it with, before
   // spending a request on it.
   //
-  // A 400 is classified `unavailable` and never parks, which is right for the
-  // cause that motivated it — this Worker deployed ahead of the app, rejected
-  // for a field the app does not yet accept, clearing by itself on the app's
-  // deploy. But the bodies also carry directory data: `email` must satisfy
-  // `.email().max(320)`, `name` and the two name fields `.max(255)`. An IdP
-  // delivering an address that fails that check, or a 300-character display
-  // name, produces the *same* 400 on every retry and would hold the cursor
-  // forever — and this namespace holds one instance, so one tenant's bad data
-  // stalls every tenant behind it. That is exactly what Directory Sync rule 7
-  // was amended to forbid.
+  // A 400 is classified `unavailable` and retries across
+  // `UNAVAILABLE_MAX_ATTEMPTS` attempts before parking, which gives deploy
+  // skew — this Worker deployed ahead of the app, rejected for a field the app
+  // does not yet accept — room to clear on the app's rollout. But the bodies
+  // also carry directory data: `email` must satisfy `.email().max(320)`,
+  // `name` and the two name fields `.max(255)`. An IdP delivering an invalid
+  // address or oversized display name produces the *same* 400 on every retry
+  // and would stall every tenant behind it for the full backoff budget.
   //
   // Checking here separates the two: a body this Worker can see is invalid is
-  // `terminal`, so the event parks with the field named and the stream
-  // continues. A 400 that still comes back from the app is then genuinely the
-  // deploy-skew case, and holding for it stays correct.
+  // `terminal`, so the event parks immediately with the field named and the
+  // stream continues. A 400 that still comes back from the app is then
+  // genuinely the deploy-skew case, and retrying it stays correct.
   if (init.body !== undefined && init.requestSchema !== undefined) {
     const valid = init.requestSchema.safeParse(init.body);
     if (!valid.success) {
@@ -126,7 +127,7 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
     return {
       class: 'unavailable',
       status: null,
-      code: null,
+      code: CREDENTIAL_UNAVAILABLE_CODE,
       reason: `${init.method} ${init.path} has no app credential: ${credential.reason}`,
     };
   }
@@ -168,9 +169,9 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
     if (parsed.success) return APPLIED;
     // The write landed — the status says so — but the body is not the contract
     // this Worker was built against, which means the app's deployment and this
-    // one disagree. That is an operator problem rather than a bad event, so it
-    // holds the cursor instead of parking: the routes are idempotent, so the
-    // replay after a fix costs nothing.
+    // one disagree. Hold the cursor and retry with backoff before parking so a
+    // rollout skew can clear; the routes are idempotent, so the replay after a
+    // fix costs nothing.
     return {
       class: 'unavailable',
       status: response.status,
@@ -205,8 +206,8 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
   // A 3xx reached this Worker because redirects are refused above. The app's
   // internal routes answer the method they were called with, so a redirect is
   // either a misrouted origin or an intermediary that should not be in the
-  // path — an operator problem, like a wrong secret, rather than a statement
-  // about the event. Held, never parked, and never followed.
+  // path — an operator problem rather than a statement about the event. Held
+  // for retry (bounded by `UNAVAILABLE_MAX_ATTEMPTS`) and never followed.
   if (response.status >= 300 && response.status < 400) {
     return {
       class: 'unavailable',
@@ -216,28 +217,13 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
     };
   }
 
-  // A 400 is retryable, which is not the obvious reading of the status.
-  //
-  // Two causes produce the same 400 and the loop cannot tell them apart: the
-  // app's request schemas are `z.strictObject`, so a Worker deployed ahead of
-  // the app — sending a field the app does not yet accept — is rejected with
-  // exactly the status a malformed path or a genuinely bad body produces.
-  // Deploy skew clears on its own the minute the app rolls out, so parking it
-  // would discard events over a condition that resolves itself, and nothing
-  // replays `parked_events`.
-  //
-  // `unavailable` rather than a bounded `conflict`: the skew window is
-  // operational rather than per-event, so an hour's conflict budget could
-  // expire mid-rollout and start parking, and a 400 indicts the *request*,
-  // which is identical for every event of that type — a bounded path would
-  // therefore park every event of that shape in sequence.
-  //
-  // The cost: a body no deploy will ever fix holds the stream indefinitely
-  // instead of being stepped over. That is the right side to fail on, because
-  // every body is built from the shared typed contract module with no user
-  // input in it, so a permanently rejected one is a bug in this Worker —
-  // an operator problem, like a wrong secret. `/status` reports the held
-  // failure with the status and the reason, which is how it gets noticed.
+  // A 400 is retryable (`unavailable`), which is not the obvious reading of
+  // the status. Because the app's request schemas are `z.strictObject`, a
+  // Worker deployed ahead of the app — sending a field the app does not yet
+  // accept — receives 400 until the app rolls out. Retrying with exponential
+  // backoff across `UNAVAILABLE_MAX_ATTEMPTS` lets deploy skew clear on its
+  // own, while still bounding how long a permanently rejected payload can hold
+  // the shared cursor.
   if (response.status === 400) {
     return {
       class: 'unavailable',
@@ -247,11 +233,11 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
     };
   }
 
-  // Everything else — 401 and 403 (secret), 408 and 429 (load), 5xx, and any
-  // status this Worker does not model — says the app could not apply the
-  // event, not that the event is bad. 404 belongs here too: a route that is
-  // not answering is a deployment to fix, and parking the stream over it
-  // would discard every event behind it.
+  // Everything else — 401 and 403 (auth/secret, which hold indefinitely in
+  // `ScimSyncDO.parkDecision`), 404 (route skew), 408 and 429 (load), 5xx, and
+  // any status this Worker does not model — classifies as `unavailable` and
+  // retries with exponential backoff up to `UNAVAILABLE_MAX_ATTEMPTS` before
+  // parking so one poison event cannot stall the shared cursor forever.
   return {
     class: 'unavailable',
     status: response.status,

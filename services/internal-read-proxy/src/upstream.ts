@@ -523,39 +523,34 @@ export function isClosingDelimiterQuote(
     while (lineEnd < text.length && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') {
       lineEnd += 1;
     }
-    return INTER_FIELD_DELIMITERS_RE.test(text.slice(afterQuote, lineEnd));
+    const restOfLine = text.slice(afterQuote, lineEnd);
+    return (
+      INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
+      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=/.test(restOfLine)
+    );
   }
   if (nextQuote.kind === 'capped') {
+    const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      structuralAfterQuote &&
-      /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[[{])/.test(
-        text.slice(afterQuote, afterQuote + 64)
-      )
+      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=/.test(head) ||
+      (structuralAfterQuote &&
+        /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
   const between = text.slice(afterQuote, nextQuote.index);
   if (INTER_FIELD_DELIMITERS_RE.test(between)) return true;
   if (!TRAILING_KEY_ASSIGN_RE.test(between)) return false;
-  // Distinguish `note="bad token:" password="foo\nbar"` (nextQuote opens a new quoted value, so it
-  // is followed by value characters rather than EOL/structural closing punctuation) from
-  // `password: " aGVsbG8="` (nextQuote closes a base64 value).
+  // Distinguish `note="bad token:" password=";s3cr3t!"` / `password="foo\nbar"` / long values
+  // (nextQuote opens a new quoted value) from `password: " aGVsbG8="` (nextQuote closes a value).
   const afterNextQuote = nextQuote.index + (escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1);
+  const nextClose = findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth);
+  if (nextClose.kind !== 'eol') return true;
   const nextCh = text[afterNextQuote];
-  if (
-    nextCh === undefined ||
-    nextCh === '\r' ||
-    nextCh === '\n' ||
-    nextCh === ',' ||
-    nextCh === ';' ||
-    nextCh === '}' ||
-    nextCh === ']' ||
-    nextCh === ')'
-  ) {
-    return false;
-  }
   return (
-    findMatchingQuoteOnLine(text, afterNextQuote, quote, escapeDepth).kind === 'found' ||
-    !/^[ \t]/.test(nextCh)
+    nextCh !== undefined &&
+    nextCh !== '\r' &&
+    nextCh !== '\n' &&
+    !/^[ \t,;}\])]/.test(nextCh)
   );
 }
 

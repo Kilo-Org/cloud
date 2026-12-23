@@ -389,6 +389,8 @@ describe('redactSensitive', () => {
       ['He said "unterminated password: ";s3cr3t!', 's3cr3t'],
       ['He said "unterminated password=";s3cr3t!"', 's3cr3t'],
       ['note="bad token:" password="foo\nbar"', 'foo\nbar'],
+      [`note="bad token:" password="${'z'.repeat(280)}"`, 'z'.repeat(280)],
+      ['level=warn msg="invalid token:" status=401\nlevel=info password="hunter2"', 'hunter2'],
       ["msg='pass', note='bad token:' password='hunter2'", 'hunter2'],
     ] as const) {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);

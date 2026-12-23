@@ -2,9 +2,8 @@
 // tests build throwaway git repositories, commit real two-commit diffs (a move,
 // a .gitattributes edit, a Markdown page, test-only edits) and run
 // scripts/vercel-app-decision.mjs, which in turn runs
-// scripts/affected-workspaces.mjs. The package manager is the only stand-in: a
-// fixture `pnpm` prints the workspace list from the manifests on disk, because
-// the list comes from an installation these throwaway repositories do not have.
+// scripts/affected-workspaces.mjs. Each fixture writes a pnpm-workspace.yaml so
+// the detector discovers its workspaces without an installation.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,8 +14,6 @@ import test from 'node:test';
 
 const DECISION = fileURLToPath(new URL('./vercel-app-decision.mjs', import.meta.url));
 
-const WORKSPACES = ['packages/db', 'apps/web', 'apps/ai-gateway'];
-
 const MANIFESTS = {
   'packages/db/package.json': { name: '@kilocode/db', scripts: { test: 'vitest run' } },
   'apps/web/package.json': {
@@ -26,19 +23,6 @@ const MANIFESTS = {
   },
   'apps/ai-gateway/package.json': { name: 'ai-gateway', scripts: { test: 'vitest run' } },
 };
-
-const PNPM_STUB = `#!/usr/bin/env bash
-# Prints the workspace list the detector parses, from the manifests in cwd.
-${process.execPath} -e '
-const fs = require("node:fs");
-const path = require("node:path");
-const list = JSON.parse(process.env.FIXTURE_WORKSPACES).map(dir => ({
-  name: JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name,
-  path: path.resolve(dir),
-}));
-console.log(JSON.stringify(list));
-'
-`;
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'decision-test',
@@ -51,9 +35,6 @@ const GIT_ENV = {
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'vercel-decision-'));
-  const bin = join(directory, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'pnpm'), PNPM_STUB, { mode: 0o755 });
 
   const git = (...args) =>
     execFileSync('git', args, {
@@ -74,6 +55,7 @@ function fixture() {
   };
 
   git('init', '-q', '-b', 'main');
+  write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
   for (const [path, manifest] of Object.entries(MANIFESTS)) {
     write(path, JSON.stringify(manifest, null, 2));
   }
@@ -93,8 +75,6 @@ function fixture() {
         encoding: 'utf8',
         env: {
           ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          FIXTURE_WORKSPACES: JSON.stringify(WORKSPACES),
           ...env,
         },
       }
@@ -295,11 +275,11 @@ test('a change the detector cannot attribute stages both', () =>
   }));
 
 test('a broken workspace listing stages the app', () =>
-  withFixture(({ write, commit, base, decide, directory }) => {
+  withFixture(({ write, commit, base, decide }) => {
     write('apps/web/src/page.ts', 'export const page = 3;\n');
     commit('web source');
-    // A pnpm that fails leaves the detector without a workspace graph.
-    writeFileSync(join(directory, 'bin', 'pnpm'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+    // A malformed pnpm-workspace.yaml leaves the detector without a workspace graph.
+    write('pnpm-workspace.yaml', 'packages:\n  - [broken\n');
     const decision = decide('app', base);
     assert.equal(decision.deploy, true);
     assert.match(decision.reason, /detector failed/);

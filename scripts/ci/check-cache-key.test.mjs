@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT_FILES } from './check-cache-key.mjs';
+import { ROOT_FILES_BY_KIND } from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
 const GIT_ENV = {
@@ -478,11 +478,140 @@ test('partial group targets intersect explicit dirs with the group shard', t => 
   assert.notEqual(p2After.key, p2Before.key, 'packages-2 partial key changes on packages-2 edits');
 });
 
-test('every required ROOT_FILES entry exists in the live repository', () => {
+test('lint-only root inputs change lint keys without moving typecheck or test keys', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('.oxlintrc.json', '{}\n');
+  repo.write('tools/oxlint/rule.ts', 'export const rule = 1;\n');
+  repo.write('scripts/lint-all.sh', '#!/usr/bin/env bash\n');
+  repo.write('.github/workflows/ci.yml', 'name: CI\n');
+  repo.commit('initial');
+
+  const kinds = ['lint', 'typecheck', 'test'];
+  const keys = {};
+  for (const kind of kinds) {
+    const before = run(repo.root, argsFor('@t/b', kind)).key;
+    assert.match(before, new RegExp(`^ci-check-v1-${kind}-t-b-[0-9a-f]{32}$`));
+    keys[kind] = [before];
+  }
+
+  for (const [file, content] of [
+    ['.oxlintrc.json', '{"rules": {}}\n'],
+    ['tools/oxlint/rule.ts', 'export const rule = 2;\n'],
+    ['scripts/lint-all.sh', '#!/usr/bin/env bash\nexit 0\n'],
+  ]) {
+    repo.write(file, content);
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const after = run(repo.root, argsFor('@t/b', kind)).key;
+      if (kind === 'lint') {
+        assert.notEqual(after, keys[kind].at(-1), `${file} changes the lint key`);
+      } else {
+        assert.equal(after, keys[kind][0], `${file} leaves the ${kind} key stable`);
+      }
+      keys[kind].push(after);
+    }
+  }
+
+  // The workflow defines every check kind's cache wiring, so editing it moves
+  // every kind's key, including typecheck and test.
+  const sharedKeys = {};
+  for (const kind of kinds) {
+    sharedKeys[kind] = run(repo.root, argsFor('@t/b', kind)).key;
+  }
+  repo.write('.github/workflows/ci.yml', 'name: CI\n# edit\n');
+  repo.commit('edit .github/workflows/ci.yml');
+  for (const kind of kinds) {
+    assert.notEqual(
+      run(repo.root, argsFor('@t/b', kind)).key,
+      sharedKeys[kind],
+      `.github/workflows/ci.yml changes the ${kind} key`
+    );
+  }
+});
+
+test('batch workspaces reports the same key as one target at a time', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const targets = ['packages/a', 'packages/b', '@t/peer', 'apps/web'];
+  const result = spawnSync(
+    process.execPath,
+    [
+      SCRIPT,
+      '--batch-workspaces',
+      '--kind',
+      'typecheck',
+      '--os',
+      'Linux',
+      '--arch',
+      'X64',
+      '--workspaces',
+      JSON.stringify(targets),
+    ],
+    { cwd: repo.root, encoding: 'utf8', env: { ...process.env } }
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const entries = JSON.parse(result.stdout);
+  assert.equal(entries.length, targets.length);
+  for (const entry of entries) {
+    const single = run(repo.root, argsFor(entry.target, 'typecheck'));
+    assert.equal(entry.key, single.key, `${entry.target} batch key matches its single key`);
+    assert.equal(entry.cacheable, true);
+  }
+
+  const all = spawnSync(
+    process.execPath,
+    [SCRIPT, '--batch-workspaces', '--kind', 'test', '--os', 'Linux', '--arch', 'X64'],
+    { cwd: repo.root, encoding: 'utf8', env: { ...process.env } }
+  );
+  assert.equal(all.status, 0, all.stderr);
+  const allTargets = JSON.parse(all.stdout).map(entry => entry.target);
+  assert.deepEqual(allTargets, [
+    'apps/extension',
+    'apps/mobile',
+    'apps/web',
+    'packages/a',
+    'packages/b',
+    'packages/peer',
+    'packages/unrelated',
+    'services/reader',
+  ]);
+});
+
+test('every required ROOT_FILES_BY_KIND entry exists in the live repository', () => {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
   const optional = new Set(['tsconfig.json', 'tsconfig.base.json']);
-  for (const entry of ROOT_FILES) {
+  const entries = new Set(Object.values(ROOT_FILES_BY_KIND).flat());
+  for (const entry of entries) {
     if (optional.has(entry)) continue;
-    assert.equal(existsSync(join(repoRoot, entry)), true, `ROOT_FILES entry missing: ${entry}`);
+    assert.equal(
+      existsSync(join(repoRoot, entry)),
+      true,
+      `ROOT_FILES_BY_KIND entry missing: ${entry}`
+    );
+  }
+  for (const kind of Object.keys(ROOT_FILES_BY_KIND)) {
+    assert.equal(
+      ROOT_FILES_BY_KIND[kind].includes('.github/workflows/ci.yml'),
+      true,
+      `${kind} hashes .github/workflows/ci.yml`
+    );
+  }
+  for (const lintOnly of [
+    '.oxlintrc.json',
+    'oxlint-plugin-drizzle.js',
+    'tools/oxlint',
+    'apps/mobile/.oxlintrc.json',
+    'scripts/lint-all.sh',
+  ]) {
+    for (const kind of ['test', 'typecheck']) {
+      assert.equal(
+        ROOT_FILES_BY_KIND[kind].includes(lintOnly),
+        false,
+        `${kind} must not hash lint-only input ${lintOnly}`
+      );
+    }
+    assert.equal(ROOT_FILES_BY_KIND.lint.includes(lintOnly), true, `lint hashes ${lintOnly}`);
   }
 });

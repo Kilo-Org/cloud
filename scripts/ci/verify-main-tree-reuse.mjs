@@ -98,6 +98,9 @@ export async function verifyMainTreeReuse(
   if (!token) {
     return { reused: false, reason: 'missing-token' };
   }
+  if (!/^[A-Za-z0-9._-]+\.ya?ml$/.test(workflowFile)) {
+    return { reused: false, reason: 'invalid-workflow' };
+  }
   const candidateEvents = Array.isArray(events)
     ? events.filter(
         (event, index) => SUPPORTED_EVENTS.has(event) && events.indexOf(event) === index

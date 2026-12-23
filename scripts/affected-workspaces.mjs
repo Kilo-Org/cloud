@@ -227,21 +227,100 @@ const MODULE_CALLS = new Set([
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
+function parseWorkspacePatterns(text) {
+  const patterns = [];
+  let inPackages = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^packages:\s*(?:#.*)?$/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (!inPackages) continue;
+    if (/^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) break;
+    const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
+    if (item) patterns.push(item[1]);
+  }
+  return patterns;
+}
+
+function expandWorkspacePattern(root, pattern) {
+  const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
+  let current = [''];
+  for (const segment of segments) {
+    const next = [];
+    if (!segment.includes('*')) {
+      for (const base of current) next.push(base ? `${base}/${segment}` : segment);
+    } else {
+      const escaped = segment
+        .split('*')
+        .map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*');
+      const matcher = new RegExp(`^${escaped}$`);
+      for (const base of current) {
+        const basePath = base ? `${root}/${base}` : root;
+        let entries;
+        try {
+          entries = readdirSync(basePath, { withFileTypes: true });
+        } catch (error) {
+          if (error?.code === 'ENOENT') continue;
+          throw error;
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.'))
+            continue;
+          if (matcher.test(entry.name)) next.push(base ? `${base}/${entry.name}` : entry.name);
+        }
+      }
+    }
+    current = next;
+  }
+  return current.filter(relative => existsSync(`${root}/${relative}/package.json`));
+}
+
+// Every workspace directory from pnpm-workspace.yaml, expanded against the
+// checkout without asking pnpm to resolve the workspace graph. The detector,
+// scripts/lint-all.sh and scripts/ci/check-cache-key.mjs all read this one list,
+// so a workspace glob change applies to every consumer at once.
+export function workspaceDirs(root = process.cwd()) {
+  let text;
+  try {
+    text = readFileSync(`${root}/pnpm-workspace.yaml`, 'utf8');
+  } catch (error) {
+    throw new Error(`cannot read pnpm-workspace.yaml: ${error.message}`);
+  }
+  const patterns = parseWorkspacePatterns(text);
+  if (patterns.length === 0) {
+    throw new Error('pnpm-workspace.yaml lists no packages patterns');
+  }
+  const included = [];
+  const excluded = [];
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) excluded.push(pattern.slice(1));
+    else included.push(pattern);
+  }
+  const dirs = new Set();
+  for (const pattern of included) {
+    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
+  }
+  if (excluded.length > 0) {
+    for (const dir of [...dirs]) {
+      if (excluded.some(pattern => posix.matchesGlob(dir, pattern))) dirs.delete(dir);
+    }
+  }
+  const result = [...dirs].sort();
+  if (result.length === 0) {
+    throw new Error('pnpm-workspace.yaml resolves no workspace directories');
+  }
+  return result;
+}
+
 function workspaces() {
-  const list = JSON.parse(
-    execFileSync('pnpm', ['ls', '-r', '--depth', '-1', '--json'], {
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    })
-  );
   const root = process.cwd();
-  return list
-    .map(item => {
-      const dir = posix.relative(root, item.path);
-      const manifest = dir ? JSON.parse(readFileSync(`${dir}/package.json`, 'utf8')) : {};
-      return { name: item.name, dir, manifest };
-    })
-    .filter(item => item.dir !== '');
+  return workspaceDirs(root).map(dir => {
+    const manifest = JSON.parse(readFileSync(`${root}/${dir}/package.json`, 'utf8'));
+    return { name: manifest.name, dir, manifest };
+  });
 }
 
 function owner(dirs, file) {
@@ -886,9 +965,6 @@ export function selectAffected({
     if (!scoped) return null;
     return targetClosures instanceof Map ? targetClosures.get(target) : targetClosures[target];
   };
-  const spreadFiles = changedFiles.filter(
-    file => !file.endsWith('.md') && !TEST_FILE.test(file) && !TEST_CONFIG.test(file)
-  );
   // Workspaces whose own test script runs their tests. The narrow below needs
   // it: without a test script no matrix row runs the workspace, so a reader's
   // runner may be the only one that does.
@@ -1249,40 +1325,7 @@ const scriptRoot = posix.dirname(posix.dirname(fileURLToPath(import.meta.url)));
 // Every workspace package name from the repository manifests, without asking
 // pnpm to resolve the workspace graph.
 function workspacePackageNames() {
-  const workspaceFile = readFileSync(`${scriptRoot}/pnpm-workspace.yaml`, 'utf8');
-  const patterns = [];
-  let inPackages = false;
-  for (const line of workspaceFile.split('\n')) {
-    if (/^packages:\s*$/.test(line)) {
-      inPackages = true;
-      continue;
-    }
-    if (!inPackages) continue;
-    if (!line.trim() || line.trimStart().startsWith('#')) continue;
-    if (/^\S/.test(line)) break;
-    const match = /^\s+-\s+(\S+)\s*$/.exec(line);
-    if (match) patterns.push(match[1].replace(/^['"]|['"]$/g, ''));
-  }
-  const dirs = new Set();
-  for (const pattern of patterns) {
-    if (pattern.endsWith('/*')) {
-      const parent = pattern.slice(0, -2);
-      let entries = [];
-      try {
-        entries = readdirSync(`${scriptRoot}/${parent}`);
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (existsSync(`${scriptRoot}/${parent}/${entry}/package.json`)) {
-          dirs.add(`${parent}/${entry}`);
-        }
-      }
-    } else if (existsSync(`${scriptRoot}/${pattern}/package.json`)) {
-      dirs.add(pattern);
-    }
-  }
-  return [...dirs]
+  return workspaceDirs(scriptRoot)
     .map(dir => JSON.parse(readFileSync(`${scriptRoot}/${dir}/package.json`, 'utf8')).name)
     .filter(Boolean);
 }

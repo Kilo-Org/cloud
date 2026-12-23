@@ -67,6 +67,7 @@ import {
   retirementDate,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import {
+  getMappedVercelModel,
   getProviderDisplayPricing,
   getVercelModelForPricing,
   isVercelEndpointOfProvider,
@@ -208,24 +209,27 @@ async function pickerModelDetails(
   mode: PricingMode
 ): Promise<PickerModelDetails> {
   const preferred = resolvePreferredProviderOrder(preferredProviderOrderConfig, model.id);
-  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const openRouterModel = endpointsMetadata[model.id];
   const endpoints = openRouterModel?.endpoints ?? [];
   if (mode === 'shortContext') {
     // Vercel may only quote token rates. Keep the catalog's prices for omitted fields.
     const catalogPricing = getEndpointPricing(model.pricing, mode) ?? model.pricing;
-    const [routing, ignored] = await Promise.all([
+    const vercelModel = getMappedVercelModel(vercel, model.id);
+    const [routing, ignored, free] = await Promise.all([
       getRuntimeGatewayRoutingConfig(),
       getByokOnlyProviders(model.id, false),
+      isFreeModel(model.id),
     ]);
-    const defaultVercel =
+    const eligibleVercel =
       vercelModel?.type === 'language' &&
       (!openRouterModel || !routing.vercelOptOutModels.has(model.id)) &&
       (!ignored.length ||
         vercelModel.endpoints.some(e => !ignored.some(id => isVercelEndpointOfProvider(e, id))))
         ? vercelModel
         : undefined;
-    const limits = pickerModelLimits(endpoints, defaultVercel, ignored);
+    // Free IDs can route to a paid Vercel model without inheriting its prices.
+    const limits = pickerModelLimits(endpoints, eligibleVercel, ignored);
+    const defaultVercel = free ? undefined : eligibleVercel;
     for (const provider of preferred) {
       if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
       const vercelEndpoint = defaultVercel?.endpoints.find(e =>
@@ -253,6 +257,7 @@ async function pickerModelDetails(
 
   // Bounded requests use OpenRouter and need the original route's long-context rates, not
   // the default gateway's advertised price. Keep their admission and max_price policy separate.
+  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const preferredProvider = preferred.at(0);
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
@@ -450,11 +455,17 @@ async function listCatalogModels(
       const target = model.alias_target ? detailsById.get(model.alias_target) : undefined;
       const details = target ?? detailsById.get(model.id);
       const limits = details?.limits;
+      const context = limits?.context_length ?? model.context_length;
+      const topProvider = { ...model.top_provider, ...limits };
+      // The two limits can come from different gateways or model-level fallbacks.
+      if (context > 0 && topProvider.max_completion_tokens != null) {
+        topProvider.max_completion_tokens = Math.min(topProvider.max_completion_tokens, context);
+      }
       return {
         ...model,
         pricing: details?.pricing ?? model.pricing,
-        context_length: limits?.context_length ?? model.context_length,
-        top_provider: { ...model.top_provider, ...limits },
+        context_length: context,
+        top_provider: topProvider,
       };
     })
     .concat(autoModels)

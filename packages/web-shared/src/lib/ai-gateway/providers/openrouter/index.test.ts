@@ -48,6 +48,7 @@ import {
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { resolveCatalogVariant } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import { OpenRouterModelsResponseSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type * as UnavailableModelsModule from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
@@ -543,30 +544,71 @@ describe('auto models', () => {
     ).toMatchObject(target);
   });
 
-  it('uses the only gateway reporting each endpoint limit before model-level fallbacks', async () => {
-    const model = buildModel();
+  it('uses the mapped Vercel limits for a free ID without advertising paid rates', async () => {
+    const model = buildModel({
+      id: 'vendor/model:free',
+      pricing: { prompt: '0', completion: '0' },
+    });
     global.fetch = jest.fn(async () =>
       createMockResponse({ jsonData: cataloguePayload([model]) })
     ) as typeof fetch;
-    const stored = { id: model.id, name: model.name };
+    jest
+      .mocked(getVercelModelIdOverrides)
+      .mockResolvedValueOnce(new Map([[model.id, 'vendor/paid']]));
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
-      [model.id]: { ...stored, endpoints: [{ tag: 'one', context_length: 128_000 }] },
+      [model.id]: {
+        id: model.id,
+        name: model.name,
+        endpoints: [{ context_length: 128_000, max_completion_tokens: 32_000 }],
+      },
     });
     jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
-      [model.id]: {
-        ...stored,
+      'vendor/paid': {
+        id: 'vendor/paid',
+        name: model.name,
         type: 'language',
-        context_window: 32_000,
-        max_tokens: 4096,
-        endpoints: [{ provider_name: 'two', max_completion_tokens: 16_000 }],
+        pricing: { input: '1', output: '2' },
+        endpoints: [{ context_length: 64_000, max_completion_tokens: 8192 }],
       },
     });
     const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
     expect(data.find(entry => entry.id === model.id)).toMatchObject({
-      context_length: 128_000,
-      top_provider: { context_length: 128_000, max_completion_tokens: 16_000 },
+      pricing: model.pricing,
+      context_length: 64_000,
+      top_provider: { context_length: 64_000, max_completion_tokens: 8192 },
     });
   });
+
+  it.each([
+    { openRouterContext: 128_000, output: 16_000 },
+    { openRouterContext: 8192, output: 8192 },
+  ])(
+    'bounds a single-gateway output maximum by the other gateway’s $openRouterContext context',
+    async ({ openRouterContext, output }) => {
+      const model = buildModel();
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      const stored = { id: model.id, name: model.name };
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: { ...stored, endpoints: [{ tag: 'one', context_length: openRouterContext }] },
+      });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          ...stored,
+          type: 'language',
+          context_window: 32_000,
+          max_tokens: 4096,
+          endpoints: [{ provider_name: 'two', max_completion_tokens: 16_000 }],
+        },
+      });
+      const { data } = await getEnhancedOpenRouterModels({ countryCode: null });
+      expect(data.find(entry => entry.id === model.id)).toMatchObject({
+        context_length: openRouterContext,
+        top_provider: { context_length: openRouterContext, max_completion_tokens: output },
+      });
+    }
+  );
 
   it.each([
     { context_window: 16000, max_tokens: undefined, optOut: false, context: 16000, output: 4096 },

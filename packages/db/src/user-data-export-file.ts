@@ -139,12 +139,33 @@
  *
  *      One entry, following the same rule as 5, 8 and 10: 10 has shipped, so the shape
  *      change gets its own version rather than extending a released one.
+ *  12  three new personal-export-only sources for the contributor program:
+ *        `contributor_champion_contributors`
+ *                                 contributor profile fields: GitHub login, profile URL
+ *                                 and user id, contribution dates and count, and manual
+ *                                 email. Scoped to the person by membership link or a
+ *                                 case-insensitive email match on the manual email or a
+ *                                 pull request author email
+ *        `contributor_champion_events`
+ *                                 pull request details (repository, number, URL, title,
+ *                                 author login and email, merge time) scoped to the person
+ *                                 by membership link or a case-insensitive pull request
+ *                                 author email match
+ *        `contributor_champion_memberships`
+ *                                 program memberships with selected and enrolled tiers,
+ *                                 enrollment and credit-window state, scoped to the
+ *                                 person by the linked Kilo user id or the same email
+ *                                 associations as contributor profiles. The link itself is
+ *                                 not returned
+ *
+ *      One entry for the three, because they ship in the same change. None has an
+ *      organization reading, so all are personal exports only.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 11;
+export const EXPORT_FILE_SCHEMA_VERSION = 12;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

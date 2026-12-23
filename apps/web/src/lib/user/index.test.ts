@@ -48,6 +48,9 @@ import {
   security_audit_log,
   organizations,
   user_feedback,
+  contributor_champion_contributors,
+  contributor_champion_events,
+  contributor_champion_memberships,
   cloud_agent_feedback,
   code_indexing_manifest,
   code_indexing_search,
@@ -559,6 +562,9 @@ describe('User', () => {
     await db.delete(microdollar_usage_metadata);
     await db.delete(microdollar_usage_v2);
     await db.delete(microdollar_usage);
+    await db.delete(contributor_champion_events);
+    await db.delete(contributor_champion_memberships);
+    await db.delete(contributor_champion_contributors);
     await db.delete(user_feedback);
     await db.delete(cloud_agent_feedback);
     await db.delete(user_admin_notes);
@@ -9645,6 +9651,110 @@ describe('User', () => {
         .from(cloud_agent_environment_setup_runs)
         .where(eq(cloud_agent_environment_setup_runs.owned_by_user_id, otherUser.id));
       expect(otherUserRun.data.requirements).toBe('Other user requirements.');
+    });
+
+    it('anonymizes contributor emails and links on deletion', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'canary-contributor-owner@example.test',
+      });
+      const otherUser = await insertTestUser({
+        google_user_email: 'other-contributor@example.test',
+      });
+      const linkedContributorId = randomUUID();
+      const emailContributorId = randomUUID();
+      const otherContributorId = randomUUID();
+
+      await db.insert(contributor_champion_contributors).values([
+        {
+          id: linkedContributorId,
+          github_login: 'canary-linked-contributor',
+          github_profile_url: 'https://example.test/canary-linked',
+          // Deliberately not the deleted user's address: this contributor must be
+          // anonymized through its membership link alone.
+          manual_email: 'linked-manual@example.test',
+        },
+        {
+          id: emailContributorId,
+          github_login: 'canary-email-contributor',
+          github_profile_url: 'https://example.test/canary-email',
+          manual_email: 'Canary-Contributor-Owner@Example.Test',
+        },
+        {
+          id: otherContributorId,
+          github_login: 'other-contributor',
+          github_profile_url: 'https://example.test/other',
+          manual_email: 'other-contributor@example.test',
+        },
+      ]);
+      await db.insert(contributor_champion_memberships).values([
+        {
+          contributor_id: linkedContributorId,
+          selected_tier: 'champion',
+          enrolled_tier: 'champion',
+          linked_kilo_user_id: user.id,
+        },
+        {
+          contributor_id: otherContributorId,
+          selected_tier: 'contributor',
+          enrolled_tier: 'contributor',
+          linked_kilo_user_id: otherUser.id,
+        },
+      ]);
+      await db.insert(contributor_champion_events).values([
+        {
+          contributor_id: linkedContributorId,
+          repo_full_name: 'example/linked-repo',
+          github_pr_number: 1,
+          github_pr_url: 'https://example.test/pr/1',
+          github_pr_title: 'Synthetic linked contributor PR',
+          github_author_login: 'canary-linked-contributor',
+          github_author_email: 'linked-author@example.test',
+          merged_at: '2026-02-01T00:00:00.000Z',
+        },
+        {
+          contributor_id: emailContributorId,
+          repo_full_name: 'example/email-repo',
+          github_pr_number: 2,
+          github_pr_url: 'https://example.test/pr/2',
+          github_pr_title: 'Synthetic email contributor PR',
+          github_author_login: 'canary-email-contributor',
+          github_author_email: 'CANARY-CONTRIBUTOR-OWNER@EXAMPLE.TEST',
+          merged_at: '2026-02-02T00:00:00.000Z',
+        },
+        {
+          contributor_id: otherContributorId,
+          repo_full_name: 'example/other-repo',
+          github_pr_number: 3,
+          github_pr_url: 'https://example.test/pr/3',
+          github_pr_title: 'Synthetic other contributor PR',
+          github_author_login: 'other-contributor',
+          github_author_email: 'other-author@example.test',
+          merged_at: '2026-02-03T00:00:00.000Z',
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const contributors = await db.select().from(contributor_champion_contributors);
+      const byId = new Map(contributors.map(row => [row.id, row]));
+      expect(byId.get(linkedContributorId)?.manual_email).toBeNull();
+      expect(byId.get(emailContributorId)?.manual_email).toBeNull();
+      expect(byId.get(otherContributorId)?.manual_email).toBe('other-contributor@example.test');
+
+      const memberships = await db.select().from(contributor_champion_memberships);
+      const membershipByContributor = new Map(memberships.map(row => [row.contributor_id, row]));
+      expect(membershipByContributor.get(linkedContributorId)?.linked_kilo_user_id).toBeNull();
+      expect(membershipByContributor.get(otherContributorId)?.linked_kilo_user_id).toBe(
+        otherUser.id
+      );
+
+      const events = await db.select().from(contributor_champion_events);
+      const eventByContributor = new Map(events.map(row => [row.contributor_id, row]));
+      expect(eventByContributor.get(linkedContributorId)?.github_author_email).toBeNull();
+      expect(eventByContributor.get(emailContributorId)?.github_author_email).toBeNull();
+      expect(eventByContributor.get(otherContributorId)?.github_author_email).toBe(
+        'other-author@example.test'
+      );
     });
 
     it('should delete user_feedback content for the deleted user and preserve other users', async () => {

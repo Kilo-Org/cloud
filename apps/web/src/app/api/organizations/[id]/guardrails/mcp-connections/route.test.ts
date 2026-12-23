@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import { organization_guardrails, organization_mcp_connect_events } from '@kilocode/db/schema';
+import { ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -102,7 +103,7 @@ describe('POST /api/organizations/[id]/guardrails/mcp-connections', () => {
   test('accepts every canonical package ecosystem target', async () => {
     const { organization } = await setup('shadow');
 
-    for (const ecosystem of ['npm', 'pypi'] as const) {
+    for (const ecosystem of ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS) {
       const response = await post(organization.id, {
         client: 'cli',
         connections: [{ target: { kind: 'package', ecosystem, identifier: 'pkg' } }],

@@ -35,11 +35,7 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
   const store: SignInStore = {
     readSession: recorded('readSession', calls, implementation.readSession),
     cliOrgPreflight: recorded('cliOrgPreflight', calls, implementation.cliOrgPreflight),
-    endSessionWithBackchannelLogouts: recorded(
-      'endSessionWithBackchannelLogouts',
-      calls,
-      implementation.endSessionWithBackchannelLogouts
-    ),
+    endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),
     createEmailChallenge: recorded(
       'createEmailChallenge',

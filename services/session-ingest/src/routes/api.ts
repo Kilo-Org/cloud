@@ -2696,11 +2696,11 @@ api.get('/user/web', async c => {
 });
 
 // Web UI mints a one-use ticket before opening /api/user/web. The ticket is
-// opaque; its object stores { userId, expiresAt, secret } and the websocket
-// upgrade consumes it exactly once.
+// opaque; its object stores a per-secret keyed slot
+// { userId, expiresAt, secret } and the websocket upgrade consumes it exactly once.
 //
-// The mint is the caller's only answer, and it targets a fresh — therefore
-// cold — Durable Object, so it is bounded below the control plane's 8s
+// The mint is the caller's only answer, and it targets one of the warm named
+// ConnectionTicketDO shards, so it is bounded below the control plane's 8s
 // upstream budget: a mint that has not answered by then is answered here as
 // retryable, instead of letting the caller's fetch budget expire with no
 // attributable response.
@@ -2788,8 +2788,8 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     // The mint may not have run, so a later request can still succeed. It may
     // also have committed: a call whose deadline passed is reported here as a
     // timeout even when it settled. That is safe because `createConnectionTicket`
-    // picks one object id and one secret per request, the mint writes that one
-    // ticket slot, and this response never returns its secret: an orphaned
+    // picks one shard id and one secret per request, the mint writes that one
+    // keyed ticket slot, and this response never returns its secret: an orphaned
     // ticket is unreachable and expires with its own TTL.
     console.warn({
       event: retryable ? 'web_ticket_mint_unavailable' : 'web_ticket_mint_rejected',

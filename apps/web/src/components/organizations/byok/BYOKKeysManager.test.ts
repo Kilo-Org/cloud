@@ -80,6 +80,7 @@ jest.mock('@/lib/trpc/utils', () => ({
             return { ...options, mutationFn: jest.fn() };
           },
         },
+        testUnsavedApiKey: mutation,
         createPrivateProvider: mutation,
         updatePrivateProvider: mutation,
         listModelsFromPrivateProvider: mutation,

@@ -77,7 +77,7 @@ export async function handleSwitchAccount(
     try {
       const hash = await sha256(cookie);
       const { feedEntries } = await deps.signIn(store =>
-        store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
+        store.endSession(deps.config.environment, hash)
       );
       if ((await publish(feedEntries)) === 'unpublished')
         return switchAccountRetryPage(switchAccount);

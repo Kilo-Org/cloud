@@ -1449,14 +1449,14 @@ describe('mint', () => {
       DeployTokenDO.policyIndexOverride = {
         ...authority.policies,
         get: (environment, workload) =>
-          workload === 'ci-deploy-o11y' && environment === 'development'
-            ? { ...bouncer, workload: 'ci-deploy-o11y', dynamic: [accountWide] }
+          workload === 'ci-deploy-kilo-bench' && environment === 'development'
+            ? { ...bouncer, workload: 'ci-deploy-kilo-bench', dynamic: [accountWide] }
             : authority.policies.get(environment, workload),
       };
       expect(
         await getDeployTokenStub(env, config).mint({
           environment: 'development',
-          caller: { ...CALLER, workload: 'ci-deploy-o11y' },
+          caller: { ...CALLER, workload: 'ci-deploy-kilo-bench' },
           grant: accountWide,
           requestedAt: Date.now(),
         })

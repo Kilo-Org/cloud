@@ -42,6 +42,7 @@ import {
   ListBYOKKeysInputSchema,
   ReorderBYOKKeysInputSchema,
   TestBYOKKeyInputSchema,
+  TestUnsavedBYOKKeyInputSchema,
   PreviewBYOKRoutingInputSchema,
   KiloCreditsFallbackSchema,
   SetKiloCreditsFallbackInputSchema,
@@ -65,6 +66,7 @@ import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
+  type UserByokProviderId,
   UserByokTestModels,
   getVercelUserByokProviderIdForEndpoint,
   VercelUserByokInferenceProviderIdSchema,
@@ -161,6 +163,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 
 const KEYS_CHANGED_MESSAGE = 'Your API keys changed. Reload the page and try again.';
+const CATALOG_MODE_FORBIDDEN_MESSAGE =
+  'Only organization owners and admins can change the Kilo catalog model ID setting.';
 const PRIVATE_PROVIDER_NOT_FOUND_MESSAGE = 'BYOK private provider not found';
 const PRIVATE_PROVIDER_CHANGED_MESSAGE = 'The private provider changed; reload and try again';
 const PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE =
@@ -315,6 +319,15 @@ async function supportsCatalogMode(providerId: string) {
   return provider !== undefined && offersCatalogMode(provider);
 }
 
+async function rejectUnsupportedCatalogMode(providerId: string) {
+  if (!(await supportsCatalogMode(providerId))) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `Provider ${providerId} does not support Kilo catalog model IDs.`,
+    });
+  }
+}
+
 async function toBYOKApiKeyResponse(
   { settings, organization_id, ...key }: BYOKKeyRow,
   organizationRole: OrganizationRole | null
@@ -387,7 +400,7 @@ function rejectModelCatalogModeChanges(
   if (changed) {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'Only organization owners and admins can change the Kilo catalog model ID setting.',
+      message: CATALOG_MODE_FORBIDDEN_MESSAGE,
     });
   }
 }
@@ -663,6 +676,127 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   return result;
 }
 
+/** Tests a credential of any provider except a private one with a small request to its test model. */
+async function testProviderCredential(credential: {
+  providerId: UserByokProviderId;
+  decryptedAPIKey: string;
+}): Promise<BYOKKeyTestResult> {
+  const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
+
+  async function setup() {
+    const provider = UserByokProviderIdSchema.parse(credential.providerId);
+    if (isByokPrivateProviderId(provider))
+      throw new Error('Private provider keys are tested with testByokPrivateProvider');
+    const model = UserByokTestModels[provider];
+
+    const directByokProvider = DIRECT_BYOK_PROVIDERS.find(plan => plan.id === provider);
+    if (directByokProvider) {
+      return {
+        finalProvider: provider,
+        model: (
+          await createAiSdkProvider(
+            directByokProvider,
+            providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+            model
+          )
+        )(model),
+      };
+    }
+
+    if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
+      const userGateway = createGateway({
+        apiKey: providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+      });
+      return {
+        finalProvider: provider,
+        model: userGateway(model),
+        // generateText replaces a gateway authentication error with
+        // developer setup instructions; the credits lookup surfaces a
+        // rejected key as the gateway's own error instead.
+        verifyCredential: () => userGateway.getCredits(),
+      };
+    }
+
+    if (provider === GatewayUserByokProviderIdSchema.enum.openrouter) {
+      return {
+        finalProvider: provider,
+        model: createOpenAICompatible({
+          name: 'openrouter',
+          baseURL: OPENROUTER.apiUrl,
+          apiKey: providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+          headers: ATTRIBUTION_HEADERS,
+        })(model),
+      };
+    }
+
+    const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(credential);
+    const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch((error: unknown) => {
+      if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
+      throw platformCredentialUnavailable;
+    });
+    return {
+      finalProvider,
+      model: createGateway({ apiKey })(model),
+      providerOptions: {
+        gateway: {
+          only: [finalProvider],
+          byok: { [finalProvider]: byokList },
+        } satisfies GatewayProviderOptions,
+      },
+    };
+  }
+
+  try {
+    const { finalProvider, model, providerOptions, verifyCredential } = await setup();
+    await verifyCredential?.();
+    const output = await generateText({
+      model,
+      prompt: 'Say hi',
+      maxOutputTokens: 1000,
+      providerOptions,
+    });
+
+    if (output.finishReason !== 'stop') {
+      logByokWarning('BYOK key test returned an unsuccessful completion', {
+        providerId: credential.providerId,
+      });
+      return testResultWithLegacyCopy(
+        { outcome: 'incomplete' },
+        { finishReason: output.finishReason }
+      );
+    }
+
+    const metadata = output.providerMetadata?.gateway?.routing as
+      | { originalModelId?: string; finalProvider?: string }
+      | undefined;
+
+    const testedProvider = metadata?.finalProvider ?? finalProvider;
+    const testedModel = metadata?.originalModelId ?? model.modelId;
+
+    return testResultWithLegacyCopy({
+      outcome: 'ok',
+      provider: testedProvider,
+      model: testedModel,
+    });
+  } catch (e) {
+    const message =
+      e === platformCredentialUnavailable
+        ? platformCredentialUnavailable.message
+        : 'BYOK key test request failed';
+    logByokWarning('BYOK key test request failed', {
+      providerId: credential.providerId,
+      message,
+    });
+    if (
+      credential.providerId === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway'] &&
+      GatewayAuthenticationError.isInstance(e)
+    ) {
+      return testResultWithLegacyCopy({ outcome: 'rejected' });
+    }
+    return testResultWithLegacyCopy({ outcome: 'failed', detail: message });
+  }
+}
+
 export const byokRouter = createTRPCRouter({
   listSupportedModels: baseProcedure
     .output(z.record(z.string(), z.array(z.string())))
@@ -915,6 +1049,13 @@ export const byokRouter = createTRPCRouter({
         });
       }
       validateUserByokCredential(provider_id, api_key);
+      const serveCatalogModels = input.serve_catalog_models ?? false;
+      if (serveCatalogModels) {
+        if (!canChangeCatalogMode(organizationRole)) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: CATALOG_MODE_FORBIDDEN_MESSAGE });
+        }
+        await rejectUnsupportedCatalogMode(provider_id);
+      }
 
       const keyId = crypto.randomUUID();
       const envelope = await encryptByokForStorage({
@@ -940,6 +1081,7 @@ export const byokRouter = createTRPCRouter({
             provider_id,
             encrypted_api_key_envelope: envelope,
             created_by: ctx.user.id,
+            ...(serveCatalogModels && { settings: { serve_catalog_models: true } }),
           })
           .returning(BYOK_KEY_COLUMNS);
       } catch (error) {
@@ -1001,7 +1143,7 @@ export const byokRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
           details: { id: 'integration.keyAdded', integration: 'byok', provider: provider_id },
-          message: `Added BYOK key for provider: ${provider_id}`,
+          message: `Added BYOK key for provider: ${provider_id}${serveCatalogModels ? ', with Kilo catalog model IDs' : ''}`,
           organization_id: organizationId,
         });
       }
@@ -1240,12 +1382,7 @@ export const byokRouter = createTRPCRouter({
 
       rejectManagedKeyMutation(existingKey.management_source);
       // Turning catalog mode off stays possible after a provider loses its catalog mappings.
-      if (serve_catalog_models && !(await supportsCatalogMode(existingKey.provider_id))) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: `Provider ${existingKey.provider_id} does not support Kilo catalog model IDs.`,
-        });
-      }
+      if (serve_catalog_models) await rejectUnsupportedCatalogMode(existingKey.provider_id);
 
       const [updatedKey] = await db
         .update(byok_api_keys)
@@ -1363,122 +1500,31 @@ export const byokRouter = createTRPCRouter({
         }
       }
 
-      const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
+      return testProviderCredential(decryptedKey);
+    }),
 
-      async function setup() {
-        const provider = UserByokProviderIdSchema.parse(decryptedKey.providerId);
-        if (isByokPrivateProviderId(provider))
-          throw new Error('Private provider keys are tested above');
-        const model = UserByokTestModels[provider];
-
-        const directByokProvider = DIRECT_BYOK_PROVIDERS.find(plan => plan.id === provider);
-        if (directByokProvider) {
-          return {
-            finalProvider: provider,
-            model: (
-              await createAiSdkProvider(
-                directByokProvider,
-                providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
-                model
-              )
-            )(model),
-          };
-        }
-
-        if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
-          const userGateway = createGateway({
-            apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
-          });
-          return {
-            finalProvider: provider,
-            model: userGateway(model),
-            // generateText replaces a gateway authentication error with
-            // developer setup instructions; the credits lookup surfaces a
-            // rejected key as the gateway's own error instead.
-            verifyCredential: () => userGateway.getCredits(),
-          };
-        }
-
-        if (provider === GatewayUserByokProviderIdSchema.enum.openrouter) {
-          return {
-            finalProvider: provider,
-            model: createOpenAICompatible({
-              name: 'openrouter',
-              baseURL: OPENROUTER.apiUrl,
-              apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
-              headers: ATTRIBUTION_HEADERS,
-            })(model),
-          };
-        }
-
-        const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(decryptedKey);
-        const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch(
-          (error: unknown) => {
-            if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
-            throw platformCredentialUnavailable;
-          }
-        );
-        return {
-          finalProvider,
-          model: createGateway({ apiKey })(model),
-          providerOptions: {
-            gateway: {
-              only: [finalProvider],
-              byok: { [finalProvider]: byokList },
-            } satisfies GatewayProviderOptions,
-          },
-        };
+  /**
+   * Tests a credential entered in the key form, without storing it. Private providers have their own
+   * form.
+   */
+  testUnsavedApiKey: baseProcedure
+    .input(TestUnsavedBYOKKeyInputSchema)
+    .output(BYOKKeyTestResultSchema)
+    .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
+      const { organizationId, provider_id, api_key } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
+      if (organizationId) {
+        await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       }
-
-      try {
-        const { finalProvider, model, providerOptions, verifyCredential } = await setup();
-        await verifyCredential?.();
-        const output = await generateText({
-          model,
-          prompt: 'Say hi',
-          maxOutputTokens: 1000,
-          providerOptions,
+      if (isByokPrivateProviderId(provider_id)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Private providers can only be tested after they are saved.',
         });
-
-        if (output.finishReason !== 'stop') {
-          logByokWarning('BYOK key test returned an unsuccessful completion', {
-            providerId: decryptedKey.providerId,
-          });
-          return testResultWithLegacyCopy(
-            { outcome: 'incomplete' },
-            { finishReason: output.finishReason }
-          );
-        }
-
-        const metadata = output.providerMetadata?.gateway?.routing as
-          | { originalModelId?: string; finalProvider?: string }
-          | undefined;
-
-        const testedProvider = metadata?.finalProvider ?? finalProvider;
-        const testedModel = metadata?.originalModelId ?? model.modelId;
-
-        return testResultWithLegacyCopy({
-          outcome: 'ok',
-          provider: testedProvider,
-          model: testedModel,
-        });
-      } catch (e) {
-        const message =
-          e === platformCredentialUnavailable
-            ? platformCredentialUnavailable.message
-            : 'BYOK key test request failed';
-        logByokWarning('BYOK key test request failed', {
-          providerId: decryptedKey.providerId,
-          message,
-        });
-        if (
-          decryptedKey.providerId === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway'] &&
-          GatewayAuthenticationError.isInstance(e)
-        ) {
-          return testResultWithLegacyCopy({ outcome: 'rejected' });
-        }
-        return testResultWithLegacyCopy({ outcome: 'failed', detail: message });
       }
+      validateUserByokCredential(provider_id, api_key);
+      return testProviderCredential({ providerId: provider_id, decryptedAPIKey: api_key });
     }),
 
   /**

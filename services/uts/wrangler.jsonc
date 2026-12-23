@@ -130,6 +130,9 @@
     "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
     "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
     "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
+    // Emit optional `sso_org` claim on minted UTS access tokens; all server/verify/mobile/extension
+    // schemas already tolerate it (packages/uts-contracts/src/token.ts).
+    "UTS_EMIT_SSO_ORG_CLAIM": "on",
     // Personal grants whose primary-email domain requires SSO they do not prove are only
     // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
     // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).

@@ -415,8 +415,8 @@ function selectedTagsForRow(
  * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
  * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
  * tags are selected, which can deploy every reserved Worker. That path is allowed only for
- * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
- * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
+ * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-kilo-bench`, until T6-A2 tags its Workers) with no
+ * `scriptTags` at all; with `scriptTags` declared but none selected
  * it fails closed for every workload. A grant without that group cannot write scripts
  * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
  */

@@ -9,6 +9,7 @@ import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
+  settleServiceFeeAssessment,
   upsertServiceFeeAssessment,
   type EffectiveExemptionLookup,
   type ServiceFeeAssessmentRecord,
@@ -21,6 +22,7 @@ import {
   isKiloOwnedAutoTopUpInvoice,
   SERVICE_FEE_FAILURE_APPLICATION,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
+import { applyDeferredServiceFeeRefunds } from '@/lib/service-fees/refunds';
 import {
   getInvoiceLineInvoiceItemId,
   isEligibleKiloPassInvoiceLine,
@@ -182,6 +184,31 @@ export async function handleKiloPassInvoiceCreated(params: {
     });
 
     if (record.outcome !== 'pending') {
+      const isAlreadyPaid =
+        params.invoice.status === 'paid' ||
+        typeof params.invoice.status_transitions?.paid_at === 'number';
+      if (isAlreadyPaid && !record.settledAt) {
+        const settledAt =
+          unixToDate(params.invoice.status_transitions?.paid_at) ??
+          unixToDate(params.invoice.created) ??
+          now;
+        const settled = await settleServiceFeeAssessment({
+          store: params.store,
+          assessmentKey: record.assessmentKey,
+          settledAt,
+          settledProductMinor: eligibleSubtotalMinor,
+          grossPaidMinor: Math.max(0, params.invoice.amount_paid ?? 0),
+          chargedFeeMinor: 0,
+          stripeIds,
+          now,
+        });
+        const reconciled = await applyDeferredServiceFeeRefunds({
+          store: params.store,
+          assessment: settled,
+          now,
+        });
+        return { status: 'assessed', assessment: reconciled };
+      }
       return { status: 'assessed', assessment: record };
     }
 

@@ -567,7 +567,6 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-    'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
@@ -1529,7 +1528,6 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
 const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-audit-relay': 'deploy-audit-relay.yml',
   'ci-deploy-internal-read-proxy': 'deploy-internal-read-proxy.yml',
-  'ci-deploy-o11y': 'deploy-o11y.yml',
   'ci-deploy-sts': 'deploy-sts.yml',
   'ci-deploy-uts': 'deploy-uts.yml',
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
@@ -1633,8 +1631,6 @@ function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant):
     return false;
   }
   switch (policy.workload) {
-    case 'ci-deploy-o11y':
-      return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
     case 'ci-deploy-kilo-bench':
       return (
         identity.repository === 'Kilo-Org/kilo-bench' &&

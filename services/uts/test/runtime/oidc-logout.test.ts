@@ -78,7 +78,7 @@ async function idToken(): Promise<string> {
 
 function logoutDeps(options: { outcome?: PublishOutcome; clients?: ThirdPartyClients } = {}) {
   const store = fakeSignIn({
-    endSessionWithBackchannelLogouts: async () => ({ feedEntries: entries, targets: [] }),
+    endSession: async () => ({ feedEntries: entries, targets: [] }),
   });
   const publisher = recordingPublisher(options.outcome);
   const deps = oauthDeps(fakeGrants().access, {
@@ -142,10 +142,7 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     expect(done.headers.get('Location')).toBe(`${REDIRECT}?state=rp-state`);
     expect(done.headers.get('Set-Cookie')).toBe(CLEARED_COOKIE);
     expect(calls).toEqual([
-      {
-        method: 'endSessionWithBackchannelLogouts',
-        input: [config.environment, await sha256(COOKIE)],
-      },
+      { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
     ]);
     expect(batches).toEqual([entries]);
   });
@@ -338,7 +335,7 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(response.headers.get('Location')).toBeNull();
     expect(hiddenFields(await response.text())).toEqual(fields);
-    expect(calls.map(entry => entry.method)).toEqual(['endSessionWithBackchannelLogouts']);
+    expect(calls.map(entry => entry.method)).toEqual(['endSession']);
   });
 
   it('answers a retryable page while the client document cannot be read', async () => {

@@ -413,6 +413,34 @@ class HostSideContainerAudit(unittest.TestCase):
             self.assertFalse(container.get_archive_called)
 
 
+class PublicTaskFieldProjection(unittest.TestCase):
+    def test_canonical_public_fields_and_projection_exclude_hidden_fields(self):
+        expected = ("instance_id", "repo", "base_commit", "problem_statement", "created_at", "image")
+        self.assertEqual(study.PUBLIC_FIELDS, expected)
+        self.assertEqual(modern_panel.PUBLIC_FIELDS, expected)
+        row = {
+            "instance_id": "fixture__task-1",
+            "repo": "owner/repo",
+            "base_commit": "abc123",
+            "problem_statement": "fixture",
+            "created_at": "2026-01-01",
+            "image": "fixture/image",
+            "family": "owner/repo",
+            "split": "holdout",
+            "patch": "hidden",
+            "test_patch": "hidden",
+            "hints_text": "hidden",
+            "interface": "hidden",
+            "FAIL_TO_PASS": ["hidden"],
+            "PASS_TO_PASS": ["hidden"],
+        }
+        projected = study.public_task_fields(row)
+        self.assertEqual(tuple(projected), expected)
+        self.assertNotIn("patch", projected)
+        self.assertNotIn("test_patch", projected)
+        self.assertEqual(projected, {key: row[key] for key in expected})
+
+
 class CensusPanelEvidenceValidation(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

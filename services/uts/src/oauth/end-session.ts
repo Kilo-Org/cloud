@@ -285,9 +285,7 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
-    const ended = await deps.signInStore(store =>
-      store.endSessionWithBackchannelLogouts(deps.config.environment, hash)
-    );
+    const ended = await deps.signInStore(store => store.endSession(deps.config.environment, hash));
     entries = ended.feedEntries;
     logoutTargets = ended.targets;
   } catch (error) {

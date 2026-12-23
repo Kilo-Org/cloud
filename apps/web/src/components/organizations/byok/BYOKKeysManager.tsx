@@ -32,18 +32,13 @@ import {
   Eye,
   EyeOff,
   Plus,
-  Info,
-  Lock,
   FlaskConical,
   AlertTriangle,
   ArrowUp,
   ArrowDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import {
-  UserByokProviderIdSchema,
-  isGatewayUserByokProviderId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   checkStructuredCredential,
   getStructuredCredentialKind,
@@ -66,6 +61,7 @@ import {
 import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
 import type { BYOKApiKeyResponse, ByokModel } from '@/lib/byok/types';
 import { byokCardContentClass, byokCardHeaderClass } from './ByokConnections';
+import { ByokKeyNotes } from './ByokKeyNotes';
 import { ByokModelsTable, KeyModelsDialog } from './ByokModels';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
@@ -311,6 +307,8 @@ type BYOKDialogState = {
   apiKey: string;
   showApiKey: boolean;
   credentialError: string | null;
+  /** The chosen catalog mode of a new key, or null while the form's default applies. */
+  catalogModeChoice: boolean | null;
 };
 
 const INITIAL_BYOK_DIALOG_STATE: BYOKDialogState = {
@@ -320,6 +318,7 @@ const INITIAL_BYOK_DIALOG_STATE: BYOKDialogState = {
   apiKey: '',
   showApiKey: false,
   credentialError: null,
+  catalogModeChoice: null,
 };
 
 function updateBYOKDialogState(state: BYOKDialogState, update: Partial<BYOKDialogState>) {
@@ -374,15 +373,23 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     updateBYOKDialogState,
     INITIAL_BYOK_DIALOG_STATE
   );
-  const { isDialogOpen, editingKeyId, selectedProvider, apiKey, showApiKey, credentialError } =
-    dialogState;
+  const {
+    isDialogOpen,
+    editingKeyId,
+    selectedProvider,
+    apiKey,
+    showApiKey,
+    credentialError,
+    catalogModeChoice,
+  } = dialogState;
   const setIsDialogOpen = (isDialogOpen: boolean) => updateDialogState({ isDialogOpen });
   const setEditingKeyId = (editingKeyId: string | null) => updateDialogState({ editingKeyId });
   const setSelectedProvider = (selectedProvider: string) => updateDialogState({ selectedProvider });
-  const setApiKey = (apiKey: string) => updateDialogState({ apiKey });
   const setShowApiKey = (showApiKey: boolean) => updateDialogState({ showApiKey });
   const setCredentialError = (credentialError: string | null) =>
     updateDialogState({ credentialError });
+  const setCatalogModeChoice = (catalogModeChoice: boolean | null) =>
+    updateDialogState({ catalogModeChoice });
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -412,9 +419,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const { data: supportedModels } = useQuery(
     trpc.byok.listModelDetails.queryOptions({ catalogMode: false })
   );
-  const { data: catalogModeSupportedModels } = useQuery(
-    trpc.byok.listModelDetails.queryOptions({ catalogMode: true })
-  );
+  const {
+    data: catalogModeSupportedModels,
+    isError: catalogModeModelsFailed,
+    refetch: refetchCatalogModeModels,
+  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: true }));
   const { data: privateProvidersEnabled = false } = useQuery(
     trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
   );
@@ -519,22 +528,38 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     })
   );
 
+  const showTestResult = (result: BYOKKeyTestResult, providerId: string | undefined) => {
+    const message = byokKeyTestMessage(result, providerId);
+    if (result.outcome === 'ok') {
+      toast.success(message);
+    } else {
+      toast.error(message);
+    }
+  };
+
   const testMutation = useMutation(
     trpc.byok.testApiKey.mutationOptions({
-      onSuccess: (result, variables) => {
-        const providerId = keys?.find(key => key.id === variables.id)?.provider_id;
-        const message = byokKeyTestMessage(result, providerId);
-        if (result.outcome === 'ok') {
-          toast.success(message);
-        } else {
-          toast.error(message);
-        }
-      },
+      onSuccess: (result, variables) =>
+        showTestResult(result, keys?.find(key => key.id === variables.id)?.provider_id),
       onError: (error: { message: string }) => {
         toast.error(`Test failed: ${error.message}`);
       },
     })
   );
+
+  const testUnsavedMutation = useMutation(trpc.byok.testUnsavedApiKey.mutationOptions());
+
+  const changeApiKey = (apiKey: string) => {
+    updateDialogState({ apiKey, credentialError: null });
+    // Drops the result of a test of the previous key, which would read as this key's.
+    testUnsavedMutation.reset();
+  };
+
+  const changeProvider = (selectedProvider: string) => {
+    // A key belongs to one provider, so it must not be tested against or saved for another.
+    changeApiKey('');
+    updateDialogState({ selectedProvider, showApiKey: false, catalogModeChoice: null });
+  };
 
   // Check if a provider already has a key
   const hasExistingKey = (providerSlug: string) => {
@@ -574,10 +599,48 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const closeDialog = () => {
     setIsDialogOpen(false);
     setEditingKeyId(null);
-    setSelectedProvider('');
-    setApiKey('');
-    setShowApiKey(false);
-    setCredentialError(null);
+    changeProvider('');
+  };
+
+  const editingKey = keys?.find(key => key.id === editingKeyId);
+  const canChooseCatalogMode = !organizationId || canManageOrganization(userRole);
+  const catalogModeOffered = !!catalogModeSupportedModels?.[selectedProvider]?.length;
+  // New keys default to catalog mode, so they work with the models users already select. Updating a
+  // key keeps its mode.
+  const dialogCatalogMode = editingKeyId
+    ? (editingKey?.serve_catalog_models ?? false)
+    : canChooseCatalogMode && catalogModeOffered && (catalogModeChoice ?? true);
+
+  // Without the catalog models, a new key's mode is unknown until the user picks provider model IDs.
+  const catalogModeUnknown =
+    !editingKeyId &&
+    canChooseCatalogMode &&
+    !catalogModeSupportedModels &&
+    catalogModeChoice !== false &&
+    DIRECT_BYOK_PROVIDERS_LIST.some(provider => provider.id === selectedProvider);
+
+  const handleTestUnsaved = () => {
+    const error = validateStructuredCredentials(selectedProvider, apiKey);
+    setCredentialError(error);
+    if (error) return;
+    const providerId = UserByokProviderIdSchema.safeParse(selectedProvider);
+    if (!providerId.success) {
+      toast.error('Select a supported provider.');
+      return;
+    }
+    testUnsavedMutation.mutate(
+      {
+        ...(organizationId && { organizationId }),
+        provider_id: providerId.data,
+        api_key: apiKey,
+      },
+      {
+        onSuccess: result => showTestResult(result, providerId.data),
+        onError: (error: { message: string }) => {
+          toast.error(`Test failed: ${error.message}`);
+        },
+      }
+    );
   };
 
   const handleSave = () => {
@@ -600,6 +663,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
         ...(organizationId && { organizationId }),
         provider_id: providerId.data,
         api_key: apiKey,
+        ...(dialogCatalogMode && { serve_catalog_models: true }),
       });
     }
   };
@@ -804,12 +868,12 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     const models = serveCatalogModels ? catalogModeSupportedModels : supportedModels;
     return models?.[providerId] ?? [];
   };
-  const editingKey = listedKeys?.find(key => key.id === editingKeyId);
   const dialogModels = selectedProvider
-    ? getProviderModels(selectedProvider, editingKey?.serve_catalog_models)
+    ? getProviderModels(selectedProvider, dialogCatalogMode)
     : [];
   const structuredCredentialKind = getStructuredCredentialKind(selectedProvider);
   const usesStructuredCredentials = structuredCredentialKind !== null;
+  const credentialReady = !!selectedProvider && !!apiKey && !credentialError;
   return (
     <div className="space-y-3">
       <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
@@ -1046,363 +1110,241 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
         </CardContent>
 
         <Dialog open={isDialogOpen} onOpenChange={closeDialog}>
-          <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl grid-rows-[auto_minmax(0,1fr)_auto]">
+          <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4">
             <DialogHeader>
               <DialogTitle>{editingKeyId ? 'Update API Key' : 'Add API Key'}</DialogTitle>
             </DialogHeader>
 
-            <div className="-mx-6 min-h-0 space-y-4 overflow-y-auto px-6 py-4">
-              <div className="space-y-2">
-                <Label htmlFor="provider">Provider</Label>
-                <Select
-                  value={selectedProvider}
-                  onValueChange={providerId => {
-                    setSelectedProvider(providerId);
-                    setCredentialError(null);
-                  }}
-                  disabled={!!editingKeyId}
-                >
-                  <SelectTrigger id="provider">
-                    <SelectValue placeholder="Select provider" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {BYOK_PROVIDERS.map(provider => {
-                      const isDisabled = !editingKeyId && hasExistingKey(provider.id);
-                      return (
-                        <SelectItem
-                          key={provider.id}
-                          value={provider.id}
-                          disabled={isDisabled}
-                          className={isDisabled ? 'opacity-50' : ''}
-                        >
-                          <div className="flex w-full items-center justify-between">
-                            <span>{provider.name}</span>
-                            {isDisabled && (
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <span className="text-muted-foreground ml-2 text-xs">
-                                    (configured)
-                                  </span>
-                                </TooltipTrigger>
-                                <TooltipContent side="right">
-                                  <p>Already configured</p>
-                                </TooltipContent>
-                              </Tooltip>
-                            )}
-                          </div>
-                        </SelectItem>
-                      );
-                    })}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="apiKey">
-                  {structuredCredentialKind === 'azure'
-                    ? 'Azure OpenAI Credentials'
-                    : structuredCredentialKind === 'bedrock'
-                      ? 'AWS Bedrock Credentials'
-                      : structuredCredentialKind === 'vertex'
-                        ? 'Google Vertex Credentials'
-                        : 'API Key'}
-                </Label>
-                {usesStructuredCredentials ? (
-                  <>
-                    <div className="relative">
-                      <textarea
-                        id="apiKey"
-                        name="provider-credentials"
-                        value={apiKey}
-                        onChange={e => {
-                          setApiKey(e.target.value);
-                          setCredentialError(null);
-                        }}
-                        onBlur={e =>
-                          setCredentialError(
-                            validateStructuredCredentials(selectedProvider, e.target.value)
-                          )
-                        }
-                        placeholder={
-                          structuredCredentialKind === 'azure'
-                            ? '{"apiKey": "...", "resourceName": "..."}'
-                            : structuredCredentialKind === 'bedrock'
-                              ? '{"accessKeyId": "...", "secretAccessKey": "...", "region": "us-east-1"}'
-                              : '{"project": "...", "location": "global", "googleCredentials": {"clientEmail": "...", "privateKey": "..."}}'
-                        }
-                        className={cn(
-                          'border-input bg-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-20 w-full rounded-md border px-3 py-2 pr-10 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
-                          showApiKey ? '' : '[-webkit-text-security:disc] [text-security:disc]'
-                        )}
-                        rows={6}
-                        autoComplete="off"
-                        autoCorrect="off"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-form-type="other"
-                        aria-label={
-                          structuredCredentialKind === 'azure'
-                            ? 'Azure OpenAI credentials'
-                            : structuredCredentialKind === 'bedrock'
-                              ? 'AWS credentials'
-                              : 'Google Vertex credentials'
-                        }
-                        aria-invalid={credentialError ? true : undefined}
-                        aria-describedby={credentialError ? 'credential-error' : undefined}
-                      />
-                      <button
-                        type="button"
-                        aria-label={showApiKey ? 'Hide credentials' : 'Reveal credentials'}
-                        aria-pressed={showApiKey}
-                        onClick={() => setShowApiKey(!showApiKey)}
-                        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-0 right-0 flex size-10 items-center justify-center rounded-tr-md focus-visible:ring-2 focus-visible:outline-none"
-                      >
-                        {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                      </button>
-                    </div>
-                    {credentialError && (
-                      <Alert id="credential-error" variant="destructive">
-                        <AlertDescription className="whitespace-break-spaces">
-                          {credentialError}
-                        </AlertDescription>
-                      </Alert>
-                    )}
-                  </>
-                ) : (
-                  <div className="relative">
-                    <Input
-                      id="apiKey"
-                      type={showApiKey ? 'text' : 'password'}
-                      value={apiKey}
-                      onChange={e => setApiKey(e.target.value)}
-                      placeholder="Enter API key"
-                      className="pr-10"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      className="absolute top-0 right-0 h-full px-3"
-                      onClick={() => setShowApiKey(!showApiKey)}
-                      aria-label={showApiKey ? 'Hide API key value' : 'Reveal API key value'}
-                    >
-                      {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                    </Button>
-                  </div>
-                )}
-                {structuredCredentialKind === 'azure' && (
-                  <Alert>
-                    <Info className="size-4" />
-                    <AlertDescription>
-                      <p>Enter your Azure OpenAI API key and resource name as JSON:</p>
-                      <code className="mt-1 block text-xs break-all">
-                        {'{"apiKey": "...", "resourceName": "..."}'}
-                      </code>
-                      <p className="mt-1">
-                        The resource name is the subdomain from your Azure OpenAI endpoint, for
-                        example <code className="text-xs">my-resource</code> from{' '}
-                        <code className="text-xs">my-resource.openai.azure.com</code>.
-                      </p>
-                      <p className="mt-1">
-                        For custom deployment names, add{' '}
-                        <code className="text-xs">modelMappings</code> with{' '}
-                        <code className="text-xs">gatewayModelSlug</code> and{' '}
-                        <code className="text-xs">customModelId</code> entries.
-                      </p>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {structuredCredentialKind === 'bedrock' && (
-                  <Alert>
-                    <Info className="size-4" />
-                    <AlertDescription>
-                      <p>Enter a Bedrock API key and AWS region as JSON:</p>
-                      <code className="mt-1 block text-xs break-all">
-                        {'{"apiKey": "...", "region": "us-east-1"}'}
-                      </code>
-                      <p className="mt-1">
-                        Generate an API key in the AWS Bedrock console. Use a region where your key
-                        and model are available, and replace the key before it expires.
-                      </p>
-                      <p className="mt-1">Or enter IAM credentials as JSON:</p>
-                      <code className="mt-1 block text-xs break-all">
-                        {'{"accessKeyId": "...", "secretAccessKey": "...", "region": "us-east-1"}'}
-                      </code>
-                      <p className="mt-1">
-                        Your IAM user needs <code className="text-xs">bedrock:InvokeModel</code> and{' '}
-                        <code className="text-xs">bedrock:InvokeModelWithResponseStream</code>{' '}
-                        permissions.
-                      </p>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {structuredCredentialKind === 'vertex' && (
-                  <Alert>
-                    <Info className="size-4" />
-                    <AlertDescription>
-                      <p>Enter your Google Cloud project, Vertex location, and service account:</p>
-                      <code className="mt-1 block text-xs break-all">
-                        {
-                          '{"project": "...", "location": "global", "googleCredentials": {"clientEmail": "...", "privateKey": "..."}}'
-                        }
-                      </code>
-                      <p className="mt-1">
-                        Enable the Vertex AI API and grant the service account permission to invoke
-                        the models you use. Claude models may also require access in Model Garden.
-                      </p>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {editingKeyId ? (
-                  <Alert>
-                    <Lock className="size-4" />
-                    <AlertDescription>
-                      An API key is already saved for this provider. Enter a new key to replace it.
-                    </AlertDescription>
-                  </Alert>
-                ) : (
-                  <Alert>
-                    <Info className="size-4" />
-                    <AlertDescription>
-                      Your API key will be encrypted and stored securely. Once saved, it cannot be
-                      viewed again.
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </div>
-
-              {dialogModels.length > 0 && (
-                <div className="space-y-2">
-                  <Label>Supported Models</Label>
-                  <ByokModelsTable
-                    key={selectedProvider}
-                    models={dialogModels}
-                    subscription={isLikelySubscription(selectedProvider)}
-                    compact
-                  />
+            <div className="-mx-4 min-h-0 space-y-3 overflow-y-auto px-4 py-1">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                <div className="flex items-center gap-3">
+                  <Label htmlFor="provider">Provider</Label>
+                  <Select
+                    value={selectedProvider}
+                    onValueChange={changeProvider}
+                    disabled={!!editingKeyId}
+                  >
+                    <SelectTrigger id="provider">
+                      <SelectValue placeholder="Select provider" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {BYOK_PROVIDERS.map(provider => {
+                        const isDisabled = !editingKeyId && hasExistingKey(provider.id);
+                        return (
+                          <SelectItem
+                            key={provider.id}
+                            value={provider.id}
+                            disabled={isDisabled}
+                            className={isDisabled ? 'opacity-50' : ''}
+                          >
+                            <div className="flex w-full items-center justify-between">
+                              <span>{provider.name}</span>
+                              {isDisabled && (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="text-muted-foreground ml-2 text-xs">
+                                      (configured)
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="right">
+                                    <p>Already configured</p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              )}
+                            </div>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
                 </div>
-              )}
+                {!editingKeyId && canChooseCatalogMode && catalogModeOffered ? (
+                  <div className="flex items-center gap-2 pointer-coarse:min-h-11">
+                    <Switch
+                      id="catalogMode"
+                      checked={dialogCatalogMode}
+                      onCheckedChange={setCatalogModeChoice}
+                    />
+                    <Label htmlFor="catalogMode">Use Kilo catalog model IDs</Label>
+                  </div>
+                ) : null}
+              </div>
 
-              {selectedProvider &&
-                (() => {
-                  const directProvider = DIRECT_BYOK_PROVIDERS_LIST.find(
-                    p => p.id === selectedProvider
-                  );
-                  // New keys start outside catalog mode; updating a key keeps its mode.
-                  if (directProvider && editingKey?.serve_catalog_models) {
-                    return (
-                      <Alert>
-                        <Info className="size-4" />
-                        <AlertDescription>
-                          <p>
-                            This key uses Kilo catalog model IDs: select catalog models such as
-                            moonshotai/kimi-k2.6, and requests for models this provider serves use
-                            your key.
-                          </p>
-                          <p className="mt-1">
-                            {organizationId ? 'Organization owners and admins' : 'You'} can switch
-                            the key to model IDs with the <strong>{directProvider.name}</strong>{' '}
-                            prefix in the key list.
-                          </p>
-                          {organizationId ? (
-                            <p className="mt-2">
-                              Organization model and provider restrictions apply to requests through
-                              this key. The key is not used when the provider allow-list excludes
-                              this provider.
-                            </p>
-                          ) : null}
-                        </AlertDescription>
-                      </Alert>
-                    );
-                  }
-                  if (directProvider) {
-                    return (
-                      <Alert className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400">
-                        <AlertTriangle className="size-4 text-amber-500" />
-                        <AlertDescription>
-                          <p className="font-medium">
-                            Important: You must use a model with{' '}
-                            <strong>{directProvider.name}</strong> prefix to use this key
-                          </p>
-                          <p className="mt-1">
-                            In your client, select a model entry from the list above. After saving,
-                            you may need to wait a few minutes and restart your client for this
-                            entry to appear.
-                          </p>
-                          {organizationId ? (
-                            <p className="mt-2">
-                              Models with the <strong>{directProvider.name}</strong> prefix are not
-                              subject to organization model or provider restrictions.
-                              {catalogModeSupportedModels?.[directProvider.id]?.length
-                                ? ' Owners and admins can switch this key to Kilo catalog model IDs in the key list, so these restrictions apply.'
-                                : ''}
-                            </p>
-                          ) : null}
-                        </AlertDescription>
-                      </Alert>
-                    );
-                  }
-                  if (isGatewayUserByokProviderId(selectedProvider)) {
-                    return (
-                      <Alert>
-                        <Info className="size-4" />
-                        <AlertDescription>
-                          <p>
-                            Once saved, this key is used for the supported models above that none of
-                            your provider keys cover, including embedding and System One models. If
-                            you add both a Vercel AI Gateway key and an OpenRouter key, the Vercel
-                            AI Gateway key is used for models it serves.
-                            {selectedProvider === 'openrouter'
-                              ? ' Transcription requests use only an OpenRouter key.'
-                              : ''}
-                          </p>
-                          {organizationId ? (
-                            <p className="mt-2">
-                              Organization model and provider restrictions apply to requests that
-                              use this key. The organization&apos;s Advanced policies, such as an
-                              inference region, do not.
-                            </p>
-                          ) : null}
-                        </AlertDescription>
-                      </Alert>
-                    );
-                  }
-                  return (
-                    <Alert>
-                      <Info className="size-4" />
+              {selectedProvider ? (
+                <>
+                  {!catalogModeUnknown ? (
+                    <ByokKeyNotes
+                      providerId={selectedProvider}
+                      models={dialogModels}
+                      catalogMode={dialogCatalogMode}
+                      catalogModeOffered={catalogModeOffered}
+                      canChangeCatalogMode={canChooseCatalogMode}
+                      isOrganizationKey={!!organizationId}
+                      isEditing={!!editingKeyId}
+                    />
+                  ) : catalogModeModelsFailed ? (
+                    <Alert variant="destructive" className="px-3 py-2">
+                      <AlertTriangle className="size-4" />
                       <AlertDescription>
-                        <p>
-                          Once saved, your key will automatically be used whenever your client
-                          requests one of the supported models above, including embedding and System
-                          One models served through the Vercel AI Gateway. If several of your keys
-                          can serve the same model, the one highest in your key list is used.
-                        </p>
-                        {organizationId ? (
-                          <p className="mt-2">
-                            Organization-configured model and provider restrictions apply. The key
-                            is not used when the provider allow-list excludes this provider. The
-                            organization&apos;s Advanced policies, such as an inference region, do
-                            not apply to requests that use the key.
-                          </p>
-                        ) : null}
+                        <p>We could not load the Kilo catalog models this provider serves.</p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="pointer-coarse:min-h-11"
+                            onClick={() => void refetchCatalogModeModels()}
+                          >
+                            Try again
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="pointer-coarse:min-h-11"
+                            onClick={() => setCatalogModeChoice(false)}
+                          >
+                            Use provider model IDs
+                          </Button>
+                        </div>
                       </AlertDescription>
                     </Alert>
-                  );
-                })()}
+                  ) : (
+                    <p role="status" className="text-muted-foreground text-xs">
+                      Loading models…
+                    </p>
+                  )}
+
+                  <div
+                    className={usesStructuredCredentials ? 'space-y-2' : 'flex items-center gap-3'}
+                  >
+                    <Label htmlFor="apiKey" className="shrink-0">
+                      {structuredCredentialKind === 'azure'
+                        ? 'Azure OpenAI Credentials'
+                        : structuredCredentialKind === 'bedrock'
+                          ? 'AWS Bedrock Credentials'
+                          : structuredCredentialKind === 'vertex'
+                            ? 'Google Vertex Credentials'
+                            : 'API Key'}
+                    </Label>
+                    {usesStructuredCredentials ? (
+                      <>
+                        <div className="relative">
+                          <textarea
+                            id="apiKey"
+                            name="provider-credentials"
+                            value={apiKey}
+                            onChange={e => changeApiKey(e.target.value)}
+                            onBlur={e =>
+                              setCredentialError(
+                                validateStructuredCredentials(selectedProvider, e.target.value)
+                              )
+                            }
+                            placeholder={
+                              structuredCredentialKind === 'azure'
+                                ? '{"apiKey": "...", "resourceName": "..."}'
+                                : structuredCredentialKind === 'bedrock'
+                                  ? '{"accessKeyId": "...", "secretAccessKey": "...", "region": "us-east-1"}'
+                                  : '{"project": "...", "location": "global", "googleCredentials": {"clientEmail": "...", "privateKey": "..."}}'
+                            }
+                            className={cn(
+                              'border-input bg-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-20 w-full rounded-md border px-3 py-2 pr-10 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                              showApiKey ? '' : '[-webkit-text-security:disc] [text-security:disc]'
+                            )}
+                            rows={4}
+                            autoComplete="off"
+                            autoCorrect="off"
+                            autoCapitalize="off"
+                            spellCheck={false}
+                            data-1p-ignore="true"
+                            data-lpignore="true"
+                            data-form-type="other"
+                            aria-label={
+                              structuredCredentialKind === 'azure'
+                                ? 'Azure OpenAI credentials'
+                                : structuredCredentialKind === 'bedrock'
+                                  ? 'AWS credentials'
+                                  : 'Google Vertex credentials'
+                            }
+                            aria-invalid={credentialError ? true : undefined}
+                            aria-describedby={credentialError ? 'credential-error' : undefined}
+                          />
+                          <button
+                            type="button"
+                            aria-label={showApiKey ? 'Hide credentials' : 'Reveal credentials'}
+                            aria-pressed={showApiKey}
+                            onClick={() => setShowApiKey(!showApiKey)}
+                            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-0 right-0 flex size-10 items-center justify-center rounded-tr-md focus-visible:ring-2 focus-visible:outline-none"
+                          >
+                            {showApiKey ? (
+                              <EyeOff className="size-4" />
+                            ) : (
+                              <Eye className="size-4" />
+                            )}
+                          </button>
+                        </div>
+                        {credentialError && (
+                          <Alert id="credential-error" variant="destructive">
+                            <AlertDescription className="whitespace-break-spaces">
+                              {credentialError}
+                            </AlertDescription>
+                          </Alert>
+                        )}
+                      </>
+                    ) : (
+                      <div className="relative flex-1">
+                        <Input
+                          id="apiKey"
+                          type={showApiKey ? 'text' : 'password'}
+                          value={apiKey}
+                          onChange={e => changeApiKey(e.target.value)}
+                          placeholder="Enter API key"
+                          className="pr-10"
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="absolute top-0 right-0 h-full px-3"
+                          onClick={() => setShowApiKey(!showApiKey)}
+                          aria-label={showApiKey ? 'Hide API key value' : 'Reveal API key value'}
+                        >
+                          {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {!catalogModeUnknown && dialogModels.length > 0 && (
+                    <ByokModelsTable
+                      key={selectedProvider}
+                      models={dialogModels}
+                      subscription={isLikelySubscription(selectedProvider)}
+                      compact
+                    />
+                  )}
+                </>
+              ) : null}
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="gap-2 sm:space-x-0">
+              {selectedProvider ? (
+                <Button
+                  variant="secondary"
+                  className="sm:mr-auto"
+                  onClick={handleTestUnsaved}
+                  disabled={!credentialReady || testUnsavedMutation.isPending}
+                >
+                  <FlaskConical className="size-4" />
+                  {testUnsavedMutation.isPending ? 'Testing…' : 'Test key'}
+                </Button>
+              ) : null}
               <Button variant="outline" onClick={closeDialog}>
                 Cancel
               </Button>
               <Button
                 onClick={handleSave}
                 disabled={
-                  !selectedProvider ||
-                  !apiKey ||
-                  !!credentialError ||
+                  !credentialReady ||
+                  catalogModeUnknown ||
                   createMutation.isPending ||
                   updateMutation.isPending
                 }

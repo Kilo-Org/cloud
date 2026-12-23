@@ -58,5 +58,6 @@ export async function shareDataExport({
     cacheKey: exportId,
     filename: DATA_EXPORT_FILENAME,
     deadlineMs: DATA_EXPORT_DEADLINE_MS,
+    maxBytes: null,
   });
 }

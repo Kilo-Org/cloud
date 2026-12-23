@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+import { gzipSync } from 'node:zlib';
 import { decodeAuditBatch, encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import {
@@ -16,12 +18,29 @@ import type { Env } from '../src/env';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { MESSAGE_CONCURRENCY, archiveRetryDelaySeconds } from '../src/queue';
-import { deadLetterKey } from '../src/relay/archive';
+import { deadLetterKey, gzipText } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
 import { canonicalJson } from '../src/relay/canonical';
 import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
+const SYNTHETIC_CANARY = 'SYNTHETIC_CANARY_AUDIT_RELAY_DEAD_LETTER_7a3f';
+
+/** A wire body whose gzip comment and duplicate member carry a canary the parsed batch drops. */
+function wireWithDiscardedCanary(batch: AuditBatch): Uint8Array {
+  const json = `{"stream":"discarded.${SYNTHETIC_CANARY}",${JSON.stringify(batch).slice(1)}`;
+  const gzip = gzipSync(json);
+  gzip[3] |= 0x10; // RFC 1952 FCOMMENT; payload and CRC32 are unchanged.
+  return Buffer.concat([
+    gzip.subarray(0, 10),
+    Buffer.from(`${SYNTHETIC_CANARY}\0`),
+    gzip.subarray(10),
+  ]);
+}
+
+async function canonicalGzip(batch: AuditBatch): Promise<Uint8Array<ArrayBuffer>> {
+  return gzipText(canonicalJson(batch));
+}
 
 /** Parses JSONC (comments and trailing commas) without altering string contents. */
 function parseJsonc(source: string): unknown {
@@ -940,7 +959,7 @@ describe('audit-relay direct hot path', () => {
     expect(result.retryMessages).toEqual([]);
     expect(await env.AUDIT_ARCHIVE.get(canonicalKey)).toBeNull();
     expect(await stash(deadLetterKey(stream, message.timestamp, message.id))).toEqual(
-      new Uint8Array(body)
+      await canonicalGzip(audit)
     );
     expect(log).toHaveBeenCalledWith(
       JSON.stringify({
@@ -1087,12 +1106,58 @@ describe('audit-relay direct hot path', () => {
         return rows.map(row => row.bytes);
       }
     );
-    expect(heldBytes).toEqual([new Uint8Array(secondBody)]);
+    expect(heldBytes).toEqual([await canonicalGzip(second)]);
   });
 
-  it('final DLQ attempt with R2 down holds exact bytes in StreamDO backup and the alarm flushes them', async () => {
+  it('final DLQ preservation writes canonical gzip to the R2 dead-letter key, never the wire canary', async () => {
+    const stream = uniqueStream('final-canonical-r2');
+    const batch = auditBatch(1, 2, stream);
+    const wire = wireWithDiscardedCanary(batch);
+    const expected = await canonicalGzip(batch);
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          if (typeof args[0] === 'string' && args[0].startsWith('streams/')) {
+            throw new Error('r2 down');
+          }
+          return env.AUDIT_ARCHIVE.put(...args);
+        },
+      },
+    };
+
+    const { batch: messageBatch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: new Uint8Array(wire).buffer, attempts: 101 }],
+      failing
+    );
+    expect(result.explicitAcks).toEqual([messageBatch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    const message = messageBatch.messages[0];
+    const stored = await env.AUDIT_ARCHIVE.get(
+      deadLetterKey(stream, message.timestamp, message.id)
+    );
+    expect(stored).not.toBeNull();
+    const storedBytes = new Uint8Array(await stored!.arrayBuffer());
+    expect(storedBytes).toEqual(expected);
+    expect(Buffer.from(storedBytes).includes(SYNTHETIC_CANARY)).toBe(false);
+    const storedText = await new Response(
+      new Blob([storedBytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(storedText).toBe(canonicalJson(batch));
+    expect(JSON.stringify(sink.posts)).not.toContain(SYNTHETIC_CANARY);
+    expect(logs.lines.join('\n')).not.toContain(SYNTHETIC_CANARY);
+  });
+
+  it('final DLQ attempt with R2 down holds canonical bytes in StreamDO backup and the alarm flushes them', async () => {
     const stream = uniqueStream('final-backup');
-    const body = await encoded(auditBatch(1, 1, stream));
+    const batchPayload = auditBatch(1, 1, stream);
+    const wire = wireWithDiscardedCanary(batchPayload);
+    const expected = await canonicalGzip(batchPayload);
     const sink = axiomSink(post => receipt(post.ids.length));
     vi.stubGlobal('fetch', sink.impl);
     const logs = captureLogs();
@@ -1108,7 +1173,7 @@ describe('audit-relay direct hot path', () => {
 
     const { batch, result } = await runDelivery(
       'kilo-audit-dlq',
-      [{ body, attempts: 101 }],
+      [{ body: new Uint8Array(wire).buffer, attempts: 101 }],
       failing
     );
     expect(result.explicitAcks).toEqual([batch.messages[0].id]);
@@ -1130,12 +1195,17 @@ describe('audit-relay direct hot path', () => {
       ];
       return rows.map(row => row.bytes);
     });
-    expect(heldBytes).toEqual([new Uint8Array(body)]);
+    expect(heldBytes).toEqual([expected]);
+    expect(Buffer.from(heldBytes[0]).includes(SYNTHETIC_CANARY)).toBe(false);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const stored = await env.AUDIT_ARCHIVE.get(key);
     expect(stored).not.toBeNull();
-    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(new Uint8Array(body));
+    const storedBytes = new Uint8Array(await stored!.arrayBuffer());
+    expect(storedBytes).toEqual(expected);
+    expect(Buffer.from(storedBytes).includes(SYNTHETIC_CANARY)).toBe(false);
+    expect(JSON.stringify(sink.posts)).not.toContain(SYNTHETIC_CANARY);
+    expect(logs.lines.join('\n')).not.toContain(SYNTHETIC_CANARY);
     const remaining = await runInDurableObject(stub, async (_instance, state) => [
       ...(await state.storage.list({ prefix: 'dead_letter_backup:' })).keys(),
     ]);
@@ -1181,6 +1251,40 @@ describe('audit-relay direct hot path', () => {
       ...(await state.storage.list({ prefix: 'dead_letter_backup:' })).keys(),
     ]);
     expect(rows).toEqual([]);
+  });
+
+  it('final DLQ attempt whose canonical gzip fails acks as batch_delivery_lost, never silently', async () => {
+    const stream = uniqueStream('final-encode-fail');
+    const body = await encoded(auditBatch(1, 1, stream));
+    const logs = captureLogs();
+    const sink = axiomSink(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', sink.impl);
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+    vi.stubGlobal(
+      'CompressionStream',
+      class {
+        constructor() {
+          throw new Error('gzip down');
+        }
+      }
+    );
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      failing
+    );
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_lost');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
   });
 
   it('load: 864 shuffled deliveries across 8 streams, duplicates and DLQ redeliveries', async () => {
@@ -1595,6 +1699,98 @@ describe('audit-relay direct hot path', () => {
     ).text();
     expect(stored).toBe(canonicalJson(batch));
     expect(stored).not.toContain('kilo_irp_db_duplicate_key_secret');
+  });
+
+  it('retains only refusal metadata for internal-read-proxy ack conflicts and final DLQ preservation', async () => {
+    const queue = 'kilo-audit-internal-read-proxy-local';
+    const stream = 'internal-read-proxy:development:query:0';
+    const makeBatch = (seq: number, id: string): AuditBatch => ({
+      schemaVersion: 1,
+      stream,
+      fromSeq: seq,
+      toSeq: seq,
+      events: [
+        {
+          specversion: '1.0',
+          id,
+          source: 'kilo:internal-read-proxy:development',
+          type: 'ai.kilo.internal_read_proxy.query.executed',
+          time: '2026-12-10T00:00:00.000Z',
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'user', id: 'user-1' },
+            attributes: {
+              service: 'db',
+              tokenId: crypto.randomUUID(),
+              sqlSha256: 'a'.repeat(64),
+              sqlLength: 10,
+              sqlPreview: 'SELECT 1',
+              durationMs: 5,
+              rowCount: 1,
+              truncated: false,
+              bytesOut: 64,
+            },
+          },
+        },
+      ],
+    });
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+
+    const first = makeBatch(5001, crypto.randomUUID());
+    const firstRun = await runDelivery(queue, [{ body: await encoded(first), attempts: 1 }]);
+    expect(firstRun.result.explicitAcks).toHaveLength(1);
+
+    const conflict = makeBatch(5001, crypto.randomUUID());
+    const conflictWire = wireWithDiscardedCanary(conflict);
+    const conflictRun = await runDelivery(queue, [
+      { body: new Uint8Array(conflictWire).buffer, attempts: 1, id: 'sensitive-irp-conflict' },
+    ]);
+    expect(conflictRun.result.explicitAcks).toEqual([conflictRun.batch.messages[0].id]);
+    const conflictKeys = (await listObjectKeys('dead-letter/unknown/')).filter(key =>
+      key.includes('sensitive-irp-conflict')
+    );
+    expect(conflictKeys).toHaveLength(1);
+    const conflictObject = await env.AUDIT_ARCHIVE.get(conflictKeys[0]);
+    const conflictText = await conflictObject?.text();
+    expect(conflictText).toBe(JSON.stringify({ queue, reason: 'ack_conflict' }));
+    expect(conflictText).not.toContain(SYNTHETIC_CANARY);
+
+    const final = makeBatch(5002, crypto.randomUUID());
+    const finalWire = wireWithDiscardedCanary(final);
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          if (typeof args[0] === 'string' && args[0].startsWith('streams/')) {
+            throw new Error('r2 down');
+          }
+          return env.AUDIT_ARCHIVE.put(...args);
+        },
+      },
+    };
+    const finalRun = await runDelivery(
+      `${queue}-dlq`,
+      [{ body: new Uint8Array(finalWire).buffer, attempts: 101, id: 'sensitive-irp-final' }],
+      failing
+    );
+    expect(finalRun.result.explicitAcks).toEqual([finalRun.batch.messages[0].id]);
+    const finalKeys = (await listObjectKeys(`dead-letter/${stream}/`)).filter(key =>
+      key.includes('sensitive-irp-final')
+    );
+    expect(finalKeys).toHaveLength(1);
+    const finalObject = await env.AUDIT_ARCHIVE.get(finalKeys[0]);
+    const finalText = await finalObject?.text();
+    expect(finalText).toBe(JSON.stringify({ queue: `${queue}-dlq`, reason: 'final_dlq_attempt' }));
+    expect(finalText).not.toContain(SYNTHETIC_CANARY);
+
+    expect(JSON.stringify(sink.posts)).not.toContain(SYNTHETIC_CANARY);
+    expect(logs.lines.join('\n')).not.toContain(SYNTHETIC_CANARY);
   });
 
   it('quarantines another producer event type on the UTS queue', async () => {

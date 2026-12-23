@@ -127,23 +127,32 @@ function installDom() {
   let layoutReads = 0;
   let elementFromPointCalls = 0;
   let layoutOffsetY = 0;
+  let layoutWidth = 400;
+  let layoutHeight = 40;
   const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect;
   window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect(
     this: HTMLElement
   ) {
     layoutReads += 1;
     const tag = this.tagName;
-    if (tag === 'TABLE') return makeRect(100, 50 + layoutOffsetY, 400, 150);
+    if (tag === 'TABLE') {
+      return makeRect(100, 50 + layoutOffsetY, layoutWidth, layoutHeight * 3 + 30);
+    }
     const position = this.getAttribute?.('data-rule-position');
     if (tag === 'TR' && position !== null) {
-      return makeRect(100, 50 + layoutOffsetY + Number(position) * 40, 400, 40);
+      return makeRect(
+        100,
+        50 + layoutOffsetY + Number(position) * layoutHeight,
+        layoutWidth,
+        layoutHeight
+      );
     }
     if (this.hasAttribute?.('data-reorder-handle')) {
       const row = this.closest?.('tr');
       const rowPosition = Number(row?.getAttribute('data-rule-position') ?? 0);
-      return makeRect(80, 50 + layoutOffsetY + rowPosition * 40 + 10, 20, 20);
+      return makeRect(80, 50 + layoutOffsetY + rowPosition * layoutHeight + 10, 20, 20);
     }
-    if (tag === 'TD') return makeRect(100, 0, 100, 40);
+    if (tag === 'TD') return makeRect(100, 0, 100, layoutHeight);
     return makeRect(0, 0, 0, 0);
   };
   const elementFromPoint = () => {
@@ -208,6 +217,10 @@ function installDom() {
     },
     setLayoutOffsetY: (offsetY: number) => {
       layoutOffsetY = offsetY;
+    },
+    setLayoutSize: (width: number, height: number) => {
+      layoutWidth = width;
+      layoutHeight = height;
     },
     elementFromPointCalls: () => elementFromPointCalls,
     flushFrames: () => {
@@ -276,7 +289,10 @@ function mountTable(
     entry.root = createRoot(dom.container);
     entry.root.render(createElement(Harness));
   });
-  return dom;
+  const rerender = () => {
+    act(() => entry.root?.render(createElement(Harness)));
+  };
+  return { ...dom, rerender };
 }
 
 function reactProps<Props>(element: Element): Props {
@@ -446,7 +462,7 @@ describe('PermissionPatternRulesTable', () => {
     expect(orderChanges.at(-1)?.map(rule => rule.pattern)).toEqual(['second', 'third', 'first']);
   });
 
-  it('keeps the drag overlay anchored to the pointer when the viewport scrolls mid-drag', () => {
+  it('keeps the drag overlay anchored to the pointer across scroll and re-render', () => {
     const dom = mountTable();
     const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
     prepareHandle(handle);
@@ -477,6 +493,52 @@ describe('PermissionPatternRulesTable', () => {
       view.dispatchEvent(new Event('scroll'));
     });
     expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
+
+    dom.rerender();
+    const rerendered = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
+    if (!rerendered) throw new Error('Drag overlay missing');
+    expect(rerendered.style.transform).toBe('translate3d(100px, 90px, 0)');
+  });
+
+  it('updates the drag overlay size when the viewport resizes mid-drag', () => {
+    const dom = mountTable();
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    dom.flushFrames();
+    const overlay = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
+    if (!overlay) throw new Error('Drag overlay missing');
+    expect(overlay.style.width).toBe('400px');
+    expect(overlay.style.height).toBe('40px');
+
+    dom.setLayoutSize(500, 50);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('resize'));
+    });
+    expect(overlay.style.width).toBe('500px');
+    expect(overlay.style.height).toBe('50px');
+
+    dom.rerender();
+    const rerendered = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
+    if (!rerendered) throw new Error('Drag overlay missing');
+    expect(rerendered.style.width).toBe('500px');
+    expect(rerendered.style.height).toBe('50px');
   });
 
   it('refreshes a queued drag frame destination when the viewport scrolls before it flushes', () => {

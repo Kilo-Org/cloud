@@ -1065,6 +1065,8 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   const refreshDragBounds = useCallback(() => {
     const active = drag.current;
     if (!active) return;
+    const previousWidth = active.bounds.width;
+    const previousHeight = active.bounds.height;
     const measured = measureDragBounds(
       active.table,
       active.tableRow,
@@ -1084,9 +1086,17 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     }
     if (overlayRef.current) {
       overlayRef.current.style.transform = dragTransform(active, offsetY);
+      overlayRef.current.style.width = `${active.bounds.width}px`;
+      overlayRef.current.style.height = `${active.bounds.height}px`;
     }
     const previous = dragPreviewRef.current;
-    if (previous && destination !== previous.destination) {
+    if (
+      previous &&
+      (destination !== previous.destination ||
+        offsetY !== previous.offsetY ||
+        active.bounds.width !== previousWidth ||
+        active.bounds.height !== previousHeight)
+    ) {
       const next = { drag: active, destination, offsetY };
       dragPreviewRef.current = next;
       setDragPreview(next);

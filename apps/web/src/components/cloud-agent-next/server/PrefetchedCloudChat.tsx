@@ -11,14 +11,13 @@ import {
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCContext, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import {
   buildCliSessionWithRuntimeState,
   loadAuthorizedCliSession,
   readCliSessionMessagesPageForSession,
   readCliSessionRuntimeState,
-  type AuthorizedCliSessionLoader,
   type AuthorizedCliSessionRow,
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
@@ -51,16 +50,19 @@ const CHAT_PREFETCH_TIMEOUT_MS = 1500;
 export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
+  trpcContext,
   prefetchedSession,
   children,
 }: {
   sessionId: string;
   organizationId: string | null;
+  /** Authentication context the page already built; avoids authenticating again. */
+  trpcContext?: TRPCContext;
   /**
-   * Lazy loader for the page's scope-checked session row; null when the page
-   * knows the session is missing; undefined when the page did not prefetch it.
+   * The page's scope-checked session row; null when the page knows the session
+   * is missing; undefined when the page did not prefetch it.
    */
-  prefetchedSession?: AuthorizedCliSessionLoader | null;
+  prefetchedSession?: AuthorizedCliSessionRow | null;
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
@@ -70,6 +72,7 @@ export async function PrefetchedCloudChat({
     sessionId as KiloSessionId,
     organizationId,
     controller.signal,
+    trpcContext,
     prefetchedSession
   ).catch((error: unknown) => {
     if (controller.signal.aborted || isAbortError(error)) return;
@@ -102,7 +105,7 @@ function isExpectedSessionReadError(error: unknown): boolean {
  * is seeded with bounded tool previews rather than complete tool bodies.
  */
 async function readFirstPage(
-  context: Awaited<ReturnType<typeof createTRPCContext>>,
+  context: TRPCContext,
   loaded: AuthorizedCliSessionRow,
   organizationId: string | null,
   signal: AbortSignal
@@ -190,14 +193,18 @@ async function seedCachedTranscript(
   sessionId: KiloSessionId,
   organizationId: string | null,
   signal: AbortSignal,
-  prefetchedSession?: AuthorizedCliSessionLoader | null
+  trpcContext?: TRPCContext,
+  prefetchedSession?: AuthorizedCliSessionRow | null
 ): Promise<void> {
   if (signal.aborted || prefetchedSession === null) return;
-  const context = await createTRPCContext();
+  const context = trpcContext ?? (await createTRPCContext());
   if (signal.aborted) return;
-  const preloaded = prefetchedSession ? await prefetchedSession() : undefined;
-  if (signal.aborted || preloaded === null) return;
-  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId, preloaded);
+  const loaded = await loadAuthorizedCliSession(
+    context,
+    sessionId,
+    organizationId,
+    prefetchedSession
+  );
   if (signal.aborted || !loaded) return;
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;

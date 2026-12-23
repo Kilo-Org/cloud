@@ -1,4 +1,6 @@
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { headers } from 'next/headers';
+import { getUserFromAuth, userOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { createTRPCContextFromAuth } from '@kilocode/web-shared/lib/trpc/init';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
 import { CloudChatPageWrapperNext } from './CloudChatPageWrapperNext';
@@ -11,7 +13,16 @@ type PageProps = {
 };
 
 export default async function PersonalCloudChatPage({ searchParams }: PageProps) {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/cloud/chat');
+  const requestHeaders = await headers();
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
+  });
+  const user = await userOrRedirect(auth, '/users/sign_in?callbackPath=/cloud/chat', {
+    requestHeaders,
+  });
+  const trpcContext = createTRPCContextFromAuth(auth, { headersList: requestHeaders });
   const { sessionId, at } = await searchParams;
 
   if (sessionId && !isNewSession(sessionId)) return <LegacySessionViewer sessionId={sessionId} />;
@@ -31,6 +42,7 @@ export default async function PersonalCloudChatPage({ searchParams }: PageProps)
     <PrefetchedCloudChat
       sessionId={sessionId}
       organizationId={null}
+      trpcContext={trpcContext}
       prefetchedSession={prefetchedSession}
     >
       {page}

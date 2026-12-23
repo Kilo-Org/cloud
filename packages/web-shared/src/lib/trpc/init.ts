@@ -6,6 +6,7 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
@@ -455,17 +456,22 @@ export function readContextAuth(opts: {
 }
 
 /**
- * @see: https://trpc.io/docs/server/context
- *
- * The shared auth read (`getUserFromAuth` -> `findUserById(..., readDb)`) is
- * the only upstream `user.getMe` awaits, and tRPC runs it *before* procedure
- * middleware. Wrapping it here is what keeps a hanging replica read from
- * becoming a gateway 504; the procedure middleware then consumes whatever
- * budget remains.
+ * Builds the tRPC context from an authentication result a server component
+ * already read with `getUserFromAuth`. Keeps the context's refusal answers and
+ * derived fields in one place without authenticating the request a second time.
  */
-export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
-  const headersList = opts?.req?.headers ?? (await headers());
-  const startedAt = performance.now();
+export function createTRPCContextFromAuth(
+  auth: GetAuthResponse,
+  {
+    headersList,
+    startedAt = performance.now(),
+    opts,
+  }: {
+    headersList: Headers;
+    startedAt?: number;
+    opts?: CreateTRPCContextOpts;
+  }
+): TRPCContext {
   const {
     user,
     deviceSessionId,
@@ -494,13 +500,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } = auth;
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),
@@ -582,6 +582,28 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
       : undefined,
     fromDb: opts?.fromDb,
   };
+}
+
+/**
+ * @see: https://trpc.io/docs/server/context
+ *
+ * The shared auth read (`getUserFromAuth` -> `findUserById(..., readDb)`) is
+ * the only upstream `user.getMe` awaits, and tRPC runs it *before* procedure
+ * middleware. Wrapping it here is what keeps a hanging replica read from
+ * becoming a gateway 504; the procedure middleware then consumes whatever
+ * budget remains.
+ */
+export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
+  const headersList = opts?.req?.headers ?? (await headers());
+  const startedAt = performance.now();
+  const auth = await readContextAuth({
+    headersList,
+    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+    info: opts?.info,
+    startedAt,
+    uts: opts?.uts,
+  });
+  return createTRPCContextFromAuth(auth, { headersList, startedAt, opts });
 };
 
 /**

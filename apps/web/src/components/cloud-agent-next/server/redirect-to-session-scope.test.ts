@@ -123,18 +123,6 @@ function loadedRow(overrides: Record<string, unknown> = {}): AuthorizedCliSessio
   return { session: sessionRow(overrides) } as unknown as AuthorizedCliSessionRow;
 }
 
-function scopeRow(overrides: Record<string, unknown> = {}) {
-  return {
-    session_id: kiloSessionId,
-    organization_id: null,
-    ...overrides,
-  };
-}
-
-function isScopeSelection(selection: unknown): boolean {
-  return typeof selection === 'object' && selection !== null && 'session_id' in selection;
-}
-
 function selectChain(rows: unknown[]) {
   const limit = async () => rows;
   const where = () => ({ limit });
@@ -147,39 +135,23 @@ function selectChain(rows: unknown[]) {
 }
 
 function installRows({
-  scope,
   metadata,
   metadataError,
 }: {
-  scope?: ReturnType<typeof scopeRow>;
   metadata?: ReturnType<typeof loadedRow>;
   metadataError?: unknown;
 } = {}) {
-  mockSelect.mockImplementation((selection?: unknown) => {
-    if (isScopeSelection(selection)) return selectChain(scope ? [scope] : []);
-    if (metadataError !== undefined) {
-      return {
-        from: () => ({
-          leftJoinLateral: () => ({
-            where: () => ({
-              limit: async () => {
-                throw metadataError;
-              },
-            }),
-          }),
-        }),
-      };
-    }
-    return selectChain(metadata ? [metadata] : []);
-  });
+  if (metadataError !== undefined) {
+    mockSelect.mockImplementation(() => {
+      throw metadataError;
+    });
+    return;
+  }
+  mockSelect.mockImplementation(() => selectChain(metadata ? [metadata] : []));
 }
 
-function scopeSelectCount() {
-  return mockSelect.mock.calls.filter(([selection]) => isScopeSelection(selection)).length;
-}
-
-function metadataSelectCount() {
-  return mockSelect.mock.calls.filter(([selection]) => !isScopeSelection(selection)).length;
+function selectCount() {
+  return mockSelect.mock.calls.length;
 }
 
 beforeEach(() => {
@@ -190,60 +162,56 @@ beforeEach(() => {
   mockCaptureException.mockClear();
 });
 
-it('shares the redirect scope lookup with prefetch on same-scope navigation', async () => {
-  installRows({ scope: scopeRow(), metadata: loadedRow() });
+it('shares the loaded session row with prefetch on same-scope navigation', async () => {
+  const metadata = loadedRow();
+  installRows({ metadata });
 
-  const loader = await redirectToSessionScope({
+  const row = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loader).not.toBeNull();
-  expect(scopeSelectCount()).toBe(1);
-  expect(metadataSelectCount()).toBe(0);
+  expect(row).toBe(metadata);
+  expect(selectCount()).toBe(1);
   expect(mockRedirect).not.toHaveBeenCalled();
 
   await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: null,
-    prefetchedSession: loader,
+    prefetchedSession: row,
     children: null,
   });
 
-  expect(scopeSelectCount()).toBe(1);
-  expect(metadataSelectCount()).toBe(1);
+  expect(selectCount()).toBe(1);
 });
 
 it('does not query again during prefetch when the session is missing', async () => {
   installRows();
 
-  const loader = await redirectToSessionScope({
+  const row = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loader).toBeNull();
-  expect(scopeSelectCount()).toBe(1);
-  expect(metadataSelectCount()).toBe(0);
+  expect(row).toBeNull();
+  expect(selectCount()).toBe(1);
 
   await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: null,
-    prefetchedSession: loader,
+    prefetchedSession: row,
     children: null,
   });
 
-  expect(scopeSelectCount()).toBe(1);
-  expect(metadataSelectCount()).toBe(0);
+  expect(selectCount()).toBe(1);
 });
 
 it('redirects a cross-scope session to its owning organization with the anchor', async () => {
   installRows({
-    scope: scopeRow({ organization_id: organizationId }),
     metadata: loadedRow({ organization_id: organizationId }),
   });
   mockGetAuthorizedOrgContext.mockResolvedValue({ success: true });
@@ -258,8 +226,7 @@ it('redirects a cross-scope session to its owning organization with the anchor',
   ).rejects.toThrow(
     `NEXT_REDIRECT:/organizations/${organizationId}/cloud/chat?sessionId=${kiloSessionId}&at=msg_42`
   );
-  expect(scopeSelectCount()).toBe(1);
-  expect(metadataSelectCount()).toBe(0);
+  expect(selectCount()).toBe(1);
   expect(mockGetAuthorizedOrgContext).toHaveBeenCalledWith(organizationId, undefined, {
     surface: 'server-component',
   });
@@ -267,62 +234,44 @@ it('redirects a cross-scope session to its owning organization with the anchor',
 
 it('stays without seeding when the user cannot open the owning organization', async () => {
   installRows({
-    scope: scopeRow({ organization_id: organizationId }),
     metadata: loadedRow({ organization_id: organizationId }),
   });
   mockGetAuthorizedOrgContext.mockResolvedValue({ success: false });
 
-  const loader = await redirectToSessionScope({
+  const row = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loader).toBeNull();
-  expect(mockRedirect).not.toHaveBeenCalled();
-  expect(metadataSelectCount()).toBe(0);
-});
-
-it('stays without seeding when the scope lookup fails', async () => {
-  mockSelect.mockImplementation(() => {
-    throw new Error('database unavailable');
-  });
-
-  const loader = await redirectToSessionScope({
-    sessionId: kiloSessionId,
-    userId,
-    organizationId: null,
-    anchorMessageId: null,
-  });
-
-  expect(loader).toBeNull();
+  expect(row).toBeNull();
   expect(mockRedirect).not.toHaveBeenCalled();
 });
 
-it('keeps the page rendered and skips seeding when metadata loading fails', async () => {
-  const failure = new Error('metadata join failed');
-  installRows({ scope: scopeRow(), metadataError: failure });
+it('reports a failed session lookup and keeps the page rendered', async () => {
+  const failure = new Error('database unavailable');
+  installRows({ metadataError: failure });
 
-  const loader = await redirectToSessionScope({
+  const row = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loader).not.toBeNull();
-  expect(metadataSelectCount()).toBe(0);
+  expect(row).toBeNull();
+  expect(mockCaptureException).toHaveBeenCalledWith(failure);
+  expect(mockRedirect).not.toHaveBeenCalled();
 
   await expect(
     PrefetchedCloudChat({
       sessionId: kiloSessionId,
       organizationId: null,
-      prefetchedSession: loader,
+      prefetchedSession: row,
       children: null,
     })
   ).resolves.toBeDefined();
-  expect(mockCaptureException).toHaveBeenCalledWith(failure);
 });
 
 it('still enforces tenant authorization when reusing a preloaded organization row', async () => {
@@ -362,7 +311,7 @@ it('falls back to a database lookup when the preloaded row is for another sessio
 
   const loaded = await loadAuthorizedCliSession(ctx, kiloSessionId, null, mismatched);
 
-  expect(metadataSelectCount()).toBe(1);
+  expect(selectCount()).toBe(1);
   expect(loaded?.session.session_id).toBe(kiloSessionId);
 });
 
@@ -373,6 +322,6 @@ it('falls back to a database lookup when the preloaded row is for another user',
 
   const loaded = await loadAuthorizedCliSession(ctx, kiloSessionId, null, mismatched);
 
-  expect(metadataSelectCount()).toBe(1);
+  expect(selectCount()).toBe(1);
   expect(loaded?.session.kilo_user_id).toBe(userId);
 });

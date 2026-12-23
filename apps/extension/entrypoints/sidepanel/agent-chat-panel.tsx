@@ -1,19 +1,23 @@
 /* eslint-disable import/max-dependencies, max-lines */
 import { browser, storage } from '#imports';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { JSX, ReactNode } from 'react';
+import type { JSX } from 'react';
 import { getDefaultStore, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { AlertTriangle } from 'lucide-react';
 import {
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
+  conversationHistoryActionsAtom,
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
   remoteMcpStoreAtom,
   runningConversationIdsAtom,
   sessionCostAtomFamily,
+  streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
+  streamingThinkingMessageIdAtomFamily,
+  streamingThinkingTextAtomFamily,
 } from './agent-chat-atoms';
 import {
   appendQueuedMessage,
@@ -55,7 +59,6 @@ import {
   deleteStoredConversation,
   getActiveStoredConversation,
   getOpenStoredConversations,
-  getSortedStoredConversationHistory,
   isStoredConversationEmpty,
   isStoredConversationOpen,
   openStoredConversation,
@@ -86,7 +89,6 @@ import { retryStartEvents, withRetryOnlyOnLatestError } from './agent-conversati
 import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
-import { ConversationHistoryButton } from './conversation-history-button';
 import { useGatewayModels } from './use-gateway-models';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
@@ -370,12 +372,10 @@ const getSendBlockedReason = ({
 export const AgentChatPanel = ({
   auth,
   isVisible = true,
-  onHeaderBeforeSettingsChange,
   organizationId,
 }: {
   auth: SignedInAccount;
   readonly isVisible?: boolean;
-  onHeaderBeforeSettingsChange?: (node?: ReactNode) => void;
   organizationId: string | undefined;
 }): JSX.Element | null => {
   const store = useStore();
@@ -385,7 +385,7 @@ export const AgentChatPanel = ({
     setConversationStore,
     isConversationStoreLoaded,
     isConversationStoreSettled,
-    setTransientConversationStore,
+    ,
     flushConversationStore,
   ] = useStoredAgentConversations();
   const { memories } = useAgentMemories();
@@ -436,10 +436,6 @@ export const AgentChatPanel = ({
     () => getOpenStoredConversations(conversationStore),
     [conversationStore]
   );
-  const historyConversations = useMemo(
-    () => getSortedStoredConversationHistory(conversationStore),
-    [conversationStore]
-  );
   const groupedEvents = useMemo(
     () => groupConversationEvents(withRetryOnlyOnLatestError(events)),
     [events]
@@ -455,6 +451,9 @@ export const AgentChatPanel = ({
   const activePromptTokens = activeUsage?.promptTokens ?? 0;
   const activeSessionCostUsd = useAtomValue(sessionCostAtomFamily(activeConversationId));
   const streamingMessageId = useAtomValue(streamingMessageIdAtomFamily(activeConversationId));
+  const streamingThinkingMessageId = useAtomValue(
+    streamingThinkingMessageIdAtomFamily(activeConversationId)
+  );
   const contextLength = selectedModel?.contextLength;
 
   const compactConversation = useCallback(
@@ -584,14 +583,29 @@ export const AgentChatPanel = ({
   memoriesRef.current = memories;
   workflowsRef.current = workflows;
 
-  useEffect(
-    () => () => {
-      for (const runState of runStatesRef.current.values()) {
+  useEffect(() => {
+    const runStates = runStatesRef.current;
+    const persistPendingStreamingText = (): void => {
+      for (const conversationId of new Set([
+        ...streamingAssistantTextAtomFamily.getParams(),
+        ...streamingThinkingTextAtomFamily.getParams(),
+        ...runStates.keys(),
+      ])) {
+        commitStreamingText(conversationId);
+      }
+      flushConversationStore();
+    };
+    globalThis.addEventListener('pagehide', persistPendingStreamingText);
+    return () => {
+      globalThis.removeEventListener('pagehide', persistPendingStreamingText);
+      for (const runState of runStates.values()) {
         runState.abort.abort();
       }
-    },
-    []
-  );
+      persistPendingStreamingText();
+    };
+    // CommitStreamingText reads the stable store and conversation setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flushConversationStore]);
 
   useEffect(() => {
     let cancelled = false;
@@ -740,7 +754,63 @@ export const AgentChatPanel = ({
     }
   }, [activeConversationId, isRunning, setConversationStore, thinkingEffort, thinkingOptions]);
 
+  const commitStreamingText = (conversationId: string): void => {
+    const assistant = store.get(streamingAssistantTextAtomFamily(conversationId));
+    const thinking = store.get(streamingThinkingTextAtomFamily(conversationId));
+
+    if (assistant === undefined && thinking === undefined) {
+      return;
+    }
+
+    if (assistant !== undefined) {
+      store.set(streamingAssistantTextAtomFamily(conversationId), undefined);
+    }
+    if (thinking !== undefined) {
+      store.set(streamingThinkingTextAtomFamily(conversationId), undefined);
+      store.set(streamingThinkingMessageIdAtomFamily(conversationId), undefined);
+    }
+
+    setConversationStore(currentStore => {
+      let changed = false;
+      const nextStore = updateStoredConversationEvents(
+        currentStore,
+        conversationId,
+        currentEvents => {
+          const nextEvents = currentEvents.map(event => {
+            if (
+              assistant !== undefined &&
+              event.id === assistant.eventId &&
+              event.type === 'message' &&
+              event.role === 'assistant'
+            ) {
+              changed = true;
+              return { ...event, text: assistant.text };
+            }
+            if (
+              thinking !== undefined &&
+              event.id === thinking.eventId &&
+              event.type === 'thinking'
+            ) {
+              changed = true;
+              return { ...event, text: thinking.text };
+            }
+            return event;
+          });
+          return changed ? nextEvents : currentEvents;
+        }
+      );
+      if (changed) {
+        conversationStoreRef.current = nextStore;
+        return nextStore;
+      }
+      return currentStore;
+    });
+  };
+
   const appendEvents = (conversationId: string, nextEvents: AgentConversationEvent[]): void => {
+    // Checkpoint pending streamed text before appending so the stored transcript is complete
+    // For replay, compaction, and persistence.
+    commitStreamingText(conversationId);
     setConversationStore(currentStore =>
       updateStoredConversationEvents(currentStore, conversationId, currentEvents => [
         ...currentEvents,
@@ -750,25 +820,12 @@ export const AgentChatPanel = ({
   };
 
   const updateAssistantMessage = (conversationId: string, eventId: string, text: string): void => {
-    setTransientConversationStore(currentStore =>
-      updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
-        currentEvents.map(event =>
-          event.id === eventId && event.type === 'message' && event.role === 'assistant'
-            ? { ...event, text }
-            : event
-        )
-      )
-    );
+    store.set(streamingAssistantTextAtomFamily(conversationId), { eventId, text });
   };
 
   const updateThinkingBlock = (conversationId: string, eventId: string, text: string): void => {
-    setTransientConversationStore(currentStore =>
-      updateStoredConversationEvents(currentStore, conversationId, currentEvents =>
-        currentEvents.map(event =>
-          event.id === eventId && event.type === 'thinking' ? { ...event, text } : event
-        )
-      )
-    );
+    store.set(streamingThinkingMessageIdAtomFamily(conversationId), eventId);
+    store.set(streamingThinkingTextAtomFamily(conversationId), { eventId, text });
   };
 
   const updateActiveConversationSettings = (
@@ -857,6 +914,7 @@ export const AgentChatPanel = ({
   };
 
   const clearRunState = (conversationId: string): void => {
+    commitStreamingText(conversationId);
     store.set(streamingMessageIdAtomFamily(conversationId), undefined);
     runStatesRef.current.delete(conversationId);
     setRunningConversationIds(currentIds =>
@@ -964,6 +1022,9 @@ export const AgentChatPanel = ({
         model: runModel,
         onAssistantStreaming: eventId => {
           if (runState.isCurrentRun()) {
+            if (eventId === undefined) {
+              commitStreamingText(conversationId);
+            }
             store.set(streamingMessageIdAtomFamily(conversationId), eventId);
           }
         },
@@ -991,7 +1052,12 @@ export const AgentChatPanel = ({
         workflowTools,
       });
     } finally {
-      // Persist the run's final streamed text once; transient deltas render from memory only.
+      // Commit any pending streamed text into the store and persist the run's final transcript once.
+      // A deleted, stopped, or replaced run already committed on clearRunState and must not touch
+      // The newer run's live streaming atoms.
+      if (runState.isCurrentRun()) {
+        commitStreamingText(conversationId);
+      }
       flushConversationStore();
       /*
        * A closed, deleted or stopped run drops its state before this finally
@@ -1528,7 +1594,7 @@ export const AgentChatPanel = ({
       }
 
       if (
-        isStoredConversationOpen(conversationStore, conversationId) &&
+        isStoredConversationOpen(conversationStoreRef.current, conversationId) &&
         !globalThis.confirm('Delete this conversation and close its tab?')
       ) {
         return;
@@ -1542,7 +1608,7 @@ export const AgentChatPanel = ({
       evictConversationAtoms(conversationId);
       persistDraft(conversationId, '');
     },
-    [abortConversationRun, conversationStore, isConversationStoreLoaded, setConversationStore]
+    [abortConversationRun, isConversationStoreLoaded, setConversationStore]
   );
 
   const openConversationFromHistory = useCallback(
@@ -1575,35 +1641,27 @@ export const AgentChatPanel = ({
 
   useEffect(() => {
     if (!isConversationStoreLoaded || !isVisible) {
-      onHeaderBeforeSettingsChange?.();
+      store.set(conversationHistoryActionsAtom, undefined);
 
       return () => {
-        onHeaderBeforeSettingsChange?.();
+        store.set(conversationHistoryActionsAtom, undefined);
       };
     }
 
-    onHeaderBeforeSettingsChange?.(
-      <ConversationHistoryButton
-        activeConversationId={activeConversationId}
-        conversations={historyConversations}
-        conversationStore={conversationStore}
-        onDeleteConversation={deleteConversation}
-        onOpenConversation={openConversationFromHistory}
-      />
-    );
+    store.set(conversationHistoryActionsAtom, {
+      onDeleteConversation: deleteConversation,
+      onOpenConversation: openConversationFromHistory,
+    });
 
     return () => {
-      onHeaderBeforeSettingsChange?.();
+      store.set(conversationHistoryActionsAtom, undefined);
     };
   }, [
-    activeConversationId,
-    conversationStore,
     deleteConversation,
-    historyConversations,
     isConversationStoreLoaded,
     isVisible,
-    onHeaderBeforeSettingsChange,
     openConversationFromHistory,
+    store,
   ]);
 
   // Hidden means DOM-free, not unmounted: the run state, abort controllers and conversation
@@ -1623,10 +1681,12 @@ export const AgentChatPanel = ({
         onSelectConversation={selectConversation}
       />
       <ConversationList
+        conversationId={activeConversationId}
         emptyHint={getConversationEmptyHint({ targetTabTitle: selectedTab?.title })}
         items={groupedEvents}
         onRetryError={retryError}
         streamingMessageId={streamingMessageId}
+        streamingThinkingMessageId={streamingThinkingMessageId}
         tabLabels={tabLabels}
       />
 

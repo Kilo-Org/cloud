@@ -561,6 +561,86 @@ describe('kilo gateway chat stream client', () => {
     expect(completion).toMatchObject({ content: 'Hello' });
   });
 
+  it('parses multi-line data blocks and CR record separators split across chunks', async () => {
+    const contentDeltas: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":',
+        '\ndata: [{"delta":{"content":"multi"}}]}\r',
+        '\rdata: [DONE]\r',
+        '\r',
+      ]);
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [{ content: 'Hi', role: 'user' }],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: delta => contentDeltas.push(delta),
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(contentDeltas).toStrictEqual(['multi']);
+    expect(completion).toMatchObject({ content: 'multi' });
+  });
+
+  it('keeps LF record separators intact when split across chunks', async () => {
+    const contentDeltas: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"content":"one"}}]}\n',
+        '\ndata: {"choices":[{"delta":{"content":"two"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: delta => contentDeltas.push(delta),
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(contentDeltas).toStrictEqual(['one', 'two']);
+    expect(completion).toMatchObject({ content: 'onetwo' });
+  });
+
+  it('does not split the growing pending buffer once per chunk of a multi-chunk record', async () => {
+    const content = 'x'.repeat(40_000);
+    const record = `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+    const payload = `${record}data: [DONE]\n\n`;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < payload.length; offset += 256) {
+      chunks.push(payload.slice(offset, offset + 256));
+    }
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+
+    try {
+      const completion = await fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://app.kilo.ai',
+        fetch: () => streamResponse(chunks),
+        messages: [],
+        model: 'anthropic/claude-sonnet-4',
+        onContentDelta: () => {},
+        token: 'token-1',
+        tools: [],
+      });
+
+      const largeRegexSplits = splitSpy.mock.calls.filter((call, index) => {
+        const receiver: unknown = splitSpy.mock.contexts[index];
+        return typeof receiver === 'string' && receiver.length > 2000 && call[0] instanceof RegExp;
+      }).length;
+
+      expect(completion).toMatchObject({ content });
+      expect(largeRegexSplits).toBe(0);
+    } finally {
+      splitSpy.mockRestore();
+    }
+  });
+
   it('sends selected thinking effort as gateway reasoning', async () => {
     let seenBody: unknown = null;
     const fetch: FetchLike = (_input, init) => {

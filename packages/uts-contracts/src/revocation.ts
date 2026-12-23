@@ -1,7 +1,10 @@
 import {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_SHARD_COUNT,
+  FeedHeadPayloadFields,
+  FeedListHashSchema,
   parseIncompleteSignersHeader,
+  RevocationListWireFields,
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
 } from '@kilocode/sts-contracts/service-names';
@@ -15,6 +18,7 @@ export {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  FeedListHashSchema,
 } from '@kilocode/sts-contracts/service-names';
 
 /**
@@ -24,23 +28,13 @@ export {
  * publishes and the transports that implement the library's ports.
  */
 
-const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-
-/** The base64url SHA-256 of the list bytes, which names the list. */
-export const FeedListHashSchema = Base64Url32Schema;
-
 /**
  * The payload UTS signs: when the feed object signed it, as a JWT NumericDate in seconds, and the
  * base64url SHA-256 of the list bytes it covers. `shards` names the same list per shard (exactly
  * `FEED_SHARD_COUNT` shard list hashes, in shard order) beside `list_hash`, which stays required
  * so a verifier that knows only the whole list keeps working unchanged.
  */
-export const FeedHeadPayloadSchema = z.strictObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: FeedListHashSchema,
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z.array(FeedListHashSchema).length(FEED_SHARD_COUNT).optional(),
-});
+export const FeedHeadPayloadSchema = z.strictObject(FeedHeadPayloadFields);
 export type FeedHeadPayload = z.infer<typeof FeedHeadPayloadSchema>;
 
 /**
@@ -48,16 +42,7 @@ export type FeedHeadPayload = z.infer<typeof FeedHeadPayloadSchema>;
  * or before its subject's `revoked_before` is revoked. Every array is sorted and every key of
  * `revoked_before` in ascending order, so equal contents give equal bytes and the same hash.
  */
-export const RevocationListWireSchema = z.strictObject({
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant, third-party family, device session and sandbox grant ids (`sid`). */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT and org bot key ids. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  blocked_accounts: z.array(z.string().min(1)),
-});
+export const RevocationListWireSchema = z.strictObject(RevocationListWireFields);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /** Paths on the feed Worker's origin (`UTS_ENDPOINTS[env].feedOrigin`). */

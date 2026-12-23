@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   AUDIT_BATCH_MAX_COMPRESSED_BYTES,
   AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
@@ -66,8 +67,12 @@ import { MintResultSchema } from './token';
 import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_LIST_HASH_PATTERN,
   FEED_SHARD_COUNT,
+  FeedHeadPayloadFields,
+  FeedListHashSchema,
   parseIncompleteSignersHeader,
+  RevocationListWireFields,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -507,6 +512,33 @@ describe('UTS verification contract', () => {
     expect(signerOfTokenKid(`uts-token-15-${thumbprint}`)).toBe(15);
     expect(signerOfTokenKid(`uts-token-16-${thumbprint}`)).toBeNull();
     expect(signerOfTokenKid(`uts-feed-1-${thumbprint}`)).toBeNull();
+  });
+
+  it('defines one canonical shape for feed head payloads and revocation lists', () => {
+    const hash = 'A'.repeat(43);
+    expect(FEED_LIST_HASH_PATTERN.test(hash)).toBe(true);
+    expect(FeedListHashSchema.safeParse(hash).success).toBe(true);
+    expect(FeedListHashSchema.safeParse('x').success).toBe(false);
+
+    const head = z.strictObject(FeedHeadPayloadFields);
+    const shards = Array.from({ length: FEED_SHARD_COUNT }, () => hash);
+    expect(head.parse({ iat: 1, list_hash: hash, shards })).toMatchObject({ shards });
+    expect(head.safeParse({ iat: 1, list_hash: hash, shards: shards.slice(1) }).success).toBe(
+      false
+    );
+    expect(head.safeParse({ iat: 1, list_hash: hash, rev: -1 }).success).toBe(false);
+    expect(head.safeParse({ iat: 1, list_hash: hash, rev: 1.5 }).success).toBe(false);
+
+    const list = z.strictObject(RevocationListWireFields);
+    const valid = {
+      revoked_before: { subject: 1 },
+      revoked_sids: ['sid'],
+      revoked_kids: ['kid'],
+      revoked_pat_ids: ['pat'],
+      blocked_accounts: ['account'],
+    };
+    expect(list.parse(valid)).toEqual(valid);
+    expect(list.safeParse({ ...valid, revoked_sids: [''] }).success).toBe(false);
   });
 
   it('parses incomplete-signers headers and refuses malformed values', () => {

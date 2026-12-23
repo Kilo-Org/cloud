@@ -3,7 +3,8 @@ import {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_MAX_FUTURE_MS,
-  FEED_SHARD_COUNT,
+  FeedHeadPayloadFields,
+  RevocationListWireFields,
   UTS_FEED_KID_PREFIX,
 } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
@@ -70,29 +71,10 @@ const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
  * the producer serves them, names the same list per shard; `list_hash` stays required, so a
  * head from a producer that signals no shards (or a rollback build) is read exactly as before.
  */
-export const FeedHeadPayloadSchema = z.looseObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z
-    .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
-    .length(FEED_SHARD_COUNT)
-    .optional(),
-});
+export const FeedHeadPayloadSchema = z.looseObject(FeedHeadPayloadFields);
 
 /** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
-export const RevocationListWireSchema = z.looseObject({
-  /** Per subject: tokens issued at or before this time are revoked. */
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant and session ids, as carried in a token's `sid`. */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT ids; an entry overrides every PAT cache layer. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  /** Blocked accounts, by subject. */
-  blocked_accounts: z.array(z.string().min(1)),
-});
+export const RevocationListWireSchema = z.looseObject(RevocationListWireFields);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /**

@@ -117,6 +117,36 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/** Shape of a base64url SHA-256 list hash: 43 base64url characters. */
+export const FEED_LIST_HASH_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/** The base64url SHA-256 of the list bytes, which names the list. */
+export const FeedListHashSchema = z.string().regex(FEED_LIST_HASH_PATTERN);
+
+/**
+ * Canonical field shape of the payload a feed object signs: when it signed the head, the whole
+ * list's hash, and the optional feed revision and shard list hashes. Producers and verifiers derive
+ * strict and loose object schemas from these fields so their constraints cannot drift apart.
+ */
+export const FeedHeadPayloadFields = {
+  iat: z.number().int().nonnegative(),
+  list_hash: FeedListHashSchema,
+  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  shards: z.array(FeedListHashSchema).length(FEED_SHARD_COUNT).optional(),
+};
+
+/** Canonical field shape of the revocation list as UTS serves it. */
+export const RevocationListWireFields = {
+  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
+  /** Revoked grant, third-party family, device session and sandbox grant ids (`sid`). */
+  revoked_sids: z.array(z.string().min(1)),
+  /** Signing key ids removed in an emergency rotation. */
+  revoked_kids: z.array(z.string().min(1)),
+  /** Revoked PAT and org bot key ids. */
+  revoked_pat_ids: z.array(z.string().min(1)),
+  blocked_accounts: z.array(z.string().min(1)),
+};
+
 /**
  * The org bot key lookup (design 5.3, 7): a `kilo_bot_` credential belongs to an organization
  * instead of a person, so its record carries the organization and no subject. The verifier parses

@@ -8,9 +8,13 @@
 export {
   FEED_HEAD_TYPE,
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_LIST_HASH_PATTERN,
   FEED_MAX_FUTURE_MS,
   FEED_SHARD_COUNT,
+  FeedHeadPayloadFields,
+  FeedListHashSchema,
   parseIncompleteSignersHeader,
+  RevocationListWireFields,
   signerOfTokenKid,
   UTS_FEED_KID_PREFIX,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,

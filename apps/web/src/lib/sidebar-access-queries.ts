@@ -34,14 +34,13 @@ export function invalidateSidebarAccessQueries(
 ): void {
   if (!queryClient) return;
   const refetch = options?.refetchType === undefined ? {} : { refetchType: options.refetchType };
-  void queryClient.invalidateQueries({
-    queryKey: sidebarAccessRootKey('userExports'),
-    ...refetch,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: sidebarAccessRootKey('factory'),
-    ...refetch,
-  });
+  for (const prefix of ['userExports', 'factory'] as const) {
+    const queryKey = sidebarAccessRootKey(prefix);
+    // Cancel first: an in-flight check that started before the auth transition must not settle
+    // afterwards and clear the invalidation with the previous account's access.
+    void queryClient.cancelQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey, ...refetch });
+  }
 }
 
 /** Evict the oldest inactive entries beyond the per-prefix cap. */
@@ -52,8 +51,10 @@ export function pruneSidebarAccessCache(
   const queries = queryClient.getQueryCache().findAll({ queryKey: sidebarAccessRootKey(prefix) });
   const excess = queries.length - SIDEBAR_ACCESS_MAX_ENTRIES_PER_CHECK;
   if (excess <= 0) return;
+  // Skip fetching queries: this runs inside the active query's fetch, and an unmounted sidebar can
+  // leave that query unobserved with no timestamp yet, which would otherwise evict itself.
   const inactive = queries
-    .filter(query => query.getObserversCount() === 0)
+    .filter(query => query.getObserversCount() === 0 && query.state.fetchStatus !== 'fetching')
     .sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt);
   for (const query of inactive.slice(0, excess)) {
     queryClient.removeQueries({ queryKey: query.queryKey, exact: true });

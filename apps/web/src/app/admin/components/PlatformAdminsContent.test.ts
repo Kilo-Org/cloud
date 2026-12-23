@@ -42,6 +42,7 @@ const mockRoster = {
 };
 const mockMutate = jest.fn();
 const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn();
 const mockMutationOptions: Array<{
   onSuccess?: (result: unknown, variables: unknown) => void;
 }> = [];
@@ -51,7 +52,10 @@ jest.mock('@tanstack/react-query', () => ({
     options.kind === 'roster'
       ? mockRoster
       : { data: [], isFetching: false, isError: false, error: null },
-  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    cancelQueries: mockCancelQueries,
+  }),
   useMutation: (options: { onSuccess?: (result: unknown, variables: unknown) => void }) => {
     mockMutationOptions.push(options);
     return { isPending: false, mutate: mockMutate };
@@ -309,6 +313,7 @@ describe('PlatformAdminsContent permission dialog', () => {
     act(() => switchFor('permission-factory-access').click());
     act(() => saveButton().click());
     mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
 
     act(() => {
       mockMutationOptions
@@ -319,6 +324,9 @@ describe('PlatformAdminsContent permission dialog', () => {
         );
     });
 
+    expect(mockCancelQueries).toHaveBeenCalledWith({
+      queryKey: ['factory', 'uiAccess'],
+    });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['factory', 'uiAccess'],
     });

@@ -606,7 +606,8 @@ describe('UtsSessionProvider revalidation', () => {
   test('a peer sign-out invalidates cached sidebar access queries', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
-    answerInOrder(signedInAnswer, endedAnswer);
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
     await mount();
     const keys = [
       ['userExports', 'uiAccess', 'u1', 'person@example.com'],
@@ -618,6 +619,18 @@ describe('UtsSessionProvider revalidation', () => {
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    // The storage handler itself must invalidate while the refetched check is still in flight;
+    // waiting for the signed-out render would also pass via the signed-out effect.
+    expect(probe().status).toBe('authenticated');
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    for (const key of keys) {
+      expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
     });
     await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
 

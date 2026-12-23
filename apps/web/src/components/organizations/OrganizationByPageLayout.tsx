@@ -2,6 +2,7 @@
 import {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
+  type AuthorizedOrgData,
 } from '@/lib/organizations/organization-auth';
 import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 
@@ -30,11 +31,13 @@ export async function OrganizationByPageLayout({
     role,
     organization,
     isGlobalAdmin,
+    auth,
   }: {
     role: OrganizationRole;
     organization: Organization;
     isGlobalAdmin: boolean;
     isSupport: boolean;
+    auth: AuthorizedOrgData;
   }) => JSX.Element;
   roles?: readonly OrganizationRole[];
   /** Exact support allowlist key. Pages that omit it require membership. */
@@ -95,7 +98,13 @@ export async function OrganizationByPageLayout({
   const content = (
     <>
       {access.kind === 'support' && <SupportAccessBanner access={access} />}
-      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport, isSupport })}
+      {render({
+        role,
+        organization,
+        isGlobalAdmin: user.is_admin && !isSupport,
+        isSupport,
+        auth: result.data,
+      })}
     </>
   );
   // A read-only support report must not prompt staff to upgrade a customer's trial.

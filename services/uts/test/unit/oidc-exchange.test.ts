@@ -299,8 +299,76 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     expect(calls).toBe(6);
   });
 
-  it('force-refreshes JWKS with a single cached-discovery hop instead of serving the warm cache', async () => {
+  it('force-refreshes JWKS and rediscovers a moved jwks_uri instead of trusting the cached discovery', async () => {
+    let discoveryCalls = 0;
+    let jwksUri = 'https://idp.example.com/jwks-v1.json';
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        return new Response(JSON.stringify({ jwks_uri: jwksUri }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: s }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys[0]?.kid).toBe('https://idp.example.com/jwks-v1.json');
+    expect(discoveryCalls).toBe(1);
+
+    jwksUri = 'https://idp.example.com/jwks-v2.json';
+    const refreshed = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 2_000,
+      forceRefresh: true,
+    });
+    expect(refreshed.keys[0]?.kid).toBe('https://idp.example.com/jwks-v2.json');
+    expect(discoveryCalls).toBe(2);
+  });
+
+  it('throttles forceRefresh inside the cooldown window', async () => {
     let calls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      calls += 1;
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: `k${calls}` }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys[0]?.kid).toBe('k1');
+
+    const refreshed = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 2_000,
+      forceRefresh: true,
+    });
+    expect(refreshed.keys[0]?.kid).toBe('k2');
+
+    const throttled = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 2_000 + 29_999,
+      forceRefresh: true,
+    });
+    expect(throttled.keys[0]?.kid).toBe('k2');
+    expect(calls).toBe(2);
+  });
+
+  it('resolves a coalesced forceRefresh waiter with the owner refreshed entry', async () => {
+    let calls = 0;
+    let ownerStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      ownerStarted = resolve;
+    });
+    let releaseOwner!: () => void;
+    const ownerGate = new Promise<void>(resolve => {
+      releaseOwner = resolve;
+    });
     const fetcher = (async (url: string | URL | Request) => {
       calls += 1;
       const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
@@ -309,22 +377,240 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
           status: 200,
         });
       }
-      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: `k${calls}` }] }), {
+      if (calls === 2) {
+        return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k-old' }] }), {
+          status: 200,
+        });
+      }
+      ownerStarted();
+      await ownerGate;
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k-new' }] }), {
         status: 200,
       });
     }) as typeof fetch;
 
-    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
-    expect(first.keys[0]?.kid).toBe('k2');
-    expect(calls).toBe(2);
+    const initial = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(initial.keys[0]?.kid).toBe('k-old');
 
-    const refreshed = await fetchIssuerJwks('https://idp.example.com', {
+    const refreshAt = 1_000 + 5 * 60 * 1000 + 1;
+    const owner = fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => refreshAt });
+    await started;
+    const forced = fetchIssuerJwks('https://idp.example.com', {
       fetcher,
-      now: () => 2_000,
+      now: () => refreshAt,
       forceRefresh: true,
     });
-    expect(refreshed.keys[0]?.kid).toBe('k3');
+    releaseOwner();
+
+    const [ownerResult, forcedResult] = await Promise.all([owner, forced]);
+    expect(ownerResult.keys[0]?.kid).toBe('k-new');
+    expect(forcedResult.keys[0]?.kid).toBe('k-new');
     expect(calls).toBe(3);
+  });
+
+  it('does not return the pre-refresh cache entry when a forceRefresh owner loses ownership', async () => {
+    let currentNow = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let refreshStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      refreshStarted = resolve;
+    });
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>(resolve => {
+      releaseRefresh = resolve;
+    });
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+            status: 200,
+          });
+        }
+        if (discoveryCalls === 2) {
+          refreshStarted();
+          await refreshGate;
+          return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+            status: 200,
+          });
+        }
+        throw new Error('takeover failed');
+      }
+      jwksCalls += 1;
+      if (jwksCalls === 1) {
+        return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k-old' }] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k-refreshed' }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const initial = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    expect(initial.keys[0]?.kid).toBe('k-old');
+
+    const forced = fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+      forceRefresh: true,
+    });
+    await started;
+
+    currentNow += 60_000;
+    // A second force refresh takes over the stale pending fetch and fails, clearing ownership
+    // while the pre-refresh entry is still inside its cache TTL.
+    await expect(
+      fetchIssuerJwks('https://idp.example.com', {
+        fetcher,
+        now: () => currentNow,
+        forceRefresh: true,
+      })
+    ).rejects.toThrow('takeover failed');
+
+    releaseRefresh();
+    const refreshed = await forced;
+    expect(refreshed.keys[0]?.kid).toBe('k-refreshed');
+    expect(jwksCalls).toBe(2);
+  });
+
+  it('does not write cache state when a stale owner resolves after takeover', async () => {
+    let currentNow = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let staleStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      staleStarted = resolve;
+    });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>(resolve => {
+      releaseStale = resolve;
+    });
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (discoveryCalls === 1) {
+          staleStarted();
+          await staleGate;
+        } else if (discoveryCalls === 2) {
+          throw new Error('takeover failed');
+        }
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      jwksCalls += 1;
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: `k${jwksCalls}` }] }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const staleCall = fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow,
+    });
+    await started;
+
+    currentNow += 60_000;
+    await expect(
+      fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => currentNow })
+    ).rejects.toThrow('takeover failed');
+
+    releaseStale();
+    const staleResult = await staleCall;
+    expect(staleResult.keys[0]?.kid).toBe('k1');
+
+    // The stale owner's success must not clear the takeover owner's negative cache entry.
+    await expect(
+      fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => currentNow })
+    ).rejects.toThrow(/cached failure/);
+    expect(jwksCalls).toBe(1);
+
+    const recovered = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => currentNow + 30_000,
+    });
+    expect(recovered.keys[0]?.kid).toBe('k2');
+  });
+
+  it('retries after the negative cache expires', async () => {
+    let calls = 0;
+    let fail = true;
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      if (fail) {
+        return new Response(null, { status: 500 });
+      }
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k1' }] }), { status: 200 });
+    }) as typeof fetch;
+
+    await expect(
+      fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 })
+    ).rejects.toThrow(/HTTP 500/);
+    expect(calls).toBe(1);
+
+    await expect(
+      fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 30_999 })
+    ).rejects.toThrow(/cached failure/);
+    expect(calls).toBe(1);
+
+    fail = false;
+    const recovered = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 31_000,
+    });
+    expect(recovered.keys).toHaveLength(1);
+    expect(calls).toBe(3);
+  });
+
+  it('rediscovers after the discovery cache TTL expires', async () => {
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        return new Response(
+          JSON.stringify({ jwks_uri: `https://idp.example.com/jwks-${discoveryCalls}.json` }),
+          { status: 200 }
+        );
+      }
+      jwksCalls += 1;
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: s }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys[0]?.kid).toBe('https://idp.example.com/jwks-1.json');
+    expect(discoveryCalls).toBe(1);
+
+    // After the JWKS cache expires, refreshes keep reusing discovery until its own 1h TTL ends.
+    const beforeExpiry = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000 + 5 * 60 * 1000 + 1,
+    });
+    expect(beforeExpiry.keys[0]?.kid).toBe('https://idp.example.com/jwks-1.json');
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(2);
+
+    const afterExpiry = await fetchIssuerJwks('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000 + 60 * 60 * 1000,
+    });
+    expect(afterExpiry.keys[0]?.kid).toBe('https://idp.example.com/jwks-2.json');
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(3);
   });
 
   it('retains hot issuers under LRU eviction past capacity', async () => {

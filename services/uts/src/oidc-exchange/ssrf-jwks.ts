@@ -17,6 +17,8 @@ const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_DISCOVERY_CACHE_TTL_MS = 60 * 60 * 1000;
 const PENDING_STALE_MS = 30 * 1000;
 const PENDING_POLL_MS = 5;
+const PENDING_POLL_MAX_MS = 200;
+const PENDING_WAIT_DEADLINE_MS = 30 * 1000;
 const JWKS_CACHE_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
@@ -332,6 +334,13 @@ export async function fetchIssuerJwks(
     }
   }
 
+  const usableFreshJwks = (entry: CacheEntry | undefined, at: number): JwksDocument | undefined => {
+    if (entry === undefined || entry.expiresAt <= at) return undefined;
+    // A force refresh must never mistake the pre-refresh entry it bypassed for a refreshed one.
+    if (bypassCache && entry === cached) return undefined;
+    return entry.jwks;
+  };
+
   if (!bypassCache) {
     if (cached && cached.expiresAt > currentNow) {
       console.info(
@@ -364,19 +373,20 @@ export async function fetchIssuerJwks(
     ownerToken = ++nextPendingToken;
     pendingFetches.set(discoveryUrl, { token: ownerToken, heartbeatAt: currentNow });
   } else {
+    let pollMs = PENDING_POLL_MS;
+    // Bound the wait with a monotonic deadline so a stuck or repeatedly-taken-over fetch cannot
+    // spin a request indefinitely, and back off so waiter wakeups do not contend with the owner.
+    const waitDeadline = performance.now() + PENDING_WAIT_DEADLINE_MS;
     while (true) {
-      await delay(PENDING_POLL_MS);
+      await delay(pollMs);
       const waitNow = now();
-      const fresh = jwksCache.get(discoveryUrl);
+      const freshJwks = usableFreshJwks(jwksCache.get(discoveryUrl), waitNow);
+      if (freshJwks !== undefined) return freshJwks;
       if (!bypassCache) {
-        if (fresh && fresh.expiresAt > waitNow) return fresh.jwks;
         const negativeUntil = negativeCache.get(discoveryUrl);
         if (negativeUntil !== undefined && negativeUntil > waitNow) {
           throw new Error('OIDC issuer temporarily unavailable (cached failure)');
         }
-      } else if (fresh !== undefined && fresh !== cached && fresh.expiresAt > waitNow) {
-        // A coalesced owner refreshed the cache while this force refresh waited.
-        return fresh.jwks;
       }
       const currentPending = pendingFetches.peek(discoveryUrl);
       if (!currentPending || waitNow - currentPending.heartbeatAt >= PENDING_STALE_MS) {
@@ -385,6 +395,10 @@ export async function fetchIssuerJwks(
         fetchNow = waitNow;
         break;
       }
+      if (performance.now() >= waitDeadline) {
+        throw new Error('OIDC issuer JWKS fetch timed out');
+      }
+      pollMs = Math.min(pollMs * 2, PENDING_POLL_MAX_MS);
     }
   }
 
@@ -396,7 +410,9 @@ export async function fetchIssuerJwks(
   };
 
   try {
-    const cachedDiscovery = discoveryCache.get(discoveryUrl);
+    // A force refresh must re-read discovery so a moved jwks_uri is picked up even while the
+    // cached discovery entry is still inside its TTL.
+    const cachedDiscovery = bypassCache ? undefined : discoveryCache.get(discoveryUrl);
     let jwksUri: string;
     let usedCachedDiscovery = false;
     if (cachedDiscovery && cachedDiscovery.expiresAt > fetchNow) {
@@ -406,8 +422,8 @@ export async function fetchIssuerJwks(
       jwksUri = await fetchDiscoveryJwksUri(discoveryUrl, fetcher);
       touchPending();
       if (!stillOwner()) {
-        const fresh = jwksCache.get(discoveryUrl);
-        if (fresh && fresh.expiresAt > now()) return fresh.jwks;
+        const freshJwks = usableFreshJwks(jwksCache.get(discoveryUrl), now());
+        if (freshJwks !== undefined) return freshJwks;
       } else {
         discoveryCache.set(discoveryUrl, {
           jwksUri,
@@ -425,8 +441,8 @@ export async function fetchIssuerJwks(
       if (stillOwner()) {
         discoveryCache.delete(discoveryUrl);
       } else {
-        const fresh = jwksCache.get(discoveryUrl);
-        if (fresh && fresh.expiresAt > now()) return fresh.jwks;
+        const freshJwks = usableFreshJwks(jwksCache.get(discoveryUrl), now());
+        if (freshJwks !== undefined) return freshJwks;
       }
       touchPending();
       jwksUri = await fetchDiscoveryJwksUri(discoveryUrl, fetcher);

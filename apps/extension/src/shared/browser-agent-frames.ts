@@ -586,6 +586,65 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
   return { lines, refs, renderedWithheldFrameIds, truncated };
 };
 
+/** Maps each frame id in a tab's frame list to its parent frame id (`undefined` for the main frame). */
+export const frameParentMap = (
+  frames: readonly BrowserAgentFrame[]
+): ReadonlyMap<string, string | undefined> => {
+  const parents = new Map<string, string | undefined>();
+
+  for (const frame of frames) {
+    parents.set(frame.id, frame.parentId);
+  }
+
+  return parents;
+};
+
+const ownerSessionRootOf = (
+  parents: ReadonlyMap<string, string | undefined>,
+  childSessions: ReadonlyMap<string, string> | undefined,
+  frameId: string
+): string | undefined => {
+  if (childSessions === undefined || childSessions.size === 0) {
+    return undefined;
+  }
+
+  const visited = new Set<string>();
+  let current = parents.get(frameId);
+
+  while (current !== undefined && !visited.has(current)) {
+    visited.add(current);
+
+    if (childSessions.has(current)) {
+      return current;
+    }
+
+    current = parents.get(current);
+  }
+
+  return undefined;
+};
+
+/**
+ * CDP flattened child session id that hosts `frameId`'s document: `frameId`'s
+ * own OOPIF session when it is an out-of-process root, else the enclosing
+ * OOPIF's session for a same-process subframe hosted inside one.
+ */
+export const frameSessionIdOf = (
+  parents: ReadonlyMap<string, string | undefined>,
+  childSessions: ReadonlyMap<string, string> | undefined,
+  frameId: string
+): string | undefined => {
+  const direct = childSessions?.get(frameId);
+
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  const sessionRoot = ownerSessionRootOf(parents, childSessions, frameId);
+
+  return sessionRoot === undefined ? undefined : childSessions?.get(sessionRoot);
+};
+
 /**
  * One frame's CDP channel: the tab's own session for a same-process frame, or
  * the flattened child session of an out-of-process iframe, which is the only
@@ -594,29 +653,43 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 interface FrameChannel {
   /** True when `send` addresses a child session rather than the tab. */
   readonly child: boolean;
+  /** True when `send` addresses a child session's own local root document (no `frameId` param). */
+  readonly childRoot: boolean;
   readonly send: (
     method: string,
     params?: Record<string, unknown>
   ) => Promise<Record<string, unknown> | undefined>;
 }
 
-const frameChannel = (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  childSessions: ReadonlyMap<string, string>,
-  frameId: string
-): FrameChannel => {
-  const sessionId = childSessions.get(frameId);
+const frameChannel = (input: {
+  readonly childSessions: ReadonlyMap<string, string>;
+  readonly frameId: string;
+  readonly parents: ReadonlyMap<string, string | undefined>;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): FrameChannel => {
+  const sessionId = frameSessionIdOf(input.parents, input.childSessions, input.frameId);
 
-  return sessionId === undefined
-    ? { child: false, send: (method, params) => session.send(method, params) }
-    : { child: true, send: (method, params) => session.send(method, params, sessionId) };
+  if (sessionId === undefined) {
+    return {
+      child: false,
+      childRoot: false,
+      send: (method, params) => input.session.send(method, params),
+    };
+  }
+
+  return {
+    child: true,
+    childRoot: input.childSessions.has(input.frameId),
+    send: (method, params) => input.session.send(method, params, sessionId),
+  };
 };
 
 /**
  * Reads one frame's accessibility tree. `undefined` means the frame could not
  * be read at all — the caller then withholds it instead of splicing an empty
  * document, which would hide the frame from the snapshot.
- * A child session reads its own document, so it takes no `frameId`.
+ * A child session's local root reads its own document without a `frameId`,
+ * while a same-process subframe hosted inside that OOPIF passes its `frameId`.
  */
 const readFrameAxTree = async (
   channel: FrameChannel,
@@ -626,7 +699,7 @@ const readFrameAxTree = async (
     const parsed = axTreePayloadSchema.safeParse(
       await channel.send(
         'Accessibility.getFullAXTree',
-        frameId === undefined || channel.child ? {} : { frameId }
+        frameId === undefined || channel.childRoot ? {} : { frameId }
       )
     );
 
@@ -802,6 +875,7 @@ export const captureAgentAriaSnapshot = async (
   const { frames } = inventory;
   const tabChannel: FrameChannel = {
     child: false,
+    childRoot: false,
     send: (method, params) => session.send(method, params),
   };
 
@@ -863,8 +937,14 @@ export const captureAgentAriaSnapshot = async (
 
   const descendants = descendantFramesOf(frames, root.id);
   const readableTreeFrames = descendants.filter(frame => !withheldByFrameId.has(frame.id));
+  const parents = frameParentMap(frames);
 
-  const rootChannel = frameChannel(session, inventory.childSessions, root.id);
+  const rootChannel = frameChannel({
+    childSessions: inventory.childSessions,
+    frameId: root.id,
+    parents,
+    session,
+  });
   let topNodes = await readFrameAxTree(rootChannel, root.id);
 
   if (topNodes === undefined && !rootChannel.child) {
@@ -891,7 +971,12 @@ export const captureAgentAriaSnapshot = async (
       readableTreeFrames.map(async frame => ({
         frame,
         tree: await readFrameAxTree(
-          frameChannel(session, inventory.childSessions, frame.id),
+          frameChannel({
+            childSessions: inventory.childSessions,
+            frameId: frame.id,
+            parents,
+            session,
+          }),
           frame.id
         ),
       }))
@@ -924,8 +1009,13 @@ export const captureAgentAriaSnapshot = async (
     ownerFrameByBackendNodeId.set(backendNodeId, frameId);
   }
 
+  const childSessionFrameIds = new Set(
+    frames
+      .filter(frame => frameSessionIdOf(parents, inventory.childSessions, frame.id) !== undefined)
+      .map(frame => frame.id)
+  );
   const snapshot = buildScopedSnapshot({
-    childSessionFrameIds: new Set(inventory.childSessions.keys()),
+    childSessionFrameIds,
     depth: options.depth,
     maxLines: options.maxLines,
     ownerFrameByBackendNodeId,
@@ -1116,31 +1206,6 @@ interface ResolvedFrameGeometry {
 const ownerBoxKey = (sessionId: string | undefined, backendNodeId: number): string =>
   `${sessionId ?? ''}:${String(backendNodeId)}`;
 
-const ownerSessionRootOf = (
-  parents: ReadonlyMap<string, string | undefined>,
-  childSessions: ReadonlyMap<string, string> | undefined,
-  frameId: string
-): string | undefined => {
-  if (childSessions === undefined || childSessions.size === 0) {
-    return undefined;
-  }
-
-  const visited = new Set<string>();
-  let current = parents.get(frameId);
-
-  while (current !== undefined && !visited.has(current)) {
-    visited.add(current);
-
-    if (childSessions.has(current)) {
-      return current;
-    }
-
-    current = parents.get(current);
-  }
-
-  return undefined;
-};
-
 const readFrameOwnerAnchors = async (input: {
   readonly childSessions?: ReadonlyMap<string, string> | undefined;
   readonly frameIds: ReadonlySet<string>;
@@ -1316,18 +1381,6 @@ const appendOffsetBox = (
     top: box.top + offset.y,
     width: box.width,
   });
-};
-
-const frameParentMap = (
-  frames: readonly BrowserAgentFrame[]
-): ReadonlyMap<string, string | undefined> => {
-  const parents = new Map<string, string | undefined>();
-
-  for (const frame of frames) {
-    parents.set(frame.id, frame.parentId);
-  }
-
-  return parents;
 };
 
 /**
@@ -1542,12 +1595,21 @@ export const captureAgentSnapshotView = async (
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
+  let inventoryPromise: Promise<AgentFrameInventory> | undefined = undefined;
+  const readFrames = (): Promise<AgentFrameInventory> => {
+    inventoryPromise ??=
+      options.readFrames === undefined ? readAgentFrames(session) : options.readFrames();
+
+    return inventoryPromise;
+  };
   const capture = await captureAgentAriaSnapshot(session, scope, {
     depth: options.depth,
     maxLines: options.maxLines,
     ...(options.rootFrameId === undefined ? {} : { rootFrameId: options.rootFrameId }),
-    ...(options.readFrames === undefined ? {} : { readFrames: options.readFrames }),
+    readFrames,
   });
+  const inventory = await readFrames();
+  const parents = frameParentMap(inventory.frames);
   // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
   const candidates = [
     ...new Set(capture.lines.map(line => line.name.trim()).filter(name => name !== '')),
@@ -1556,7 +1618,7 @@ export const captureAgentSnapshotView = async (
   const sensitiveValues = new Set<string>();
   const frameProbes = await Promise.all(
     capture.readableFrameIds.map(frameId => {
-      const sessionId = capture.childSessions?.get(frameId);
+      const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
 
       return readFrameAgentProbes(session, frameId, candidates, sessionId);
     })
@@ -1719,14 +1781,13 @@ export const readSensitiveFieldBoxes = async (
   const offset = options.offset ?? { x: 0, y: 0 };
   const parents = frameParentMap(frames);
   const probes = await Promise.all(
-    readable.map(frame => {
-      const sessionRoot = ownerSessionRootOf(parents, options.childSessions, frame.id);
-      const sessionId =
-        options.childSessions?.get(frame.id) ??
-        (sessionRoot === undefined ? undefined : options.childSessions?.get(sessionRoot));
-
-      return readFrameSensitiveBoxes(session, frame.id, sessionId);
-    })
+    readable.map(frame =>
+      readFrameSensitiveBoxes(
+        session,
+        frame.id,
+        frameSessionIdOf(parents, options.childSessions, frame.id)
+      )
+    )
   );
 
   const chains: {

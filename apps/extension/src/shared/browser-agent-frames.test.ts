@@ -1704,6 +1704,95 @@ describe('out-of-process iframes', () => {
     ]);
     expect([...inventory.childSessions.entries()]).toStrictEqual([[OOPIF_ID, OOPIF_SESSION]]);
   });
+
+  it('routes Accessibility.getFullAXTree with frameId and snapshot probes through the enclosing OOPIF session for nested subframes', async () => {
+    const axCalls: {
+      readonly params: Record<string, unknown> | undefined;
+      readonly sessionId: string | undefined;
+    }[] = [];
+    const probeWorldCalls: {
+      readonly frameId: unknown;
+      readonly sessionId: string | undefined;
+    }[] = [];
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'oopif-inner',
+                  parentId: OOPIF_ID,
+                  url: `${OOPIF_ORIGIN}/inner`,
+                },
+              },
+            ],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const axTrees = new Map<string, Record<string, unknown>>([
+      [':main', OOPIF_MAIN_TREE],
+      [`${OOPIF_SESSION}:undefined`, OOPIF_CHILD_TREE],
+      [
+        `${OOPIF_SESSION}:oopif-inner`,
+        {
+          nodes: [
+            { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 61,
+              name: { value: 'nested subframe text' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+          ],
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Accessibility.getFullAXTree': (params, sessionId) => {
+        axCalls.push({ params, sessionId });
+
+        return axTrees.get(sessionScopedKey(sessionId, String(params?.['frameId'])));
+      },
+      'Page.createIsolatedWorld': (params, sessionId) => {
+        probeWorldCalls.push({ frameId: params?.['frameId'], sessionId });
+
+        return { executionContextId: 7 };
+      },
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN],
+    });
+
+    expect(view.readableFrameIds).toStrictEqual(['main', OOPIF_ID, 'oopif-inner']);
+    expect(axCalls).toContainEqual({ params: {}, sessionId: OOPIF_SESSION });
+    expect(axCalls).toContainEqual({
+      params: { frameId: 'oopif-inner' },
+      sessionId: OOPIF_SESSION,
+    });
+    expect(probeWorldCalls).toContainEqual({
+      frameId: 'oopif-inner',
+      sessionId: OOPIF_SESSION,
+    });
+  });
 });
 
 describe('snapshot probe caching', () => {

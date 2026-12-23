@@ -350,6 +350,11 @@ export const EXPORT_CHUNK_CHARS = 65_536;
 
 export type ExportChunkWriter = { write(chunk: Uint8Array): Promise<unknown> };
 
+export type ExportWriteProgress = {
+  recordCount: number;
+  bytesWritten: number;
+};
+
 function isAsyncIterable<T>(value: Iterable<T> | AsyncIterable<T>): value is AsyncIterable<T> {
   return typeof (value as AsyncIterable<T>)[Symbol.asyncIterator] === 'function';
 }
@@ -362,24 +367,37 @@ function isAsyncIterable<T>(value: Iterable<T> | AsyncIterable<T>): value is Asy
  * Lines are flushed before adding a record that would push the buffer past
  * `maxChunkChars`, and a single record larger than the bound is flushed on its own
  * rather than splitting a line. Writer rejections propagate unchanged.
+ *
+ * `onProgress` is called after each successfully written chunk with the cumulative
+ * record and byte counts that are now in the output. It lets a caller whose record
+ * iterator fails partway through still report what it already wrote.
  */
 export async function writeExportRecords(
   records: Iterable<ExportRecord> | AsyncIterable<ExportRecord>,
   writer: ExportChunkWriter,
-  options: { encoder?: TextEncoder; maxChunkChars?: number } = {}
+  options: {
+    encoder?: TextEncoder;
+    maxChunkChars?: number;
+    onProgress?: (progress: ExportWriteProgress) => void;
+  } = {}
 ): Promise<number> {
   const encoder = options.encoder ?? new TextEncoder();
   const maxChunkChars = options.maxChunkChars ?? EXPORT_CHUNK_CHARS;
   let buffered = '';
   let bufferedChars = 0;
+  let bufferedRecords = 0;
+  let flushedRecords = 0;
   let writtenBytes = 0;
   const flush = async () => {
     if (bufferedChars === 0) return;
     const bytes = encoder.encode(buffered);
     await writer.write(bytes);
     writtenBytes += bytes.byteLength;
+    flushedRecords += bufferedRecords;
     buffered = '';
     bufferedChars = 0;
+    bufferedRecords = 0;
+    options.onProgress?.({ recordCount: flushedRecords, bytesWritten: writtenBytes });
   };
   if (isAsyncIterable(records)) {
     for await (const record of records) {
@@ -389,6 +407,7 @@ export async function writeExportRecords(
       }
       buffered += line;
       bufferedChars += line.length;
+      bufferedRecords += 1;
       if (bufferedChars >= maxChunkChars) {
         await flush();
       }
@@ -401,6 +420,7 @@ export async function writeExportRecords(
       }
       buffered += line;
       bufferedChars += line.length;
+      bufferedRecords += 1;
       if (bufferedChars >= maxChunkChars) {
         await flush();
       }
@@ -560,6 +580,7 @@ type StartedPageRead = {
   adapter: SourceAdapter;
   sourceName: string;
   pageNumber: number;
+  written: { recordCount: number; pageBytes: number };
   outcome: Promise<PageReadOutcome>;
   process: () => Promise<StartedPageResult>;
 };
@@ -592,6 +613,13 @@ export async function streamExportSources(
     if (!readPage) throw new Error('Export job has an invalid current source');
     const sourceName = adapter.name;
     const pageLimit = adapter.pageSize ?? PAGE_SIZE;
+    // Updated as chunks are flushed to the writer, so a page that fails after sending
+    // some records can still add them to the export's totals.
+    const written = { recordCount: 0, pageBytes: 0 };
+    const onProgress = (progress: ExportWriteProgress) => {
+      written.recordCount = progress.recordCount;
+      written.pageBytes = progress.bytesWritten;
+    };
     // The read runs outside any page span: a lookahead read overlaps the previous
     // page's write, so a span opened here would overlap the previous page's span and
     // could outlive the export if the read hung after the loop exited. Every rejection
@@ -612,6 +640,7 @@ export async function streamExportSources(
       adapter,
       sourceName,
       pageNumber,
+      written,
       outcome,
       // The span covers only the page's own processing, so page spans never overlap
       // even though the read of the next page runs in parallel with this write. The
@@ -638,11 +667,9 @@ export async function streamExportSources(
             // stream that cannot be written to is the export's problem, so those throw
             // bare and stay fatal. See `SourceReadError`.
             const result = read.page;
-            let recordCount = 0;
             let pageBytes: number;
             if (isArrayRecordsPage(result)) {
-              recordCount = result.records.length;
-              pageBytes = await writeExportRecords(result.records, writer, { encoder });
+              pageBytes = await writeExportRecords(result.records, writer, { encoder, onProgress });
             } else {
               // A streaming adapter pulls its records lazily as they are written. Its
               // own failures are still the source's problem, so wrap them the same way
@@ -653,7 +680,6 @@ export async function streamExportSources(
                     if (sourceDeadlineExceeded()) {
                       throw deadlineTriggered() ?? exportDeadlineError();
                     }
-                    recordCount += 1;
                     yield record;
                   }
                 } catch (error) {
@@ -662,8 +688,9 @@ export async function streamExportSources(
                   throw new SourceReadError(sourceName, error);
                 }
               })();
-              pageBytes = await writeExportRecords(records, writer, { encoder });
+              pageBytes = await writeExportRecords(records, writer, { encoder, onProgress });
             }
+            const recordCount = written.recordCount;
             // Records, not database rows: an adapter can fan one row out to several
             // records, so this deliberately differs from db.response.returned_rows on the
             // nested read span.
@@ -730,6 +757,13 @@ export async function streamExportSources(
       failedSources.push(current.sourceName);
       // The error itself never reaches the file; it is recorded here instead.
       input.onSourceFailed?.(current.sourceName, error.cause);
+      // Records flushed before a streaming page failed are already in the output, so
+      // they must count towards the export's persisted and logged totals.
+      if (current.written.recordCount > 0) {
+        pageCount += 1;
+        recordCount += current.written.recordCount;
+        uncompressedBytes += current.written.pageBytes;
+      }
       // A streaming page can fail while being written, after its next page or source
       // was prefetched. Discard that lookahead so a failed source cannot continue.
       pending = undefined;

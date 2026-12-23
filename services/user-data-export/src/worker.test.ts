@@ -1468,6 +1468,50 @@ describe('streamExportSources', () => {
     expect(output).toContain('"b1"');
   });
 
+  it('counts records flushed before a streaming page fails', async () => {
+    const big = { source: 'a', field: 'payload', value: 'x'.repeat(70_000) };
+    const a: SourceAdapter = {
+      name: 'a',
+      warehouseTable: 'a',
+      streamPage: async () => ({
+        records: (async function* () {
+          yield big;
+          throw new Error('payload read failed');
+        })(),
+        nextCursor: null,
+      }),
+    };
+    const b: SourceAdapter = {
+      name: 'b',
+      warehouseTable: 'b',
+      readPage: async () => ({
+        records: [{ source: 'b', field: 'id', value: 'b1' }],
+        nextCursor: null,
+      }),
+    };
+    const writer = streamingWriter();
+
+    const result = await streamExportSources({
+      adapters: [a, b],
+      initialAdapter: a,
+      subject,
+      snapshotAt,
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+    });
+
+    const outputBytes = writer.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    expect(result.failedSources).toEqual(['a']);
+    expect(result.recordCount).toBe(2);
+    expect(result.pageCount).toBe(2);
+    expect(result.uncompressedBytes).toBe(outputBytes);
+    const output = writer.chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    expect(output).toContain('"field":"payload"');
+    expect(output).toContain('"value":"' + 'x'.repeat(70_000) + '"');
+    expect(output).toContain('"b1"');
+  });
+
   it('does not launch a lookahead read once the source processing deadline has passed', async () => {
     const readPage = vi.fn(async () => ({
       records: [{ source: 'widgets', field: 'id', value: '1' }],
@@ -1767,5 +1811,25 @@ describe('writeExportRecords', () => {
     const writer = { write: vi.fn().mockRejectedValue(failure) };
 
     await expect(writeExportRecords(records, writer)).rejects.toBe(failure);
+  });
+
+  it('reports only flushed record counts when the source iterator fails', async () => {
+    const writer = collectingWriter();
+    const progress: Array<{ recordCount: number; bytesWritten: number }> = [];
+    const sourceFailure = new Error('row read failed');
+    const big = { ...records[0]!, value: 'x'.repeat(200) };
+    async function* failing() {
+      yield big;
+      yield records[2]!;
+      throw sourceFailure;
+    }
+
+    await expect(
+      writeExportRecords(failing(), writer, {
+        maxChunkChars: 128,
+        onProgress: update => progress.push({ ...update }),
+      })
+    ).rejects.toBe(sourceFailure);
+    expect(progress).toEqual([{ recordCount: 1, bytesWritten: writer.chunks[0]?.byteLength ?? 0 }]);
   });
 });

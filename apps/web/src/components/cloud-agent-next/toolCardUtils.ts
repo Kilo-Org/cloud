@@ -1,4 +1,3 @@
-import * as z from 'zod';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import type { ToolPart } from './types';
 
@@ -12,13 +11,15 @@ export const toolPathKeys = [
   'cwd',
   'root',
 ];
-const argumentsSchema = z.record(z.string(), z.unknown());
+const MAX_ACTIVITY_PREFIX = 400;
 
 export function getToolArguments(toolPart: ToolPart): Record<string, unknown> | undefined {
   const input = toolPart.state.input;
   if (toolPart.tool !== 'mcp') return input;
-  const result = argumentsSchema.safeParse(input?.arguments);
-  return result.success ? result.data : undefined;
+  const args = input?.arguments;
+  return typeof args === 'object' && args !== null && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : undefined;
 }
 
 export function getToolInputPath(input: Record<string, unknown> | undefined): string | undefined {
@@ -52,7 +53,7 @@ export function getToolActivity(toolPart: ToolPart): string {
   ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
   const tool = getToolDisplayName(toolPart);
   if (!detail) return tool;
-  const preview = detail.replace(/\s+/g, ' ').trim();
+  const preview = detail.trimStart().slice(0, MAX_ACTIVITY_PREFIX).replace(/\s+/g, ' ').trim();
   return `${tool}: ${preview.length > 200 ? `${preview.slice(0, 197)}...` : preview}`;
 }
 

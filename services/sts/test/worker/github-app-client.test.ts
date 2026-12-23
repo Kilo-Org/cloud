@@ -564,6 +564,59 @@ describe('installation token revocation', () => {
     });
     expect(invalidated).toEqual([]);
   });
+
+  it('returns unavailable relay_refused without calling fetch when no relay token can be minted for revocation', async () => {
+    const { tokens, seen } = client(204, {
+      baseUrl: 'https://example.test/sts-github-app',
+      relayAuth: { token: async () => null, invalidate: () => undefined },
+    });
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: null,
+      cause: 'relay_refused',
+    });
+    expect(seen).toEqual([]);
+  });
+
+  it('classifies a 204 revocation without GitHub upstream provenance as relay_refused without evicting the relay token', async () => {
+    const invalidated: string[] = [];
+    const { tokens } = client(() => new Response(null, { status: 204 }), {
+      baseUrl: 'https://example.test/sts-github-app',
+      relayAuth: {
+        token: async () => 'fresh-sts-jwt',
+        invalidate: token => invalidated.push(token),
+      },
+    });
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 204,
+      cause: 'relay_refused',
+    });
+    expect(invalidated).toEqual([]);
+  });
+
+  it('preserves Retry-After on a non-401 relay refusal without evicting the relay token', async () => {
+    const invalidated: string[] = [];
+    const { tokens } = client(
+      () => new Response(null, { status: 503, headers: { 'retry-after': '30' } }),
+      {
+        baseUrl: 'https://example.test/sts-github-app',
+        relayAuth: {
+          token: async () => 'fresh-sts-jwt',
+          invalidate: token => invalidated.push(token),
+        },
+      }
+    );
+    expect(await tokens.revokeInstallationTokenWithOutcome('ghs_synthetic')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 30_000,
+      httpStatus: 503,
+      cause: 'relay_refused',
+    });
+    expect(invalidated).toEqual([]);
+  });
 });
 
 describe('organization-only installation token replies', () => {

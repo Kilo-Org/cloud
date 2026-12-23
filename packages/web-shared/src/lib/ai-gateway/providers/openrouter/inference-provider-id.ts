@@ -318,6 +318,10 @@ export { normalizeInferenceProviderIds } from '@kilocode/app-shared/organization
 
 export function openRouterToVercelInferenceProviderId(providerId: string): string {
   const normalizedProviderId = normalizeInferenceProviderId(providerId);
+  // Vercel lists Vertex Anthropic under `vertexAnthropic`, but routes it as `vertex`.
+  if (normalizedProviderId === 'vertexanthropic') {
+    return VercelUserByokInferenceProviderIdSchema.enum.vertex;
+  }
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
@@ -341,9 +345,7 @@ export type CompiledProviderPreferences = {
  * symmetrically. Both routing aliases of Vertex Anthropic name the same provider.
  */
 export function canonicalInferenceProviderId(providerId: string): string {
-  const normalizedProviderId = normalizeInferenceProviderId(providerId);
-  if (normalizedProviderId === 'vertexanthropic') return 'vertex';
-  return openRouterToVercelInferenceProviderId(normalizedProviderId);
+  return openRouterToVercelInferenceProviderId(providerId);
 }
 
 /**

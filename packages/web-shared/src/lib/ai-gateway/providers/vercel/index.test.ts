@@ -397,6 +397,22 @@ describe('convertProviderOptions', () => {
 
     expect(convertProviderOptions(request, null).gateway?.only).toEqual(['bedrock', 'typesafe-ai']);
   });
+
+  it('maps Vertex Anthropic to the routed vertex id in forwarded only and order lists', () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'vendor/model',
+        messages: [{ role: 'user', content: 'hello' }],
+        provider: { only: ['vertexAnthropic'], order: ['vertexAnthropic'] },
+      },
+    };
+
+    expect(convertProviderOptions(request, null).gateway).toMatchObject({
+      only: ['vertex'],
+      order: ['vertex'],
+    });
+  });
 });
 
 const unrestrictedRouting = {
@@ -650,6 +666,18 @@ describe('shouldRouteToVercel', () => {
       const shouldRouteToVercel = await loadShouldRouteToVercel({ ...providerData, optOut: true });
 
       await expect(shouldRouteToVercel(routing, async () => undefined)).resolves.toBe(false);
+    });
+
+    it('stays on OpenRouter for an endpoint-scoped ignore that imposes no provider filter', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        ...providerData,
+        optOut: true,
+        openRouterEndpointTags: [],
+      });
+
+      await expect(
+        shouldRouteToVercel(routing, async () => ({ ignore: ['deepseek/turbo'] }))
+      ).resolves.toBe(false);
     });
 
     it('routes to Vercel when only Vercel serves the providers `only` allows', async () => {
@@ -945,6 +973,21 @@ describe('canRouteToVercel', () => {
 
     await expect(
       canRouteToVercel('anthropic/claude-sonnet-4.5', { ignore: ['openai'] })
+    ).resolves.toBe(false);
+  });
+
+  it('does not treat an endpoint-scoped ignore as a whole-provider ignore', async () => {
+    const unavailable = await loadCanRouteToVercel(null);
+    await expect(
+      unavailable('anthropic/claude-sonnet-4.5', { ignore: ['openai/turbo'] })
+    ).resolves.toBe(true);
+
+    const available = await loadCanRouteToVercel(['anthropic']);
+    await expect(
+      available('anthropic/claude-sonnet-4.5', {
+        only: ['google-vertex'],
+        ignore: ['openai/turbo'],
+      })
     ).resolves.toBe(false);
   });
 
@@ -2208,6 +2251,35 @@ describe('getNonChatGatewayOptions', () => {
     ).resolves.toMatchObject({ kind: 'routable', gateway: { only: ['openai', 'mistral'] } });
   });
 
+  it('rejects an allow-list with no matching provider even when an endpoint-scoped ignore is set', async () => {
+    const { getOptions } = await loadGetOptions(['anthropic', 'bedrock']);
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: null,
+        provider: { only: ['google-vertex'], ignore: ['openai/turbo'] },
+        dataRegion: null,
+      })
+    ).resolves.toEqual({ kind: 'no-eligible-provider', providers: ['anthropic', 'bedrock'] });
+  });
+
+  it('maps Vertex Anthropic to the routed vertex id in non-chat provider options', async () => {
+    const { getOptions } = await loadGetOptions(null);
+
+    await expect(
+      getOptions({
+        vercelModelId: 'openai/text-embedding-3-small',
+        userByok: null,
+        provider: { only: ['vertexAnthropic'], order: ['vertexAnthropic'] },
+        dataRegion: null,
+      })
+    ).resolves.toMatchObject({
+      kind: 'routable',
+      gateway: { only: ['vertex'], order: ['vertex'] },
+    });
+  });
+
   it("keeps the last provider key even when the request's provider settings exclude it", async () => {
     const { getOptions } = await loadGetOptions(['azure', 'openai']);
 
@@ -2431,6 +2503,12 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       shouldRouteToVercel(
         { requestedModel: 'meta/muse-ember-1.1', boundedSpending: false },
         async () => undefined
+      )
+    ).resolves.toBe(false);
+    await expect(
+      shouldRouteToVercel(
+        { requestedModel: 'meta/muse-ember-1.1', boundedSpending: false },
+        async () => ({ ignore: ['openai/turbo'] })
       )
     ).resolves.toBe(false);
   });

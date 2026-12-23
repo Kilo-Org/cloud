@@ -234,9 +234,8 @@ export async function shouldRouteToVercel(
       // Both halves of the opt-out decision need the config. Read it once, so
       // neither half can observe a different snapshot than the other.
       const provider = await getRoutingProviderConfig();
-      const hasProviderFilter = Boolean(
-        provider && (provider.only?.length || provider.ignore?.length)
-      );
+      const preferences = compileProviderPreferences(provider);
+      const hasProviderFilter = preferences.only !== undefined || preferences.ignored.size > 0;
       if (hasProviderFilter) {
         const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
           readCachedWithSource(getOpenRouterModelsMetadataFromDatabase),
@@ -274,9 +273,10 @@ async function allowsOnlyVercelProviders(
   requestedModel: string,
   provider: OpenRouterProviderConfig | undefined
 ): Promise<boolean> {
-  if (!provider || (!provider.only?.length && !provider.ignore?.length)) return false;
-  const { only, ignore = [] } = provider;
+  if (!provider) return false;
   const preferences = compileProviderPreferences(provider);
+  if (preferences.only === undefined && preferences.ignored.size === 0) return false;
+  const { only, ignore = [] } = provider;
   const [openRouterModels, vercelModelId] = await Promise.all([
     getOpenRouterModelsMetadataFromDatabase(),
     mapModelIdToVercel(requestedModel),
@@ -453,10 +453,10 @@ export async function isValidVercelModelId(requestedModel: string) {
 
 /**
  * Whether Vercel serves the model and can honor the provider routing and privacy settings.
- * Returns false when `data_collection: 'deny'`, `zdr: true`, or an `ignore` list cannot be
- * checked because Vercel's endpoint metadata is unavailable. `only` lists without privacy
- * constraints or `ignore` fail open: the requested providers are still forwarded to Vercel as
- * `only`.
+ * Returns false when `data_collection: 'deny'`, `zdr: true`, or a whole-provider `ignore` list
+ * cannot be checked because Vercel's endpoint metadata is unavailable. `only` lists without
+ * privacy constraints or whole-provider `ignore` fail open: the requested providers are still
+ * forwarded to Vercel as `only`.
  */
 export async function canRouteToVercel(
   requestedModel: string,
@@ -494,35 +494,38 @@ export async function canRouteToVercel(
     return true;
   }
 
-  if (provider && (provider.only?.length || provider.ignore?.length)) {
-    const { only, ignore } = provider;
-    const vercelInferenceProviders =
-      await getCachedVercelInferenceProviderIdsForModel(vercelModelId);
+  if (provider) {
+    const preferences = compileProviderPreferences(provider);
+    if (preferences.only !== undefined || preferences.ignored.size > 0) {
+      const { only, ignore = [] } = provider;
+      const vercelInferenceProviders =
+        await getCachedVercelInferenceProviderIdsForModel(vercelModelId);
 
-    if (ignore?.length) {
-      if (!vercelInferenceProviders) {
+      if (preferences.ignored.size > 0) {
+        if (!vercelInferenceProviders) {
+          console.debug(
+            '[shouldRouteToVercel] not routing to Vercel because inference provider data is unavailable'
+          );
+          return false;
+        }
+
+        const effectiveOnly = getVercelInferenceProvidersExcludingIgnored(
+          ignore,
+          only,
+          vercelInferenceProviders
+        );
+        if (effectiveOnly.length === 0) {
+          console.debug(
+            '[shouldRouteToVercel] no inference providers remain after applying provider preferences'
+          );
+          return false;
+        }
+      } else if (only && hasVercelInferenceProviderFor(only, vercelInferenceProviders) === false) {
         console.debug(
-          '[shouldRouteToVercel] not routing to Vercel because inference provider data is unavailable'
+          '[shouldRouteToVercel] none of the requested inference providers are available on Vercel'
         );
         return false;
       }
-
-      const effectiveOnly = getVercelInferenceProvidersExcludingIgnored(
-        ignore,
-        only,
-        vercelInferenceProviders
-      );
-      if (effectiveOnly.length === 0) {
-        console.debug(
-          '[shouldRouteToVercel] no inference providers remain after applying provider preferences'
-        );
-        return false;
-      }
-    } else if (only && hasVercelInferenceProviderFor(only, vercelInferenceProviders) === false) {
-      console.debug(
-        '[shouldRouteToVercel] none of the requested inference providers are available on Vercel'
-      );
-      return false;
     }
   }
 
@@ -704,16 +707,17 @@ export async function getNonChatGatewayOptions(params: {
       return { kind: 'inference-region-refused', region: dataRegion };
     }
   }
+  const preferences = compileProviderPreferences(provider);
   const vercelInferenceProviders =
-    provider?.only?.length || provider?.ignore?.length
+    preferences.only !== undefined || preferences.ignored.size > 0
       ? await getCachedVercelInferenceProviderIdsForModel(vercelModelId)
       : null;
   // The chat path was already vetted by `canRouteToVercel`, so it sends a mapped `only` list even
   // when none of those providers is compatible. This path has no such check, so it rejects instead.
   const only =
-    provider?.only?.length &&
-    !provider.ignore?.length &&
-    hasVercelInferenceProviderFor(provider.only, vercelInferenceProviders) === false
+    preferences.only !== undefined &&
+    preferences.ignored.size === 0 &&
+    hasVercelInferenceProviderFor(provider?.only ?? [], vercelInferenceProviders) === false
       ? []
       : effectiveVercelOnlyProviders(provider, vercelInferenceProviders);
   if (only?.length === 0) {

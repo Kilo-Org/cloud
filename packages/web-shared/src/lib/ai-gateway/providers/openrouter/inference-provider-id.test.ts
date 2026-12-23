@@ -193,6 +193,7 @@ describe('inference provider ids', () => {
     expect(getVercelUserByokProviderIdForEndpoint('vertexAnthropic')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('vertex')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('unsupported')).toBeUndefined();
+    expect(openRouterToVercelInferenceProviderId('vertexAnthropic')).toBe('vertex');
   });
 
   test('lowercases allow-list entries', () => {

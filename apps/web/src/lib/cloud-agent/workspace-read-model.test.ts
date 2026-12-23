@@ -294,6 +294,44 @@ describe('manifest workspace directory', () => {
     expect(legacy?.latest).toMatchObject({ sessionId: SESSION_LEGACY, title: 'Legacy chat' });
   });
 
+  it('expires manifest running chats at the shared stale boundary using the updatedAt fallback', async () => {
+    const threeHours = 3 * 60 * 60_000;
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === SESSION_2) {
+          return [
+            summary(SESSION_2, CLOUD_2, {
+              title: 'Busy chat',
+              status: 'busy',
+              statusUpdatedAt: null,
+              updatedAt: NOW - threeHours - 1_000,
+              lastActivityAt: NOW,
+              createdAt: NOW - 2 * DAY,
+            }),
+          ];
+        }
+        if (id === SESSION_3) {
+          return [
+            summary(SESSION_3, CLOUD_3, {
+              title: 'Waiting chat',
+              status: 'question',
+              statusUpdatedAt: NOW - 10 * DAY,
+              updatedAt: NOW - 10 * DAY,
+              lastActivityAt: NOW - 10 * DAY,
+              createdAt: NOW - DAY,
+            }),
+          ];
+        }
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+    const rows = await readWorkspaceDirectory(scope, {});
+    const manifest = rows.find(row => row.worktreeId === WORKTREE);
+    expect(manifest?.active.map(chat => chat.sessionId)).toEqual([SESSION_3]);
+  });
+
   it('flags a manifest chat title only the manifest path knows', async () => {
     const rows = await readWorkspaceDirectory(scope, { search: 'waiting chat' });
     expect(rows.find(row => row.worktreeId === WORKTREE)?.searchMatch).toBe(true);

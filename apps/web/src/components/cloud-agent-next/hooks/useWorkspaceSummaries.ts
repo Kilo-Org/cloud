@@ -11,7 +11,10 @@ import type { inferRouterOutputs } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
-import { WORKSPACE_STALE_STATUS_MS } from '@/lib/cloud-agent/workspace-activity';
+import {
+  isWorkspaceRunningStatus,
+  isWorkspaceStatusStale,
+} from '@/lib/cloud-agent/workspace-activity';
 import {
   sidebarQueryScopeKey,
   sidebarScopeKey,
@@ -31,10 +34,18 @@ export function getWorkspaceSummaryRefetchInterval(
 ): number | false {
   if (workspace.pr?.reviewDecisionPending) return 5_000;
   const status = workspace.sessionStatus;
-  const statusAt = new Date(workspace.status.statusUpdatedAt ?? workspace.lastActivityAt).getTime();
-  if ((status === 'busy' || status === 'retry') && now - statusAt >= WORKSPACE_STALE_STATUS_MS)
+  if (
+    isWorkspaceStatusStale(
+      {
+        sessionStatus: status,
+        sessionStatusUpdatedAt: workspace.status.statusUpdatedAt,
+        updatedAt: workspace.status.updatedAt,
+      },
+      now
+    )
+  )
     return false;
-  return status === 'busy' || status === 'retry' || workspace.hasOpenRun ? 30_000 : false;
+  return isWorkspaceRunningStatus(status) || workspace.hasOpenRun ? 30_000 : false;
 }
 
 export function useWorkspaceSummaries(

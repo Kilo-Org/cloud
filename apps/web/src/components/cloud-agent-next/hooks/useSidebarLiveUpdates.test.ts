@@ -1217,6 +1217,7 @@ describe('useSidebarLiveUpdates', () => {
         sessionId: 'ses_root',
         sessionStatus: 'busy',
         statusUpdatedAt: nearCutoffAt,
+        updatedAt: nearCutoffAt,
         latestRunFailureKind: null,
         latestRunTerminalAt: null,
       },

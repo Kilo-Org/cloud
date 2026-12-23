@@ -1,33 +1,30 @@
 import { StatusSpinner } from './StatusSpinner';
 import { TriangleAlert } from 'lucide-react';
+import { isLatestRunFailureStatus } from '@kilocode/session-ingest-contracts';
 import {
-  LATEST_RUN_FAILURE_KINDS,
-  isLatestRunFailureStatus,
-} from '@kilocode/session-ingest-contracts';
-
-const VISIBLE_STATUSES = new Set([
-  'busy',
-  'question',
-  'permission',
-  'retry',
-  ...LATEST_RUN_FAILURE_KINDS,
-]);
+  isWorkspaceAttentionStatus,
+  isWorkspaceRunningStatus,
+} from '@/lib/cloud-agent/workspace-activity';
 
 export type SessionActivityIndicatorKind = 'working' | 'attention' | 'failure';
 
 export function shouldShowSessionStatus(status: string | null, _statusUpdatedAt: string | null) {
-  if (!status || !VISIBLE_STATUSES.has(status)) return false;
-  return true;
+  if (!status) return false;
+  return (
+    isWorkspaceAttentionStatus(status) ||
+    isWorkspaceRunningStatus(status) ||
+    isLatestRunFailureStatus(status)
+  );
 }
 
 export function getSessionActivityIndicatorKind(
   status: string | null,
   statusUpdatedAt: string | null
 ): SessionActivityIndicatorKind | null {
-  if (!shouldShowSessionStatus(status, statusUpdatedAt)) return null;
+  if (!shouldShowSessionStatus(status, statusUpdatedAt) || !status) return null;
 
-  if (status === 'busy' || status === 'retry') return 'working';
-  if (status === 'question' || status === 'permission') return 'attention';
+  if (isWorkspaceRunningStatus(status)) return 'working';
+  if (isWorkspaceAttentionStatus(status)) return 'attention';
   if (isLatestRunFailureStatus(status)) return 'failure';
 
   return null;

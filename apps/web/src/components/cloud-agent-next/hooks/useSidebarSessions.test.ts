@@ -2,6 +2,7 @@ import type { StoredSession } from '../types';
 import {
   deriveForegroundSessionStatus,
   getRunningSessionSortTime,
+  getSidebarSessionStatus,
   getSidebarWorktreeActivity,
   groupSidebarSessionsByDate,
   SIDEBAR_RUNNING_BUMP_INTERVAL_MS,
@@ -157,6 +158,37 @@ describe('workspace polling', () => {
       expect(getWorkspaceSummaryRefetchInterval(stale, now - 1)).toBe(30_000);
     }
   );
+
+  it.each(['busy', 'retry'])(
+    'uses the selected session updatedAt fallback instead of lastActivityAt for %s polling',
+    sessionStatus => {
+      const summary = workspaceSummaryFixture();
+      const stale = {
+        ...summary,
+        hasOpenRun: true,
+        sessionStatus,
+        lastActivityAt: new Date(now).toISOString(),
+        status: {
+          ...summary.status,
+          statusUpdatedAt: null,
+          updatedAt: new Date(now - 3 * 60 * 60_000).toISOString(),
+        },
+      };
+      expect(getWorkspaceSummaryRefetchInterval(stale, now)).toBe(false);
+      const fresh = {
+        ...summary,
+        hasOpenRun: true,
+        sessionStatus,
+        lastActivityAt: '2025-01-01T00:00:00.000Z',
+        status: {
+          ...summary.status,
+          statusUpdatedAt: null,
+          updatedAt: new Date(now).toISOString(),
+        },
+      };
+      expect(getWorkspaceSummaryRefetchInterval(fresh, now)).toBe(30_000);
+    }
+  );
 });
 
 describe('stack summary lookup', () => {
@@ -218,6 +250,48 @@ describe('standalone sidebar sessions', () => {
         true
       )
     ).toBe(now + SIDEBAR_RUNNING_BUMP_INTERVAL_MS);
+  });
+
+  it('resolves sidebar status through the shared running expiry and failure supersession rules', () => {
+    const session = workspaceChatToStoredSession(
+      workspaceSummaryFixture(),
+      workspaceChatFixture({
+        sessionStatus: 'retry',
+        sessionStatusUpdatedAt: null,
+        updatedAt: new Date(now - 3 * 60 * 60_000).toISOString(),
+      })
+    );
+    expect(getSidebarSessionStatus(session, now)).toBeNull();
+    expect(
+      getSidebarSessionStatus(
+        { ...session, sessionStatus: 'question', sessionStatusUpdatedAt: '2020-01-01T00:00:00Z' },
+        now
+      )
+    ).toBe('question');
+    expect(
+      getSidebarSessionStatus(
+        {
+          ...session,
+          sessionStatus: 'idle',
+          sessionStatusUpdatedAt: new Date(now).toISOString(),
+          latestRunFailureKind: 'failed',
+          latestRunTerminalAt: new Date(now - 60_000).toISOString(),
+        },
+        now
+      )
+    ).toBe('idle');
+    expect(
+      getSidebarSessionStatus(
+        {
+          ...session,
+          sessionStatus: 'idle',
+          sessionStatusUpdatedAt: new Date(now - 60_000).toISOString(),
+          latestRunFailureKind: 'failed',
+          latestRunTerminalAt: new Date(now).toISOString(),
+        },
+        now
+      )
+    ).toBe('failed');
   });
 
   it('groups standalone sessions by activity without workspace dates', () => {

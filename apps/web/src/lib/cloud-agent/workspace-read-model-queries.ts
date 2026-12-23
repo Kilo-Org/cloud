@@ -23,7 +23,13 @@ import {
   latestRunFailureKindSqlCase,
   type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
-import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
+import {
+  isWorkspaceActiveStatus,
+  isWorkspaceStatusStale,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_STALE_STATUS_MS,
+} from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
   readLatestSessionRuns,
@@ -233,6 +239,15 @@ function platformCondition(createdOnPlatform?: string | string[]): SQL {
 const visibleChat = sql`(s.title IS NOT NULL OR s.status IS NOT NULL
   OR s.created_on_platform != 'unknown' OR s.total_cost_microdollars IS NOT NULL)`;
 
+const activeWorkspaceStatusSql = sql.join(
+  WORKSPACE_ACTIVE_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
+const attentionWorkspaceStatusSql = sql.join(
+  WORKSPACE_ATTENTION_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
+
 const visibleWorkspaceChat = sql`s.kilo_user_id = w.kilo_user_id
   AND s.cloud_agent_worktree_id = w.worktree_id AND s.cloud_agent_worktree_id IS NOT NULL
   AND s.organization_id IS NOT DISTINCT FROM w.organization_id
@@ -333,8 +348,8 @@ export function workspaceDirectoryQuery(
       LEFT JOIN LATERAL (${latestRun}) run ON true
       WHERE s.kilo_user_id = w.kilo_user_id AND s.cloud_agent_worktree_id = w.worktree_id
         AND s.organization_id IS NOT DISTINCT FROM w.organization_id
-        AND s.parent_session_id IS NULL AND s.status IN ('question', 'permission', 'busy', 'retry')
-        AND (s.status IN ('question', 'permission')
+        AND s.parent_session_id IS NULL AND s.status IN (${activeWorkspaceStatusSql})
+        AND (s.status IN (${attentionWorkspaceStatusSql})
           OR coalesce(s.status_updated_at, s.updated_at) > ${new Date(Date.now() - WORKSPACE_STALE_STATUS_MS).toISOString()}::timestamptz)
     ) active ON true
     LEFT JOIN LATERAL (${workspacePrQuery(workspacePrFields)}) pr ON true
@@ -1157,18 +1172,12 @@ function filterManifestChats(
   return chats.filter(chat => chatMatchesPlatform(chat, platforms));
 }
 
-function isRecentStatus(chat: ManifestChat, now: number): boolean {
-  if (chat.sessionStatus === 'question' || chat.sessionStatus === 'permission') return true;
-  const observed = new Date(chat.sessionStatusUpdatedAt ?? chat.updatedAt).getTime();
-  return observed > now - WORKSPACE_STALE_STATUS_MS;
-}
-
 function manifestActiveChats(chats: readonly ManifestChat[], now: number): ManifestChat[] {
   return chats.filter(
     chat =>
       chat.sessionStatus !== null &&
-      ['question', 'permission', 'busy', 'retry'].includes(chat.sessionStatus) &&
-      isRecentStatus(chat, now)
+      isWorkspaceActiveStatus(chat.sessionStatus) &&
+      !isWorkspaceStatusStale(chat, now)
   );
 }
 

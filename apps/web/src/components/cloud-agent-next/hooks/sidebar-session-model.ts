@@ -10,6 +10,7 @@ import type { DbSession, DbSessionV2 } from '../store/db-session-atoms';
 import type { StoredSession } from '../types';
 import { extractRepoFromGitUrl } from '../utils/git-utils';
 import { getChatDisplayTitle } from '../utils/session-title';
+import { workspaceSessionStatus } from '@/lib/cloud-agent/workspace-activity';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
 
 export type SidebarWorkspaceListRow = WorkspaceSummary;
@@ -137,18 +138,24 @@ export function deriveForegroundSessionStatus({
 export function getSidebarSessionStatus(
   session: Pick<
     StoredSession,
-    'sessionStatus' | 'sessionStatusUpdatedAt' | 'latestRunFailureKind' | 'latestRunTerminalAt'
-  >
+    | 'sessionStatus'
+    | 'sessionStatusUpdatedAt'
+    | 'latestRunFailureKind'
+    | 'latestRunTerminalAt'
+    | 'updatedAt'
+  >,
+  now = Date.now()
 ): string | null {
-  if (
-    session.latestRunFailureKind &&
-    session.latestRunTerminalAt &&
-    new Date(session.latestRunTerminalAt).getTime() >=
-      new Date(session.sessionStatusUpdatedAt ?? 0).getTime()
-  )
-    return session.latestRunFailureKind;
-  const status = session.sessionStatus;
-  return !status || status === 'idle' ? (session.latestRunFailureKind ?? status ?? null) : status;
+  return workspaceSessionStatus(
+    {
+      sessionStatus: session.sessionStatus,
+      sessionStatusUpdatedAt: session.sessionStatusUpdatedAt,
+      latestRunFailureKind: session.latestRunFailureKind,
+      latestRunTerminalAt: session.latestRunTerminalAt,
+      updatedAt: session.updatedAt,
+    },
+    now
+  );
 }
 
 export function getRunningSessionSortTime(session: StoredSession, isRunning: boolean): number {

@@ -33,6 +33,7 @@ export function workspaceSummaryFixture(
       statusUpdatedAt: WORKSPACE_FIXTURE_TIME,
       latestRunFailureKind: null,
       latestRunTerminalAt: null,
+      updatedAt: WORKSPACE_FIXTURE_TIME,
     },
     sessionStatus: null,
     destination: { kind: 'ungrouped' },

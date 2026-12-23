@@ -7,6 +7,27 @@ import type { SmartFolderPreset } from './workspace-folders';
 export const WORKSPACE_STALE_STATUS_MS = 3 * 60 * 60_000;
 export const WORKSPACE_FOLDER_LIMIT = 500;
 export const UNGROUPED_WORKSPACE_LIMIT = 50;
+export const WORKSPACE_ATTENTION_STATUSES = ['question', 'permission'] as const;
+export const WORKSPACE_RUNNING_STATUSES = ['busy', 'retry'] as const;
+export const WORKSPACE_ACTIVE_STATUSES = [
+  ...WORKSPACE_ATTENTION_STATUSES,
+  ...WORKSPACE_RUNNING_STATUSES,
+] as const;
+
+const attentionStatuses = new Set<string>(WORKSPACE_ATTENTION_STATUSES);
+const runningStatuses = new Set<string>(WORKSPACE_RUNNING_STATUSES);
+
+export function isWorkspaceAttentionStatus(status: string | null | undefined): boolean {
+  return status != null && attentionStatuses.has(status);
+}
+
+export function isWorkspaceRunningStatus(status: string | null | undefined): boolean {
+  return status != null && runningStatuses.has(status);
+}
+
+export function isWorkspaceActiveStatus(status: string | null | undefined): boolean {
+  return isWorkspaceAttentionStatus(status) || isWorkspaceRunningStatus(status);
+}
 
 export type WorkspaceSessionActivity = {
   sessionId: string;
@@ -19,27 +40,62 @@ export type WorkspaceSessionActivity = {
   updatedAt: string;
 };
 
-export function workspaceSessionStatus(
-  session: WorkspaceSessionActivity,
-  now: number
-): string | null {
-  const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
-  const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
-  if (session.latestRunFailureKind && (!Number.isFinite(statusAt) || failureAt >= statusAt)) {
-    return session.latestRunFailureKind;
-  }
-  if (
-    (session.sessionStatus === 'busy' || session.sessionStatus === 'retry') &&
-    now - Date.parse(session.sessionStatusUpdatedAt ?? session.updatedAt) >=
-      WORKSPACE_STALE_STATUS_MS
-  )
-    return null;
-  return session.sessionStatus;
+export type WorkspaceStatusTimestampFields = {
+  sessionStatus: string | null | undefined;
+  sessionStatusUpdatedAt: string | null | undefined;
+  updatedAt: string | null | undefined;
+};
+
+export type WorkspaceSessionStatusFields = WorkspaceStatusTimestampFields & {
+  latestRunFailureKind: LatestRunFailureKind | null | undefined;
+  latestRunTerminalAt: string | null | undefined;
+};
+
+/**
+ * Only running statuses expire; attention statuses stay visible until they change.
+ * Falls back to the record's `updatedAt` when no status timestamp was recorded,
+ * matching the SQL `coalesce(status_updated_at, updated_at)` expression.
+ */
+export function isWorkspaceStatusStale(
+  session: WorkspaceStatusTimestampFields,
+  now = Date.now()
+): boolean {
+  if (!isWorkspaceRunningStatus(session.sessionStatus)) return false;
+  const observed = Date.parse(session.sessionStatusUpdatedAt ?? session.updatedAt ?? '');
+  return !Number.isFinite(observed) || now - observed >= WORKSPACE_STALE_STATUS_MS;
 }
 
-export function workspaceStatusPriority(status: string | null): number {
-  if (status === 'question' || status === 'permission') return 3;
-  if (status === 'busy' || status === 'retry') return 2;
+export function workspaceSessionStatus(
+  session: WorkspaceSessionStatusFields,
+  now = Date.now()
+): string | null {
+  const status = session.sessionStatus;
+  const failureAt = Date.parse(session.latestRunTerminalAt ?? '');
+  const statusAt = Date.parse(session.sessionStatusUpdatedAt ?? '');
+  if (session.latestRunFailureKind) {
+    const statusIsNewer =
+      Number.isFinite(statusAt) && (!Number.isFinite(failureAt) || statusAt > failureAt);
+    const activeStatusWithoutFailureTime =
+      !Number.isFinite(failureAt) && isWorkspaceActiveStatus(status);
+    if (!statusIsNewer && !activeStatusWithoutFailureTime) return session.latestRunFailureKind;
+  }
+  if (
+    isWorkspaceStatusStale(
+      {
+        sessionStatus: status,
+        sessionStatusUpdatedAt: session.sessionStatusUpdatedAt,
+        updatedAt: session.updatedAt,
+      },
+      now
+    )
+  )
+    return null;
+  return status ?? null;
+}
+
+export function workspaceStatusPriority(status: string | null | undefined): number {
+  if (isWorkspaceAttentionStatus(status)) return 3;
+  if (isWorkspaceRunningStatus(status)) return 2;
   if (isLatestRunFailureStatus(status)) return 1;
   return 0;
 }
@@ -79,6 +135,7 @@ export function aggregateWorkspaceActivity(
     statusUpdatedAt: selected?.sessionStatusUpdatedAt
       ? new Date(selected.sessionStatusUpdatedAt).toISOString()
       : null,
+    updatedAt: selected?.updatedAt ? new Date(selected.updatedAt).toISOString() : null,
     latestRunFailureKind: priority === 1 ? (selected?.latestRunFailureKind ?? null) : null,
     latestRunTerminalAt:
       priority === 1 && selected?.latestRunTerminalAt

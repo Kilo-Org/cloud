@@ -5,8 +5,17 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import {
   aggregateWorkspaceActivity,
+  isWorkspaceActiveStatus,
+  isWorkspaceAttentionStatus,
+  isWorkspaceRunningStatus,
+  isWorkspaceStatusStale,
   selectVisibleWorkspaceGroups,
   workspaceDestination,
+  workspaceSessionStatus,
+  workspaceStatusPriority,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_RUNNING_STATUSES,
   WORKSPACE_STALE_STATUS_MS,
   type WorkspaceSessionActivity,
 } from './workspace-activity';
@@ -28,6 +37,132 @@ function chat(
     ...values,
   };
 }
+
+it('defines the shared status sets and priority ordering', () => {
+  expect(WORKSPACE_ATTENTION_STATUSES).toEqual(['question', 'permission']);
+  expect(WORKSPACE_RUNNING_STATUSES).toEqual(['busy', 'retry']);
+  expect(WORKSPACE_ACTIVE_STATUSES).toEqual(['question', 'permission', 'busy', 'retry']);
+  for (const status of WORKSPACE_ATTENTION_STATUSES) {
+    expect(isWorkspaceAttentionStatus(status)).toBe(true);
+    expect(isWorkspaceRunningStatus(status)).toBe(false);
+    expect(isWorkspaceActiveStatus(status)).toBe(true);
+    expect(workspaceStatusPriority(status)).toBe(3);
+  }
+  for (const status of WORKSPACE_RUNNING_STATUSES) {
+    expect(isWorkspaceAttentionStatus(status)).toBe(false);
+    expect(isWorkspaceRunningStatus(status)).toBe(true);
+    expect(isWorkspaceActiveStatus(status)).toBe(true);
+    expect(workspaceStatusPriority(status)).toBe(2);
+  }
+  expect(isWorkspaceActiveStatus('failed')).toBe(false);
+  expect(workspaceStatusPriority('failed')).toBe(1);
+  expect(workspaceStatusPriority('system_interrupted')).toBe(1);
+  expect(workspaceStatusPriority('idle')).toBe(0);
+  expect(workspaceStatusPriority(null)).toBe(0);
+});
+
+it('expires only running statuses at exactly three hours using the updatedAt fallback', () => {
+  const cutoff = new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString();
+  for (const sessionStatus of WORKSPACE_RUNNING_STATUSES) {
+    expect(
+      isWorkspaceStatusStale(
+        { sessionStatus, sessionStatusUpdatedAt: null, updatedAt: cutoff },
+        now
+      )
+    ).toBe(true);
+    expect(
+      isWorkspaceStatusStale(
+        {
+          sessionStatus,
+          sessionStatusUpdatedAt: null,
+          updatedAt: new Date(now - WORKSPACE_STALE_STATUS_MS + 1).toISOString(),
+        },
+        now
+      )
+    ).toBe(false);
+    expect(
+      isWorkspaceStatusStale(
+        { sessionStatus, sessionStatusUpdatedAt: cutoff, updatedAt: new Date(now).toISOString() },
+        now
+      )
+    ).toBe(true);
+  }
+  for (const sessionStatus of WORKSPACE_ATTENTION_STATUSES) {
+    expect(
+      isWorkspaceStatusStale(
+        { sessionStatus, sessionStatusUpdatedAt: cutoff, updatedAt: cutoff },
+        now
+      )
+    ).toBe(false);
+  }
+  expect(
+    isWorkspaceStatusStale(
+      { sessionStatus: 'idle', sessionStatusUpdatedAt: null, updatedAt: cutoff },
+      now
+    )
+  ).toBe(false);
+  expect(
+    isWorkspaceStatusStale(
+      { sessionStatus: 'busy', sessionStatusUpdatedAt: null, updatedAt: null },
+      now
+    )
+  ).toBe(true);
+});
+
+it('resolves one visible status and suppresses superseded failures', () => {
+  const base = {
+    sessionStatusUpdatedAt: '2026-11-16T11:00:00Z',
+    latestRunFailureKind: null,
+    latestRunTerminalAt: null,
+    updatedAt: '2026-11-16T11:00:00Z',
+  } as const;
+  expect(
+    workspaceSessionStatus(
+      {
+        ...base,
+        sessionStatus: 'idle',
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: '2026-11-16T10:30:00Z',
+      },
+      now
+    )
+  ).toBe('idle');
+  expect(
+    workspaceSessionStatus(
+      {
+        ...base,
+        sessionStatus: 'busy',
+        sessionStatusUpdatedAt: null,
+        updatedAt: new Date(now - 1000).toISOString(),
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: null,
+      },
+      now
+    )
+  ).toBe('busy');
+  expect(
+    workspaceSessionStatus(
+      {
+        ...base,
+        sessionStatus: 'idle',
+        latestRunFailureKind: 'failed',
+        latestRunTerminalAt: '2026-11-16T11:30:00Z',
+      },
+      now
+    )
+  ).toBe('failed');
+  expect(
+    workspaceSessionStatus(
+      {
+        ...base,
+        sessionStatus: 'retry',
+        sessionStatusUpdatedAt: new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString(),
+        updatedAt: new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString(),
+      },
+      now
+    )
+  ).toBeNull();
+});
 
 it('ranks running above failure, and attention above running', () => {
   const rows = [

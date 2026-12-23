@@ -912,6 +912,24 @@ dynamic:
     expect(remaining).toBe(0);
   });
 
+  it('revokes the minted token and returns unavailable when revocation material cannot be persisted', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const encryptSpy = vi
+      .spyOn(crypto.subtle, 'encrypt')
+      .mockRejectedValueOnce(new Error('seal failed'));
+    try {
+      const { status, result } = await mint();
+      expect(status).toBe(503);
+      expect(result).toMatchObject({ status: 'unavailable' });
+    } finally {
+      encryptSpy.mockRestore();
+    }
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+  });
+
   it('revokes a pre-existing sealed entry without policyIdentityDigest on the first sweep, even with an unchanged policy', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

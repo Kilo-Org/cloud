@@ -798,11 +798,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       this.#failSlot(slot, deadline);
       return UNAVAILABLE;
     }
-    this.#db
-      .update(schema.githubAppToken)
-      .set({ state: 'minted', expiresAt: created.token.expiresAt })
-      .where(eq(schema.githubAppToken.slot, slot))
-      .run();
     try {
       const sealed: SealedPayload = await sealJson(await this.#tokenSealKey(), {
         token: created.token.token,
@@ -822,12 +817,29 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         this.#nextRevokeCheckAt = checkAt;
       }
     } catch (error) {
-      // The token is audited and handed over either way; only early revocation is lost.
-      console.error('sts: github app token revocation material could not be sealed', {
+      // Fail closed when revocation material cannot be persisted: revoke the live token, mark the
+      // slot failed, and return UNAVAILABLE instead of delivering an unrevocable installation token.
+      const revoked = await this.#github.revokeInstallationToken(created.token.token);
+      console.error('sts: github app token revocation material could not be persisted; revoking', {
         workload: caller.workload,
         reason: errorName(error),
+        revoked,
       });
+      await this.#auditFailed(
+        caller,
+        grant,
+        'late',
+        null,
+        `revocation material persistence failed: ${errorName(error)}`
+      );
+      this.#failSlot(slot, deadline);
+      return UNAVAILABLE;
     }
+    this.#db
+      .update(schema.githubAppToken)
+      .set({ state: 'minted', expiresAt: created.token.expiresAt })
+      .where(eq(schema.githubAppToken.slot, slot))
+      .run();
     return {
       status: 'minted',
       token: created.token.token,

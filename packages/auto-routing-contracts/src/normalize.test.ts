@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
+  estimateJsonLength,
   estimateRoutingTokens,
+  type ClassifierApiKind,
   normalizeClassifierInput,
+  normalizeRoutingRequest,
   redactProviderHints,
 } from './normalize';
 
@@ -34,6 +37,13 @@ describe('classifier input normalization', () => {
       { content: `<task>${' '.repeat(500_000)}`, prefix: '<task>' },
       { content: `<task>open${' '.repeat(500_000)}`, prefix: '<task>open' },
       { content: '<thinking>'.repeat(50_000), prefix: '<thinking>'.repeat(100) },
+      // Upstream stripping yields each stripped block as its own one-character
+      // chunk. An incomplete attribute opener and a leading `[label] Result:`
+      // prefix must keep scanning only newly appended input, not rescan the
+      // whole accumulated buffer on every pull.
+      { content: `<file ${'<thinking></thinking>'.repeat(45_000)}`, prefix: '<file' },
+      { content: `<file_content ${'<file></file>'.repeat(78_000)}`, prefix: '<file_content' },
+      { content: `[a]${'<thinking></thinking>'.repeat(45_000)}`, prefix: '[a]' },
     ];
 
     const started = performance.now();
@@ -1057,6 +1067,251 @@ describe('estimateRoutingTokens', () => {
     expect(estimateRoutingTokens([])).toBe(0);
     expect(estimateRoutingTokens(['x'.repeat(400)])).toBe(0);
     expect(estimateRoutingTokens({ messages: [['x'.repeat(400)]] })).toBe(0);
+  });
+});
+
+describe('estimateJsonLength', () => {
+  it('matches JSON.stringify length across JSON escape and edge cases', () => {
+    const values: unknown[] = [
+      '',
+      'plain text',
+      'quote" and \\ backslash',
+      '\u0000\u0001\u0008\u0009\u000a\u000c\u000d\u001f',
+      '\ud800 lone high',
+      '\udfff lone low',
+      '\ud800\udc00 valid pair',
+      'line\u2028separator',
+      0,
+      -0,
+      1.5,
+      1e21,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      true,
+      false,
+      null,
+      [],
+      [1, 'x', undefined, null, [true]],
+      { a: 1, b: 'x', c: undefined, d: [undefined, 2] },
+      { 'q"': '\n\t\\', nested: { list: [1, { ok: false }] } },
+    ];
+    for (const value of values) {
+      expect(estimateJsonLength(value), JSON.stringify(value)).toBe(JSON.stringify(value).length);
+    }
+  });
+
+  it('counts nested Anthropic tool_use and Gemini tool payloads exactly', () => {
+    const input = {
+      path: '/tmp/foo.ts',
+      meta: { nested: { flags: [true, false, null], text: 'x"\n\\' } },
+      list: [1, 2, { a: 'b' }],
+    };
+    const toolUse = { type: 'tool_use', id: 'tool-1', name: 'write', input };
+    const anthropicBody = {
+      model: 'claude-sonnet-4-20250514',
+      messages: [
+        { role: 'user', content: 'Read' },
+        { role: 'assistant', content: [toolUse] },
+      ],
+    };
+    expect(estimateRoutingTokens(anthropicBody)).toBe(
+      Math.round((4 + JSON.stringify(input).length) / 4)
+    );
+
+    const args = { nested: { path: '/tmp/foo.ts', values: [1, 'two', false] } };
+    const response = { result: { lines: [1, 2, 3], ok: true } };
+    const geminiBody = {
+      model: 'gemini',
+      systemInstruction: { parts: [{ text: 'abcd' }] },
+      contents: [
+        {
+          role: 'model',
+          parts: [
+            { functionCall: { name: 'read', args } },
+            { functionResponse: { name: 'read', response } },
+          ],
+        },
+      ],
+    };
+    expect(estimateRoutingTokens(geminiBody)).toBe(
+      Math.round((4 + JSON.stringify(args).length + JSON.stringify(response).length) / 4)
+    );
+  });
+});
+
+describe('normalizeRoutingRequest', () => {
+  const parityCases: Array<{ apiKind: ClassifierApiKind; body: unknown }> = [
+    {
+      apiKind: 'chat_completions',
+      body: {
+        model: '  anthropic/claude-sonnet-4  ',
+        stream: true,
+        tools: [{ type: 'function', function: { name: 'read' } }],
+        provider: { order: ['openai'], api_key: 'secret' },
+        providerOptions: { openrouter: { sort: 'price' } },
+        messages: [
+          { role: 'system', content: 'You are a coding agent.' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Inspect this screenshot.' },
+              { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+              {
+                type: 'tool_result',
+                tool_use_id: 'call-1',
+                content: [{ type: 'text', text: 'tool output text' }],
+              },
+            ],
+          },
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'call-1',
+                name: 'write',
+                input: { nested: { file: 'a.ts', lines: [1, 2, 3] }, quote: 'a"b' },
+              },
+            ],
+          },
+        ],
+        max_tokens: 128,
+      },
+    },
+    {
+      apiKind: 'responses',
+      body: {
+        model: 'openai/gpt-5-mini',
+        instructions: 'Follow the repository guide.',
+        input: [
+          { role: 'user', content: 'Look at the diagram.' },
+          {
+            role: 'user',
+            content: [{ type: 'input_image', image_url: 'https://example.com/b.png' }],
+          },
+          { type: 'function_call', name: 'read', arguments: '{"path":"a.ts"}' },
+          {
+            type: 'function_call_output',
+            call_id: 'call-1',
+            output: 'tool result text',
+          },
+          {
+            type: 'function_call_output',
+            call_id: 'call-2',
+            output: [
+              { type: 'input_image', image_url: 'https://example.com/c.png' },
+              { type: 'input_text', text: 'described' },
+            ],
+          },
+        ],
+        max_output_tokens: 64,
+      },
+    },
+    {
+      apiKind: 'messages',
+      body: {
+        model: 'anthropic/claude-sonnet-4',
+        system: [
+          { type: 'text', text: 'System prompt text.' },
+          { type: 'image', source: { type: 'base64', data: 'AA' } },
+        ],
+        messages: [
+          { role: 'user', content: 'Fix the bug.' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 't1', name: 'read', input: { depth: { x: [1, 2] } } },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 't1',
+                content: [{ type: 'text', text: 'file contents' }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      apiKind: 'generate_content',
+      body: {
+        model: 'opencode-go/gemini-4-argon',
+        systemInstruction: { parts: [{ text: 'Gemini system prompt.' }] },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: 'What is in this image?' },
+              { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+              { fileData: { mimeType: 'application/pdf', fileUri: 'gs://bucket/f.pdf' } },
+            ],
+          },
+          {
+            role: 'model',
+            parts: [
+              { functionCall: { name: 'read', args: { nested: { path: 'x.ts' } } } },
+              { functionResponse: { name: 'read', response: { ok: true, rows: [1, 2] } } },
+            ],
+          },
+        ],
+        generationConfig: { maxOutputTokens: 32 },
+      },
+    },
+  ];
+
+  it('matches the separate normalization, modality, and token helpers exactly', () => {
+    for (const { apiKind, body } of parityCases) {
+      const input = normalizeClassifierInput(apiKind, body);
+      expect(input).not.toBeNull();
+      expect(normalizeRoutingRequest(apiKind, body)).toEqual({
+        input,
+        requiredInputModalities: detectRequiredInputModalities(body),
+        promptTokensEstimate: estimateRoutingTokens(body),
+      });
+    }
+  });
+
+  it('preserves caller overrides while computing constraints from the body', () => {
+    const { apiKind, body } = parityCases[0]!;
+    const overrides = {
+      requestedModel: 'kilo-auto/free',
+      providerHints: { provider: { order: ['anthropic'] }, providerOptions: null },
+    };
+    expect(normalizeRoutingRequest(apiKind, body, overrides)).toEqual({
+      input: normalizeClassifierInput(apiKind, body, overrides),
+      requiredInputModalities: detectRequiredInputModalities(body),
+      promptTokensEstimate: estimateRoutingTokens(body),
+    });
+  });
+
+  it('rejects the same invalid shapes as normalizeClassifierInput', () => {
+    const invalidBodies: Array<[ClassifierApiKind, unknown]> = [
+      ['chat_completions', null],
+      ['chat_completions', 'not an object'],
+      ['chat_completions', { model: 'auto' }],
+      ['chat_completions', { model: '   ', messages: [] }],
+      ['chat_completions', { model: 'm', stream: 'yes', messages: [] }],
+      ['chat_completions', { model: 'm', tools: {}, messages: [] }],
+      ['chat_completions', { model: 'm', messages: [{ role: 1 }] }],
+      ['chat_completions', { model: 'm', messages: [null] }],
+      ['messages', { model: 'm', messages: 'nope' }],
+      ['responses', { model: '' }],
+      ['generate_content', { model: 'm', contents: [{ role: 1 }] }],
+      [
+        'generate_content',
+        { model: 'm', contents: [{ role: 'user', parts: [] }], systemInstruction: null },
+      ],
+      ['generate_content', { model: 'm' }],
+    ];
+    for (const [apiKind, body] of invalidBodies) {
+      expect(normalizeClassifierInput(apiKind, body)).toBeNull();
+      expect(normalizeRoutingRequest(apiKind, body)).toBeNull();
+    }
   });
 });
 

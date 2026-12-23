@@ -224,6 +224,18 @@ export type GcpKmsDekCacheOptions = {
   now?: () => number;
 };
 
+/**
+ * Plaintext-DEK cache shared across decrypters in one isolate. Keys are the
+ * `(kmsKeyVersionName, wrappedDek, sha256(aad))` tuple; `get` hands the caller
+ * its own copy so it can zero that copy after opening the payload.
+ */
+export type GcpKmsDekCache = {
+  get(key: string): Uint8Array<ArrayBuffer> | undefined;
+  set(key: string, dek: Uint8Array<ArrayBuffer>): void;
+  delete(key: string): void;
+  clear(): void;
+};
+
 export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
   /**
    * Opt-in plaintext-DEK cache. Bounded by `maxEntries` and `ttlMs`; the default
@@ -231,6 +243,11 @@ export type GcpKmsDecrypterOptions = GcpKmsCommonOptions & {
    * and AAD, and the cache hands each caller its own copy.
    */
   dekCache?: GcpKmsDekCacheOptions;
+  /**
+   * Opt-in shared plaintext-DEK cache for runtimes without timer `unref`. The
+   * caller owns its bounds, expiry, and invalidation.
+   */
+  dekCacheStore?: GcpKmsDekCache;
 };
 
 const commonOptionsSchema = z.object({
@@ -615,6 +632,80 @@ function assertTimerUnrefSupport(): void {
   }
 }
 
+/**
+ * Bounded LRU/TTL DEK cache that needs no timers, so it works on Cloudflare
+ * Workers. Expired entries are swept lazily on access; every removed DEK copy
+ * is zeroed.
+ */
+export function createGcpKmsDekCache(options: GcpKmsDekCacheOptions): GcpKmsDekCache {
+  const parsed = dekCacheOptionsSchema.safeParse(options);
+  if (!parsed.success) {
+    throw new GcpKmsConfigurationError(
+      `Invalid DEK cache options: ${describeIssues(parsed.error)}`
+    );
+  }
+  const { ttlMs, maxEntries } = parsed.data;
+  const now = parsed.data.now ?? (() => performance.now());
+  const entries = new Map<string, { dek: Uint8Array<ArrayBuffer>; expiresAt: number }>();
+
+  function drop(key: string): void {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entry.dek.fill(0);
+    entries.delete(key);
+  }
+
+  function sweepExpired(): void {
+    const current = now();
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= current) drop(key);
+    }
+  }
+
+  return {
+    get(key) {
+      sweepExpired();
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      // Refresh insertion order so the bound evicts the least recently used.
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.dek.slice();
+    },
+    set(key, dek) {
+      sweepExpired();
+      drop(key);
+      if (entries.size >= maxEntries) {
+        const oldest = entries.keys().next();
+        if (!oldest.done) drop(oldest.value);
+      }
+      entries.set(key, { dek: dek.slice(), expiresAt: now() + ttlMs });
+    },
+    delete(key) {
+      drop(key);
+    },
+    clear() {
+      for (const entry of entries.values()) entry.dek.fill(0);
+      entries.clear();
+    },
+  };
+}
+
+/**
+ * Cache key for an envelope under its bound AAD, matching the key the decrypter
+ * uses. Exported so callers that own a shared cache can invalidate one entry.
+ */
+export async function getGcpKmsDekCacheKey(
+  envelope: Pick<GcpKmsEnvelope, 'kmsKeyVersionName' | 'wrappedDek'>,
+  aad: string
+): Promise<string> {
+  return cacheKeyOf(
+    envelope.kmsKeyVersionName,
+    envelope.wrappedDek,
+    await aadFingerprint(aadBytes(aad))
+  );
+}
+
 function createDekCache(options: GcpKmsDekCacheOptions): DekCache {
   const parsed = dekCacheOptionsSchema.safeParse(options);
   if (!parsed.success) {
@@ -813,7 +904,8 @@ export function createGcpKmsEncrypter(options: GcpKmsCommonOptions): GcpKmsEncry
 export function createGcpKmsDecrypter(options: GcpKmsDecrypterOptions): GcpKmsDecrypter {
   const transport = createKmsTransport(options);
   const { keyName } = transport;
-  const cache = options.dekCache ? createDekCache(options.dekCache) : undefined;
+  const cache =
+    options.dekCacheStore ?? (options.dekCache ? createDekCache(options.dekCache) : undefined);
 
   return Object.freeze({
     scheme: GCP_KMS_ENVELOPE_SCHEME,

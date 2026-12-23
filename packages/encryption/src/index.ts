@@ -54,6 +54,8 @@ export {
   isGcpKmsEnvelope,
   classifyEnvelope,
   decryptDualEnvelope,
+  createGcpKmsDekCache,
+  getGcpKmsDekCacheKey,
   encryptedEnvelopeSchema,
   anyEncryptedEnvelopeSchema,
   aadBoundGcpKmsEnvelopeSchema,
@@ -85,6 +87,7 @@ export type {
   GcpFederatedBinding,
   GcpKmsDecrypterOptions,
   GcpKmsDekCacheOptions,
+  GcpKmsDekCache,
   EnvelopeClassification,
   DualEnvelopeDecryptOptions,
 } from './gcp-kms';

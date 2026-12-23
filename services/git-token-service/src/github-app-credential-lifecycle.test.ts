@@ -7,6 +7,7 @@ import {
   GitHubCredentialTemporaryError,
   type AuthorizationRow,
 } from './github-app-credential-lifecycle.js';
+import { clearGitTokenKmsDekCache } from './kms-envelope';
 import {
   fakeKmsBinding,
   forbiddenSts,
@@ -61,6 +62,7 @@ function lifecycle(): TestLifecycle {
 const fetchMock = vi.fn();
 beforeEach(() => {
   fetchMock.mockReset();
+  clearGitTokenKmsDekCache();
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -107,6 +109,28 @@ describe('GitHub App credential reads', () => {
     await expect(service.decrypt(row, 'access')).resolves.toBe('ghu_access');
     await expect(service.decrypt(row, 'refresh')).resolves.toBe('ghr_refresh');
     await expect(service.decrypt(row, 'signing_key')).resolves.toBe('ssh-signing-key');
+    expect(reads).toEqual([]);
+  });
+
+  it('unwraps a repeated KMS credential once and still rejects a tampered payload', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const access = await kms.seal('ghu_access', credentialAad('access'));
+    const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+    kms.calls.length = 0;
+
+    await expect(service.decrypt(authorizationRow({ access }), 'access')).resolves.toBe(
+      'ghu_access'
+    );
+    await expect(service.decrypt(authorizationRow({ access }), 'access')).resolves.toBe(
+      'ghu_access'
+    );
+    expect(kms.calls.filter(call => call.url.endsWith(':decrypt'))).toHaveLength(1);
+
+    await expect(
+      service.decrypt(authorizationRow({ access: tamperKmsEnvelope(access) }), 'access')
+    ).rejects.toEqual(reason('credential_unreadable'));
+    expect(kms.calls.filter(call => call.url.endsWith(':decrypt'))).toHaveLength(1);
     expect(reads).toEqual([]);
   });
 

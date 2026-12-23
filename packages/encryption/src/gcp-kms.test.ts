@@ -12,6 +12,7 @@ import {
   buildAwsEc2PutSecretAad,
   classifyEnvelope,
   createGcpKmsDecrypter,
+  createGcpKmsDekCache,
   createGcpKmsEncrypter,
   crc32c,
   decryptDualEnvelope,
@@ -1067,6 +1068,53 @@ describe('bounded DEK cache', () => {
     await expect(decrypt.decrypt(first.raw, AAD)).resolves.toBe('first');
 
     expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(3);
+  });
+
+  test('uses a bounded shared store without timer unref support', async () => {
+    const mock = createKmsMock();
+    const first = await sampleEnvelope(mock, 'first');
+    const second = await sampleEnvelope(mock, 'second');
+    const store = createGcpKmsDekCache({ ttlMs: 60_000, maxEntries: 1 });
+    vi.stubGlobal('setTimeout', () => 42 as unknown as ReturnType<typeof setTimeout>);
+    try {
+      const make = () =>
+        createGcpKmsDecrypter({
+          keyName: KEY_NAME,
+          getAccessToken: tokenSource(),
+          fetch: mock.fetch,
+          baseRetryDelayMs: 0,
+          dekCacheStore: store,
+        });
+
+      await make().decrypt(first.raw, AAD);
+      await make().decrypt(first.raw, AAD);
+      expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(1);
+
+      await make().decrypt(second.raw, AAD);
+      await make().decrypt(first.raw, AAD);
+      expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(3);
+
+      store.clear();
+      await make().decrypt(first.raw, AAD);
+      expect(mock.calls.filter(call => call.operation === 'decrypt')).toHaveLength(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('expires store entries lazily and hands callers their own copy', () => {
+    let clock = 1_000;
+    const store = createGcpKmsDekCache({ ttlMs: 1_000, maxEntries: 2, now: () => clock });
+    const dek = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+
+    store.set('entry', dek);
+    const copy = store.get('entry');
+    expect(copy).toEqual(dek);
+    copy?.fill(0);
+    expect(store.get('entry')).toEqual(dek);
+
+    clock += 1_001;
+    expect(store.get('entry')).toBeUndefined();
   });
 
   test('refuses a DEK cache when the runtime timer cannot unref', () => {

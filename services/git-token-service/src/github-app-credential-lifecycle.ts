@@ -12,7 +12,11 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
-import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  invalidateGitTokenKmsEnvelopeDek,
+  prepareGitTokenKmsSeals,
+} from './kms-envelope.js';
 import {
   readDevRsaPrivateKey,
   readGitTokenServiceSecret,
@@ -410,6 +414,18 @@ export class GitHubAppCredentialLifecycle {
     return `github-user-authorization:v1:${authorization.kilo_user_id}:${authorization.github_app_type}:${authorization.github_user_id}:${kind}`;
   }
 
+  /** Drops cached DEKs for the stored credentials this row is about to replace or remove. */
+  private async invalidateCachedCredentialDeks(authorization: AuthorizationRow): Promise<void> {
+    for (const kind of ['access', 'refresh', 'signing_key'] as const) {
+      const ciphertext = this.storedCiphertext(authorization, kind);
+      if (ciphertext === null) continue;
+      await invalidateGitTokenKmsEnvelopeDek(
+        ciphertext,
+        this.getCredentialAad(authorization, kind)
+      );
+    }
+  }
+
   protected decodePemKey(encodedKey: string): string {
     const pemKey = Buffer.from(encodedKey, 'base64').toString('utf8');
     if (!pemKey) {
@@ -658,7 +674,10 @@ export class GitHubAppCredentialLifecycle {
         )
       )
       .returning();
-    if (updated) return 'refreshed';
+    if (updated) {
+      await this.invalidateCachedCredentialDeks(candidate);
+      return 'refreshed';
+    }
 
     const [winner] = await tx
       .select()
@@ -789,6 +808,7 @@ export class GitHubAppCredentialLifecycle {
         .limit(1);
       return current ? { authorization: current, accessToken: null } : null;
     }
+    await this.invalidateCachedCredentialDeks(authorization);
     return { authorization: updated, accessToken: data.access_token };
   }
 
@@ -818,8 +838,10 @@ export class GitHubAppCredentialLifecycle {
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
       if (remaining) throw new Error('GitHub authorization changed during disconnect');
+      await this.invalidateCachedCredentialDeks(authorization);
       return;
     }
+    await this.invalidateCachedCredentialDeks(authorization);
     if (current?.kmsKeyArn) {
       await db
         .insert(github_signing_key_cleanups)
@@ -867,5 +889,6 @@ export class GitHubAppCredentialLifecycle {
           .onConflictDoNothing();
       }
     });
+    await this.invalidateCachedCredentialDeks(authorization);
   }
 }

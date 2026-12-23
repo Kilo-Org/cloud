@@ -1,17 +1,29 @@
 import {
   createGcpKmsDecrypter,
+  createGcpKmsDekCache,
   createGcpKmsEncrypter,
   GcpKmsError,
   GcpKmsIntegrityError,
+  getGcpKmsDekCacheKey,
   KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
+  type GcpKmsDekCache,
   type GcpKmsEncrypter,
   type GcpKmsEnvelope,
   type PreparedGcpKmsSeal,
 } from '@kilocode/encryption';
 
 export const GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME = KILO_KMS_KEY_NAMES['scm-oauth'];
+
+const GIT_TOKEN_KMS_DEK_CACHE_TTL_MS = 5 * 60 * 1000;
+const GIT_TOKEN_KMS_DEK_CACHE_MAX_ENTRIES = 1024;
+
+/** Per-isolate bounded DEK cache shared by KMS envelope reads. */
+const gitTokenKmsDekCache = createGcpKmsDekCache({
+  ttlMs: GIT_TOKEN_KMS_DEK_CACHE_TTL_MS,
+  maxEntries: GIT_TOKEN_KMS_DEK_CACHE_MAX_ENTRIES,
+});
 
 type KmsEnv = Pick<CloudflareEnv, 'KMS_GCP'>;
 
@@ -25,12 +37,39 @@ export function createGitTokenKmsEncrypter(env: KmsEnv): GcpKmsEncrypter | null 
 }
 
 /** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
-export function createGitTokenKmsDecrypter(env: KmsEnv): GcpKmsDecrypter | null {
+export function createGitTokenKmsDecrypter(
+  env: KmsEnv,
+  dekCacheStore?: GcpKmsDekCache
+): GcpKmsDecrypter | null {
   if (!env.KMS_GCP) return null;
   return createGcpKmsDecrypter({
     keyName: GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
     federatedBinding: env.KMS_GCP,
+    ...(dekCacheStore ? { dekCacheStore } : {}),
   });
+}
+
+/** Drops the cached DEK for one KMS envelope/AAD pair, if present. */
+export async function invalidateGitTokenKmsEnvelopeDek(
+  ciphertext: string,
+  aad: string
+): Promise<void> {
+  let envelope: GcpKmsEnvelope;
+  try {
+    envelope = parseGcpKmsEnvelope(ciphertext);
+  } catch {
+    return;
+  }
+  try {
+    gitTokenKmsDekCache.delete(await getGcpKmsDekCacheKey(envelope, aad));
+  } catch {
+    // A malformed AAD cannot have produced a cache entry.
+  }
+}
+
+/** Drops every cached DEK in this isolate. */
+export function clearGitTokenKmsDekCache(): void {
+  gitTokenKmsDekCache.clear();
 }
 
 /**
@@ -78,7 +117,7 @@ export async function decryptGitTokenKmsEnvelope(
 
   try {
     // Construction validates the binding; a malformed one is a configuration error.
-    const decrypter = createGitTokenKmsDecrypter(env);
+    const decrypter = createGitTokenKmsDecrypter(env, gitTokenKmsDekCache);
     if (!decrypter) return kmsDecryptFailure({ status: 'configuration_error' }, 'binding_missing');
     return { status: 'available', plaintext: await decrypter.decrypt(envelope, aad) };
   } catch (error) {

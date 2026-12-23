@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
+  clearGitTokenKmsDekCache,
   createGitTokenKmsDecrypter,
   createGitTokenKmsEncrypter,
   decryptGitTokenKmsEnvelope,
   GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
+  invalidateGitTokenKmsEnvelopeDek,
 } from './kms-envelope';
 import {
   fakeKmsBinding,
@@ -44,6 +46,10 @@ describe('git-token-service KMS envelope factories', () => {
 
 describe('decryptGitTokenKmsEnvelope', () => {
   const aad = 'scm-oauth:v1:user-1';
+  const decryptCalls = (kms: ReturnType<typeof fakeKmsBinding>) =>
+    kms.calls.filter(call => call.url.endsWith(':decrypt'));
+
+  beforeEach(() => clearGitTokenKmsDekCache());
 
   it('opens an envelope sealed under the same AAD', async () => {
     const kms = fakeKmsBinding();
@@ -52,6 +58,42 @@ describe('decryptGitTokenKmsEnvelope', () => {
     const result = await decryptGitTokenKmsEnvelope({ KMS_GCP: kms.binding }, envelope, aad);
 
     expect(result).toEqual({ status: 'available', plaintext: 'gho_secret' });
+  });
+
+  it('unwraps a repeated envelope once while re-authenticating the payload locally', async () => {
+    const kms = fakeKmsBinding();
+    const envelope = await kms.seal('gho_secret', aad);
+    const env = { KMS_GCP: kms.binding };
+    kms.calls.length = 0;
+
+    await expect(decryptGitTokenKmsEnvelope(env, envelope, aad)).resolves.toEqual({
+      status: 'available',
+      plaintext: 'gho_secret',
+    });
+    await expect(decryptGitTokenKmsEnvelope(env, envelope, aad)).resolves.toEqual({
+      status: 'available',
+      plaintext: 'gho_secret',
+    });
+    expect(decryptCalls(kms)).toHaveLength(1);
+
+    expect(await decryptGitTokenKmsEnvelope(env, tamperKmsEnvelope(envelope), aad)).toEqual({
+      status: 'unreadable',
+      proof: 'stored_envelope',
+    });
+    expect(decryptCalls(kms)).toHaveLength(1);
+
+    expect(await decryptGitTokenKmsEnvelope(env, envelope, 'scm-oauth:v1:user-2')).toEqual({
+      status: 'unreadable',
+      proof: 'kms_rejected',
+    });
+    expect(decryptCalls(kms)).toHaveLength(2);
+
+    await invalidateGitTokenKmsEnvelopeDek(envelope, aad);
+    await expect(decryptGitTokenKmsEnvelope(env, envelope, aad)).resolves.toEqual({
+      status: 'available',
+      plaintext: 'gho_secret',
+    });
+    expect(decryptCalls(kms)).toHaveLength(3);
   });
 
   it('proves a row unreadable only from the stored envelope or a Cloud KMS 400', async () => {

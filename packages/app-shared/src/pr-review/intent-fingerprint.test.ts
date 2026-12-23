@@ -1,8 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { prIntentFingerprint } from './intent-fingerprint';
+import { PR_OPERATION_SETTLED_EVENT, ANALYTICS_EVENT_SCHEMAS } from '../analytics/event-map';
+import { PR_INTENTS, prIntentFingerprint, type PrLedgerIntent } from './intent-fingerprint';
 
 const SHA = 'a'.repeat(40);
+
+describe('PR_INTENTS', () => {
+  it('is the single vocabulary for ledger intents and the analytics schema', () => {
+    expectTypeOf<(typeof PR_INTENTS)[number]>().toEqualTypeOf<PrLedgerIntent>();
+    expect(PR_INTENTS).toEqual([
+      'merge',
+      'submit_review',
+      'create_review_comment',
+      'reply_comment',
+      'add_pr_comment',
+      'resolve_thread',
+      'unresolve_thread',
+      'enable_auto_merge',
+      'disable_auto_merge',
+    ]);
+    const schema = ANALYTICS_EVENT_SCHEMAS[PR_OPERATION_SETTLED_EVENT];
+    for (const intent of PR_INTENTS) {
+      expect(
+        schema.safeParse({
+          surface: 'pr',
+          intent,
+          duration_ms: 1,
+          outcome: 'completed',
+          source: 'server',
+          phase: 'terminal',
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      schema.safeParse({
+        surface: 'pr',
+        intent: 'unknown_intent',
+        duration_ms: 1,
+        outcome: 'completed',
+        source: 'server',
+        phase: 'terminal',
+      }).success
+    ).toBe(false);
+  });
+});
 
 const COMMENT_INPUT = {
   owner: 'octocat',

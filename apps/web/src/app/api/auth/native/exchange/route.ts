@@ -225,6 +225,8 @@ async function getSessionAuth(request: Request) {
     return {
       user: null,
       authFailedResponse: NextResponse.json({ error: 'Invalid origin' }, { status: 403 }),
+      refusedAccount: undefined,
+      refusalReason: undefined,
     };
   }
 

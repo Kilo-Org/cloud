@@ -488,6 +488,7 @@ async function resolveUtsBrowserSession(
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
+        refusedAccount: { id: user.id, email: user.google_user_email ?? null },
       });
       return browserAdmissionFailure(
         utsRefusal(

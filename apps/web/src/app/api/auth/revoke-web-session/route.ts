@@ -202,7 +202,8 @@ export async function POST(request: Request) {
       // revocation from a confirmed global sign-out. For a bound local-only retry, settle without
       // emitting `Set-Cookie` expirations so a late response cannot clear a replacement NextAuth
       // cookie from another tab.
-      attempt.failureReason = auth.refusalReason ?? 'no_session';
+      attempt.failureReason =
+        auth.refusalReason ?? (auth.authorizationRefused ? 'authorization_refused' : 'no_session');
       if (localOnly) {
         return localNoSessionResponse();
       }

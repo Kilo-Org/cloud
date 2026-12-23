@@ -279,6 +279,44 @@ it('clears a non-empty search via Escape and skips navigation when already empty
   expect(mockPush).toHaveBeenCalledTimes(1);
 });
 
+it('preserves keystrokes typed after a debounced push before navigation settles', async () => {
+  const input = searchInput();
+  await act(async () => {
+    setInputValue(input, 'gpt');
+  });
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    setInputValue(input, 'gpt-5');
+  });
+  expect(searchInput().value).toBe('gpt-5');
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('gpt-5');
+
+  await advanceTimers(DEBOUNCE_MS);
+  expect(mockPush).toHaveBeenCalledTimes(2);
+  expect(parsedPushUrl(1).searchParams.get('search')).toBe('gpt-5');
+});
+
+it('does not reschedule a duplicate clear before navigation settles', async () => {
+  await rerenderWithSearchParams(new URLSearchParams('search=claude&page=3'));
+
+  await act(async () => {
+    clearButton().click();
+  });
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+
+  await rerenderWithSearchParams(parsedPushUrl().searchParams);
+  expect(searchInput().value).toBe('');
+  await advanceTimers(DEBOUNCE_MS * 2);
+  expect(mockPush).toHaveBeenCalledTimes(1);
+});
+
 it('cancels a pending debounce when unmounted', async () => {
   const input = searchInput();
   await act(async () => {

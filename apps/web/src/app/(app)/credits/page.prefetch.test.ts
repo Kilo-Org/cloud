@@ -10,34 +10,43 @@ const mockGetUserFromAuthOrRedirect =
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreditsPageClient = jest.fn(() => null);
-const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
-  user: {
-    getCreditBlocks: {
-      queryOptions: () => ({
-        queryKey: ['creditBlocks'],
-        queryFn: () => Promise.resolve({ totalBalance_mUsd: 0 }),
-      }),
+function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
+  const run = <T>(value: T): Promise<T> => {
+    if (options.hang) return new Promise<T>(() => {});
+    if (options.reject !== undefined) return Promise.reject(options.reject);
+    return Promise.resolve(value);
+  };
+  return {
+    user: {
+      getCreditBlocks: {
+        queryOptions: () => ({
+          queryKey: ['creditBlocks'],
+          queryFn: () => run({ totalBalance_mUsd: 0 }),
+        }),
+      },
+      getCreditPurchaseHistory: {
+        queryOptions: (_input: unknown) => ({
+          queryKey: ['purchaseHistory', 0],
+          queryFn: () => run({ entries: [], nextCursor: null, previousCursor: null }),
+        }),
+      },
+      getCreditGrantHistory: {
+        queryOptions: (_input: unknown) => ({
+          queryKey: ['creditGrants'],
+          queryFn: () => run({ grants: [], hasMore: false }),
+        }),
+      },
+      getPaidCreditPolicy: {
+        queryOptions: () => ({
+          queryKey: ['policy'],
+          queryFn: () => run({ creditExpiryPolicy: 'one_year' }),
+        }),
+      },
     },
-    getCreditPurchaseHistory: {
-      queryOptions: (_input: unknown) => ({
-        queryKey: ['purchaseHistory', 0],
-        queryFn: () => Promise.resolve({ entries: [], nextCursor: null, previousCursor: null }),
-      }),
-    },
-    getCreditGrantHistory: {
-      queryOptions: (_input: unknown) => ({
-        queryKey: ['creditGrants'],
-        queryFn: () => Promise.resolve({ grants: [], hasMore: false }),
-      }),
-    },
-    getPaidCreditPolicy: {
-      queryOptions: () => ({
-        queryKey: ['policy'],
-        queryFn: () => Promise.resolve({ creditExpiryPolicy: 'one_year' }),
-      }),
-    },
-  },
-}));
+  };
+}
+
+const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => makeProxy());
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
@@ -91,7 +100,10 @@ describe('CreditsPage prefetch', () => {
     expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/credits'
     );
-    expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
+      expect.objectContaining({ ctx: { user: { id: 'user-1' } } })
+    );
     expect(hydratedQueryData(page, ['creditBlocks'])).toEqual({ totalBalance_mUsd: 0 });
     expect(hydratedQueryData(page, ['purchaseHistory', 0])).toEqual({
       entries: [],
@@ -112,14 +124,16 @@ describe('CreditsPage prefetch', () => {
 
     await expect(CreditsPage()).rejects.toBe(redirectSentinel);
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
   });
 
-  it('renders the client page without hydration when prefetch context fails', async () => {
-    mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
+  it('renders the client page without hydration when a prefetch query fails', async () => {
+    const failure = new Error('query unavailable');
+    mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ reject: failure }));
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
     );
@@ -127,9 +141,11 @@ describe('CreditsPage prefetch', () => {
   });
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
-    'does not report expected %s refusals from the prefetch context to Sentry',
+    'does not report expected %s refusals from prefetch queries to Sentry',
     async code => {
-      mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
+      mockCreateTRPCOptionsProxy.mockImplementationOnce(() =>
+        makeProxy({ reject: new TRPCError({ code }) })
+      );
       const CreditsPage = await loadPage();
       const page = await CreditsPage();
 
@@ -141,9 +157,9 @@ describe('CreditsPage prefetch', () => {
     }
   );
 
-  it('reports SERVICE_UNAVAILABLE from the prefetch context so backend outages stay visible', async () => {
+  it('reports SERVICE_UNAVAILABLE from prefetch queries so backend outages stay visible', async () => {
     const outage = new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
-    mockCreateTRPCContext.mockRejectedValue(outage);
+    mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ reject: outage }));
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
@@ -154,28 +170,19 @@ describe('CreditsPage prefetch', () => {
     expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
   });
 
-  it('skips prefetch when the timeout elapses before the context resolves', async () => {
+  it('returns the page when the timeout elapses before prefetch queries resolve', async () => {
     jest.useFakeTimers();
     try {
-      let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
-      mockCreateTRPCContext.mockImplementation(
-        () =>
-          new Promise(resolve => {
-            resolveContext = resolve;
-          })
-      );
+      mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ hang: true }));
       const CreditsPage = await loadPage();
       const pagePromise = CreditsPage();
 
       await jest.advanceTimersByTimeAsync(0);
-      expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+      expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
-      resolveContext({ user: { id: 'user-1' } });
-      await jest.advanceTimersByTimeAsync(0);
 
-      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
       expect(hydratedQueryData(page, ['purchaseHistory', 0])).toBeUndefined();

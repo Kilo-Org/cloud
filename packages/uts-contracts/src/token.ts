@@ -50,6 +50,12 @@ export const UTS_MAX_TOKENS_PER_CALL = 8;
 /** The JWS `typ` of every UTS access token (RFC 9068, section 2.1). */
 export const UTS_ACCESS_TOKEN_TYPE = ACCESS_TOKEN_TYPE;
 
+/** Design 5.3 first-party refresh lifetimes by client class: idle window and absolute cap. */
+export const FIRST_PARTY_REFRESH_LIFETIMES = {
+  desktop: { idleDays: 30, absoluteDays: 180 },
+  mobile: { idleDays: 60, absoluteDays: 365 },
+} as const;
+
 /** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
 export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
 

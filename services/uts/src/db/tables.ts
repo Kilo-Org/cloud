@@ -1,14 +1,4 @@
-import {
-  firstPartyClient,
-  KILO_API_HOME_WIDGET_SCOPE,
-  KILO_MOBILE_CLIENT_ID,
-  UTS_ATTESTATION_TYPES,
-  UTS_NOTICE_ATTEMPT_OUTCOMES,
-  UTS_NOTICE_DELIVERY_STATES,
-  UTS_NOTICE_KINDS,
-  UTS_SIGN_IN_PROVIDERS,
-  UTS_TICKET_PURPOSES,
-} from '@kilocode/uts-contracts';
+import * as Uts from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -46,6 +36,10 @@ import {
 import type { FeedEntry } from '../revocation/entries';
 import * as clientLimits from '../third-party/limits';
 
+const daysInterval = (days: number) => sql.raw(`'${days} days'::interval`);
+const clockInterval = (seconds: number) =>
+  sql.raw(`'${new Date(seconds * 1000).toISOString().slice(11, 19)}'::interval`);
+
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
 export const attestationState = uts.enum('attestation_state', [
@@ -54,7 +48,7 @@ export const attestationState = uts.enum('attestation_state', [
   'refused',
   'exempt',
 ]);
-export const attestationType = uts.enum('attestation_type', UTS_ATTESTATION_TYPES);
+export const attestationType = uts.enum('attestation_type', Uts.UTS_ATTESTATION_TYPES);
 export const authMethod = uts.enum('auth_method', [
   'oauth',
   'sso',
@@ -67,9 +61,11 @@ export const authMethod = uts.enum('auth_method', [
   'legacy_session',
 ]);
 export const botKeyStatus = uts.enum('bot_key_status', ['active', 'flagged', 'kept', 'revoked']);
-const mobileCatalogClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
+const mobileCatalogClient = Uts.firstPartyClient(Uts.KILO_MOBILE_CLIENT_ID);
 if (mobileCatalogClient?.kind !== 'public_native') {
-  throw new Error(`first-party client ${KILO_MOBILE_CLIENT_ID} is not in the contracts catalog`);
+  throw new Error(
+    `first-party client ${Uts.KILO_MOBILE_CLIENT_ID} is not in the contracts catalog`
+  );
 }
 /** The client class of the mobile app's first-party client, derived from `@kilocode/uts-contracts`. */
 export const KILO_MOBILE_CLIENT_CLASS = mobileCatalogClient.clientClass;
@@ -116,10 +112,13 @@ export const gatedAction = uts.enum('gated_action', [
   'oidc_policy_create',
 ]);
 export const grantStatus = uts.enum('grant_status', ['active', 'revoked']);
-export const noticeAttemptOutcome = uts.enum('notice_attempt_outcome', UTS_NOTICE_ATTEMPT_OUTCOMES);
+export const noticeAttemptOutcome = uts.enum(
+  'notice_attempt_outcome',
+  Uts.UTS_NOTICE_ATTEMPT_OUTCOMES
+);
 export const noticeChannel = uts.enum('notice_channel', ['push', 'email', 'in_app']);
-export const noticeDelivery = uts.enum('notice_delivery', UTS_NOTICE_DELIVERY_STATES);
-export const noticeKind = uts.enum('notice_kind', UTS_NOTICE_KINDS);
+export const noticeDelivery = uts.enum('notice_delivery', Uts.UTS_NOTICE_DELIVERY_STATES);
+export const noticeKind = uts.enum('notice_kind', Uts.UTS_NOTICE_KINDS);
 export const revocationKind = uts.enum('revocation_kind', [
   'subject',
   'session',
@@ -158,7 +157,7 @@ export const revokeReason = uts.enum('revoke_reason', [
 export const sandboxGrantStatus = uts.enum('sandbox_grant_status', ['active', 'ended']);
 export const sessionStatus = uts.enum('session_status', ['active', 'revoked']);
 export const signInIntent = uts.enum('sign_in_intent', ['sign_in', 'link']);
-export const signInProvider = uts.enum('sign_in_provider', UTS_SIGN_IN_PROVIDERS);
+export const signInProvider = uts.enum('sign_in_provider', Uts.UTS_SIGN_IN_PROVIDERS);
 export const signInSessionKind = uts.enum('sign_in_session_kind', ['browser', 'device']);
 export const stepUpPurpose = uts.enum('step_up_purpose', ['gate', 'admin']);
 export const subjectOperation = uts.enum('subject_operation', [
@@ -181,7 +180,7 @@ export const REVOKING_TOMBSTONE_OPERATIONS = [
 ] as const satisfies readonly (typeof subjectOperation.enumValues)[number][];
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
-  ...UTS_TICKET_PURPOSES,
+  ...Uts.UTS_TICKET_PURPOSES,
 ] as const);
 export const webauthnCeremony = uts.enum('webauthn_ceremony', [
   'registration',
@@ -851,12 +850,12 @@ export const refreshGrants = uts.table(
       'refresh_grants_lifetime',
       sql`((expires_at > created_at) AND (expires_at <= (created_at +
 CASE client_class
-    WHEN 'desktop'::uts.client_class THEN '180 days'::interval
-    ELSE '365 days'::interval
+    WHEN 'desktop'::uts.client_class THEN ${daysInterval(Uts.FIRST_PARTY_REFRESH_LIFETIMES.desktop.absoluteDays)}
+    ELSE ${daysInterval(Uts.FIRST_PARTY_REFRESH_LIFETIMES.mobile.absoluteDays)}
 END)) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_used_at +
 CASE client_class
-    WHEN 'desktop'::uts.client_class THEN '30 days'::interval
-    ELSE '60 days'::interval
+    WHEN 'desktop'::uts.client_class THEN ${daysInterval(Uts.FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays)}
+    ELSE ${daysInterval(Uts.FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays)}
 END)))`
     ),
     check(
@@ -869,7 +868,7 @@ END)))`
     ),
     check(
       'refresh_grants_widget_shape',
-      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = ${sql.raw(`'${KILO_MOBILE_CLIENT_CLASS}'`)}::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY[${sql.raw(`'${KILO_API_HOME_WIDGET_SCOPE}'`)}::text]))))`
+      sql`(((parent_grant_id IS NULL) = (audit_environment IS NULL)) AND ((parent_grant_id IS NULL) OR ((parent_grant_id <> id) AND (client_class = ${sql.raw(`'${KILO_MOBILE_CLIENT_CLASS}'`)}::uts.client_class) AND ((allowed_scopes)::text[] = ARRAY[${sql.raw(`'${Uts.KILO_API_HOME_WIDGET_SCOPE}'`)}::text]))))`
     ),
     check(
       'refresh_grants_selected_sso_shape',
@@ -1037,7 +1036,7 @@ export const personalAccessTokens = uts.table(
     check('personal_access_tokens_last_used_asn_check', sql`(last_used_asn > 0)`),
     check(
       'personal_access_tokens_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '365 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysInterval(Uts.UTS_CREDENTIAL_MAX_LIFETIME_DAYS)})))`
     ),
     check(
       'personal_access_tokens_status_shape',
@@ -1113,7 +1112,7 @@ export const emailCodes = uts.table(
     check('email_codes_attempts_check', sql`((attempts >= 0) AND (attempts <= 5))`),
     check(
       'email_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockInterval(Uts.UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS)})))`
     ),
     check(
       'email_codes_account_shape',
@@ -1214,7 +1213,7 @@ export const orgBotKeys = uts.table(
     ),
     check(
       'org_bot_keys_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '365 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysInterval(Uts.UTS_CREDENTIAL_MAX_LIFETIME_DAYS)})))`
     ),
     check(
       'org_bot_keys_status_shape',
@@ -1611,7 +1610,7 @@ export const authorizationCodes = uts.table(
     ),
     check(
       'authorization_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:01:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockInterval(Uts.UTS_NATIVE_CODE_LIFETIME_SECONDS)})))`
     ),
     check(
       'authorization_codes_status_shape',
@@ -1687,7 +1686,7 @@ export const webauthnChallenges = uts.table(
     ),
     check(
       'webauthn_challenges_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:05:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockInterval(Uts.UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS)})))`
     ),
     check(
       'webauthn_challenges_ceremony_shape',
@@ -1969,7 +1968,7 @@ export const tickets = uts.table(
     check('tickets_resource_check', sql`((length(resource) >= 1) AND (length(resource) <= 256))`),
     check(
       'tickets_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:01:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockInterval(Uts.UTS_TICKET_LIFETIME_SECONDS)})))`
     ),
     check(
       'tickets_status_shape',
@@ -2234,7 +2233,7 @@ export const browserSessions = uts.table(
     check('browser_sessions_city_check', sql`(length(city) <= 128)`),
     check(
       'browser_sessions_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '30 days'::interval)) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_seen_at + '14 days'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${daysInterval(Uts.UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86400)})) AND (idle_expires_at <= expires_at) AND (idle_expires_at <= (last_seen_at + ${daysInterval(Uts.UTS_BROWSER_SESSION_IDLE_SECONDS / 86400)})))`
     ),
     check(
       'browser_sessions_status_shape',
@@ -3549,7 +3548,7 @@ export const oidcTrustPolicies = uts.table(
     extraClaims: jsonb('extra_claims')
       .notNull()
       .default(sql`'{}'::jsonb`),
-    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(600),
+    maxTtlSeconds: integer('max_ttl_seconds').notNull().default(Uts.UTS_OIDC_DEFAULT_TTL_SECONDS),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
@@ -3600,7 +3599,7 @@ export const oidcTrustPolicies = uts.table(
     ),
     check(
       'oidc_trust_policies_max_ttl_seconds_check',
-      sql`((max_ttl_seconds >= 60) AND (max_ttl_seconds <= 3600))`
+      sql`((max_ttl_seconds >= ${sql.raw(String(Uts.UTS_OIDC_MIN_TTL_SECONDS))}) AND (max_ttl_seconds <= ${sql.raw(String(Uts.UTS_OIDC_MAX_TTL_SECONDS))}))`
     ),
     check(
       'oidc_trust_policies_bot_user_id_check',

@@ -35,15 +35,7 @@ import {
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
-/**
- * Design 5.3 first-party refresh lifetimes by client class: the idle window a renewal slides
- * by, and the absolute cap issuance stamps. The `refresh_grants_lifetime` check repeats these
- * pairs as an independent storage boundary; changing a pair here must move that check too.
- */
-export const FIRST_PARTY_REFRESH_LIFETIMES = {
-  desktop: { idleDays: 30, absoluteDays: 180 },
-  mobile: { idleDays: 60, absoluteDays: 365 },
-} as const;
+export { FIRST_PARTY_REFRESH_LIFETIMES } from '@kilocode/uts-contracts';
 
 /**
  * How long a first-party refresh or introspection waits for another transaction's row lock on

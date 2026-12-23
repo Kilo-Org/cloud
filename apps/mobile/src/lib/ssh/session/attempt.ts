@@ -257,11 +257,7 @@ function hopChain(db: SshDatabase, host: SshHost): SshHost[] | null {
  * The authentication the next attempt sends for `host`. `null` means a sheet is
  * open and the session continues when its answer arrives.
  */
-async function authFor(
-  entry: LiveSession,
-  db: SshDatabase,
-  host: SshHost
-): Promise<AuthResult> {
+async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Promise<AuthResult> {
   if (!canProceedWithSessionWork(entry)) {
     return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
   }

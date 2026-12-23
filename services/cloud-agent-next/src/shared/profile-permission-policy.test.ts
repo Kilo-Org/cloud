@@ -662,9 +662,9 @@ describe('narrowProfilePermission', () => {
     );
     expect(resolveWithToolGlobs(reviewSession, composedReview, 'todowrite', 'x')).toBe('ask');
     expect(resolveWithToolGlobs(reviewSession, composedReview, 'read', 'a.ts')).toBe('ask');
-    expect(
-      resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git log --oneline')
-    ).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
     expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'gh pr diff 1')).toBe('ask');
     expect(
       resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git push origin main')
@@ -710,9 +710,9 @@ describe('narrowProfilePermission', () => {
     expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'edit', 'a.ts')).toBe(
       'deny'
     );
-    expect(
-      resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'rm x')
-    ).toBe('deny');
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'rm x')).toBe(
+      'deny'
+    );
     expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'ls')).toBe(
       'ask'
     );

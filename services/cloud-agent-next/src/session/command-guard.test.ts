@@ -589,9 +589,9 @@ describe('code-review command guard policy', () => {
       'EOF',
     ].join('\n');
     for (const command of [
-      'gh api repos/o/r/pulls/7/reviews --paginate --jq \'.[] | {id,state,body}\'',
-      'gh api repos/o/r/pulls/7/comments --paginate --jq \'.[] | {id,path,body}\'',
-      'gh api repos/o/r/issues/7/comments --paginate --jq \'.[] | {id,body}\'',
+      "gh api repos/o/r/pulls/7/reviews --paginate --jq '.[] | {id,state,body}'",
+      "gh api repos/o/r/pulls/7/comments --paginate --jq '.[] | {id,path,body}'",
+      "gh api repos/o/r/issues/7/comments --paginate --jq '.[] | {id,body}'",
       bulletHeredoc,
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
@@ -670,7 +670,9 @@ describe('code-review command guard policy', () => {
       // Inline redirects placed on a heredoc publication command line.
       heredoc('gh api repos/o/r/pulls/7/reviews --input - > /tmp/pwn'),
       heredoc('gh api repos/o/r/issues/7/comments --input - 1> /tmp/pwn'),
-      heredoc('glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - > /tmp/pwn'),
+      heredoc(
+        'glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - > /tmp/pwn'
+      ),
       `gh api repos/o/r/pulls/7/reviews --input - << 'EOF' > /tmp/pwn\n${body}\nEOF`,
       // Redirects targeting `.git` or user/XDG gitconfig in any path, quote, escape, or glob form.
       `gh api repos/o/r/pulls/7/reviews --input - << 'END' > /workspace/.git/config\n${body}\nEND`,

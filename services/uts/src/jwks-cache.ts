@@ -68,7 +68,12 @@ export function normalizeJwksUrl(raw: string): string {
 function getEntry(url: string): CacheEntry {
   const key = normalizeJwksUrl(url);
   let entry = entries.get(key);
-  if (entry !== undefined) return entry;
+  if (entry !== undefined) {
+    // Promote to most-recently-used without extending expiresAt or fetchedAt.
+    entries.delete(key);
+    entries.set(key, entry);
+    return entry;
+  }
   if (entries.size >= JWKS_CACHE_MAX_ENTRIES) {
     const oldest = entries.keys().next().value;
     if (oldest !== undefined) entries.delete(oldest);

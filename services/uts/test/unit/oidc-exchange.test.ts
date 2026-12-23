@@ -148,7 +148,10 @@ describe('GitHub Actions subject pinning', () => {
 });
 
 describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
-  afterEach(() => clearOidcJwksCache());
+  afterEach(() => {
+    clearOidcJwksCache();
+    vi.restoreAllMocks();
+  });
 
   it('accepts public HTTPS URLs and rejects private/IP/http/credential/internal URLs', () => {
     expect(isAllowedOidcHttpsUrl('https://token.actions.githubusercontent.com')).not.toBeNull();
@@ -266,6 +269,8 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
       }) as typeof fetch,
     });
     await firstStarted.promise;
+    // Clear the in-flight leader so this request observes the update race directly.
+    clearOidcJwksCache();
 
     const secondFetcher = (async (url: string | URL | Request) => {
       const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
@@ -325,7 +330,7 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     ).rejects.toThrow();
     const discoveryCalls = () =>
       urls.filter(url => url.includes('/.well-known/openid-configuration')).length;
-    expect(discoveryCalls()).toBe(2);
+    expect(discoveryCalls()).toBe(1);
 
     now += 31_000;
     failJwks = false;
@@ -335,7 +340,144 @@ describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
     });
     expect(refreshed.jwks.keys).toEqual([key]);
     expect(refreshed.refreshed).toBe(true);
-    expect(discoveryCalls()).toBe(2);
+    expect(discoveryCalls()).toBe(1);
+  });
+
+  it('coalesces concurrent issuer cache misses into a single discovery and JWKS fetch', async () => {
+    const key = { kty: 'RSA', kid: 'k1' };
+    const discoveryStarted = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        discoveryStarted.resolve();
+        await releaseDiscovery.promise;
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      return Response.json({ keys: [key] });
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      now: () => 1_000,
+    });
+    await discoveryStarted.promise;
+    const followers = Array.from({ length: 4 }, () =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => 1_000 })
+    );
+    releaseDiscovery.resolve();
+
+    const results = await Promise.all([leader, ...followers]);
+    for (const result of results) expect(result.jwks.keys).toEqual([key]);
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(1);
+  });
+
+  it('coalesces concurrent forced refreshes and preserves the post-completion cooldown', async () => {
+    const initialKey = { kty: 'RSA', kid: 'k1' };
+    const rotatedKeys = [initialKey, { kty: 'RSA', kid: 'k2' }];
+    const now = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let blockRefresh = false;
+    const refreshStarted = Promise.withResolvers<void>();
+    const releaseRefresh = Promise.withResolvers<void>();
+    const fetcher = (async (url: string | URL | Request) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (target.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (blockRefresh) {
+          refreshStarted.resolve();
+          await releaseRefresh.promise;
+        }
+        return Response.json({
+          issuer: 'https://idp.example.com',
+          jwks_uri: 'https://idp.example.com/jwks.json',
+        });
+      }
+      jwksCalls += 1;
+      return Response.json({ keys: blockRefresh ? rotatedKeys : [initialKey] });
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus('https://idp.example.com', { fetcher, now: () => now });
+    expect([discoveryCalls, jwksCalls]).toEqual([1, 1]);
+
+    blockRefresh = true;
+    const leader = fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      forceRefresh: true,
+      now: () => now,
+    });
+    await refreshStarted.promise;
+    const waiters = Array.from({ length: 4 }, () =>
+      fetchIssuerJwksWithStatus('https://idp.example.com', {
+        fetcher,
+        forceRefresh: true,
+        now: () => now,
+      })
+    );
+    releaseRefresh.resolve();
+
+    const results = await Promise.all([leader, ...waiters]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual(rotatedKeys);
+      expect(result.refreshed).toBe(true);
+    }
+    expect([discoveryCalls, jwksCalls]).toEqual([2, 2]);
+
+    const afterCooldown = await fetchIssuerJwksWithStatus('https://idp.example.com', {
+      fetcher,
+      forceRefresh: true,
+      now: () => now,
+    });
+    expect(afterCooldown.jwks.keys).toEqual(rotatedKeys);
+    expect(afterCooldown.refreshed).toBe(false);
+    expect([discoveryCalls, jwksCalls]).toEqual([2, 2]);
+  });
+
+  it('evicts least-recently-used discovery metadata instead of a hot issuer', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const now = 1_000;
+    const sharedJwksUri = 'https://shared-idp.example.com/jwks';
+    const issuerOf = (index: number) => `https://idp-${index}.example.com`;
+    let discoveryCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        const issuer = new URL(url).origin;
+        return Response.json({ issuer, jwks_uri: sharedJwksUri });
+      }
+      return Response.json({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+    }) as typeof fetch;
+
+    const hot = issuerOf(0);
+    await fetchIssuerJwksWithStatus(hot, { fetcher, now: () => now });
+    for (let index = 1; index <= 255; index++) {
+      await fetchIssuerJwksWithStatus(issuerOf(index), { fetcher, now: () => now });
+    }
+    // Touch the first issuer so LRU keeps it while FIFO would evict it next.
+    await fetchIssuerJwksWithStatus(hot, { fetcher, now: () => now });
+    await fetchIssuerJwksWithStatus(issuerOf(256), { fetcher, now: () => now });
+    expect(discoveryCalls).toBe(257);
+
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected fetch');
+    });
+    const result = await fetchIssuerJwksWithStatus(hot, {
+      fetcher: unexpected as unknown as typeof fetch,
+      now: () => now,
+    });
+    expect(result.issuer).toBe(hot);
+    expect(unexpected).not.toHaveBeenCalled();
   });
 });
 

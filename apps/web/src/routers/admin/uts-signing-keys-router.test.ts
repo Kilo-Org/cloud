@@ -82,7 +82,7 @@ beforeEach(() => {
 async function givenStaffTokenMint(
   operatorId: string,
   sessionId: string,
-  decisionBinding: { action: 'revoke_kid'; kid: string } | undefined = {
+  decisionBinding: { action: 'revoke_kid'; kid: string } | null = {
     action: 'revoke_kid',
     kid: KID,
   }
@@ -100,7 +100,7 @@ async function givenStaffTokenMint(
     exp: sessionDeadline,
     env: 'production',
     jti: crypto.randomUUID(),
-    ...(decisionBinding === undefined ? {} : { decision_binding: decisionBinding }),
+    ...(decisionBinding === null ? {} : { decision_binding: decisionBinding }),
   })
     .setProtectedHeader({ alg: 'HS256' })
     .sign(new Uint8Array(32));
@@ -234,7 +234,7 @@ describe('admin.signingKeys.revoke', () => {
         const sessionId = crypto.randomUUID();
         const { operator, caller } = await superadminCaller(sessionId);
         await insertRevokeStepUpProof(operator.id, sessionId);
-        const token = await givenStaffTokenMint(operator.id, sessionId, undefined);
+        const token = await givenStaffTokenMint(operator.id, sessionId, null);
 
         await expect(
           caller.admin.signingKeys.revoke({ kid: KID, reason: 'key material exposed' })

@@ -20,7 +20,7 @@ function githubRow(
 }
 
 describe('summarizePlatformIntegrationsForSetupStatus', () => {
-  it('treats only healthy, configured workflow GitHub rows as installed', () => {
+  it('treats healthy, configured workflow GitHub rows as installed', () => {
     expect(summarizePlatformIntegrationsForSetupStatus([githubRow()], 'user')).toEqual([
       {
         platform: 'github',
@@ -37,7 +37,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
     ]);
   });
 
-  it('reports why an active GitHub workflow connection is unavailable', () => {
+  it('keeps an existing connection installed while reporting why workflows cannot use it', () => {
     expect(
       summarizePlatformIntegrationsForSetupStatus(
         [githubRow({ auth_invalid_at: '2026-06-25 18:00:00+00' })],
@@ -46,7 +46,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
     ).toEqual([
       {
         platform: 'github',
-        installed: false,
+        installed: true,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration requires reauthorization',
       },
@@ -65,7 +65,7 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
     ).toEqual([
       {
         platform: 'github',
-        installed: false,
+        installed: true,
         installation: { accountLogin: 'kilocode' },
         errorMessage: 'GitHub integration is disconnected',
       },
@@ -91,13 +91,20 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
     ]);
   });
 
-  it('ignores agent-only GitHub rows', () => {
+  it('keeps an agent-only connection installed but reports workflows as missing', () => {
     expect(
       summarizePlatformIntegrationsForSetupStatus(
         [githubRow({ github_connection_role: 'agent_only' })],
         'org'
       )
-    ).toEqual([]);
+    ).toEqual([
+      {
+        platform: 'github',
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
+        errorMessage: 'No GitHub integration found for this organization',
+      },
+    ]);
   });
 
   it('accepts legacy roleless organization GitHub rows but not personal ones', () => {

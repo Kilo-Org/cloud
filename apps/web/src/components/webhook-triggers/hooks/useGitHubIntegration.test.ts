@@ -104,6 +104,19 @@ describe('useGitHubIntegration', () => {
     expect(renderHook().errorMessage).toBe('GitHub integration requires reauthorization');
   });
 
+  it('treats an existing connection that cannot serve workflows as missing', () => {
+    useQuery.mockReturnValue({
+      isLoading: false,
+      data: [githubStatus(true, 'GitHub integration requires reauthorization')],
+    });
+
+    expect(renderHook()).toEqual({
+      isLoading: false,
+      isIntegrationMissing: true,
+      errorMessage: 'GitHub integration requires reauthorization',
+    });
+  });
+
   it('reports the context-specific missing message when GitHub has no setup status', () => {
     useQuery.mockReturnValue({
       isLoading: false,

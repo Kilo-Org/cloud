@@ -202,6 +202,44 @@ function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): s
   return accessMessage;
 }
 
+function parseCouncilRequiredLabels(input: string): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const raw of input.split(',')) {
+    const label = raw.trim();
+    const key = label.toLowerCase();
+    if (label && !seen.has(key)) {
+      seen.add(key);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+function comparableGuidelineSources(input: string): string[] {
+  const parsed = parseGuidelineSourceRepositories(input);
+  return parsed.success
+    ? parsed.data
+    : input
+        .split('\n')
+        .map(value => value.trim())
+        .filter(Boolean);
+}
+
+/**
+ * Mirrors the server's legacy GitLab project ID admission rule: a positive safe
+ * integer, or its canonical decimal string.
+ */
+function parseLegacyGitLabProjectId(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 export type ReviewCoverageState =
   | 'disconnected'
   | 'loading'
@@ -459,13 +497,25 @@ export function ReviewConfigForm({
     [modelOptions, selectedModel]
   );
 
+  // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
+  // manually_added_repositories. Normalize them to numbers so the picker, coverage,
+  // and saved payload agree with the server admission rule.
+  const normalizedManualAddedRepositories = useMemo(
+    () =>
+      (configData?.manuallyAddedRepositories ?? []).flatMap(repository => {
+        if (!isGitLab) return [repository];
+        const id = parseLegacyGitLabProjectId(repository.id);
+        return id === null ? [] : [{ ...repository, id }];
+      }),
+    [configData?.manuallyAddedRepositories, isGitLab]
+  );
   const selectableRepositories = useMemo(
     () =>
       buildSelectableRepositories(
         repositoriesData?.repositories ?? [],
-        configData?.manuallyAddedRepositories ?? []
+        normalizedManualAddedRepositories
       ),
-    [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+    [normalizedManualAddedRepositories, repositoriesData?.repositories]
   );
   const accessibleRepositoryIds = useMemo(
     () => selectableRepositories.map(repository => repository.id),
@@ -482,12 +532,10 @@ export function ReviewConfigForm({
   const savedCoverageSelectedRepositoryIds = useMemo(() => {
     const ids = new Set<number>(savedSelectedRepositoryIds);
     if (isGitLab) {
-      for (const repository of configData?.manuallyAddedRepositories ?? []) {
-        if (typeof repository.id === 'number') ids.add(repository.id);
-      }
+      for (const repository of normalizedManualAddedRepositories) ids.add(repository.id);
     }
     return Array.from(ids);
-  }, [configData?.manuallyAddedRepositories, isGitLab, savedSelectedRepositoryIds]);
+  }, [isGitLab, normalizedManualAddedRepositories, savedSelectedRepositoryIds]);
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
   // entries, which are unverified client input) so this list stays in sync with the server route's
@@ -652,12 +700,14 @@ export function ReviewConfigForm({
         councilSelections: Object.entries(state.councilSelections)
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([key, value]) => [key, value.enabled, value.modelSlug, value.thinkingEffort]),
-        councilRequiredLabelsInput: state.councilRequiredLabelsInput.trim(),
+        councilRequiredLabelsInput: parseCouncilRequiredLabels(state.councilRequiredLabelsInput),
         councilEnabledRepositoryIds: Array.from(state.councilEnabledRepositoryIds).sort(
           (a, b) => a - b
         ),
         useReviewMd: state.useReviewMd,
-        guidelineSourcesInput: isGitLab ? null : state.guidelineSourcesInput.trim(),
+        guidelineSourcesInput: isGitLab
+          ? null
+          : comparableGuidelineSources(state.guidelineSourcesInput),
         skipBotPullRequests: capabilities.skipBotPullRequests ? state.skipBotPullRequests : null,
         autoResolveFixedThreads: supportsAutoResolveFixedThreads(platform)
           ? state.autoResolveFixedThreads
@@ -697,9 +747,7 @@ export function ReviewConfigForm({
       repositorySelectionMode: capabilities.selectionModePicker
         ? configData.repositorySelectionMode || 'all'
         : 'selected',
-      selectedRepositoryIds: configData.selectedRepositoryIds.filter(
-        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-      ),
+      selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
       repositoryModelOverrides: overridesMap,
       excludedBaseBranches: configData.excludedBaseBranches ?? [],
       repositoryExcludedBaseBranches: (configData.repositoryExcludedBaseBranches ?? []).flatMap(
@@ -736,6 +784,7 @@ export function ReviewConfigForm({
     capabilities,
     configData,
     isLoadingModels,
+    savedCoverageSelectedRepositoryIds,
     serializeComparableConfig,
     showCustomInstructions,
   ]);
@@ -807,7 +856,7 @@ export function ReviewConfigForm({
     setIsEnabled(configData.isEnabled);
     if (preserveDraftOnNextHydrationRef.current) {
       preserveDraftOnNextHydrationRef.current = false;
-      return;
+      if (!isNewHydrationContext) return;
     }
     // Keep local draft edits when a same-context refetch arrives with a new config
     // object (for example window focus). Initial/context hydration still runs below,
@@ -827,11 +876,7 @@ export function ReviewConfigForm({
     // For GitLab, default to 'selected' mode since 'all' is not supported
     const repoMode = configData.repositorySelectionMode || 'all';
     setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
-    setSelectedRepositoryIds(
-      configData.selectedRepositoryIds.filter(
-        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-      )
-    );
+    setSelectedRepositoryIds(savedCoverageSelectedRepositoryIds);
     const overridesMap = new Map<number, RepositoryModelOverrideValue>();
     for (const override of configData.repositoryModelOverrides ?? []) {
       if (typeof override.repositoryId === 'number') {
@@ -878,7 +923,7 @@ export function ReviewConfigForm({
     setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
     setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
     setSandboxAllocation(configData.sandboxAllocation ?? null);
-  }, [capabilities, configData, hydrationContextKey]);
+  }, [capabilities, configData, hydrationContextKey, savedCoverageSelectedRepositoryIds]);
 
   useEffect(() => {
     hasUnsavedChangesRef.current = hasUnsavedChanges;
@@ -1240,17 +1285,14 @@ export function ReviewConfigForm({
     // Scope fields are authorization inputs on the server: they change work grants
     // and trigger GitLab webhook sync. Send only the fields this edit changed.
     const savedMode = configData?.repositorySelectionMode ?? 'all';
-    const savedSelectedRepositoryIds = (configData?.selectedRepositoryIds ?? []).filter(
-      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-    );
     const modeChanged = capabilities.selectionModePicker && repositorySelectionMode !== savedMode;
     const selectionChanged = repositorySelectionChanged(
       selectedRepositoryIds,
-      savedSelectedRepositoryIds
+      savedCoverageSelectedRepositoryIds
     );
     // Preserve selected legacy live-search entries until their persisted contract is migrated.
     const selectedRepositoryIdSet = new Set(selectedRepositoryIds);
-    const manuallyAddedRepositories = (configData?.manuallyAddedRepositories ?? []).filter(repo =>
+    const manuallyAddedRepositories = normalizedManualAddedRepositories.filter(repo =>
       selectedRepositoryIdSet.has(repo.id)
     );
 
@@ -1263,19 +1305,7 @@ export function ReviewConfigForm({
     }
     // Parse the comma-separated label gate into a deduped, trimmed list (case-insensitive dedupe).
     // Empty ⇒ omit the field entirely (no label requirement), keeping the persisted config clean.
-    const requiredLabels = (() => {
-      const seen = new Set<string>();
-      const labels: string[] = [];
-      for (const raw of councilRequiredLabelsInput.split(',')) {
-        const label = raw.trim();
-        const key = label.toLowerCase();
-        if (label && !seen.has(key)) {
-          seen.add(key);
-          labels.push(label);
-        }
-      }
-      return labels;
-    })();
+    const requiredLabels = parseCouncilRequiredLabels(councilRequiredLabelsInput);
     // Enforce the same caps the server schema applies, so exceeding them shows a targeted message
     // instead of failing the whole save with a raw Zod error. Only relevant when council persists.
     if (councilActiveForSave && requiredLabels.length > COUNCIL_MAX_REQUIRED_LABELS) {
@@ -1434,6 +1464,31 @@ export function ReviewConfigForm({
     );
   };
 
+  const savedRepositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
+    ? (configData?.repositorySelectionMode ?? 'all')
+    : 'selected';
+  const hasUnsavedScopeChanges =
+    isDraftHydrated &&
+    Boolean(configData) &&
+    ((capabilities.selectionModePicker &&
+      repositorySelectionMode !== savedRepositorySelectionMode) ||
+      repositorySelectionChanged(selectedRepositoryIds, savedCoverageSelectedRepositoryIds));
+  // Draft coverage follows the selection the picker will save. GitLab manual
+  // projects are part of the hydrated draft selection, so deselecting them drops
+  // them from coverage just as buildSavePatch drops them from the saved payload.
+  const draftCoverageSelectedRepositoryIds = useMemo(
+    () =>
+      isDraftHydrated && hasUnsavedScopeChanges
+        ? selectedRepositoryIds
+        : savedCoverageSelectedRepositoryIds,
+    [
+      hasUnsavedScopeChanges,
+      isDraftHydrated,
+      savedCoverageSelectedRepositoryIds,
+      selectedRepositoryIds,
+    ]
+  );
+
   if (isLoading) {
     return (
       <Card>
@@ -1518,16 +1573,13 @@ export function ReviewConfigForm({
     );
   }
 
-  const savedRepositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
-    ? (configData?.repositorySelectionMode ?? 'all')
-    : 'selected';
   const effectiveIsEnabled = isDraftHydrated ? isEnabled : (configData?.isEnabled ?? false);
   const effectiveRepositorySelectionMode: 'all' | 'selected' = isDraftHydrated
     ? repositorySelectionMode
     : savedRepositorySelectionMode;
   const effectiveSelectedRepositoryIds = isDraftHydrated
     ? selectedRepositoryIds
-    : savedSelectedRepositoryIds;
+    : savedCoverageSelectedRepositoryIds;
   const repositoriesPartial = Boolean(
     repositoriesData && 'partial' in repositoriesData && repositoriesData.partial
   );
@@ -1548,34 +1600,6 @@ export function ReviewConfigForm({
   const savedSelectedAccessibleCount = savedCoverageSelectedRepositoryIds.filter(id =>
     accessibleRepositoryIdSet.has(id)
   ).length;
-  const hasUnsavedScopeChanges =
-    isDraftHydrated &&
-    Boolean(configData) &&
-    ((capabilities.selectionModePicker &&
-      repositorySelectionMode !== savedRepositorySelectionMode) ||
-      repositorySelectionChanged(selectedRepositoryIds, savedSelectedRepositoryIds));
-  // GitLab manual projects stay selected in the draft scope even when the user
-  // deselects every synced project in the picker.
-  const draftCoverageSelectedRepositoryIds = useMemo(() => {
-    const ids = new Set<number>(
-      isDraftHydrated && hasUnsavedScopeChanges
-        ? selectedRepositoryIds
-        : savedCoverageSelectedRepositoryIds
-    );
-    if (isGitLab) {
-      for (const repository of configData?.manuallyAddedRepositories ?? []) {
-        if (typeof repository.id === 'number') ids.add(repository.id);
-      }
-    }
-    return Array.from(ids);
-  }, [
-    configData?.manuallyAddedRepositories,
-    hasUnsavedScopeChanges,
-    isDraftHydrated,
-    isGitLab,
-    savedCoverageSelectedRepositoryIds,
-    selectedRepositoryIds,
-  ]);
   const draftSelectedAccessibleCount = draftCoverageSelectedRepositoryIds.filter(id =>
     accessibleRepositoryIdSet.has(id)
   ).length;

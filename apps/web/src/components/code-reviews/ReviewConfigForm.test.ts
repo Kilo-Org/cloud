@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import React, { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { Root, createRoot as CreateRoot } from 'react-dom/client';
 import type * as AlertModule from '@/components/ui/alert';
 import type {
   ReviewConfigForm as ReviewConfigFormComponent,
@@ -30,7 +30,7 @@ const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
-const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve(undefined));
+const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve({ data: undefined }));
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
 const organizationConfig = {
@@ -250,11 +250,12 @@ jest.mock('@/components/ui/checkbox', () => ({
     }),
 }));
 jest.mock('@/components/ui/switch', () => ({
-  Switch: ({ checked, onCheckedChange: _onCheckedChange, ...props }: Record<string, unknown>) =>
+  Switch: ({ checked, onCheckedChange, ...props }: Record<string, unknown>) =>
     mockElement('button', {
       type: 'button',
       role: 'switch',
       'aria-checked': Boolean(checked),
+      onClick: () => (onCheckedChange as ((next: boolean) => void) | undefined)?.(!checked),
       ...props,
     }),
 }));
@@ -306,6 +307,13 @@ function installDom() {
     '<!doctype html><html><body><div id="root"></div></body></html>',
     { location: new URL('https://example.test/') }
   );
+  // linkedom does not expose input event handler properties, which makes React
+  // fall back to its legacy propertychange polyfill for controlled fields.
+  Object.defineProperty(document, 'oninput', {
+    value: () => undefined,
+    configurable: true,
+    writable: true,
+  });
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
   const values = {
     React,
@@ -338,10 +346,15 @@ async function flush(rounds = 4) {
 
 let ReviewConfigForm: typeof ReviewConfigFormComponent;
 let resolveCoverageState: typeof resolveReviewCoverageState;
+let createRoot: typeof CreateRoot;
 
 beforeAll(async () => {
   const dom = installDom();
   try {
+    // react-dom captures DOM feature support (including input event support) at
+    // module load, so install the test DOM before importing it.
+    const reactDom = await import('react-dom/client');
+    createRoot = reactDom.createRoot;
     const mod = await import('./ReviewConfigForm');
     ReviewConfigForm = mod.ReviewConfigForm;
     resolveCoverageState = mod.resolveReviewCoverageState;
@@ -415,6 +428,21 @@ describe('ReviewConfigForm', () => {
     );
     if (!button) throw new Error(`Button not found: ${text}`);
     return button;
+  }
+
+  function setFieldValue(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    let prototype: object | null = Object.getPrototypeOf(field);
+    let setter: ((next: string) => void) | undefined;
+    while (prototype && !setter) {
+      setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      prototype = Object.getPrototypeOf(prototype);
+    }
+    if (!setter) throw new Error('Field value setter not found');
+    const set = setter;
+    act(() => {
+      set.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
   }
 
   function hasDisabledFieldsetAncestor(element: Element | null): boolean {
@@ -539,6 +567,47 @@ describe('ReviewConfigForm', () => {
     expect(status?.textContent).toContain('Loading review configuration');
     expect(status?.getAttribute('aria-live')).toBe('polite');
     expectResponsiveCardPadding();
+  });
+
+  it('updates from the loading state to the hydrated form without hook-order errors', async () => {
+    queryStates.config = { data: undefined, isLoading: true, error: null };
+    await renderForm({ platform: 'github', integrationConnected: true });
+    expect(container.textContent).toContain('Loading review configuration');
+
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.textContent).not.toContain('Loading review configuration');
+    expect(container.querySelector('#enable-agent')).not.toBeNull();
+    expect(container.textContent).toContain('1 of 1 repositories selected');
   });
 
   it('renders a retryable error state when configuration fails to load', async () => {
@@ -1273,7 +1342,160 @@ describe('ReviewConfigForm', () => {
     );
   });
 
-  it('keeps GitLab manually added projects counted while drafting a deselection', async () => {
+  it('hydrates a new context even when draft preservation was armed by a toggle', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [
+          { id: 1, name: 'repo', fullName: 'acme/repo', private: false },
+          { id: 2, name: 'other', fullName: 'acme/other', private: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockToggle.mockResolvedValueOnce({ isEnabled: false, skippedRepositories: [] });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#review-scope-all')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockToggle).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1', isEnabled: false })
+    );
+
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [2],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-2',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector('#review-scope-selected')?.getAttribute('aria-checked')).toBe(
+      'true'
+    );
+    expect(container.textContent).toContain('1 of 2 repositories selected');
+  });
+
+  it('clears draft dirtiness after saving normalized input and a same-context refetch', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+        reviewGuidelineSourceRepositories: ['acme/repo'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+    mockPatch.mockResolvedValueOnce({ webhookSync: null });
+    mockToggle.mockResolvedValueOnce({ isEnabled: true, skippedRepositories: [] });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, ' acme/repo \n\n acme/two ');
+    await flush();
+
+    await act(async () => {
+      buttonByText('Save Configuration').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewGuidelineSourceRepositories: ['acme/repo', 'acme/two'],
+      })
+    );
+
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: false,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [1],
+        reviewGuidelineSourceRepositories: ['acme/repo', 'acme/two'],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-1',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    expect(container.querySelector<HTMLTextAreaElement>('#review-guideline-sources')?.value).toBe(
+      'acme/repo\nacme/two'
+    );
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockToggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops GitLab manually added projects from draft coverage after deselection', async () => {
     queryStates.config = {
       data: {
         ...organizationConfig,
@@ -1296,11 +1518,13 @@ describe('ReviewConfigForm', () => {
       isLoading: false,
       error: null,
     };
+    mockPatch.mockResolvedValueOnce({ webhookSync: null });
 
     await renderForm({ platform: 'gitlab', integrationConnected: true });
     expect(container.textContent).toContain(
       'Automatic reviews are active for 2 selected repositories.'
     );
+    expect(container.textContent).toContain('2 of 2 repositories selected');
 
     await act(async () => {
       buttonByText('Deselect All').dispatchEvent(new Event('click', { bubbles: true }));
@@ -1308,9 +1532,22 @@ describe('ReviewConfigForm', () => {
     await flush();
 
     expect(container.querySelector('[data-testid="unsaved-scope-note"]')).not.toBeNull();
-    expect(container.textContent).not.toContain('No repositories selected');
-    expect(container.textContent).not.toContain(
-      'After you save, no merge requests will be reviewed automatically'
+    expect(container.textContent).toContain('0 of 2 repositories selected');
+    expect(container.textContent).toContain(
+      'No accessible repositories are selected. After you save, no merge requests will be reviewed automatically until at least one repository is selected.'
+    );
+
+    await act(async () => {
+      buttonByText('Save Configuration').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).toHaveBeenCalledTimes(1);
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedRepositoryIds: [],
+        manuallyAddedRepositories: [],
+      })
     );
   });
 
@@ -1343,7 +1580,20 @@ describe('ReviewConfigForm', () => {
     expect(repositoriesHelperText()).toBe(
       'Some repositories could not be loaded. Available repositories are shown below; refresh to confirm full review coverage.'
     );
-    expect(container.textContent).toContain('Some repositories could not be loaded');
+    const partialAlert = container.querySelector<HTMLElement>(
+      '[data-slot="alert"][data-variant="warning"]'
+    );
+    expect(partialAlert?.querySelector('[data-slot="alert-title"]')?.textContent).toBe(
+      'Some repositories could not be loaded'
+    );
+    expect(partialAlert?.textContent).toContain(
+      'Showing the repositories GitHub could access. Refresh to confirm the full list and review coverage.'
+    );
+    expect(
+      Array.from(partialAlert?.querySelectorAll('button') ?? []).some(
+        button => button.textContent?.trim() === 'Try again'
+      )
+    ).toBe(true);
     expect(container.querySelector('#repo-1')).not.toBeNull();
     expect(container.textContent).not.toContain('No repositories selected');
   });
@@ -1405,6 +1655,40 @@ describe('ReviewConfigForm', () => {
     expect(container.textContent).toContain(
       'Automatic reviews are active for 2 selected repositories.'
     );
+    expect(container.textContent).not.toContain('No repositories selected');
+  });
+
+  it('counts legacy decimal-string GitLab manual project ids in coverage', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+        manuallyAddedRepositories: [
+          { id: '9', name: 'manual', full_name: 'group/manual', private: false },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        integrationInstalled: true,
+        repositories: [],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'gitlab', integrationConnected: true });
+
+    expect(coverageStatus().textContent).toBe('Reviews active');
+    expect(container.textContent).toContain(
+      'Automatic reviews are active for 1 selected repository.'
+    );
+    expect(container.textContent).toContain('1 of 1 repositories selected');
     expect(container.textContent).not.toContain('No repositories selected');
   });
 

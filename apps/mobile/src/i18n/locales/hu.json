@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Elveted ezt az áttekintést?",
       "discardReviewMessage": "A megjegyzéseid elvesznek.",
       "readOnlyReason": "Ehhez a munkamenethez nem tartozik Cloud Agent, ezért az áttekintési megjegyzések ki vannak kapcsolva.",
-      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést."
+      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést.",
+      "verifying": "Megjegyzések ellenőrzése a frissített diff alapján…",
+      "unappliedComment": "A megjegyzés sorai már nem egyeznek a frissített diffel. A felülvizsgálat elküldéséhez távolítsd el.",
+      "unverified": "Néhány megjegyzést nem sikerült ellenőrizni a frissített diff alapján.",
+      "retryVerification": "Ellenőrzés újrapróbálása"
     },
     "autoApprove": {
       "title": "Automatikus jóváhagyás",

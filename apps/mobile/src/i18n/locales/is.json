@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Henda þessari yfirferð?",
       "discardReviewMessage": "Athugasemdirnar þínar glatast.",
       "readOnlyReason": "Þessi lota hefur engan Cloud Agent, svo athugasemdir við yfirferð eru óvirkar.",
-      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð."
+      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð.",
+      "verifying": "Athuga athugasemdir við uppfærða diffið…",
+      "unappliedComment": "Línur þessarar athugasemdar samsvara ekki lengur uppfærða diffinu. Fjarlægðu hana til að senda yfirferðina.",
+      "unverified": "Ekki tókst að staðfesta sumar athugasemdir gagnvart uppfærða diffinu.",
+      "retryVerification": "Reyna staðfestingu aftur"
     },
     "autoApprove": {
       "title": "Sjálfvirk samþykkt",

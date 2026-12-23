@@ -2470,7 +2470,11 @@
       "discardReviewTitle": "Bu inceleme silinsin mi?",
       "discardReviewMessage": "Yorumlarınız kaybolacak.",
       "readOnlyReason": "Bu oturumda Cloud Agent yok, bu yüzden inceleme yorumları kapalı.",
-      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok."
+      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok.",
+      "verifying": "Yorumlar yenilenen farkla karşılaştırılıyor…",
+      "unappliedComment": "Bu yorumun satırları artık yenilenen farkla eşleşmiyor. İncelemeyi göndermek için yorumu kaldır.",
+      "unverified": "Bazı yorumlar yenilenen farka göre doğrulanamadı.",
+      "retryVerification": "Doğrulamayı tekrar dene"
     },
     "autoApprove": {
       "title": "Otomatik onayla",

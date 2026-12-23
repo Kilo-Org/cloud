@@ -353,6 +353,16 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
+    // Dev-only review sheet verification states
+    // (`kiloapp:///dev/session-changes-review-fixture/<state>`): each link opens
+    // the sheet with fixed comments and verification feedback.
+    const sessionChangesReviewFixture =
+      /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
+        path
+      );
+    if (sessionChangesReviewFixture) {
+      return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

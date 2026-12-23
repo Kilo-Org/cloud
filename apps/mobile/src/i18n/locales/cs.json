@@ -3152,7 +3152,11 @@
       "discardReviewTitle": "Zahodit tuto revizi?",
       "discardReviewMessage": "Vaše komentáře budou ztraceny.",
       "readOnlyReason": "Tato relace nemá Cloud Agent, takže komentáře k revizi jsou vypnuté.",
-      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal."
+      "noAgentModelReason": "Tato relace nemá agenta ani model, který by revizi přijal.",
+      "verifying": "Kontrola komentářů vůči aktualizovanému diffu…",
+      "unappliedComment": "Řádky tohoto komentáře už neodpovídají aktualizovanému diffu. Odstraňte ho, abyste mohli odeslat revizi.",
+      "unverified": "Některé komentáře se nepodařilo ověřit proti aktualizovanému diffu.",
+      "retryVerification": "Znovu ověřit"
     },
     "autoApprove": {
       "title": "Automatické schvalování",

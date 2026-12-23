@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Бұл review-ден бас тарту керек пе?",
       "discardReviewMessage": "Пікірлеріңіз жоғалады.",
       "readOnlyReason": "Бұл сессияда Cloud Agent жоқ, сондықтан review пікірлері өшірулі.",
-      "noAgentModelReason": "Бұл сессияда review қабылдайтын agent пен модель жоқ."
+      "noAgentModelReason": "Бұл сессияда review қабылдайтын agent пен модель жоқ.",
+      "verifying": "Пікірлер жаңартылған diff бойынша тексерілуде…",
+      "unappliedComment": "Бұл пікірдің жолдары енді жаңартылған diff-ке сәйкес келмейді. Шолуды жіберу үшін оны жойыңыз.",
+      "unverified": "Кейбір пікірлерді жаңартылған diff бойынша тексеру мүмкін болмады.",
+      "retryVerification": "Тексеруді қайталау"
     },
     "autoApprove": {
       "title": "Автоматты мақұлдау",

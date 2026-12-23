@@ -3152,7 +3152,11 @@
       "discardReviewTitle": "Descartar esta revisão?",
       "discardReviewMessage": "Os seus comentários serão perdidos.",
       "readOnlyReason": "Esta sessão não tem Cloud Agent, por isso os comentários de revisão estão desativados.",
-      "noAgentModelReason": "Esta sessão não tem agente nem modelo para receber uma revisão."
+      "noAgentModelReason": "Esta sessão não tem agente nem modelo para receber uma revisão.",
+      "verifying": "A verificar os comentários face ao diff atualizado…",
+      "unappliedComment": "As linhas deste comentário já não correspondem ao diff atualizado. Remova-o para enviar a revisão.",
+      "unverified": "Não foi possível verificar alguns comentários face ao diff atualizado.",
+      "retryVerification": "Repetir a verificação"
     },
     "autoApprove": {
       "title": "Aprovação automática",

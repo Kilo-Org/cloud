@@ -3272,7 +3272,11 @@
       "discardReviewTitle": "Taflu'r adolygiad hwn?",
       "discardReviewMessage": "Bydd eich sylwadau'n cael eu colli.",
       "readOnlyReason": "Does gan y sesiwn hon ddim Cloud Agent, felly mae sylwadau adolygu wedi'u diffodd.",
-      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad."
+      "noAgentModelReason": "Does gan y sesiwn hon ddim asiant a model i dderbyn adolygiad.",
+      "verifying": "Yn gwirio sylwadau yn erbyn y diff wedi'i adnewyddu…",
+      "unappliedComment": "Nid yw llinellau'r sylw hwn yn cyfateb mwyach i'r diff wedi'i adnewyddu. Tynnwch ef i anfon yr adolygiad.",
+      "unverified": "Ni ellid gwirio rhai sylwadau yn erbyn y diff wedi'i adnewyddu.",
+      "retryVerification": "Ailgeisio gwirio"
     },
     "autoApprove": {
       "title": "Cymeradwyo'n awtomatig",

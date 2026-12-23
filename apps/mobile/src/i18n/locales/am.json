@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "ይህ ግምገማ ይሰረዝ?",
       "discardReviewMessage": "አስተያየቶችዎ ይጠፋሉ።",
       "readOnlyReason": "ይህ ክፍለ ጊዜ Cloud Agent የለውም፣ ስለዚህ የግምገማ አስተያየቶች ጠፍተዋል።",
-      "noAgentModelReason": "ይህ ክፍለ ጊዜ ግምገማ የሚቀበል ወኪል እና ሞዴል የለውም።"
+      "noAgentModelReason": "ይህ ክፍለ ጊዜ ግምገማ የሚቀበል ወኪል እና ሞዴል የለውም።",
+      "verifying": "አስተያየቶችን ከተታደሰው ልዩነት ጋር በመፈተሽ ላይ…",
+      "unappliedComment": "የዚህ አስተያየት መስመሮች ከተታደሰው ልዩነት ጋር ከእንግዲህ አይዛመዱም። ግምገማውን ለመላክ ያስወግዱት።",
+      "unverified": "አንዳንድ አስተያየቶች ከተታደሰው ልዩነት ጋር ሊረጋገጡ አልተቻለም።",
+      "retryVerification": "ማረጋገጥን እንደገና ይሞክሩ"
     },
     "autoApprove": {
       "title": "ራስ-ሰር ማጽደቅ",

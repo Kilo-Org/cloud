@@ -1,20 +1,24 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines -- one suite holds the review draft rules and the refreshed-diff verification contract in one harness */
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   addSessionChangesComment,
   buildSessionChangesReviewPrompt,
   EMPTY_SESSION_CHANGES_DRAFT,
   getSessionChangesReviewBlock,
+  isSessionChangesReviewFileAbsent,
   removeSessionChangesComment,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
   sessionChangesCommentsForFile,
   sessionChangesFileKey,
   sessionChangesFilePatch,
+  type SessionChangesFileResult,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
+  verifySessionChangesReviewComments,
 } from '@/lib/session-changes-review';
 
 const PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
@@ -263,6 +267,203 @@ describe('sessionChangesStaleCommentIds', () => {
         worktreeId: null,
       }).size
     ).toBe(0);
+  });
+});
+
+describe('session changes review verification', () => {
+  const REFRESHED_PATCH = [
+    '@@ -1,3 +1,4 @@',
+    ' one',
+    '+inserted',
+    '-two',
+    '+three',
+    ' four',
+    '',
+  ].join('\n');
+
+  const refreshedSnapshot: SessionChangesSnapshot = {
+    ...snapshot,
+    revision: 5,
+    capturedAt: '2026-11-12T11:00:00.000Z',
+    files: snapshot.files.map(listed => ({ ...listed, revision: 5 })),
+  };
+
+  const staleComment = (id = 'comment-1') => ({
+    id,
+    anchor: anchor(),
+    text: 'Keep this line.',
+  });
+
+  function fileResult(): SessionChangesFileResult {
+    return {
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision: 5,
+        path: 'src/app.ts',
+        diff: { status: 'available', patch: REFRESHED_PATCH },
+        content: { status: 'unavailable', reason: 'too_large' },
+      },
+      capturedAt: refreshedSnapshot.capturedAt,
+      comparison: refreshedSnapshot.comparison,
+    };
+  }
+
+  function verify(
+    comments: Parameters<typeof verifySessionChangesReviewComments>[0]['comments'],
+    overrides: Partial<Parameters<typeof verifySessionChangesReviewComments>[0]> = {}
+  ) {
+    return verifySessionChangesReviewComments({
+      comments,
+      snapshot: refreshedSnapshot,
+      userId: 'user-one',
+      organizationId: undefined,
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      fetchFile: vi.fn().mockResolvedValue(fileResult()),
+      ...overrides,
+    });
+  }
+
+  it('re-anchors a matching comment to the refreshed capture and line', async () => {
+    const comment = staleComment();
+    const fetchFile = vi.fn().mockResolvedValue(fileResult());
+    const [result] = await verify([comment], { fetchFile });
+
+    expect(result).toEqual({
+      status: 'applied',
+      comment: expect.objectContaining({
+        id: 'comment-1',
+        text: 'Keep this line.',
+        anchor: expect.objectContaining({
+          capture: expect.objectContaining({ revision: 5 }),
+          range: { side: 'additions', startLine: 3, endLine: 3 },
+          quote: {
+            source: 'saved-patch',
+            lines: [{ lineNumber: 3, kind: 'addition', text: 'three\n' }],
+          },
+        }),
+      }),
+    });
+    expect(fetchFile).toHaveBeenCalledTimes(1);
+    expect(fetchFile).toHaveBeenCalledWith({ path: 'src/app.ts', revision: 5 });
+  });
+
+  it('groups multiple comments on one file into one fetch', async () => {
+    const fetchFile = vi.fn().mockResolvedValue(fileResult());
+    const results = await verify([staleComment('comment-1'), staleComment('comment-2')], {
+      fetchFile,
+    });
+
+    expect(fetchFile).toHaveBeenCalledTimes(1);
+    expect(results.map(result => result.status)).toEqual(['applied', 'applied']);
+  });
+
+  it('classifies a file absent from a complete newer snapshot as unapplied without fetching', async () => {
+    const fetchFile = vi.fn();
+    const [result] = await verify([staleComment()], {
+      snapshot: { ...refreshedSnapshot, files: [] },
+      fetchFile,
+    });
+
+    expect(result).toEqual({ status: 'unapplied' });
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('treats a missing file in a truncated snapshot as unverified', async () => {
+    const fetchFile = vi.fn();
+    const [result] = await verify([staleComment()], {
+      snapshot: { ...refreshedSnapshot, truncated: true, files: [] },
+      fetchFile,
+    });
+
+    expect(result).toEqual({ status: 'unverified' });
+    expect(fetchFile).not.toHaveBeenCalled();
+  });
+
+  it('classifies a no_longer_listed response as unapplied', async () => {
+    const [result] = await verify([staleComment()], {
+      fetchFile: vi.fn().mockResolvedValue({ status: 'no_longer_listed', currentRevision: 5 }),
+    });
+
+    expect(result).toEqual({ status: 'unapplied' });
+  });
+
+  it('keeps fetch failures, stale, not_captured, and unavailable diffs unverified', async () => {
+    const replies: SessionChangesFileResult[] = [
+      { status: 'stale', currentRevision: 5 },
+      { status: 'not_captured' },
+      {
+        status: 'omitted',
+        file: {
+          schemaVersion: 1,
+          revision: 5,
+          path: 'src/app.ts',
+          diff: { status: 'omitted', reason: 'binary' },
+          content: { status: 'unavailable', reason: 'too_large' },
+        },
+        capturedAt: refreshedSnapshot.capturedAt,
+        comparison: refreshedSnapshot.comparison,
+      },
+    ];
+    const failed = await verify([staleComment()], {
+      fetchFile: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+    expect(failed).toEqual([{ status: 'unverified' }]);
+    for (const reply of replies) {
+      // eslint-disable-next-line no-await-in-loop -- every distinct reply is exercised against the same contract
+      const [result] = await verify([staleComment()], {
+        fetchFile: vi.fn().mockResolvedValue(reply),
+      });
+      expect(result).toEqual({ status: 'unverified' });
+    }
+  });
+
+  it('rejects mismatched file results instead of re-anchoring', async () => {
+    const wrongPath: SessionChangesFileResult = {
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision: 5,
+        path: 'src/other.ts',
+        diff: { status: 'available', patch: REFRESHED_PATCH },
+        content: { status: 'unavailable', reason: 'too_large' },
+      },
+      capturedAt: refreshedSnapshot.capturedAt,
+      comparison: refreshedSnapshot.comparison,
+    };
+    const [result] = await verify([staleComment()], {
+      fetchFile: vi.fn().mockResolvedValue(wrongPath),
+    });
+
+    expect(result).toEqual({ status: 'unverified' });
+  });
+
+  it('requires a complete snapshot context before verifying', async () => {
+    const [result] = await verify([staleComment()], { snapshot: null });
+    expect(result).toEqual({ status: 'unverified' });
+  });
+
+  it('detects a file absent only from a complete newer snapshot', () => {
+    const comment = staleComment();
+    expect(isSessionChangesReviewFileAbsent(comment, refreshedSnapshot)).toBe(false);
+    expect(isSessionChangesReviewFileAbsent(comment, { ...refreshedSnapshot, files: [] })).toBe(
+      true
+    );
+    expect(
+      isSessionChangesReviewFileAbsent(comment, {
+        ...refreshedSnapshot,
+        truncated: true,
+        files: [],
+      })
+    ).toBe(false);
+    expect(
+      isSessionChangesReviewFileAbsent(comment, {
+        ...refreshedSnapshot,
+        revision: 3,
+        files: [],
+      })
+    ).toBe(false);
   });
 });
 

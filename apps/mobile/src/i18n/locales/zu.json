@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Lahla lokhu kubuyekeza?",
       "discardReviewMessage": "Amazwana akho azolahleka.",
       "readOnlyReason": "Le seshini ayinayo i-Cloud Agent, ngakho-ke amazwana okubuyekeza avaliwe.",
-      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza."
+      "noAgentModelReason": "Le seshini ayinayo i-agent nemodeli yokwamukela ukubuyekeza.",
+      "verifying": "Ihlola amakhomenti ngokumelene nomehluko ovuselelwe...",
+      "unappliedComment": "Imigqa yaleli khomenti ayisahambisani nomehluko ovuselelwe. Susa leli khomenti ukuze uthumele ukubuyekezwa.",
+      "unverified": "Amanye amakhomenti awakwazanga ukuqinisekiswa ngokumelene nomehluko ovuselelwe.",
+      "retryVerification": "Phinda uqinisekise"
     },
     "autoApprove": {
       "title": "Ukuvumela okuzenzakalelayo",

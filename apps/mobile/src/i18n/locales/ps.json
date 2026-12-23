@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "دا بیاکتنه لغوه کړئ؟",
       "discardReviewMessage": "ستاسو تبصرې به له منځه ولاړې شي.",
       "readOnlyReason": "دا ناسته Cloud Agent نه لري، نو د بیاکتنې تبصرې بندې دي.",
-      "noAgentModelReason": "دا ناسته د بیاکتنې د ترلاسه کولو لپاره اجنټ او ماډل نه لري."
+      "noAgentModelReason": "دا ناسته د بیاکتنې د ترلاسه کولو لپاره اجنټ او ماډل نه لري.",
+      "verifying": "د تازه شوي diff سره تبصرې څېړل کېږي...",
+      "unappliedComment": "د دې تبصرې کرښې نور د تازه شوي diff سره سمون نه لري. د بیاکتنې د لېږلو لپاره یې لرې کړئ.",
+      "unverified": "ځینې تبصرې د تازه شوي diff سره تایید نه شوې.",
+      "retryVerification": "د تایید بیا هڅه وکړئ"
     },
     "autoApprove": {
       "title": "اتوماتیک تصویب",

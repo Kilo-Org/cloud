@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the session changes screen owns the header, body, footer and review sheet composition */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -74,6 +75,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     setDraft,
     cloudAgentSessionId: data.cloudAgentSessionId,
     organizationId: data.organizationId,
+    userId: data.cloudSession?.userId,
+    worktreeId: data.cloudSession?.worktreeId,
+    snapshot: data.snapshot,
     mode: data.cloudSession?.mode,
     model: data.cloudSession?.model,
     variant: data.cloudSession?.variant,
@@ -113,6 +117,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     sent,
     sending,
     reviewBlock,
+    verification,
     initialCommentText,
     setReviewOpen,
     setSendError,
@@ -122,6 +127,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     cancelComment,
     sendReview,
     discardReview,
+    retryVerification,
     removeComment,
   } = review;
 
@@ -304,6 +310,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
         visible={reviewOpen}
         draft={draft}
         staleCommentIds={staleCommentIds}
+        verification={verification}
         block={reviewBlock}
         error={sendError}
         sending={sending}
@@ -313,6 +320,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
         }}
         onSend={sendReview}
         onDiscard={discardReview}
+        onRetryVerification={retryVerification}
         onRemoveComment={removeComment}
       />
       {dialog}

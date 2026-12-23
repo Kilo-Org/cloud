@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the review draft, anchor formation, refreshed-diff verification and its retryable result contract share one pure module */
 // The session changes screen's review draft and the anchor it quotes from a
 // saved worktree patch. Pure — no React, no Expo — so the draft rules and the
 // message format are testable in plain Node and match the web's review exactly
@@ -6,6 +7,7 @@
 import {
   addWorktreeReviewComment,
   createWorktreeReviewAnchorFromPatch,
+  rebaseWorktreeReviewCommentsFromPatch,
   removeWorktreeReviewComment,
   sameWorktreeReviewContent,
   serializeWorktreeReview,
@@ -97,8 +99,9 @@ export function sessionChangesCaptureForFile({
 /**
  * Comments whose saved capture no longer matches the session's current one: the
  * capture moved since they were written, so the quote and line number the agent
- * would receive are no longer provably current. The review cannot be sent until
- * those comments are re-anchored by adding them again on the current diff.
+ * would receive are no longer provably current. The review screen re-verifies
+ * these against the refreshed patch and blocks sending until each one is
+ * re-anchored or removed.
  *
  * A refresh that changes no file moves `capturedAt` only, which is still
  * current: the comparison is `sameWorktreeReviewContent`, the same identity the
@@ -245,4 +248,206 @@ export function sessionChangesFilePatch(
     return { status: 'not-captured' };
   }
   return { status: 'no-longer-listed' };
+}
+
+/** The review sheet's verification phase for comments anchored to older captures. */
+export type SessionChangesReviewVerificationState =
+  | { status: 'idle' }
+  | { status: 'verifying'; commentIds: readonly string[] }
+  | { status: 'verified'; unappliedCommentIds: ReadonlySet<string> }
+  | { status: 'unverified'; unappliedCommentIds: ReadonlySet<string> };
+
+type SessionChangesReviewVerification =
+  | { status: 'applied'; comment: WorktreeReviewComment }
+  | { status: 'unapplied' }
+  | { status: 'unverified' };
+
+/**
+ * Whether a comment's file is missing from a newer, complete snapshot. A
+ * truncated snapshot omission or an older snapshot says nothing about the
+ * current diff, so those stay unverified instead of unapplied.
+ */
+export function isSessionChangesReviewFileAbsent(
+  comment: WorktreeReviewComment,
+  snapshot: SessionChangesSnapshot | null
+): boolean {
+  if (
+    snapshot === null ||
+    snapshot.truncated ||
+    snapshot.revision < comment.anchor.capture.revision
+  ) {
+    return false;
+  }
+  const scope = comment.anchor.capture.scope;
+  return !snapshot.files.some(
+    file =>
+      file.path === comment.anchor.path &&
+      (scope === undefined
+        ? file.scope === undefined
+        : file.scope === scope || file.scope === undefined)
+  );
+}
+
+type SessionChangesReviewVerificationFetchInput = {
+  path: string;
+  revision: number;
+  scope?: SessionChangesFile['scope'];
+};
+
+type SessionChangesReviewFileFetcher = (
+  input: SessionChangesReviewVerificationFetchInput
+) => Promise<SessionChangesFileResult>;
+
+type SessionChangesReviewVerificationGroup = {
+  capture: WorktreeReviewCapture;
+  path: string;
+  revision: number;
+  scope?: SessionChangesFile['scope'];
+  entries: { index: number; comment: WorktreeReviewComment }[];
+};
+
+/**
+ * Verifies stale comments against the refreshed snapshot: comments whose
+ * quoted lines still match the current patch are returned re-anchored with
+ * `status: 'applied'`, comments that no longer apply are `unapplied`, and
+ * comments whose verification could not complete are `unverified`.
+ */
+export async function verifySessionChangesReviewComments({
+  comments,
+  snapshot,
+  userId,
+  organizationId,
+  cloudAgentSessionId,
+  worktreeId,
+  fetchFile,
+  maxConcurrency,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  snapshot: SessionChangesSnapshot | null;
+  userId: string | undefined;
+  organizationId: string | undefined;
+  cloudAgentSessionId: string | null;
+  worktreeId: string | null | undefined;
+  fetchFile: SessionChangesReviewFileFetcher;
+  maxConcurrency?: number;
+}): Promise<SessionChangesReviewVerification[]> {
+  const results: SessionChangesReviewVerification[] = comments.map(() => ({
+    status: 'unverified',
+  }));
+  if (snapshot === null || cloudAgentSessionId === null || userId === undefined) {
+    return results;
+  }
+  const groups = new Map<string, SessionChangesReviewVerificationGroup>();
+  for (const [index, comment] of comments.entries()) {
+    const scope = comment.anchor.capture.scope;
+    const capture = sessionChangesCaptureForFile({
+      userId,
+      organizationId,
+      cloudAgentSessionId,
+      worktreeId,
+      snapshot,
+      file: { path: comment.anchor.path, ...(scope === undefined ? {} : { scope }) },
+    });
+    if (capture === null) {
+      results[index] = isSessionChangesReviewFileAbsent(comment, snapshot)
+        ? { status: 'unapplied' }
+        : { status: 'unverified' };
+    } else if (sameWorktreeReviewContent(comment.anchor.capture, capture)) {
+      results[index] = { status: 'applied', comment };
+    } else {
+      const key = JSON.stringify([
+        capture.sourceCloudAgentSessionId,
+        comment.anchor.path,
+        capture.revision,
+        capture.scope ?? null,
+      ]);
+      let group = groups.get(key);
+      if (group === undefined) {
+        group = {
+          capture,
+          path: comment.anchor.path,
+          revision: capture.revision,
+          scope: capture.scope,
+          entries: [],
+        };
+        groups.set(key, group);
+      }
+      group.entries.push({ index, comment });
+    }
+  }
+  const groupList = [...groups.values()];
+  const fetchGroupFile = async (
+    group: SessionChangesReviewVerificationGroup
+  ): Promise<SessionChangesFileResult | undefined> => {
+    try {
+      return await fetchFile({
+        path: group.path,
+        revision: group.revision,
+        ...(group.scope === undefined ? {} : { scope: group.scope }),
+      });
+    } catch {
+      return undefined;
+    }
+  };
+  const verifyGroup = async (group: SessionChangesReviewVerificationGroup) => {
+    const fileResult = await fetchGroupFile(group);
+    if (fileResult === undefined) {
+      return;
+    }
+    if (
+      (fileResult.status === 'available' || fileResult.status === 'omitted') &&
+      (fileResult.file.path !== group.path ||
+        fileResult.file.revision !== group.revision ||
+        fileResult.file.scope !== group.scope)
+    ) {
+      return;
+    }
+    const patch = sessionChangesFilePatch(fileResult);
+    if (patch === null) {
+      return;
+    }
+    if (patch.status === 'no-longer-listed') {
+      for (const entry of group.entries) {
+        results[entry.index] = { status: 'unapplied' };
+      }
+      return;
+    }
+    if (patch.status !== 'available') {
+      return;
+    }
+    const groupComments = group.entries.map(entry => entry.comment);
+    const rebased = rebaseWorktreeReviewCommentsFromPatch({
+      comments: groupComments,
+      capture: group.capture,
+      path: group.path,
+      patch: patch.patch,
+    });
+    for (const [offset, entry] of group.entries.entries()) {
+      const original = groupComments[offset];
+      if (original !== undefined) {
+        const updated = rebased[offset];
+        results[entry.index] =
+          updated !== undefined && updated !== original
+            ? { status: 'applied', comment: updated }
+            : { status: 'unapplied' };
+      }
+    }
+  };
+  const workerCount = Math.max(
+    1,
+    Math.min(groupList.length, Math.floor(maxConcurrency ?? groupList.length))
+  );
+  if (groupList.length > 0) {
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        for (let group = groupList[next]; group !== undefined; group = groupList[next]) {
+          next += 1;
+          // eslint-disable-next-line no-await-in-loop -- each worker drains its bounded slice one file at a time
+          await verifyGroup(group);
+        }
+      })
+    );
+  }
+  return results;
 }

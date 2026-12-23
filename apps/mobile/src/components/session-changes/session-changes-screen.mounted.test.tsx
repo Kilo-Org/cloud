@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the header eyebrow matrix and review-sheet wiring share one mounted screen harness */
 // The session changes header draws the capture time on its eyebrow line. This
 // suite pins where that line comes from: reserved with a placeholder bar while
 // a read is pending, reserved and blank after a read fails — the label can only
@@ -165,6 +166,7 @@ beforeEach(() => {
     sent: false,
     sending: false,
     reviewBlock: null,
+    verification: { status: 'idle' },
     initialCommentText: '',
     setReviewOpen: vi.fn(),
     setSendError: vi.fn(),
@@ -174,6 +176,7 @@ beforeEach(() => {
     cancelComment: vi.fn(),
     sendReview: vi.fn(),
     discardReview: vi.fn(),
+    retryVerification: vi.fn(),
     removeComment: vi.fn(),
   };
 });
@@ -322,5 +325,30 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+});
+
+describe('session changes review sheet verification wiring', () => {
+  it('forwards the verification state and retry action to the sheet', () => {
+    const verification = {
+      status: 'unverified',
+      unappliedCommentIds: new Set(['comment-one']),
+    };
+    const retryVerification = vi.fn();
+    state.data = changesData({ cloudAgentSessionId: 'ca-1', snapshot: CAPTURE });
+    state.review = {
+      ...state.review,
+      reviewOpen: true,
+      verification,
+      retryVerification,
+    };
+    const renderer = renderScreen();
+    try {
+      const sheet = renderer.root.findByType('SessionChangesReviewSheet');
+      expect(sheet.props.verification).toBe(verification);
+      expect(sheet.props.onRetryVerification).toBe(retryVerification);
+    } finally {
+      renderer.unmount();
+    }
   });
 });

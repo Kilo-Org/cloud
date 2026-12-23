@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Forkaste denne gjennomgangen?",
       "discardReviewMessage": "Kommentarene dine går tapt.",
       "readOnlyReason": "Denne økten har ingen Cloud Agent, så kommentarer i gjennomgangen er slått av.",
-      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang."
+      "noAgentModelReason": "Denne økten har ingen agent og modell som kan motta en gjennomgang.",
+      "verifying": "Kontrollerer kommentarer mot den oppdaterte diffen...",
+      "unappliedComment": "Linjene i denne kommentaren samsvarer ikke lenger med den oppdaterte diffen. Fjern den for å sende gjennomgangen.",
+      "unverified": "Noen kommentarer kunne ikke bekreftes mot den oppdaterte diffen.",
+      "retryVerification": "Prøv verifiseringen på nytt"
     },
     "autoApprove": {
       "title": "Automatisk godkjenning",

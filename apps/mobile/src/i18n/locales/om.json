@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Gamaaggama kana dhiisuu?",
       "discardReviewMessage": "Yaadonni kee ni badu.",
       "readOnlyReason": "Yeroon kun Cloud Agent hin qabu, kanaaf yaadni gamaaggamaa cufameera.",
-      "noAgentModelReason": "Yeroon kun agent fi moodeela gamaaggama fudhatu hin qabu."
+      "noAgentModelReason": "Yeroon kun agent fi moodeela gamaaggama fudhatu hin qabu.",
+      "verifying": "Yaadota diff haaromfame waliin madaalchaa jira...",
+      "unappliedComment": "Sararoonni yaada kanaa diff haaromfame waliin amma hin walsimani. Gamaaggama erguuf yaada kana haqi.",
+      "unverified": "Yaadota tokko tokko diff haaromfame waliin mirkanaa'uu hin danda'amne.",
+      "retryVerification": "Mirkaneessuu deebi'ii yaali"
     },
     "autoApprove": {
       "title": "Eeyyama ofumaan",

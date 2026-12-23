@@ -2470,7 +2470,11 @@
       "discardReviewTitle": "Deze review verwijderen?",
       "discardReviewMessage": "Je opmerkingen gaan verloren.",
       "readOnlyReason": "Deze sessie heeft geen Cloud Agent, dus reviewopmerkingen zijn uitgeschakeld.",
-      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen."
+      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen.",
+      "verifying": "Opmerkingen controleren aan de hand van de vernieuwde diff…",
+      "unappliedComment": "De regels van deze opmerking komen niet meer overeen met de vernieuwde diff. Verwijder de opmerking om de review te versturen.",
+      "unverified": "Sommige opmerkingen konden niet worden geverifieerd aan de hand van de vernieuwde diff.",
+      "retryVerification": "Verificatie opnieuw proberen"
     },
     "autoApprove": {
       "title": "Automatisch goedkeuren",

@@ -600,16 +600,16 @@ const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 const NO_NEWLINE_MARKER = '\\ No newline at end of file';
 
 /**
- * Every line of a unified patch as a review row, with the line text exactly as
- * the saved patch holds it — trailing newline included, and absent only where
- * the patch says the file had no newline at its end. Context rows take the
- * new-file number, so a comment on one anchors to the additions side.
+ * Every hunk of a unified patch as review rows, with each line's text exactly
+ * as the saved patch holds it — trailing newline included, and absent only
+ * where the patch says the file had no newline at its end. Context rows take
+ * the new-file number, so a comment on one anchors to the additions side.
  */
-function collectPatchRows(patch: string): PatchRow[] {
-  const rows: PatchRow[] = [];
+function collectPatchHunks(patch: string): PatchRow[][] {
+  const hunks: PatchRow[][] = [];
+  let rows: PatchRow[] | null = null;
   let oldLine = 0;
   let newLine = 0;
-  let inHunk = false;
   // A patch string is normalized on `\n`; split keeps a trailing newline as a
   // final empty entry, which no hunk body line ever is.
   for (const rawLine of patch.split('\n')) {
@@ -617,10 +617,11 @@ function collectPatchRows(patch: string): PatchRow[] {
     if (header) {
       oldLine = Number(header[1]);
       newLine = Number(header[2]);
-      inHunk = true;
+      rows = [];
+      hunks.push(rows);
       continue;
     }
-    if (!inHunk) continue;
+    if (rows === null) continue;
     if (rawLine === NO_NEWLINE_MARKER) {
       const previous = rows[rows.length - 1];
       if (previous !== undefined) {
@@ -645,7 +646,11 @@ function collectPatchRows(patch: string): PatchRow[] {
     rows.push({ kind: 'deletion', lineNumber: oldLine, text });
     oldLine += 1;
   }
-  return rows;
+  return hunks;
+}
+
+function collectPatchRows(patch: string): PatchRow[] {
+  return collectPatchHunks(patch).flat();
 }
 
 /**
@@ -697,4 +702,123 @@ export function createWorktreeReviewAnchorFromPatch({
   };
   const anchorError = getWorktreeReviewAnchorError(anchor);
   return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+}
+
+function normalizeWorktreeReviewQuoteText(text: string): string {
+  return text.replace(/\s+/g, '');
+}
+
+function buildWorktreeReviewQuotePrefix(pattern: readonly string[]): number[] {
+  const prefix = new Array<number>(pattern.length).fill(0);
+  let matched = 0;
+  for (let index = 1; index < pattern.length; index += 1) {
+    while (matched > 0 && pattern[matched] !== pattern[index]) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (pattern[matched] === pattern[index]) matched += 1;
+    prefix[index] = matched;
+  }
+  return prefix;
+}
+
+function findWorktreeReviewQuoteMatchesInHunk(
+  rows: readonly PatchRow[],
+  savedNormalized: readonly string[]
+): { start: number } | 'multiple' | null {
+  const patternLength = savedNormalized.length;
+  if (patternLength === 0 || patternLength > rows.length) return null;
+  const prefix = buildWorktreeReviewQuotePrefix(savedNormalized);
+  let matched = 0;
+  let matchStart: number | null = null;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const text = normalizeWorktreeReviewQuoteText(rows[rowIndex]?.text ?? '');
+    while (matched > 0 && savedNormalized[matched] !== text) {
+      matched = prefix[matched - 1] ?? 0;
+    }
+    if (savedNormalized[matched] === text) matched += 1;
+    if (matched === patternLength) {
+      if (matchStart !== null) return 'multiple';
+      matchStart = rowIndex - patternLength + 1;
+      matched = prefix[matched - 1] ?? 0;
+    }
+  }
+  return matchStart === null ? null : { start: matchStart };
+}
+
+function findUniqueWorktreeReviewQuoteMatch(
+  hunks: readonly PatchRow[][],
+  savedNormalized: readonly string[]
+): { rows: readonly PatchRow[]; start: number } | null {
+  let match: { rows: readonly PatchRow[]; start: number } | null = null;
+  for (const rows of hunks) {
+    const found = findWorktreeReviewQuoteMatchesInHunk(rows, savedNormalized);
+    if (found === 'multiple') return null;
+    if (found === null) continue;
+    if (match !== null) return null;
+    match = { rows, start: found.start };
+  }
+  return match;
+}
+
+/**
+ * Re-anchors saved review comments onto a refreshed unified patch. A comment
+ * moves only when its quoted lines occur exactly once as an adjacent sequence
+ * within one hunk of the patch, comparing whitespace-normalized text. Matched
+ * comments keep their captured quote text and receive the new capture, line
+ * numbers, and range; comments that do not match keep their original identity.
+ */
+export function rebaseWorktreeReviewCommentsFromPatch({
+  comments,
+  capture,
+  path,
+  patch,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  capture: WorktreeReviewCapture;
+  path: string;
+  patch: string;
+}): WorktreeReviewComment[] {
+  const result = [...comments];
+  if (getWorktreeReviewCaptureError(capture) || !isValidWorktreeReviewPath(path)) {
+    return result;
+  }
+  const hunks = collectPatchHunks(patch);
+  if (hunks.length === 0) return result;
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index];
+    if (comment === undefined) continue;
+    const { anchor } = comment;
+    if (
+      anchor.path !== path ||
+      anchor.capture.scope !== capture.scope ||
+      anchor.capture.sourceCloudAgentSessionId !== capture.sourceCloudAgentSessionId ||
+      sameWorktreeReviewCapture(anchor.capture, capture)
+    ) {
+      continue;
+    }
+    const savedLines = anchor.quote.lines;
+    if (savedLines.length === 0) continue;
+    const savedNormalized = savedLines.map(line => normalizeWorktreeReviewQuoteText(line.text));
+    const match = findUniqueWorktreeReviewQuoteMatch(hunks, savedNormalized);
+    if (match === null) continue;
+    const matchedRows = match.rows.slice(match.start, match.start + savedLines.length);
+    if (matchedRows.length !== savedLines.length) continue;
+    const lines: WorktreeReviewQuoteLine[] = matchedRows.map((row, lineIndex) => ({
+      lineNumber: row.lineNumber,
+      kind: row.kind,
+      // Keep the captured text so rebasing cannot introduce patch lossiness.
+      text: savedLines[lineIndex]?.text ?? '',
+    }));
+    const range = deriveWorktreeReviewRange(lines);
+    if (range === undefined) continue;
+    const nextAnchor: WorktreeReviewAnchor = {
+      capture: cloneWorktreeReviewCapture(capture),
+      path,
+      range,
+      quote: { source: anchor.quote.source, lines },
+    };
+    if (getWorktreeReviewAnchorError(nextAnchor)) continue;
+    result[index] = { ...comment, anchor: cloneWorktreeReviewAnchor(nextAnchor) };
+  }
+  return result;
 }

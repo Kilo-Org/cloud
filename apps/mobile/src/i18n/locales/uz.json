@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Bu sharh bekor qilinsinmi?",
       "discardReviewMessage": "Izohlaringiz yo'qoladi.",
       "readOnlyReason": "Bu seansda Cloud Agent yo'q, shuning uchun sharh izohlari o'chirilgan.",
-      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q."
+      "noAgentModelReason": "Bu seansda sharhni qabul qiladigan agent va model yo'q.",
+      "verifying": "Izohlar yangilangan diff bilan solishtirilmoqda...",
+      "unappliedComment": "Ushbu izohning qatorlari yangilangan diffga endi mos kelmaydi. Ko'rib chiqishni yuborish uchun uni olib tashlang.",
+      "unverified": "Ba'zi izohlarni yangilangan diffga nisbatan tekshirib bo'lmadi.",
+      "retryVerification": "Qayta tekshirish"
     },
     "autoApprove": {
       "title": "Avtomatik tasdiqlash",

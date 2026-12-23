@@ -11,12 +11,14 @@ import {
   getWorktreeReviewAnchorError,
   getWorktreeReviewCommentsError,
   parseWorktreeReviewMessage,
+  rebaseWorktreeReviewCommentsFromPatch,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   serializeWorktreeReview,
   updateWorktreeReviewComment,
   worktreeReviewAnchorSchema,
   worktreeReviewPayloadSchema,
+  type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
 } from './index';
@@ -132,6 +134,94 @@ describe('createWorktreeReviewAnchorFromPatch', () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.quote.lines[0]?.text).toBe('two');
+  });
+});
+
+describe('rebaseWorktreeReviewCommentsFromPatch', () => {
+  const refreshedCapture: WorktreeReviewCapture = {
+    ...capture,
+    revision: 8,
+    capturedAt: '2026-11-12T11:00:00.000Z',
+  };
+
+  it('re-anchors a uniquely matching quote onto the refreshed capture and line', () => {
+    const original = comment('one');
+    const refreshedPatch = [
+      '@@ -1,3 +1,5 @@',
+      ' const a = 1;',
+      '+const inserted = 9;',
+      '-const b = 2;',
+      '+const  b = 3;',
+      '+const c = 4;',
+      ' const d = 5;',
+      '',
+    ].join('\n');
+    const [updated] = rebaseWorktreeReviewCommentsFromPatch({
+      comments: [original],
+      capture: refreshedCapture,
+      path: 'src/app.ts',
+      patch: refreshedPatch,
+    });
+    expect(updated).not.toBe(original);
+    expect(updated?.text).toBe('feedback one');
+    expect(updated?.anchor.capture).toEqual(refreshedCapture);
+    expect(updated?.anchor.range).toEqual({ side: 'additions', startLine: 3, endLine: 3 });
+    expect(updated?.anchor.quote.lines).toEqual([
+      { lineNumber: 3, kind: 'addition', text: 'const b = 3;\n' },
+    ]);
+  });
+
+  it('leaves a comment unchanged when the quote appears more than once', () => {
+    const original = comment('one');
+    const repeatedPatch = [
+      '@@ -1,2 +1,4 @@',
+      ' const a = 1;',
+      '+const b = 3;',
+      '-const b = 2;',
+      '+const  b = 3;',
+      '',
+    ].join('\n');
+    const [updated] = rebaseWorktreeReviewCommentsFromPatch({
+      comments: [original],
+      capture: refreshedCapture,
+      path: 'src/app.ts',
+      patch: repeatedPatch,
+    });
+    expect(updated).toBe(original);
+  });
+
+  it('does not match a multi-line quote split across hunks', () => {
+    const savedLines: WorktreeReviewAnchor['quote']['lines'] = [
+      { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+      { lineNumber: 3, kind: 'addition', text: 'const c = 4;\n' },
+    ];
+    const multiLineAnchor: WorktreeReviewAnchor = {
+      capture,
+      path: 'src/app.ts',
+      range: { side: 'additions', startLine: 2, endLine: 3 },
+      quote: { source: 'saved-patch', lines: savedLines },
+    };
+    const multiLine: WorktreeReviewComment = {
+      id: 'multi',
+      anchor: multiLineAnchor,
+      text: 'feedback multi',
+    };
+    const splitPatch = [
+      '@@ -1,2 +1,2 @@',
+      ' const a = 1;',
+      '+const b = 3;',
+      '@@ -10,2 +11,2 @@',
+      '+const c = 4;',
+      ' const d = 5;',
+      '',
+    ].join('\n');
+    const [updated] = rebaseWorktreeReviewCommentsFromPatch({
+      comments: [multiLine],
+      capture: refreshedCapture,
+      path: 'src/app.ts',
+      patch: splitPatch,
+    });
+    expect(updated).toBe(multiLine);
   });
 });
 

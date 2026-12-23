@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Ma tuuraysaa dib-u-eegistan?",
       "discardReviewMessage": "Faallooyinkaagu way lumi doonaan.",
       "readOnlyReason": "Fadhigani ma laha Cloud Agent, sidaas darteed faallooyinka dib-u-eegista waa la damiyay.",
-      "noAgentModelReason": "Fadhigani ma laha agent iyo model qaata dib-u-eegis."
+      "noAgentModelReason": "Fadhigani ma laha agent iyo model qaata dib-u-eegis.",
+      "verifying": "Hubinta faallooyinka iyadoo la barbardhigayo diff-ka la cusboonaysiiyay...",
+      "unappliedComment": "Sadarrada faalladan hadda kuma habboonaan diff-ka la cusboonaysiiyay. Ka saar si aad u dirto dib-u-eegista.",
+      "unverified": "Faallooyinka qaarkood lama xaqiijin karin marka la barbardhigayo diff-ka la cusboonaysiiyay.",
+      "retryVerification": "Dib u isku day xaqiijinta"
     },
     "autoApprove": {
       "title": "Oggolaansho otomaatig ah",

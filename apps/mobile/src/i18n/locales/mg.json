@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Hariana ve ity fanamarinana ity?",
       "discardReviewMessage": "Ho very ny hevitrao.",
       "readOnlyReason": "Tsy manana Cloud Agent ity fotoam-piasana ity, ka tsy azo atao ny maneho hevitra amin'ny fanamarinana.",
-      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity."
+      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity.",
+      "verifying": "Manamarina ny fanehoan-kevitra mifanaraka amin'ny diff nohavaozina...",
+      "unappliedComment": "Tsy mifanaraka intsony amin'ny diff nohavaozina ny andalan'ity fanehoan-kevitra ity. Esory izy io mba handefasana ny fanamarinana.",
+      "unverified": "Tsy voamarina tamin'ny diff nohavaozina ny fanehoan-kevitra sasany.",
+      "retryVerification": "Andramo indray ny fanamarinana"
     },
     "autoApprove": {
       "title": "Fankatoavana ho azy",

@@ -2504,7 +2504,11 @@
       "discardReviewTitle": "לבטל את הסקירה הזו?",
       "discardReviewMessage": "התגובות שלך יימחקו.",
       "readOnlyReason": "לסשן הזה אין Cloud Agent, ולכן אי אפשר להוסיף תגובות לסקירה.",
-      "noAgentModelReason": "לסשן הזה אין סוכן ומודל שיוכלו לקבל סקירה."
+      "noAgentModelReason": "לסשן הזה אין סוכן ומודל שיוכלו לקבל סקירה.",
+      "verifying": "בודק את ההערות מול ה-diff המעודכן…",
+      "unappliedComment": "השורות בהערה הזו כבר אינן תואמות את ה-diff המעודכן. הסר אותה כדי לשלוח את הסקירה.",
+      "unverified": "לא ניתן היה לאמת חלק מההערות מול ה-diff המעודכן.",
+      "retryVerification": "נסה לאמת שוב"
     },
     "autoApprove": {
       "title": "אישור אוטומטי",

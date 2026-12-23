@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Berrikuspen hau baztertu?",
       "discardReviewMessage": "Zure iruzkinak galdu egingo dira.",
       "readOnlyReason": "Saio honek ez du Cloud Agent-ik; beraz, berrikuspen-iruzkinak desgaituta daude.",
-      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik."
+      "noAgentModelReason": "Saio honek ez du berrikuspena jasotzeko agenterik eta eredurik.",
+      "verifying": "Iruzkinak freskatutako diffaren aurka egiaztatzen...",
+      "unappliedComment": "Iruzkin honen lerroek jada ez dute bat egiten freskatutako diffarekin. Kendu ezazu berrikuspena bidaltzeko.",
+      "unverified": "Ezin izan dira iruzkin batzuk egiaztatu freskatutako diffaren aurka.",
+      "retryVerification": "Saiatu berriro egiaztatzen"
     },
     "autoApprove": {
       "title": "Onespen automatikoa",

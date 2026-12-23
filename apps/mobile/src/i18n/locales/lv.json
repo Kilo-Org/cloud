@@ -3092,7 +3092,11 @@
       "discardReviewTitle": "Atmest šo pārskatu?",
       "discardReviewMessage": "Jūsu komentāri tiks zaudēti.",
       "readOnlyReason": "Šai sesijai nav Cloud Agent, tāpēc pārskata komentāri ir izslēgti.",
-      "noAgentModelReason": "Šai sesijai nav aģenta un modeļa, kas varētu saņemt pārskatu."
+      "noAgentModelReason": "Šai sesijai nav aģenta un modeļa, kas varētu saņemt pārskatu.",
+      "verifying": "Pārbauda komentārus pret atjaunināto diff…",
+      "unappliedComment": "Šī komentāra rindas vairs neatbilst atjauninātajam diff. Noņem to, lai nosūtītu recenziju.",
+      "unverified": "Dažus komentārus neizdevās pārbaudīt pret atjaunināto diff.",
+      "retryVerification": "Atkārtot pārbaudi"
     },
     "autoApprove": {
       "title": "Automātiska apstiprināšana",

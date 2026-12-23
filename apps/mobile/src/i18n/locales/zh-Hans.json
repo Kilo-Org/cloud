@@ -2438,7 +2438,11 @@
       "discardReviewTitle": "放弃此审查？",
       "discardReviewMessage": "你的评论将会丢失。",
       "readOnlyReason": "此会话没有 Cloud Agent，因此审查评论已关闭。",
-      "noAgentModelReason": "此会话没有可接收审查的 agent 和模型。"
+      "noAgentModelReason": "此会话没有可接收审查的 agent 和模型。",
+      "verifying": "正在对照刷新后的差异检查评论…",
+      "unappliedComment": "此评论对应的代码行与刷新后的差异不再匹配。请将其移除以发送审查。",
+      "unverified": "部分评论无法对照刷新后的差异进行验证。",
+      "retryVerification": "重试验证"
     },
     "autoApprove": {
       "title": "自动批准",

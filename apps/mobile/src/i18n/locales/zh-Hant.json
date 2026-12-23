@@ -2439,7 +2439,11 @@
       "discardReviewTitle": "要捨棄此審查嗎？",
       "discardReviewMessage": "你的留言將會遺失。",
       "readOnlyReason": "此工作階段沒有 Cloud Agent，因此無法留下審查留言。",
-      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。"
+      "noAgentModelReason": "此工作階段沒有可接收審查的 agent 和模型。",
+      "verifying": "正在依據重新整理的差異檢查留言…",
+      "unappliedComment": "此留言所在的行已不再符合重新整理的差異。請移除它才能送出審閱。",
+      "unverified": "部分留言無法依據重新整理的差異進行驗證。",
+      "retryVerification": "重試驗證"
     },
     "autoApprove": {
       "title": "自動核准",

@@ -1,6 +1,7 @@
 // The collected review: every comment the reader saved, in one place, with the
 // one action that sends them to the agent as a single message.
 
+import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 
@@ -13,19 +14,29 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import {
   type SessionChangesDraft,
   type SessionChangesReviewBlock,
+  type SessionChangesReviewVerificationState,
 } from '@/lib/session-changes-review';
+
+const EMPTY_COMMENT_IDS: ReadonlySet<string> = new Set<string>();
+
+/** The sheet's body column on the page gutter, shared by every review state. */
+function ReviewSheetBody({ children }: Readonly<{ children: ReactNode }>) {
+  return <View className="px-4 pb-6">{children}</View>;
+}
 
 function CommentRow({
   path,
   line,
   quote,
   text,
+  unapplied,
   onRemove,
 }: Readonly<{
   path: string;
   line: number;
   quote: string;
   text: string;
+  unapplied: boolean;
   onRemove: () => void;
 }>) {
   const { t } = useTranslation();
@@ -37,6 +48,15 @@ function CommentRow({
       <Text variant="mono" className="text-muted-foreground" numberOfLines={2}>
         {isolateLtrBidiText(quote)}
       </Text>
+      {unapplied ? (
+        <Text
+          variant="caption"
+          className="text-warn"
+          testID="session-changes-review-unapplied-comment"
+        >
+          {t('agentChat.sessionChanges.unappliedComment')}
+        </Text>
+      ) : null}
       <View className="flex-row items-center gap-2">
         <Text className="flex-1 text-sm text-foreground">{text}</Text>
         <Pressable
@@ -64,27 +84,40 @@ export function SessionChangesReviewSheet({
   visible,
   draft,
   staleCommentIds,
+  verification,
   block,
   error,
   sending,
   onClose,
   onSend,
   onDiscard,
+  onRetryVerification,
   onRemoveComment,
 }: Readonly<{
   visible: boolean;
   draft: SessionChangesDraft;
   staleCommentIds: ReadonlySet<string>;
+  verification: SessionChangesReviewVerificationState;
   block: SessionChangesReviewBlock | undefined;
   error: string | undefined;
   sending: boolean;
   onClose: () => void;
   onSend: () => void;
   onDiscard: () => void;
+  onRetryVerification: () => void;
   onRemoveComment: (id: string) => void;
 }>) {
   const { t } = useTranslation();
-  const sendDisabled = block !== undefined || sending || draft.comments.length === 0;
+  const unappliedCommentIds =
+    verification.status === 'verified' || verification.status === 'unverified'
+      ? verification.unappliedCommentIds
+      : EMPTY_COMMENT_IDS;
+  const sendDisabled =
+    block !== undefined ||
+    sending ||
+    draft.comments.length === 0 ||
+    staleCommentIds.size > 0 ||
+    verification.status === 'verifying';
   return (
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <SheetHeader
@@ -97,14 +130,41 @@ export function SessionChangesReviewSheet({
         topInset="never"
         underHandle
       />
-      <View className="px-4 pb-6">
+      <ReviewSheetBody>
         <Text variant="caption" className="pb-1">
           {t('agentChat.sessionChanges.reviewHint')}
         </Text>
-        {staleCommentIds.size === 0 ? null : (
+        {staleCommentIds.size === 0 || verification.status !== 'idle' ? null : (
           <Text variant="caption" className="text-warn" testID="session-changes-review-stale">
             {t('agentChat.sessionChanges.staleFile')}
           </Text>
+        )}
+        {verification.status !== 'verifying' ? null : (
+          <Text
+            variant="caption"
+            className="text-muted-foreground"
+            testID="session-changes-review-verifying"
+          >
+            {t('agentChat.sessionChanges.verifying')}
+          </Text>
+        )}
+        {verification.status !== 'unverified' ? null : (
+          <View className="flex-row items-center justify-between gap-2 pb-1">
+            <Text
+              variant="caption"
+              className="flex-1 text-warn"
+              testID="session-changes-review-unverified"
+            >
+              {t('agentChat.sessionChanges.unverified')}
+            </Text>
+            <Button
+              variant="outline"
+              onPress={onRetryVerification}
+              testID="session-changes-review-retry"
+            >
+              <Text>{t('agentChat.sessionChanges.retryVerification')}</Text>
+            </Button>
+          </View>
         )}
         {block === undefined ? null : (
           <Text variant="caption" className="text-warn" testID="session-changes-review-block">
@@ -121,6 +181,7 @@ export function SessionChangesReviewSheet({
               line={comment.anchor.range.startLine}
               quote={comment.anchor.quote.lines.map(line => line.text.trimEnd()).join('\n')}
               text={comment.text}
+              unapplied={unappliedCommentIds.has(comment.id)}
               onRemove={() => {
                 onRemoveComment(comment.id);
               }}
@@ -151,7 +212,7 @@ export function SessionChangesReviewSheet({
             <Text>{t('agentChat.sessionChanges.sendReview')}</Text>
           </Button>
         </View>
-      </View>
+      </ReviewSheetBody>
     </Sheet>
   );
 }

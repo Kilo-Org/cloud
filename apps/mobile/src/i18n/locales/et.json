@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Kas loobuda sellest ülevaatusest?",
       "discardReviewMessage": "Sinu kommentaarid lähevad kaotsi.",
       "readOnlyReason": "Sellel seansil pole Cloud Agenti, seega on ülevaatuse kommentaarid välja lülitatud.",
-      "noAgentModelReason": "Sellel seansil pole agenti ega mudelit, mis ülevaatuse vastu võtaks."
+      "noAgentModelReason": "Sellel seansil pole agenti ega mudelit, mis ülevaatuse vastu võtaks.",
+      "verifying": "Võrdlen kommentaare värskendatud diffiga…",
+      "unappliedComment": "Selle kommentaari read ei vasta enam värskendatud diffile. Eemalda see arvustuse saatmiseks.",
+      "unverified": "Mõnda kommentaari ei õnnestunud värskendatud diffi põhjal kontrollida.",
+      "retryVerification": "Proovi kontrollimist uuesti"
     },
     "autoApprove": {
       "title": "Automaatne kinnitamine",

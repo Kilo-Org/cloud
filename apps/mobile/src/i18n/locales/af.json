@@ -3032,7 +3032,11 @@
       "discardReviewTitle": "Verwerp hierdie review?",
       "discardReviewMessage": "Jou kommentaar sal verlore gaan.",
       "readOnlyReason": "Hierdie sessie het geen Cloud Agent nie, so review-kommentaar is af.",
-      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie."
+      "noAgentModelReason": "Hierdie sessie het geen agent en model om 'n review te ontvang nie.",
+      "verifying": "Besig om kommentaar teen die verfrisde diff te kontroleer…",
+      "unappliedComment": "Die reëls van hierdie kommentaar stem nie meer met die verfrisde diff ooreen nie. Verwyder dit om die resensie te stuur.",
+      "unverified": "Sommige kommentare kon nie teen die verfrisde diff geverifieer word nie.",
+      "retryVerification": "Probeer verifiëring weer"
     },
     "autoApprove": {
       "title": "Outo-goedkeuring",

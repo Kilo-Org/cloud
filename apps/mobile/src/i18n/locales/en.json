@@ -3160,7 +3160,11 @@
       "discardReviewTitle": "Discard this review?",
       "discardReviewMessage": "Your comments will be lost.",
       "readOnlyReason": "This session has no Cloud Agent, so review comments are off.",
-      "noAgentModelReason": "This session has no agent and model to receive a review."
+      "noAgentModelReason": "This session has no agent and model to receive a review.",
+      "verifying": "Checking comments against the refreshed diff...",
+      "unappliedComment": "This comment's lines no longer match the refreshed diff. Remove it to send the review.",
+      "unverified": "Some comments could not be verified against the refreshed diff.",
+      "retryVerification": "Retry verification"
     },
     "autoApprove": {
       "title": "Auto-approve",

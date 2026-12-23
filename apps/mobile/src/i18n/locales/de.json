@@ -2470,7 +2470,11 @@
       "discardReviewTitle": "Dieses Review verwerfen?",
       "discardReviewMessage": "Deine Kommentare gehen verloren.",
       "readOnlyReason": "Diese Sitzung hat keinen Cloud Agent, daher sind Review-Kommentare deaktiviert.",
-      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann."
+      "noAgentModelReason": "Diese Sitzung hat keinen Agenten und kein Modell, das ein Review empfangen kann.",
+      "verifying": "Kommentare werden mit dem aktualisierten Diff abgeglichen…",
+      "unappliedComment": "Die Zeilen dieses Kommentars stimmen nicht mehr mit dem aktualisierten Diff überein. Entferne ihn, um das Review zu senden.",
+      "unverified": "Einige Kommentare konnten nicht mit dem aktualisierten Diff abgeglichen werden.",
+      "retryVerification": "Überprüfung erneut versuchen"
     },
     "autoApprove": {
       "title": "Automatisch genehmigen",

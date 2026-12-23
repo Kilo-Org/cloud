@@ -1,0 +1,147 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  assertWorkspaceEntitled: vi.fn(),
+  requireRunning: vi.fn(),
+  getSandboxControlStub: vi.fn(),
+}));
+
+vi.mock('./admission.js', () => ({ assertWorkspaceEntitled: mocks.assertWorkspaceEntitled }));
+vi.mock('./workspaces.js', () => ({ requireRunning: mocks.requireRunning }));
+vi.mock('../sandbox-control/stub.js', () => ({
+  getSandboxControlStub: mocks.getSandboxControlStub,
+}));
+
+import { validatePreviewEntryTicket } from '../auth.js';
+import type { Env } from '../types.js';
+import type { V1Auth } from './auth.js';
+import { V1Failure } from './errors.js';
+import { createPreview } from './previews.js';
+import type { SandboxHandle } from './workspaces.js';
+
+const USER_ID = 'user-1';
+const WORKTREE_ID = 'worktree_22222222-2222-4222-8222-222222222222';
+const PORT = 5173;
+const ALLOCATION_GENERATION = 'alloc-gen-1';
+const DEDICATED_SECRET = 'dedicated-stream-ticket-secret';
+const NEXTAUTH_SECRET = 'legacy-nextauth-secret';
+
+function makeAuth(): V1Auth {
+  return {
+    principal: { userId: USER_ID, orgId: null },
+    scope: 'sandboxes:write',
+    token: 'internal-token',
+    revalidate: async () => true,
+    credential: 'pat',
+    previewCredential: {
+      kind: 'pat',
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    },
+  } as unknown as V1Auth;
+}
+
+function makeHandle(): SandboxHandle {
+  return {
+    sandboxId: 'ses_sandbox123',
+    row: {
+      userId: USER_ID,
+      worktreeId: WORKTREE_ID,
+    },
+    runtime: null,
+  } as unknown as SandboxHandle;
+}
+
+function makeEnv(secrets: {
+  CLOUD_AGENT_STREAM_TICKET_SECRET?: string;
+  NEXTAUTH_SECRET?: string;
+}): Env {
+  return {
+    WORKER_URL: 'https://agent.kilo.test',
+    PREVIEW_HOST_SUFFIX: 'preview.test',
+    ...secrets,
+  } as unknown as Env;
+}
+
+describe('createPreview', () => {
+  beforeEach(() => {
+    mocks.assertWorkspaceEntitled.mockReset();
+    mocks.assertWorkspaceEntitled.mockResolvedValue(undefined);
+    mocks.requireRunning.mockReset();
+    mocks.getSandboxControlStub.mockReset();
+    mocks.getSandboxControlStub.mockReturnValue({
+      previewTarget: vi.fn(async () => ({
+        status: 'ok' as const,
+        allocationGeneration: ALLOCATION_GENERATION,
+        coordinates: { provider: 'cloudflare-containers' as const },
+      })),
+    });
+  });
+
+  it('signs with CLOUD_AGENT_STREAM_TICKET_SECRET when both secrets are present', async () => {
+    const env = makeEnv({
+      CLOUD_AGENT_STREAM_TICKET_SECRET: DEDICATED_SECRET,
+      NEXTAUTH_SECRET,
+    });
+
+    const link = await createPreview(env, makeAuth(), makeHandle(), { port: PORT });
+    const ticket = new URL(link.url).searchParams.get('ticket');
+
+    expect(validatePreviewEntryTicket(ticket, [DEDICATED_SECRET])).toMatchObject({
+      success: true,
+      claims: {
+        userId: USER_ID,
+        worktreeId: WORKTREE_ID,
+        port: PORT,
+        allocationGeneration: ALLOCATION_GENERATION,
+      },
+    });
+    expect(validatePreviewEntryTicket(ticket, [NEXTAUTH_SECRET])).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
+    });
+  });
+
+  it.each([
+    ['absent', { NEXTAUTH_SECRET }],
+    ['empty', { CLOUD_AGENT_STREAM_TICKET_SECRET: '', NEXTAUTH_SECRET }],
+  ])(
+    'falls back to NEXTAUTH_SECRET when CLOUD_AGENT_STREAM_TICKET_SECRET is %s',
+    async (_label, secrets) => {
+      const env = makeEnv(secrets);
+
+      const link = await createPreview(env, makeAuth(), makeHandle(), { port: PORT });
+      const ticket = new URL(link.url).searchParams.get('ticket');
+
+      expect(validatePreviewEntryTicket(ticket, [NEXTAUTH_SECRET])).toMatchObject({
+        success: true,
+        claims: {
+          userId: USER_ID,
+          worktreeId: WORKTREE_ID,
+          port: PORT,
+          allocationGeneration: ALLOCATION_GENERATION,
+        },
+      });
+    }
+  );
+
+  it.each([
+    ['absent', {}],
+    ['empty', { CLOUD_AGENT_STREAM_TICKET_SECRET: '', NEXTAUTH_SECRET: '' }],
+  ])(
+    'throws V1Failure(503, preview_unavailable) when both secrets are %s',
+    async (_label, secrets) => {
+      const env = makeEnv(secrets);
+
+      const error = await createPreview(env, makeAuth(), makeHandle(), { port: PORT }).catch(
+        err => err
+      );
+
+      expect(error).toBeInstanceOf(V1Failure);
+      expect(error).toMatchObject({
+        status: 503,
+        code: 'preview_unavailable',
+      });
+    }
+  );
+});

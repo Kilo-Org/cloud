@@ -228,6 +228,8 @@ export type RuntimeProxyHandleBinding = {
 type CredentialSeams = {
   /** A shorter grant issuance bound for tests; undefined in production. */
   grantIssueMs(): number | undefined;
+  /** A shorter bound for the optional workspace MCP grant alone; undefined in production. */
+  mcpGrantIssueMs(): number | undefined;
   membership: OrganizationMembershipReader;
   mcpGrant(ownerId: string, binding: WorkspaceMcpBinding): Promise<CloudAgentMcpGrant | undefined>;
   /** The object's bind RPC, so an internal bind waits for initialization as a caller's does. */
@@ -267,6 +269,7 @@ function createCredentialState(
     ),
     readyRetry: createReadyRuntimeRetry(kv),
     grantIssueMs: () => seams.grantIssueMs(),
+    mcpGrantIssueMs: () => seams.mcpGrantIssueMs(),
     membership: (userId: string, organizationId: string) =>
       seams.membership(userId, organizationId),
     mcpGrant: (ownerId: string, binding: WorkspaceMcpBinding) => seams.mcpGrant(ownerId, binding),
@@ -289,6 +292,14 @@ function secretsContext(platform: Platform): SecretsExecutionContext {
  */
 function grantIssueTimeoutMs(platform: Platform, cred: CredentialState): number {
   return cred.grantIssueMs() ?? platform.timers().providerStopAttemptMs;
+}
+
+/**
+ * The optional workspace MCP grant has its own bound so a test that shortens it
+ * cannot also shorten the mandatory route grant or runtime-proxy handle mint.
+ */
+function mcpGrantIssueTimeoutMs(platform: Platform, cred: CredentialState): number {
+  return cred.mcpGrantIssueMs() ?? grantIssueTimeoutMs(platform, cred);
 }
 
 /** Bounds one member's scope backing renewal; the Session DO bounds the total. */
@@ -2022,7 +2033,7 @@ async function tryIssueCloudAgentMcpGrant(
     if (ownerId === null || ownerId !== binding.ownerId) return undefined;
     return await withTimeout(
       cred.mcpGrant(ownerId, binding),
-      grantIssueTimeoutMs(platform, cred),
+      mcpGrantIssueTimeoutMs(platform, cred),
       'Cloud Agent MCP grant issuance timed out'
     );
   } catch {

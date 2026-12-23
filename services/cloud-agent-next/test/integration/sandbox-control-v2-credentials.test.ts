@@ -1785,7 +1785,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       try {
         await runInDurableObject(stub, instance => {
           instance.cloudAgentMcpGrantFor = issueMcpGrant;
-          setTimers(instance, { grantIssueMs: 100 });
+          setTimers(instance, { mcpGrantIssueMs: 100 });
         });
         await setGrantExpiry(stub, SESSION, Date.now() - 1);
         expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(

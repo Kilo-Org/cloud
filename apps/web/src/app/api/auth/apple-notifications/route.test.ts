@@ -614,6 +614,63 @@ describe('POST /api/auth/apple-notifications', () => {
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
 
+    it('cancels the request body stream when Content-Length exceeds the limit', async () => {
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('payload=short'));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const response = await POST(
+        new NextRequest(ROUTE_URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            'content-length': String(8 * 1024 * 1024),
+          },
+          body,
+          duplex: 'half',
+        })
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Payload too large' });
+      expect(cancelled).toBe(true);
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+    });
+
+    it('fails closed with 400 Invalid body and cancels the stream when the request aborts', async () => {
+      let cancelled = false;
+      const controller = new AbortController();
+      const body = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode('payload='));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const pending = POST(
+        new NextRequest(ROUTE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+          signal: controller.signal,
+          duplex: 'half',
+        })
+      );
+      controller.abort();
+      const response = await pending;
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Invalid body' });
+      expect(cancelled).toBe(true);
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+    });
+
     it('processes a form payload with a charset parameter', async () => {
       mockVerifyAppleJwtWithJwks.mockResolvedValue(
         applePayload({

@@ -29,6 +29,7 @@ const MIN_CAPTURED_AT_MS = Date.UTC(2000, 0, 1);
 const MAX_CAPTURED_AT_MS = Date.UTC(2200, 0, 1);
 const MAX_SYMBOL_CHARS = 240;
 const MAX_SERVICE_CHARS = 120;
+const MAX_RAW_STRING_CHARS = 4_096;
 const MAX_LINE = 10_000_000;
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
@@ -264,8 +265,12 @@ function truncate(value: string, maxChars: number): string {
   return value.trim().slice(0, maxChars);
 }
 
+function boundRawString(value: string): string {
+  return value.length <= MAX_RAW_STRING_CHARS ? value : value.slice(0, MAX_RAW_STRING_CHARS);
+}
+
 function normalizeFile(raw: string, redact: (value: string) => string): string | undefined {
-  let path = raw.trim().replaceAll('\\', '/');
+  let path = boundRawString(raw).trim().replaceAll('\\', '/');
   path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
   const query = path.indexOf('?');
   if (query !== -1) path = path.slice(0, query);
@@ -428,6 +433,27 @@ function decodeProfile(
     };
     type ProjectedFunction = { file?: string; symbol: string };
     const functionProjections = new Map<bigint, ProjectedFunction>();
+    const projectedSymbols = new Map<number, string>();
+    const normalizedFiles = new Map<number, string | undefined>();
+    const projectSymbol = (nameIndex: number, systemNameIndex: number): string => {
+      const rawName = stringAt(nameIndex);
+      const index = rawName.length > 0 ? nameIndex : systemNameIndex;
+      const raw = rawName.length > 0 ? rawName : stringAt(systemNameIndex);
+      if (raw.length === 0) return 'unknown';
+      const cached = projectedSymbols.get(index);
+      if (cached !== undefined) return cached;
+      const symbol = truncate(redact(boundRawString(raw)), MAX_SYMBOL_CHARS) || 'unknown';
+      projectedSymbols.set(index, symbol);
+      return symbol;
+    };
+    const projectFile = (filenameIndex: number): string | undefined => {
+      if (filenameIndex === 0) return undefined;
+      if (normalizedFiles.has(filenameIndex)) return normalizedFiles.get(filenameIndex);
+      const rawFile = stringAt(filenameIndex);
+      const file = rawFile.length === 0 ? undefined : normalizeFile(rawFile, redact);
+      normalizedFiles.set(filenameIndex, file);
+      return file;
+    };
     const resolvedLocations = new Map<bigint, FrameAccumulator | null>();
     const frames = new Map<string, FrameAccumulator>();
     let totalValue = 0;
@@ -457,10 +483,8 @@ function decodeProfile(
           } else {
             let functionProjection = functionProjections.get(line.functionId);
             if (functionProjection === undefined) {
-              const rawSymbol = stringAt(fn.name) || stringAt(fn.systemName) || 'unknown';
-              const symbol = truncate(redact(rawSymbol), MAX_SYMBOL_CHARS) || 'unknown';
-              const rawFile = fn.filename === 0 ? '' : stringAt(fn.filename);
-              const file = rawFile.length === 0 ? undefined : normalizeFile(rawFile, redact);
+              const symbol = projectSymbol(fn.name, fn.systemName);
+              const file = projectFile(fn.filename);
               functionProjection = file === undefined ? { symbol } : { file, symbol };
               functionProjections.set(line.functionId, functionProjection);
             }
@@ -523,7 +547,7 @@ function decodeProfile(
         return projected;
       });
 
-    const serviceName = truncate(redact(service), MAX_SERVICE_CHARS) || 'unknown';
+    const serviceName = truncate(redact(boundRawString(service)), MAX_SERVICE_CHARS) || 'unknown';
     let capturedAt: string | undefined;
     if (timeNanos > 0n) {
       const ms = Number(timeNanos / 1_000_000n);

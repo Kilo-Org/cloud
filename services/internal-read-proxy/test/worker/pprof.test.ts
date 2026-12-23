@@ -283,4 +283,37 @@ describe('pprof decoder frame caching', () => {
     const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
     expect(outcome).toEqual({ kind: 'malformed' });
   });
+
+  it('memoizes symbol and filename projection by string-table index and caps raw string scanning', async () => {
+    const hugeSymbol = `sym_${'a'.repeat(50_000)}`;
+    const hugePath = `apps/example/${'seg/'.repeat(5_000)}route.ts`;
+    const functionCount = 200;
+    const functions = Array.from({ length: functionCount }, (_, index) =>
+      fn(BigInt(index + 1), 3, 4)
+    );
+    const locations = Array.from({ length: functionCount }, (_, index) =>
+      location(BigInt(index + 1), BigInt(index + 1), BigInt(index + 1))
+    );
+    const samples = Array.from({ length: functionCount }, (_, index) =>
+      sample([BigInt(index + 1)], 1n)
+    );
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', hugeSymbol, hugePath],
+      functions,
+      locations,
+      samples,
+    });
+
+    const redact = vi.fn((value: string) => value);
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', redact);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.profile.totalValue).toBe(functionCount);
+    // Each string-table entry is scanned once (not once per Function record) and raw inputs are
+    // capped at MAX_RAW_STRING_CHARS (4,096) before redact() or path.split('/') runs.
+    expect(redact.mock.calls.every(call => call[0].length <= 4_096)).toBe(true);
+    // hugePath capped at 4,096 chars has ~1,024 "seg" segments + 2 prefix segments + 1 symbol + 1 service;
+    // without memoization + raw cap, 200 functions * 5,003 segments would exceed 1,000,000 calls.
+    expect(redact.mock.calls.length).toBeLessThan(1_500);
+  });
 });

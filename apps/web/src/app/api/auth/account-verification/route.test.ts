@@ -190,4 +190,16 @@ describe('POST /api/auth/account-verification', () => {
     expect(mockLookupCampaignBySlug).not.toHaveBeenCalled();
     expect(mockHandleSignupPromotion).toHaveBeenCalledWith(USER, true, null);
   });
+
+  it('returns 413 with no-store when the POST body exceeds the byte bound', async () => {
+    const response = await POST(
+      makeRequest({ telemetryId: 'telemetry-1', pad: 'x'.repeat(17 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockGetStytchStatus).not.toHaveBeenCalled();
+    expect(mockHandleSignupPromotion).not.toHaveBeenCalled();
+  });
 });

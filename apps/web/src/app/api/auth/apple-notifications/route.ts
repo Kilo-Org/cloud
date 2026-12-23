@@ -5,11 +5,11 @@ import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocod
 import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_APP_BUNDLE_ID, APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { resolveAppleAppBundleId } from '@kilocode/web-shared/lib/constants';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
+import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -218,11 +218,14 @@ async function readBoundedBody(request: NextRequest): Promise<Uint8Array> {
     contentLength !== null &&
     (!/^\d+$/.test(contentLength) || Number(contentLength) > MAX_NOTIFICATION_BODY_BYTES)
   ) {
+    void request.body?.cancel().catch(() => undefined);
     throw new NotificationBodyTooLargeError();
   }
-  if (!request.body) return new Uint8Array(0);
-  const read = await readBoundedStream(request.body, MAX_NOTIFICATION_BODY_BYTES);
-  if (!read.ok) throw new NotificationBodyTooLargeError();
+  const read = await readBoundedRequestBytes(request, MAX_NOTIFICATION_BODY_BYTES);
+  if (!read.ok) {
+    if (read.reason === 'too_large') throw new NotificationBodyTooLargeError();
+    throw new Error(`Notification body read failed: ${read.reason}`);
+  }
   return read.bytes;
 }
 

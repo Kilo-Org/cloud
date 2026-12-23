@@ -1350,8 +1350,8 @@ dynamic:
     } finally {
       GithubAppTokenDO.policyIndexOverride = authority.policies;
     }
-    // Every entry is attempted once, and the three transient failures plus the unattempted
-    // entry are retried after the backoff clears.
+    // Every entry is attempted once, and the three transient failures are retried after the
+    // backoff clears.
     expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(total + 3);
   });
 

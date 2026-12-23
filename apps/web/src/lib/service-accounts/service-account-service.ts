@@ -70,6 +70,13 @@ export class ServiceAccountNotFoundError extends Error {
   }
 }
 
+export class ServiceAccountConflictError extends Error {
+  constructor() {
+    super('Service account idempotency key conflicts with an existing account');
+    this.name = 'ServiceAccountConflictError';
+  }
+}
+
 const monthlyLimits = alias(organization_user_limits, 'sa_monthly_limits');
 const monthlyUsage = alias(organization_user_usage, 'sa_monthly_usage');
 
@@ -162,6 +169,11 @@ export async function createOrganizationServiceAccount(input: {
   dailyLimitUsd?: number | null;
   monthlyLimitUsd?: number | null;
   maxAccountsPerOrg?: number;
+  /**
+   * Deterministic id for inline consent creation retries. When absent a random id is used, keeping
+   * the existing behavior for callers that do not need idempotent reconciliation.
+   */
+  idempotencyKey?: string;
 }): Promise<OrganizationServiceAccount> {
   const maxAccounts = input.maxAccountsPerOrg ?? DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG;
   const trimmedName = input.name.trim();
@@ -184,6 +196,28 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountNotFoundError();
     }
 
+    const id = input.idempotencyKey ?? randomUUID();
+    if (input.idempotencyKey !== undefined) {
+      const [existing] = await tx
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, id))
+        .for('update')
+        .limit(1);
+      if (existing) {
+        if (
+          existing.organization_id.toLowerCase() === canonicalOrgId &&
+          existing.created_by_user_id === input.createdByUserId &&
+          existing.name === trimmedName &&
+          existing.status === 'active' &&
+          existing.deleted_at === null
+        ) {
+          return existing;
+        }
+        throw new ServiceAccountConflictError();
+      }
+    }
+
     const [active] = await tx
       .select({ total: count() })
       .from(organization_service_accounts)
@@ -197,7 +231,6 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountLimitReachedError(maxAccounts);
     }
 
-    const id = randomUUID();
     const kiloUserId = serviceAccountUserId(id);
     const email = serviceAccountEmail(id);
 

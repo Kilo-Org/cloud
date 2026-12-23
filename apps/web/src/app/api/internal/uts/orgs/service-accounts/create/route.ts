@@ -3,7 +3,9 @@ import { kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_ORGS_LIST_SCOPE,
+  UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER,
   UtsOrgServiceAccountCreateRequestSchema,
+  UtsOrgServiceAccountIdempotencyKeySchema,
   type UtsOrgServiceAccountCreateResponse,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -12,6 +14,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
+  ServiceAccountConflictError,
   ServiceAccountLimitReachedError,
   ServiceAccountNotFoundError,
 } from '@/lib/service-accounts/service-account-service';
@@ -57,6 +60,19 @@ export async function POST(request: Request): Promise<Response> {
     return reply({ outcome: 'invalid_name' }, 200);
   }
 
+  const headerKey = request.headers.get(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER);
+  const bodyKey = parsed.data.idempotencyKey;
+  if (headerKey !== null && bodyKey !== undefined && headerKey !== bodyKey) {
+    return reply({ outcome: 'retry' }, 503);
+  }
+  const rawIdempotencyKey = headerKey ?? bodyKey;
+  let idempotencyKey: string | undefined;
+  if (rawIdempotencyKey !== null && rawIdempotencyKey !== undefined) {
+    const parsedKey = UtsOrgServiceAccountIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+    if (!parsedKey.success) return reply({ outcome: 'retry' }, 503);
+    idempotencyKey = parsedKey.data;
+  }
+
   try {
     const [caller] = await db
       .select({
@@ -96,6 +112,7 @@ export async function POST(request: Request): Promise<Response> {
       organizationId,
       name,
       createdByUserId: appUserId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
     return reply(
       {
@@ -107,6 +124,9 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     if (error instanceof ServiceAccountLimitReachedError) {
       return reply({ outcome: 'limit_reached' }, 200);
+    }
+    if (error instanceof ServiceAccountConflictError) {
+      return reply({ outcome: 'retry' }, 503);
     }
     if (error instanceof ServiceAccountNotFoundError) {
       return reply({ outcome: 'forbidden' }, 200);

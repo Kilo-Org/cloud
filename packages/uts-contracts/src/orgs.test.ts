@@ -18,13 +18,17 @@ import {
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER,
+  UtsOrgServiceAccountCreateRequestSchema,
   UtsOrgServiceAccountSchema,
   UtsOrgsListItemSchema,
   UtsOrgsListRequestSchema,
   UtsOrgsListResponseSchema,
+  deriveConsentServiceAccountId,
 } from './orgs';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ORG_ROLES as SCOPES_UTS_ORG_ROLES,
   utsScopeEntry,
 } from './scopes';
@@ -203,6 +207,101 @@ describe('the organization role contract', () => {
 
   it('re-exports the same role list from the scope registry entrypoint', () => {
     expect(SCOPES_UTS_ORG_ROLES).toBe(UTS_ORG_ROLES);
+  });
+});
+
+describe('inline service account idempotency contract', () => {
+  const ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174000';
+  const OTHER_ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174001';
+  const OTHER_IDEMPOTENCY_KEY = '123e4567-e89b-12d3-a456-426614174002';
+  const CLIENT_ID = 'https://example.test/oauth/relay';
+  const REQUEST_URL = `https://example.test/authorize?response_type=code&client_id=${encodeURIComponent(CLIENT_ID)}&redirect_uri=${encodeURIComponent('https://example.test/callback')}&scope=${encodeURIComponent(KILO_GATEWAY_INFERENCE_SCOPE)}&code_challenge=${'A'.repeat(43)}&state=example-state`;
+  const baseInput = {
+    accountId: 'account-1',
+    clientId: CLIENT_ID,
+    organizationId: ORGANIZATION_ID,
+    name: 'Agency Bot',
+    requestUrl: REQUEST_URL,
+  };
+  const V5_SHAPED = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  it('names the idempotency header and accepts the key optionally in the body', () => {
+    expect(UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER).toBe('x-uts-idempotency-key');
+    const legacyBody = {
+      appUserId: 'user-1',
+      organizationId: ORGANIZATION_ID,
+      name: 'Bot',
+    };
+    expect(UtsOrgServiceAccountCreateRequestSchema.safeParse(legacyBody).success).toBe(true);
+    expect(
+      UtsOrgServiceAccountCreateRequestSchema.safeParse({
+        ...legacyBody,
+        idempotencyKey: OTHER_IDEMPOTENCY_KEY,
+      }).success
+    ).toBe(true);
+    expect(
+      UtsOrgServiceAccountCreateRequestSchema.safeParse({
+        ...legacyBody,
+        idempotencyKey: 'not-a-uuid',
+      }).success
+    ).toBe(false);
+  });
+
+  it('derives a deterministic RFC 4122 v5-shaped key independent of parameter order and retry params', async () => {
+    const key = await deriveConsentServiceAccountId(baseInput);
+    expect(key).toMatch(V5_SHAPED);
+    expect(await deriveConsentServiceAccountId({ ...baseInput })).toBe(key);
+
+    const shuffledQuery = new URLSearchParams([
+      ['state', 'example-state'],
+      ['code_challenge', 'A'.repeat(43)],
+      ['scope', KILO_GATEWAY_INFERENCE_SCOPE],
+      ['redirect_uri', 'https://example.test/callback'],
+      ['client_id', CLIENT_ID],
+      ['response_type', 'code'],
+    ]);
+    const shuffled = `https://example.test/authorize?${shuffledQuery.toString()}`;
+
+    const retried = `${REQUEST_URL}&prompt=consent&retry_org=${ORGANIZATION_ID}&retry_sa=bot-sa-${OTHER_IDEMPOTENCY_KEY}&choose_method=1&mode=signup`;
+    expect(await deriveConsentServiceAccountId({ ...baseInput, requestUrl: shuffled })).toBe(key);
+    expect(await deriveConsentServiceAccountId({ ...baseInput, requestUrl: retried })).toBe(key);
+  });
+
+  it('normalizes the organization id and name without collapsing distinct requests', async () => {
+    const key = await deriveConsentServiceAccountId(baseInput);
+    expect(
+      await deriveConsentServiceAccountId({
+        ...baseInput,
+        organizationId: `  ${ORGANIZATION_ID.toUpperCase()}  `,
+        name: `  ${baseInput.name}  `,
+      })
+    ).toBe(key);
+
+    expect(
+      await deriveConsentServiceAccountId({
+        ...baseInput,
+        requestUrl: REQUEST_URL.replace(
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+          'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+        ),
+      })
+    ).not.toBe(key);
+    expect(
+      await deriveConsentServiceAccountId({
+        ...baseInput,
+        organizationId: OTHER_ORGANIZATION_ID,
+      })
+    ).not.toBe(key);
+    expect(await deriveConsentServiceAccountId({ ...baseInput, name: 'Other Bot' })).not.toBe(key);
+    expect(await deriveConsentServiceAccountId({ ...baseInput, accountId: 'account-2' })).not.toBe(
+      key
+    );
+    expect(
+      await deriveConsentServiceAccountId({
+        ...baseInput,
+        clientId: 'https://example.test/oauth/other',
+      })
+    ).not.toBe(key);
   });
 });
 

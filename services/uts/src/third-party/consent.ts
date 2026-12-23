@@ -6,6 +6,7 @@ import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   type UtsAuthorizationDetail,
+  deriveConsentServiceAccountId,
   isPreregisteredThirdPartyClientId,
   isServiceAccountUserId,
 } from '@kilocode/uts-contracts';
@@ -84,6 +85,9 @@ const TIER_B_RECENT_SIGN_IN_MS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
 
 /** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
 const RETRY_ORG_PARAM = 'retry_org';
+
+/** The Service Account already created for this request, pre-selected by a review-only retry. */
+const RETRY_SA_PARAM = 'retry_sa';
 
 /**
  * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
@@ -321,7 +325,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return failed(error, submitted);
       }
     };
-    const failed = (error: unknown, retryOrg?: string | null): HandoffResult => {
+    const failed = (
+      error: unknown,
+      retryOrg?: string | null,
+      retrySa?: string | null
+    ): HandoffResult => {
       if (classifyFailure(error, 'consent') !== 'retryable') {
         return interaction(
           unavailablePage(false, null, null, appSignInHref(deps.config.environment))
@@ -329,7 +337,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       }
       // Retry the authorization request itself, but a POST retry must review again
       // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve. The
-      // submitted organization rides along so the review pre-selects it without approving it.
+      // submitted organization and an already-created Service Account ride along so the review
+      // pre-selects them without approving or creating anything again.
       const url = new URL(request.url);
       if (request.method === 'POST') {
         url.searchParams.set('prompt', 'consent');
@@ -337,6 +346,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           url.searchParams.set(RETRY_ORG_PARAM, retryOrg === null ? PERSONAL_ORG_VALUE : retryOrg);
         } else {
           url.searchParams.delete(RETRY_ORG_PARAM);
+        }
+        if (retrySa === null) {
+          url.searchParams.delete(RETRY_SA_PARAM);
+        } else if (retrySa !== undefined && isServiceAccountUserId(retrySa)) {
+          url.searchParams.set(RETRY_SA_PARAM, retrySa);
         }
       }
       return interaction(
@@ -433,7 +447,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             : retryOrgRaw === PERSONAL_ORG_VALUE
               ? null
               : z.uuid().safeParse(retryOrgRaw).data;
-        return await view('ask', retrySubmitted);
+        const retrySaRaw = new URL(request.url).searchParams.get(RETRY_SA_PARAM);
+        const retrySa =
+          retrySaRaw !== null && isServiceAccountUserId(retrySaRaw) ? retrySaRaw : undefined;
+        return await view('ask', retrySubmitted, undefined, retrySa);
       }
       if (reviewEach) return await view('ask');
       if (pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -622,10 +639,18 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               );
             }
           }
+          const idempotencyKey = await deriveConsentServiceAccountId({
+            accountId: session.accountId,
+            clientId: client.clientId,
+            organizationId: orgId,
+            name: rawNewSaName,
+            requestUrl: request.url,
+          });
           const created = await deps.createServiceAccount({
             appUserId: session.accountId,
             organizationId: orgId,
             name: rawNewSaName,
+            idempotencyKey,
           });
           if (created.outcome === 'retry') {
             return failed(
@@ -702,7 +727,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         })
       );
     } catch (error) {
-      return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
+      return failed(
+        error,
+        orgField.status === 'present' ? submittedOrg : undefined,
+        serviceAccountId
+      );
     }
     switch (granted.outcome) {
       case 'granted':

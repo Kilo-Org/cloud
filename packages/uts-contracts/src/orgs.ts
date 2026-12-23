@@ -1,7 +1,9 @@
 import { STS_WEB_UTS_ORGS_LIST } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { StoredServiceAccountUserIdSchema } from './bot-identities';
+import { UTS_SIGNIN_CHOICE_PARAM } from './signin';
 import { UTS_SIGNIN_ADMISSIONS_SETTLED, type UtsSignInAdmission } from './signin-admission';
+import { UTS_SIGNIN_MODE_PARAM } from './signin-methods';
 import {
   OrgRoleSchema,
   SourceVersionSchema,
@@ -18,6 +20,14 @@ import {
 export const UTS_ORGS_LIST_SCOPE = STS_WEB_UTS_ORGS_LIST.scope;
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 export const UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH = '/api/internal/uts/orgs/service-accounts/create';
+
+/**
+ * Zero-downtime idempotency key for inline Service Account creation during Third-Party OAuth 2.1
+ * consent approval. UTS sends it in this header while keeping the JSON body strictly
+ * `{ appUserId, organizationId, name }`, so an un-updated Web route with its strict body schema
+ * still accepts the request; a new Web reads the header or the optional body field.
+ */
+export const UTS_SERVICE_ACCOUNT_IDEMPOTENCY_HEADER = 'x-uts-idempotency-key';
 
 /**
  * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
@@ -48,10 +58,13 @@ export const UtsOrgServiceAccountSchema = z.strictObject({
 });
 export type UtsOrgServiceAccount = z.output<typeof UtsOrgServiceAccountSchema>;
 
+export const UtsOrgServiceAccountIdempotencyKeySchema = z.uuid();
+
 export const UtsOrgServiceAccountCreateRequestSchema = z.strictObject({
   appUserId: z.string().min(1).max(128),
   organizationId: z.uuid(),
   name: z.string().trim().min(1).max(100),
+  idempotencyKey: UtsOrgServiceAccountIdempotencyKeySchema.optional(),
 });
 export type UtsOrgServiceAccountCreateRequest = z.output<
   typeof UtsOrgServiceAccountCreateRequestSchema
@@ -70,6 +83,69 @@ export const UtsOrgServiceAccountCreateResponseSchema = z.discriminatedUnion('ou
 export type UtsOrgServiceAccountCreateResponse = z.output<
   typeof UtsOrgServiceAccountCreateResponseSchema
 >;
+
+/** Retry-only and sign-in selection parameters that never distinguish a consent request. */
+const CONSENT_SERVICE_ACCOUNT_NON_IDENTITY_PARAMS = new Set<string>([
+  'prompt',
+  'retry_org',
+  'retry_sa',
+  UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
+]);
+
+/**
+ * The authorization request URL reduced to the parameters that distinguish one request: retry-only
+ * `prompt`/`retry_org`/`retry_sa` and sign-in selection params are dropped, and the remaining
+ * parameters are sorted by name then value.
+ */
+function canonicalConsentAuthorizationRequestUrl(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  const entries = [...url.searchParams.entries()]
+    .filter(([name]) => !CONSENT_SERVICE_ACCOUNT_NON_IDENTITY_PARAMS.has(name))
+    .sort(([leftName, leftValue], [rightName, rightValue]) => {
+      if (leftName !== rightName) return leftName < rightName ? -1 : 1;
+      if (leftValue === rightValue) return 0;
+      return leftValue < rightValue ? -1 : 1;
+    });
+  const query = new URLSearchParams(entries).toString();
+  const path = `${url.origin}${url.pathname}`;
+  return query.length === 0 ? path : `${path}?${query}`;
+}
+
+/**
+ * The deterministic Service Account id used as the idempotency key for an inline consent creation.
+ * It is an RFC 4122 version 5-shaped UUID derived from the consenting account, client, normalized
+ * organization id, trimmed Service Account name and the canonical authorization request URL, so
+ * duplicate or concurrent submits and post-commit retries of the same request name the same row.
+ */
+export async function deriveConsentServiceAccountId(input: {
+  accountId: string;
+  clientId: string;
+  organizationId: string;
+  name: string;
+  requestUrl: string;
+}): Promise<string> {
+  const canonical = JSON.stringify([
+    'kilo:uts:consent-service-account:v1',
+    input.accountId,
+    input.clientId,
+    input.organizationId.trim().toLowerCase(),
+    input.name.trim(),
+    canonicalConsentAuthorizationRequestUrl(input.requestUrl),
+  ]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  const bytes = new Uint8Array(digest).slice(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
+}
 
 /**
  * The account whose organizations the answer lists: a Web user id, which UTS passes through.

@@ -13,6 +13,7 @@ import {
 } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../db/maintenance';
 import {
   accountUserCodeFailures,
   browserSessions,
@@ -34,7 +35,7 @@ import {
   webauthnChallenges,
 } from '../db/schema';
 
-const batch = 5000;
+const batch = ROW_MAINTENANCE_BATCH;
 const hourAgo = sql`now() - interval '1 hour'`;
 // Keep this expression aligned with the browser_sessions_cleanup_idx expression
 // index and the guard_browser_session_retention trigger predicate so the scan

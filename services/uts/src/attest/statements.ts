@@ -1,6 +1,7 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
 import { statementFailure, type UtsDb } from '../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../db/maintenance';
 import {
   appAttestKeys,
   authorizationCodes,
@@ -541,7 +542,7 @@ export async function maintainAttestationRows(tx: UtsDb) {
     .from(key)
     .where(unused)
     .orderBy(key.lastUsedAt)
-    .limit(5000);
+    .limit(ROW_MAINTENANCE_BATCH);
   // Rechecked on the row itself: a key used between the subquery and the lock must survive, and
   // deleting it would make the retention trigger roll back the whole batch.
   const { rowCount } = await tx.delete(key).where(and(unused, sql`${key.keyId} in (${stale})`));

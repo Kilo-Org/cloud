@@ -15,6 +15,7 @@ import {
   type UtsDb,
 } from '../db/client';
 
+import { ROW_MAINTENANCE_BATCH } from '../db/maintenance';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
@@ -173,24 +174,6 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
     'uts.%I',
     'audit_events_' || to_char((now() AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD')
   )) IS NOT NULL`;
-
-/**
- * The row-maintenance functions the minute cron calls, each of which deletes at most a batch of
- * each kind per call and returns one `(kind, deleted)` row per kind.
- */
-const ROW_MAINTENANCE = {
-  sign_in_rows: maintainSignInRows,
-  subject_operation_rows: maintainSubjectOperationRows,
-  attestation_rows: maintainAttestationRows,
-  oauth_rows: maintainOAuthRows,
-  third_party_client_rows: maintainThirdPartyClients,
-} as const;
-
-export type RowMaintenance =
-  | keyof typeof ROW_MAINTENANCE
-  | 'provider_sign_in_rows'
-  | 'runtime_delegations'
-  | 'bot_runtime_delegations';
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -488,38 +471,53 @@ export async function partitionRunwayDays(store: IdentityStore): Promise<number>
 const expireRuntimeRows = {
   runtime_delegations: sql`delete from uts.runtime_delegations where id in (
     select id from uts.runtime_delegations where deadline <= now()
-    order by deadline limit 5000 for update skip locked
+    order by deadline limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
   bot_runtime_delegations: sql`delete from uts.bot_runtime_delegations where id in (
     select id from uts.bot_runtime_delegations where deadline <= now()
-    order by deadline limit 5000 for update skip locked
+    order by deadline limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
   bot_runtime_stops: sql`delete from uts.bot_runtime_stops where (environment, id) in (
     select environment, id from uts.bot_runtime_stops where expires_at <= now()
-    order by expires_at limit 5000 for update skip locked
+    order by expires_at limit ${ROW_MAINTENANCE_BATCH} for update skip locked
   )`,
 };
 
-/** One call of a row-maintenance function. */
-export async function maintainRows(
+async function maintainRuntimeRows(
   store: IdentityStore,
-  which: RowMaintenance
+  which: 'runtime_delegations' | 'bot_runtime_delegations'
 ): Promise<OAuthStep[]> {
-  if (which === 'provider_sign_in_rows') {
-    return maintainProviderSignInRows(store);
-  }
-  if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
-    return store.transaction(async tx => {
-      const { rowCount } = await tx.execute(expireRuntimeRows[which]);
-      const steps: OAuthStep[] = [{ kind: which, deleted: rowCount ?? 0 }];
-      if (which === 'bot_runtime_delegations') {
-        const stops = await tx.execute(expireRuntimeRows.bot_runtime_stops);
-        steps.push({ kind: 'bot_runtime_stops', deleted: stops.rowCount ?? 0 });
-      }
-      return steps;
-    });
-  }
-  return store.transaction(ROW_MAINTENANCE[which]);
+  return store.transaction(async tx => {
+    const kinds: (keyof typeof expireRuntimeRows)[] =
+      which === 'runtime_delegations' ? [which] : [which, 'bot_runtime_stops'];
+    const steps: OAuthStep[] = [];
+    for (const kind of kinds) {
+      const { rowCount } = await tx.execute(expireRuntimeRows[kind]);
+      steps.push({ kind, deleted: rowCount ?? 0 });
+    }
+    return steps;
+  });
+}
+
+/** Ordered cron kinds and their single-call handlers: the one source of order and dispatch. */
+const ROW_MAINTENANCE_HANDLERS = {
+  oauth_rows: (store: IdentityStore) => store.transaction(maintainOAuthRows),
+  sign_in_rows: (store: IdentityStore) => store.transaction(maintainSignInRows),
+  provider_sign_in_rows: maintainProviderSignInRows,
+  subject_operation_rows: (store: IdentityStore) => store.transaction(maintainSubjectOperationRows),
+  attestation_rows: (store: IdentityStore) => store.transaction(maintainAttestationRows),
+  third_party_client_rows: (store: IdentityStore) => store.transaction(maintainThirdPartyClients),
+  runtime_delegations: (store: IdentityStore) => maintainRuntimeRows(store, 'runtime_delegations'),
+  bot_runtime_delegations: (store: IdentityStore) =>
+    maintainRuntimeRows(store, 'bot_runtime_delegations'),
+} satisfies Record<string, (store: IdentityStore) => Promise<OAuthStep[]>>;
+
+export type RowMaintenance = keyof typeof ROW_MAINTENANCE_HANDLERS;
+export const ROW_MAINTENANCE_KINDS = Object.keys(ROW_MAINTENANCE_HANDLERS) as RowMaintenance[];
+
+/** One call of a row-maintenance function. */
+export function maintainRows(store: IdentityStore, which: RowMaintenance) {
+  return ROW_MAINTENANCE_HANDLERS[which](store);
 }
 
 const EndedSessionSchema = z.strictObject({

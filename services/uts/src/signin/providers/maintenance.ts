@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { IdentityStore } from '../../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../../db/maintenance';
 import {
   emailCodeLimits,
   emailCodes,
@@ -16,7 +17,7 @@ import {
 
 export async function maintainProviderSignInRows(store: IdentityStore) {
   const hourAgo = sql<string>`now() - interval '1 hour'`;
-  const batch = 5000;
+  const batch = ROW_MAINTENANCE_BATCH;
 
   const f = signInFlows;
   const flow = await store.transaction(async tx => {

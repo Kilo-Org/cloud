@@ -1,5 +1,7 @@
 import { type IdentityStore, IdentityStoreError } from '../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../db/maintenance';
 import {
+  ROW_MAINTENANCE_KINDS,
   type RowMaintenance,
   endLongTransactions,
   maintainAuditPartitions,
@@ -17,12 +19,8 @@ import {
 export const UNRELAYED_ALERT_SECONDS = 60;
 /** Today's partition and the next 7 days' exist after every successful maintenance pass. */
 export const PARTITION_RUNWAY_DAYS = 8;
-/**
- * The TypeScript row-maintenance steps (`maintainRows` and its per-kind deleters in
- * `src/audit/outbox.ts`, run by this module) each delete at most this many rows of each kind
- * per call.
- */
-export const ROW_MAINTENANCE_BATCH = 5_000;
+export { ROW_MAINTENANCE_BATCH };
+
 /**
  * Calls per cron run. Partition maintenance takes one step per call and has at most 8 creates and
  * a truncate plus a drop per old day to do; each row maintenance repeats while a kind hits its
@@ -152,13 +150,8 @@ export async function runMaintenance(store: IdentityStore): Promise<void> {
   await step('long_transactions', () => longTransactions(store));
   await step('audit_partitions', () => auditPartitions(store, kept));
   await step('partition_alerts', () => partitionAlerts(store, kept));
-  await step('oauth_rows', () => rowMaintenance(store, 'oauth_rows'));
-  await step('sign_in_rows', () => rowMaintenance(store, 'sign_in_rows'));
-  await step('provider_sign_in_rows', () => rowMaintenance(store, 'provider_sign_in_rows'));
-  await step('subject_operation_rows', () => rowMaintenance(store, 'subject_operation_rows'));
-  await step('attestation_rows', () => rowMaintenance(store, 'attestation_rows'));
-  await step('third_party_client_rows', () => rowMaintenance(store, 'third_party_client_rows'));
-  await step('runtime_delegations', () => rowMaintenance(store, 'runtime_delegations'));
-  await step('bot_runtime_delegations', () => rowMaintenance(store, 'bot_runtime_delegations'));
+  for (const which of ROW_MAINTENANCE_KINDS) {
+    await step(which, () => rowMaintenance(store, which));
+  }
   await step('relay_lag', () => relayLag(store));
 }

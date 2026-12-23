@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
+import { ROW_MAINTENANCE_BATCH } from '../db/maintenance';
 import {
   authorizationCodes,
   backchannelLogoutTokens,
@@ -15,7 +16,7 @@ import {
 import { recordThirdPartyFamilyRevocations } from './end';
 import { grantFeedCutoff } from './limits';
 
-const batch = 5000;
+const batch = ROW_MAINTENANCE_BATCH;
 
 export async function maintainThirdPartyClients(tx: UtsDb) {
   const result = await tx.execute(sql`

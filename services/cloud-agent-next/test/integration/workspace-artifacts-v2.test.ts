@@ -824,20 +824,37 @@ describe('workspace artifact index', () => {
       wrapperId: 'wrapper-1',
     });
 
-    const pendingPaths: string[] = [];
-    let firstObjectKey: string | undefined;
-    for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
-      const relativePath = `pending/${index}.txt`;
-      pendingPaths.push(relativePath);
-      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
-        relativePath,
-        sizeBytes: 4,
+    const { pendingPaths, firstObjectKey } = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const artifacts = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
       });
-      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
-      // Abandoned uploads: only the first stays active, so the active cap is not hit.
-      if (firstObjectKey === undefined) firstObjectKey = reserved.objectKey;
-      else await expireReservation(stub, reserved.objectKey);
-    }
+      const paths: string[] = [];
+      let firstKey: string | undefined;
+      for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
+        const relativePath = `pending/${index}.txt`;
+        paths.push(relativePath);
+        const reserved = artifacts.reserve({ relativePath, sizeBytes: 4 });
+        if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+        // Abandoned uploads: only the first stays active, so the active cap is not hit.
+        if (firstKey === undefined) {
+          firstKey = reserved.objectKey;
+          continue;
+        }
+        const key = `workspace_artifact_reservation:${reserved.objectKey}`;
+        const reservation = state.storage.kv.get<Record<string, unknown>>(key);
+        if (reservation !== undefined) {
+          state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
+        }
+        db.update(workspaceArtifactOrphans)
+          .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+          .where(eq(workspaceArtifactOrphans.object_key, reserved.objectKey))
+          .run();
+      }
+      return { pendingPaths: paths, firstObjectKey: firstKey };
+    });
 
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {

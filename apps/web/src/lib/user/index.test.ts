@@ -11490,6 +11490,150 @@ describe('User', () => {
       expect(inventoryAfterDelete.revocation_requested_at).toBeNull();
     });
 
+    it('should lock coding-plan subscriptions before deriving the credential cleanup queue', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const user = await insertTestUser();
+      const [inventoryKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-lock-test',
+          ...sealedInventoryColumns('test-key-for-lock'),
+          credential_fingerprint: `lock-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [reassignmentTarget] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-reassigned-${randomUUID()}`,
+          ...sealedInventoryColumns('test-key-for-reassignment'),
+          credential_fingerprint: `reassigned-${randomUUID()}`,
+          status: 'available',
+        })
+        .returning();
+      const [subscription] = await db
+        .insert(coding_plan_subscriptions)
+        .values({
+          user_id: user.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: inventoryKey.id,
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          status: 'active',
+        })
+        .returning();
+
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: releaseGate, resolve: allowRelease } = Promise.withResolvers<void>();
+      let holder: Promise<void> | undefined;
+      let deletePromise: Promise<unknown> | undefined;
+      let probePromise: Promise<unknown> | undefined;
+
+      try {
+        // Hold the inventory row lock so the deletion pauses after it has read the
+        // user's coding-plan subscriptions but before it queues credential cleanup.
+        holder = db.transaction(async tx => {
+          await tx
+            .select({ id: coding_plan_key_inventory.id })
+            .from(coding_plan_key_inventory)
+            .where(eq(coding_plan_key_inventory.id, inventoryKey.id))
+            .for('update');
+          const backend = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
+          );
+          const pid = backend.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          signalLockHeld(pid);
+          await releaseGate;
+        });
+        const holderPid = await lockHeld;
+        deletePromise = softDeleteUser(user.id);
+
+        let blocked = false;
+        for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+
+        // A concurrent reassignment tries to move the live subscription to another
+        // credential while the deletion waits. The deletion must already hold the
+        // subscription row lock, so the reassignment waits and then finds no live
+        // subscription once the deletion cancels it.
+        let probeSettled = false;
+        probePromise = db
+          .execute<{ id: string }>(sql`
+            /* credential-reassignment-probe */
+            UPDATE coding_plan_subscriptions
+            SET key_inventory_id = ${reassignmentTarget.id}
+            WHERE id = ${subscription.id}
+              AND status IN ('active', 'past_due')
+            RETURNING id
+          `)
+          .then(result => {
+            probeSettled = true;
+            return result;
+          });
+
+        let probeBlocked = false;
+        for (let attempt = 0; attempt < 2000 && !probeSettled && !probeBlocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND query LIKE '%credential-reassignment-probe%'
+          `);
+          probeBlocked = waiting.rows.length > 0;
+        }
+        expect(probeBlocked).toBe(true);
+
+        allowRelease();
+        await holder;
+        await deletePromise;
+        const probeResult = (await probePromise) as { rows: { id: string }[] };
+        expect(probeResult.rows).toHaveLength(0);
+
+        const [inventoryAfterDelete] = await db
+          .select()
+          .from(coding_plan_key_inventory)
+          .where(eq(coding_plan_key_inventory.id, inventoryKey.id));
+        expect(inventoryAfterDelete.status).toBe('revocation_pending');
+        expect(inventoryAfterDelete.assigned_to_user_id).toBeNull();
+        expect(inventoryAfterDelete.encrypted_api_key_envelope).toBeNull();
+
+        const [targetAfterDelete] = await db
+          .select()
+          .from(coding_plan_key_inventory)
+          .where(eq(coding_plan_key_inventory.id, reassignmentTarget.id));
+        expect(targetAfterDelete.status).toBe('available');
+        expect(targetAfterDelete.assigned_to_user_id).toBeNull();
+        expect(targetAfterDelete.encrypted_api_key_envelope).toEqual(
+          reassignmentTarget.encrypted_api_key_envelope
+        );
+      } finally {
+        allowRelease();
+        await probePromise?.catch(() => undefined);
+        await deletePromise?.catch(() => undefined);
+        await holder?.catch(() => undefined);
+      }
+    });
+
     it('should delete device sessions and refresh tokens', async () => {
       const user = await insertTestUser();
       const otherUser = await insertTestUser();

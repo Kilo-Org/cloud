@@ -2869,7 +2869,10 @@ export async function anonymizeCloudUserData(
       installed_byok_key_id: coding_plan_subscriptions.installed_byok_key_id,
     })
     .from(coding_plan_subscriptions)
-    .where(eq(coding_plan_subscriptions.user_id, userId));
+    .where(eq(coding_plan_subscriptions.user_id, userId))
+    // Serialize with credential reassignment and termination, which lock the
+    // subscription row before changing its inventory reference.
+    .for('update');
   const liveCodingPlanSubscriptions = userCodingPlanSubscriptions.filter(
     row => row.status === 'active' || row.status === 'past_due'
   );
@@ -2913,10 +2916,13 @@ export async function anonymizeCloudUserData(
     ),
     inventoryIds: inventoryIdsToQueue,
   });
-  await tx
-    .update(coding_plan_key_inventory)
-    .set(CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT)
-    .where(or(...inventoryReferenceConditions));
+  const referencedInventoryIds = referencedInventoryRows.map(row => row.id);
+  if (referencedInventoryIds.length > 0) {
+    await tx
+      .update(coding_plan_key_inventory)
+      .set(CLEARED_CODING_PLAN_INVENTORY_ASSIGNMENT)
+      .where(inArray(coding_plan_key_inventory.id, referencedInventoryIds));
+  }
   await tx
     .update(coding_plan_subscriptions)
     .set(codingPlanTerminationValues('account_deleted'))

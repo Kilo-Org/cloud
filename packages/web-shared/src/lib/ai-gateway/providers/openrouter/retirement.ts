@@ -1,5 +1,5 @@
 import { addMonths } from 'date-fns';
-import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 
 /** The catalog fields the name markers read. */
 export type RetirementNoteModel = Readonly<{

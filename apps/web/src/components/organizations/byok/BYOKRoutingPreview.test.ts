@@ -13,6 +13,7 @@ let isRoutingPreviewModelId: typeof BYOKRoutingPreviewModule.isRoutingPreviewMod
 type SelectorListResult = {
   data?: { data: Array<Record<string, unknown>> };
   isLoading: boolean;
+  isFetching: boolean;
   error: Error | null;
 };
 
@@ -22,7 +23,7 @@ const mockSelectorCalls: Array<{
   audience: unknown;
   cacheOptions: unknown;
 }> = [];
-let mockSelectorResult: SelectorListResult = { isLoading: false, error: null };
+let mockSelectorResult: SelectorListResult = { isLoading: false, isFetching: false, error: null };
 let mockPreviewError: Error | null = null;
 
 const mockTrpc = {
@@ -582,7 +583,7 @@ describe('BYOKRoutingPreview deferred model catalog', () => {
 
   beforeEach(() => {
     mockSelectorCalls.length = 0;
-    mockSelectorResult = { isLoading: false, error: null };
+    mockSelectorResult = { isLoading: false, isFetching: false, error: null };
     mockPreviewError = null;
   });
 
@@ -610,6 +611,18 @@ describe('BYOKRoutingPreview deferred model catalog', () => {
     return container;
   }
 
+  async function rerenderPreview() {
+    await act(async () => {
+      root?.render(
+        createElement(BYOKRoutingPreview, {
+          organizationId: 'org-1',
+          getProviderName,
+        })
+      );
+      await Promise.resolve();
+    });
+  }
+
   function modelTrigger() {
     const trigger = container.querySelector<HTMLButtonElement>('button[role="combobox"]');
     if (!trigger) throw new Error('model combobox trigger missing');
@@ -631,7 +644,7 @@ describe('BYOKRoutingPreview deferred model catalog', () => {
     const trigger = modelTrigger();
     expect(trigger.disabled).toBe(false);
 
-    mockSelectorResult = { isLoading: true, error: null };
+    mockSelectorResult = { isLoading: true, isFetching: true, error: null };
     await act(async () => {
       trigger.click();
       await Promise.resolve();
@@ -651,7 +664,7 @@ describe('BYOKRoutingPreview deferred model catalog', () => {
     await renderPreview();
     const trigger = modelTrigger();
 
-    mockSelectorResult = { data: { data: [] }, isLoading: false, error: null };
+    mockSelectorResult = { data: { data: [] }, isLoading: false, isFetching: false, error: null };
     await act(async () => {
       trigger.click();
       await Promise.resolve();
@@ -664,11 +677,55 @@ describe('BYOKRoutingPreview deferred model catalog', () => {
     expect(modelTrigger()).toBe(trigger);
   });
 
+  it('ignores a cached catalog error until an intent-triggered attempt fails', async () => {
+    const cachedError = new Error('cached catalog failure');
+    mockSelectorResult = { isLoading: false, isFetching: false, error: cachedError };
+    await renderPreview();
+
+    expect(mockSelectorCalls.at(-1)?.enabled).toBe(false);
+    expect(container.textContent).not.toContain(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+    const trigger = modelTrigger();
+    expect(trigger.disabled).toBe(false);
+
+    // The commit that flips `enabled` still sees the cached error, because the
+    // query observer only starts refetching after that render.
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+
+    expect(mockSelectorCalls.at(-1)?.enabled).toBe(true);
+    expect(container.textContent).not.toContain(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+    expect(modelTrigger()).toBe(trigger);
+    expect(container.querySelector('[data-popover-content]')?.textContent).toContain(
+      'Loading models...'
+    );
+
+    mockSelectorResult = {
+      isLoading: false,
+      isFetching: false,
+      error: new Error('catalog failed after intent'),
+    };
+    await rerenderPreview();
+
+    expect(container.textContent).toContain(
+      'Models could not be loaded. Reload the page to try again.'
+    );
+  });
+
   it('shows the model catalog error after picker intent', async () => {
     await renderPreview();
     const trigger = modelTrigger();
 
-    mockSelectorResult = { isLoading: false, error: new Error('catalog failed') };
+    mockSelectorResult = {
+      isLoading: false,
+      isFetching: false,
+      error: new Error('catalog failed'),
+    };
     await act(async () => {
       trigger.click();
       await Promise.resolve();

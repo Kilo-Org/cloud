@@ -67,7 +67,12 @@ export function useModelSelectorList(
     ...trpc.models.selectorList.queryOptions({ organizationId, audience }, { enabled }),
   });
 
-  return { data: query.data, isLoading: query.isLoading, error: query.error };
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+  };
 }
 
 export function useCloudAgentModelSelectorList({

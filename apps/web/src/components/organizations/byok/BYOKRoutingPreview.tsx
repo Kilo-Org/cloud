@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -280,10 +280,11 @@ export function BYOKRoutingPreview({
   const [modelId, setModelId] = useState('');
   const [apiKind, setApiKind] = useState<ApiKind>('chat_completions');
   const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
-  const requestModelCatalog = useCallback(() => setModelCatalogRequested(true), []);
+  const cachedCatalogErrorRef = useRef<unknown>(undefined);
   const {
     data: models,
     isLoading: modelsLoading,
+    isFetching: modelsFetching,
     error: modelsError,
   } = useModelSelectorList(
     organizationId,
@@ -291,6 +292,15 @@ export function BYOKRoutingPreview({
     'member',
     MODEL_CATALOG_CACHE_OPTIONS
   );
+  const requestModelCatalog = useCallback(() => {
+    if (modelCatalogRequested) return;
+    // The shared query entry can hold an error from another surface. Only show
+    // an error produced by an attempt made after picker intent.
+    cachedCatalogErrorRef.current = modelsError;
+    setModelCatalogRequested(true);
+  }, [modelCatalogRequested, modelsError]);
+  const catalogError =
+    modelCatalogRequested && modelsError !== cachedCatalogErrorRef.current ? modelsError : null;
 
   const modelOptions = useMemo<ModelOption[]>(
     () =>
@@ -335,10 +345,12 @@ export function BYOKRoutingPreview({
             models={modelOptions}
             value={modelId}
             onValueChange={setModelId}
-            isLoading={modelsLoading}
+            isLoading={modelCatalogRequested ? !models || modelsFetching : modelsLoading}
             onLoadModels={requestModelCatalog}
             error={
-              modelsError ? 'Models could not be loaded. Reload the page to try again.' : undefined
+              !modelsFetching && catalogError
+                ? 'Models could not be loaded. Reload the page to try again.'
+                : undefined
             }
           />
           <div className="space-y-2">

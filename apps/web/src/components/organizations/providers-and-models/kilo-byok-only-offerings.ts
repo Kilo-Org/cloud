@@ -5,7 +5,8 @@ import {
 
 /**
  * Whether Kilo never routes the model to the provider on its own accounts, although the provider
- * serves the model: only the organization's own key for that provider can serve it.
+ * serves the model: only the organization's own key for that provider can serve it. Rules match the
+ * routing ID, so pass the ID with its variant (`getSnapshotModelVariantId`).
  */
 export type IsKiloByokOnlyOffering = (modelId: string, providerSlug: string) => boolean;
 

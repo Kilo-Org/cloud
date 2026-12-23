@@ -24,15 +24,12 @@ import {
   DataPrivacyLegend,
   ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import {
-  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
-  type IsKiloByokOnlyOffering,
-} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
+import { KILO_BYOK_ONLY_OFFERING_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { ProviderCountry, sortedCountries } from './ProviderCountry';
 import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
@@ -46,11 +43,11 @@ export function ProviderDetailsDialog({
   infoProviderModels,
   allowedModelIds,
   pendingAutoEnable,
-  isKiloByokOnlyOffering,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onClose,
+  footer,
 }: {
   open: boolean;
   showGatewayAvailability: boolean;
@@ -60,11 +57,11 @@ export function ProviderDetailsDialog({
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
-  isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
   onClose: () => void;
+  footer?: ReactNode;
 }) {
   const isProviderEnabled = infoProvider
     ? enabledProviderSlugs.has(infoProvider.providerSlug)
@@ -107,7 +104,7 @@ export function ProviderDetailsDialog({
         <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoProvider ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-h-5 flex-wrap items-center gap-2">
                 <RouteRequirements byok={infoProvider.byokOnly} />
                 <ProviderPolicyTags provider={infoProvider} showScope />
               </div>
@@ -187,10 +184,7 @@ export function ProviderDetailsDialog({
               <TableBody>
                 {infoProviderModels.map(model => {
                   const isAllowed = allowedModelIds.has(model.modelId);
-                  const kiloByokOnly =
-                    !!infoProvider &&
-                    !infoProvider.byokOnly &&
-                    isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
                   const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
                     <TableRow key={model.modelId}>
@@ -237,6 +231,7 @@ export function ProviderDetailsDialog({
             </Table>
           </div>
         </div>
+        {footer}
       </DialogContent>
     </Dialog>
   );

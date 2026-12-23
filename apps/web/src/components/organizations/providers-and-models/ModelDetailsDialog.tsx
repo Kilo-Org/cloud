@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -40,6 +41,7 @@ export function ModelDetailsDialog({
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
+  footer,
 }: {
   showGatewayAvailability: boolean;
   open: boolean;
@@ -58,6 +60,7 @@ export function ModelDetailsDialog({
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
+  footer?: ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
@@ -177,6 +180,7 @@ export function ModelDetailsDialog({
             </Table>
           </div>
         </div>
+        {footer}
       </DialogContent>
     </Dialog>
   );

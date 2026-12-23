@@ -5,16 +5,20 @@ export type ModelRow = {
   modelName: string;
   providerSlugs: string[];
   preferredIndex: number | undefined;
-  sourceIndex: number;
   unavailableReason?: string;
 };
 
-/** What holds for every enabled provider of a model. */
+/** What holds for a model across its enabled providers (see `buildModelRoutePolicies`). */
 export type ModelRoutePolicy = {
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;
   openRouterRequired: boolean;
+  /** Every enabled provider only serves the organization's own keys. */
+  byokRequired: boolean;
+  /** An enabled provider serves the model with neither OpenRouter nor the organization's own key. */
+  hasUnrestrictedRoute: boolean;
+  byokDescription?: string;
 };
 
 export type ProviderRow = {
@@ -35,6 +39,8 @@ export type ProviderRow = {
   allModelsByokOnly?: boolean;
   /** Every model of the provider requires OpenRouter. */
   openRouterRequired?: boolean;
+  /** At least one model needs neither OpenRouter nor the organization's own key. */
+  hasUnrestrictedRoute?: boolean;
 };
 
 export type OfferingPricing = {
@@ -58,12 +64,13 @@ export type ProviderOffering = OfferingPricing & {
 };
 
 export type ProviderModelRow = OfferingPricing & {
+  /** Rules make this offering BYOK only (see `IsKiloByokOnlyOffering`). */
+  kiloByokOnly: boolean;
   openRouterRequired: boolean;
   inferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;
-  sourceIndex: number;
   trains: boolean;
   retainsPrompts: boolean;
   safetyRetention: boolean;

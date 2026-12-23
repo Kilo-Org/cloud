@@ -1,0 +1,62 @@
+export type ProviderPolicyFilter = 'all' | 'yes' | 'no';
+export type RequirementFilter = 'all' | 'openrouter' | 'byok' | 'either' | 'none';
+
+export type PolicyFilters = {
+  trains: ProviderPolicyFilter;
+  retainsPrompts: ProviderPolicyFilter;
+  requirement: RequirementFilter;
+};
+
+export const NO_POLICY_FILTERS: PolicyFilters = {
+  trains: 'all',
+  retainsPrompts: 'all',
+  requirement: 'all',
+};
+
+type Requirements = {
+  openRouterRequired: boolean;
+  byokRequired: boolean;
+  hasUnrestrictedRoute: boolean;
+};
+
+/**
+ * Unknown values are `undefined` and match only `all`. Bulk actions apply to the filtered rows, so
+ * a filter must not select rows on missing data.
+ */
+export function matchesPolicyFilters(
+  row: {
+    trains: boolean | undefined;
+    retainsPrompts: boolean | undefined;
+    requirements: Requirements | undefined;
+  },
+  filters: PolicyFilters
+): boolean {
+  return (
+    matchesPolicy(row.trains, filters.trains) &&
+    matchesPolicy(row.retainsPrompts, filters.retainsPrompts) &&
+    matchesRequirement(row.requirements, filters.requirement)
+  );
+}
+
+function matchesPolicy(value: boolean | undefined, filter: ProviderPolicyFilter): boolean {
+  return filter === 'all' || value === (filter === 'yes');
+}
+
+function matchesRequirement(
+  requirements: Requirements | undefined,
+  filter: RequirementFilter
+): boolean {
+  if (filter === 'all') return true;
+  if (!requirements) return false;
+  switch (filter) {
+    case 'openrouter':
+      return requirements.openRouterRequired;
+    case 'byok':
+      return requirements.byokRequired;
+    // Some rows mix routes that need OpenRouter with routes that need a key, and match neither alone.
+    case 'either':
+      return !requirements.hasUnrestrictedRoute;
+    case 'none':
+      return requirements.hasUnrestrictedRoute;
+  }
+}

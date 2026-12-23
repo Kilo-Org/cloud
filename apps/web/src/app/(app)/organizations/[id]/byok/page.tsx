@@ -57,8 +57,6 @@ async function OrganizationBYOKPageContent({
             })
           ),
           queryClient.query(trpc.byok.list.queryOptions(scopedInput)),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: false })),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: true })),
           queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(scopedInput))
         );
       }

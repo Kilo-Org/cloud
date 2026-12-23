@@ -211,10 +211,10 @@ describe('OrganizationBYOKPage prefetch', () => {
       FALLBACK_DATA
     );
     expect(hydratedQueryData(content, ['byok', 'list', scopedInput])).toEqual(LIST_DATA);
-    expect(hydratedQueryData(content, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
-    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toEqual(
-      CATALOG_MODELS_DATA
-    );
+    expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+    expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
+    expect(hydratedQueryData(content, ['byok', 'supported-models'])).toBeUndefined();
+    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
     expect(hydratedQueryData(content, ['byok', 'private-providers-enabled', scopedInput])).toBe(
       PRIVATE_PROVIDERS_ENABLED_DATA
     );

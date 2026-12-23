@@ -586,14 +586,18 @@ export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
 
 export type MediaPartModality = 'image' | 'file';
 
-// Folds provider capability tokens onto the canonical enforced modalities:
-// `image` and `image_url` become `image`, `file` stays `file`, and unknown
-// values are dropped. Both the worker's capability cache and web-side image
-// support checks rely on this same mapping.
-const MODALITY_SYNONYMS: Readonly<Record<string, MediaPartModality>> = {
-  image: 'image',
+// Content-part `type` values that carry media rather than text, and the input
+// modality each one requires. Request detection and capability folding both
+// read this one map, so the gateway's modality walk, the routing token
+// estimator, and the worker's capability cache cannot drift on synonyms such
+// as `image_url` or `input_file`.
+const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
   image_url: 'image',
+  image: 'image',
+  input_image: 'image',
   file: 'file',
+  input_file: 'file',
+  document: 'file',
 };
 
 export function foldInputModalities(
@@ -602,7 +606,9 @@ export function foldInputModalities(
   const out = new Set<MediaPartModality>();
   if (!raw) return out;
   for (const value of raw) {
-    const folded = Object.hasOwn(MODALITY_SYNONYMS, value) ? MODALITY_SYNONYMS[value] : undefined;
+    const folded = Object.hasOwn(MEDIA_PART_MODALITY, value)
+      ? MEDIA_PART_MODALITY[value]
+      : undefined;
     if (folded !== undefined) {
       out.add(folded);
     }
@@ -650,19 +656,6 @@ const MODALITY_CHILD_ROLES: Record<ModalityRole, Record<string, ModalityRole>> =
   },
   message: { content: 'part', parts: 'part' },
   part: { parts: 'part' },
-};
-
-// Content-part `type` values that carry media rather than text, and the input
-// modality each one requires. The modality walk and the routing token
-// estimator both read this one map, so the estimate excludes exactly the types
-// the capability gate recognizes.
-const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
-  image_url: 'image',
-  image: 'image',
-  input_image: 'image',
-  file: 'file',
-  input_file: 'file',
-  document: 'file',
 };
 
 // The same body reaches this walk as reaches the text walk, with the same

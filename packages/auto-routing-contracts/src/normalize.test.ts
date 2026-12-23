@@ -1083,6 +1083,12 @@ describe('foldInputModalities', () => {
     expect(foldInputModalities(undefined).size).toBe(0);
   });
 
+  it('maps the full media-part synonym set onto enforced modalities', () => {
+    expect([
+      ...foldInputModalities(['input_image', 'input_file', 'document', 'image', 'file']),
+    ]).toEqual(['image', 'file']);
+  });
+
   it('ignores Object.prototype properties', () => {
     expect(
       foldInputModalities(['constructor', 'toString', '__proto__', 'hasOwnProperty']).size

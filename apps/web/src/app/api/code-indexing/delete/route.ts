@@ -25,7 +25,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
-import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
@@ -149,10 +149,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Validation failed', message }, { status: 400 });
     }
 
-    const ctx = organizationRestAccessContext(auth, {
-      headers: request.headers,
-      method: request.method,
-    });
+    const ctx = codeIndexingSsoContext(
+      organizationRestAccessContext(auth, {
+        headers: request.headers,
+        method: request.method,
+      })
+    );
     return NextResponse.json(await deleteCodeIndexFiles(ctx, input.data));
   } catch (error) {
     if (error instanceof TRPCError) {

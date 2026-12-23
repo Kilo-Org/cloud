@@ -8,7 +8,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isCodeIndexingEnabled } from '@/lib/code-indexing/availability.server';
-import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import { getCodeIndexOrganizationId } from '@/routers/code-indexing/code-indexing-router';
 
 type EnabledResponse = { enabled: boolean };
@@ -56,10 +56,12 @@ export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
     return NextResponse.json({ enabled: false });
   }
 
-  const ctx = organizationRestAccessContext(auth, {
-    headers: request.headers,
-    method: request.method,
-  });
+  const ctx = codeIndexingSsoContext(
+    organizationRestAccessContext(auth, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
 
   try {
     if (!organizationId) {

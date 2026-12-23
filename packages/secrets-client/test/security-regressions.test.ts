@@ -147,49 +147,56 @@ describe('identity rejection suspension', () => {
         return await attempt3Answer.promise;
       };
       const secrets = createSecrets(transport);
-
-      await expect(secrets.get('FOO')).resolves.toBe('one');
-      // Start attempt 2 (id=2) under the initial identity generation.
-      vi.setSystemTime(Date.now() + 241_000);
-      await expect(secrets.get('FOO')).resolves.toBe('one');
-      // Time out attempt 2 (5 s) into backing_off, then advance past max backoff (5 s) so a
-      // higher-id overlapping attempt 3 (id=3) starts under the same pre-rejection generation.
-      vi.setSystemTime(Date.now() + 5_000);
-      await expect(secrets.get('FOO')).resolves.toBe('one');
-      vi.setSystemTime(Date.now() + 6_000);
       const attempt3Settled: Promise<unknown>[] = [];
-      await expect(
-        secrets.get('FOO', { waitUntil: promise => void attempt3Settled.push(promise) })
-      ).resolves.toBe('one');
-      await attempt3Started.promise;
-      expect(calls).toBe(3);
-      expect(attempt3Settled).toHaveLength(1);
 
-      // Attempt 2 hears identity rejection and suspends the cache.
-      attempt2Refusal.resolve();
-      await attempt2Rejected.promise;
-      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+      try {
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        // Start attempt 2 (id=2) under the initial identity generation.
+        vi.setSystemTime(Date.now() + 241_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        // Time out attempt 2 (5 s) into backing_off, then advance past max backoff (5 s) so a
+        // higher-id overlapping attempt 3 (id=3) starts under the same pre-rejection generation.
+        vi.setSystemTime(Date.now() + 5_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        vi.setSystemTime(Date.now() + 6_000);
+        await expect(
+          secrets.get('FOO', { waitUntil: promise => void attempt3Settled.push(promise) })
+        ).resolves.toBe('one');
+        await attempt3Started.promise;
+        expect(calls).toBe(3);
+        expect(attempt3Settled).toHaveLength(1);
 
-      // Attempt 3 (higher id, but started under the rejected generation) resolves after
-      // suspension: it must NOT repopulate or unsuspend the cache.
-      attempt3Answer.resolve(
-        overlapKind === 'ok'
-          ? okBundle('"fedcba9876543210"', 'stale-higher-id')
-          : ({
-              status: 'not_modified',
-              etag: '"0123456789abcdef"',
-              stale: false,
-              fetchedAt: '2026-12-13T00:05:00.000Z',
-            } as BundleResult)
-      );
-      await attempt3Settled[0];
-      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+        // Attempt 2 hears identity rejection and suspends the cache.
+        attempt2Refusal.resolve();
+        await attempt2Rejected.promise;
+        await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
 
-      // Attempt 2's post-invalidation retry succeeds under the fresh generation and recovers.
-      attempt2Retry.resolve(okBundle('"0011223344556677"', 'fresh-retry'));
-      await vi.waitFor(async () => {
-        await expect(secrets.get('FOO')).resolves.toBe('fresh-retry');
-      });
+        // Attempt 3 (higher id, but started under the rejected generation) resolves after
+        // suspension: it must NOT repopulate or unsuspend the cache.
+        attempt3Answer.resolve(
+          overlapKind === 'ok'
+            ? okBundle('"fedcba9876543210"', 'stale-higher-id')
+            : ({
+                status: 'not_modified',
+                etag: '"0123456789abcdef"',
+                stale: false,
+                fetchedAt: '2026-12-13T00:05:00.000Z',
+              } as BundleResult)
+        );
+        await attempt3Settled[0];
+        await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+        // Attempt 2's post-invalidation retry succeeds under the fresh generation and recovers.
+        attempt2Retry.resolve(okBundle('"0011223344556677"', 'fresh-retry'));
+        await vi.waitFor(async () => {
+          await expect(secrets.get('FOO')).resolves.toBe('fresh-retry');
+        });
+      } finally {
+        attempt2Refusal.resolve();
+        attempt2Retry.resolve(okBundle('"0011223344556677"', 'fresh-retry'));
+        attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'stale-higher-id'));
+        await Promise.allSettled(attempt3Settled);
+      }
     }
   );
 
@@ -382,6 +389,7 @@ describe('HTTP 401/403 handling', () => {
       getIdentityToken,
       fetch: fetchFn,
     });
+    const attempt3Settled: Promise<unknown>[] = [];
 
     try {
       await expect(secrets.get('FOO')).resolves.toBe('one');
@@ -392,7 +400,6 @@ describe('HTTP 401/403 handling', () => {
       vi.setSystemTime(Date.now() + 5_000);
       await expect(secrets.get('FOO')).resolves.toBe('one');
       vi.setSystemTime(Date.now() + 6_000);
-      const attempt3Settled: Promise<unknown>[] = [];
       await expect(
         secrets.get('FOO', { waitUntil: promise => void attempt3Settled.push(promise) })
       ).resolves.toBe('one');
@@ -426,6 +433,7 @@ describe('HTTP 401/403 handling', () => {
       attempt2Refusal.resolve();
       attempt3Answer.resolve();
       dropped.resolve(false);
+      await Promise.allSettled(attempt3Settled);
     }
   });
 
@@ -454,18 +462,18 @@ describe('HTTP 401/403 handling', () => {
       getIdentityToken: () => 'identity-token',
       fetch: fetchFn,
     });
+    const attempt2Settled: Promise<unknown>[] = [];
+    const attempt3Settled: Promise<unknown>[] = [];
 
     try {
       await expect(secrets.get('FOO')).resolves.toBe('one');
       vi.setSystemTime(Date.now() + 241_000);
-      const attempt2Settled: Promise<unknown>[] = [];
       await expect(
         secrets.get('FOO', { waitUntil: p => void attempt2Settled.push(p) })
       ).resolves.toBe('one');
       vi.setSystemTime(Date.now() + 5_000);
       await expect(secrets.get('FOO')).resolves.toBe('one');
       vi.setSystemTime(Date.now() + 6_000);
-      const attempt3Settled: Promise<unknown>[] = [];
       await expect(
         secrets.get('FOO', { waitUntil: p => void attempt3Settled.push(p) })
       ).resolves.toBe('one');
@@ -483,6 +491,7 @@ describe('HTTP 401/403 handling', () => {
     } finally {
       attempt2Forbidden.resolve();
       attempt3Answer.resolve();
+      await Promise.allSettled([...attempt2Settled, ...attempt3Settled]);
     }
   });
 

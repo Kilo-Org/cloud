@@ -322,7 +322,7 @@ const KEY_VALUE_EQUALS_RE = /(?:([?&#])([A-Za-z0-9_.-]+)=|(^|[;\s"'({[])([A-Za-z
 const EQUALS_EXTRA_KEY_RE = /(?:key|signature|code)$/i;
 const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
 const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;
-const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){\[(]+$/;
+const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){[(]+$/;
 const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
 const STANDALONE_AUTH_SCHEME_RE =
   /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
@@ -518,7 +518,7 @@ export function isClosingDelimiterQuote(
   const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
   if (nextQuote.kind === 'eol') return true;
   if (nextQuote.kind === 'capped') {
-    return /^[ \t]*[,;}\])]*[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[\[{])/.test(
+    return /^[ \t]*[,;}\])]*[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[[{])/.test(
       text.slice(afterQuote, afterQuote + 64)
     );
   }

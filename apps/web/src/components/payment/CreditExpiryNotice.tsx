@@ -3,13 +3,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
-export function usePaidCreditPolicy() {
+export function usePaidCreditPolicy(options?: { enabled?: boolean }) {
   const trpc = useTRPC();
-  return useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+  return useQuery(
+    trpc.user.getPaidCreditPolicy.queryOptions(undefined, { enabled: options?.enabled ?? true })
+  );
 }
 
-export function usePaidCreditPolicyReady() {
-  const policy = usePaidCreditPolicy();
+export function usePaidCreditPolicyReady(options?: { enabled?: boolean }) {
+  const policy = usePaidCreditPolicy(options);
   return policy.isSuccess && policy.data !== undefined;
 }
 

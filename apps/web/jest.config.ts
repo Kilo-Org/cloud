@@ -59,6 +59,7 @@ const config: Config = {
   ],
   testMatch: [
     '**/src/**/*.test.ts',
+    '**/src/**/*.test.tsx',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
     '<rootDir>/../../packages/db/src/**/*.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',

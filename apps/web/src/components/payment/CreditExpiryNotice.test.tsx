@@ -3,15 +3,24 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { useQuery } from '@tanstack/react-query';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { CreditExpiryNotice, usePaidCreditPolicyReady } from './CreditExpiryNotice';
+import { useTRPC } from '@/lib/trpc/utils';
 
 jest.mock('@tanstack/react-query', () => ({ useQuery: jest.fn() }));
-jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ user: { getPaidCreditPolicy: { queryOptions: () => ({}) } } }),
-}));
+jest.mock('@/lib/trpc/utils', () => {
+  const trpc = {
+    user: {
+      getPaidCreditPolicy: {
+        queryOptions: jest.fn((_input: unknown, options: { enabled?: boolean } = {}) => options),
+      },
+    },
+  };
+  return { useTRPC: () => trpc };
+});
 
 Object.assign(globalThis, { React });
 
 const mockUseQuery = jest.mocked(useQuery);
+const mockGetPaidCreditPolicyOptions = jest.mocked(useTRPC().user.getPaidCreditPolicy.queryOptions);
 
 function setPolicy(creditExpiryPolicy: 'never' | 'one_year') {
   mockUseQuery.mockReturnValue({
@@ -84,6 +93,17 @@ describe('direct purchase policy readiness', () => {
     }
   );
 
+  it('forwards enabled gating and defaults to enabled when omitted', () => {
+    setPolicy('never');
+    renderToStaticMarkup(<DirectPurchaseButton />);
+    expect(mockUseQuery).toHaveBeenLastCalledWith({ enabled: true });
+    expect(mockGetPaidCreditPolicyOptions).toHaveBeenLastCalledWith(undefined, { enabled: true });
+    mockUseQuery.mockClear();
+    renderToStaticMarkup(<PolicyGate enabled={false} />);
+    expect(mockUseQuery).toHaveBeenLastCalledWith({ enabled: false });
+    expect(mockGetPaidCreditPolicyOptions).toHaveBeenLastCalledWith(undefined, { enabled: false });
+  });
+
   it('offers a retry when policy loading fails', () => {
     mockUseQuery.mockReturnValue({
       data: undefined,
@@ -94,3 +114,8 @@ describe('direct purchase policy readiness', () => {
     expect(renderToStaticMarkup(<CreditExpiryNotice />)).toContain('Retry loading terms');
   });
 });
+
+function PolicyGate({ enabled }: { enabled: boolean }) {
+  usePaidCreditPolicyReady({ enabled });
+  return null;
+}

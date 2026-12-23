@@ -1,0 +1,438 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import type { Root, createRoot as CreateRoot } from 'react-dom/client';
+import type {
+  RepositoryOverrideCardState,
+  RepositoryOverrideSection as RepositoryOverrideSectionComponent,
+} from './RepositoryOverrideCards';
+import type { RepositoryModelOverrideValue } from './repository-override-cards';
+import type { RepositoryId } from '@/lib/code-reviews/core/repository-id';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+const renderCounts = new Map<string, number>();
+let addButtonRenderCount = 0;
+
+function count(key: string) {
+  renderCounts.set(key, (renderCounts.get(key) ?? 0) + 1);
+}
+
+jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) =>
+    createElement('span', props, children),
+}));
+
+jest.mock('@/components/ui/button', () => ({
+  Button: ({
+    children,
+    variant: _variant,
+    size: _size,
+    ...props
+  }: Record<string, unknown> & { children?: React.ReactNode }) =>
+    createElement('button', props, children),
+}));
+
+jest.mock('@/components/ui/label', () => ({
+  Label: ({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) =>
+    createElement('label', props, children),
+}));
+
+jest.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    id,
+    checked,
+    disabled,
+    onCheckedChange,
+  }: {
+    id?: string;
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+  }) =>
+    createElement('button', {
+      type: 'button',
+      id,
+      disabled,
+      'data-checked': String(checked),
+      onClick: () => onCheckedChange?.(!checked),
+    }),
+}));
+
+jest.mock('@/components/ui/select', () => {
+  const Container = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    Select: ({
+      children,
+      value,
+      disabled,
+      onValueChange,
+    }: {
+      children?: React.ReactNode;
+      value?: string;
+      disabled?: boolean;
+      onValueChange?: (value: string) => void;
+    }) =>
+      createElement(
+        'div',
+        { 'data-testid': `select-${value}`, 'data-disabled': String(disabled) },
+        children,
+        createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': `select-change-${value}`,
+            disabled,
+            onClick: () => onValueChange?.(value === '__default__' ? 'high' : '__default__'),
+          },
+          'change'
+        )
+      ),
+    SelectContent: Container,
+    SelectItem: Container,
+    SelectTrigger: Container,
+    SelectValue: Container,
+  };
+});
+
+jest.mock('@/components/ui/popover', () => {
+  const Container = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    Popover: Container,
+    PopoverContent: Container,
+    PopoverTrigger: Container,
+  };
+});
+
+jest.mock('@/components/ui/command', () => {
+  const Container = ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children);
+  return {
+    Command: ({ children }: { children?: React.ReactNode }) => {
+      addButtonRenderCount += 1;
+      return createElement('div', null, children);
+    },
+    CommandEmpty: Container,
+    CommandGroup: Container,
+    CommandInput: Container,
+    CommandItem: Container,
+    CommandList: Container,
+  };
+});
+
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: ({
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    value: string;
+    disabled?: boolean;
+    onValueChange: (value: string) => void;
+  }) => {
+    count(`model:${value}`);
+    return createElement(
+      'button',
+      {
+        type: 'button',
+        disabled,
+        'data-testid': `model-${value}`,
+        onClick: () => onValueChange(`${value}-next`),
+      },
+      value
+    );
+  },
+}));
+
+jest.mock('./BranchExclusions', () => ({
+  RepositorySkipBranchesEditor: ({
+    branches,
+    disabled,
+    onBranchesChange,
+  }: {
+    branches: string[];
+    disabled?: boolean;
+    onBranchesChange: (branches: string[]) => void;
+  }) => {
+    const key = branches.join(',');
+    count(`branches:${key}`);
+    return createElement(
+      'div',
+      null,
+      createElement(
+        'button',
+        {
+          type: 'button',
+          disabled,
+          'data-testid': `add-branch-${key}`,
+          onClick: () => onBranchesChange([...branches, 'release']),
+        },
+        'add'
+      ),
+      createElement(
+        'button',
+        {
+          type: 'button',
+          disabled,
+          'data-testid': `clear-branches-${key}`,
+          onClick: () => onBranchesChange([]),
+        },
+        'clear'
+      )
+    );
+  },
+}));
+
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('RepositoryOverrideCards test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+async function flush(rounds = 4) {
+  for (let index = 0; index < rounds; index += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+type SectionComponent = typeof RepositoryOverrideSectionComponent;
+
+let RepositoryOverrideSection: SectionComponent;
+let createRoot: typeof CreateRoot;
+
+beforeAll(async () => {
+  const dom = installDom();
+  try {
+    const reactDom = await import('react-dom/client');
+    createRoot = reactDom.createRoot;
+    ({ RepositoryOverrideSection } = await import('./RepositoryOverrideCards'));
+  } finally {
+    dom.cleanup();
+  }
+});
+
+const repositories = [
+  { id: 1, full_name: 'acme/a' },
+  { id: 2, full_name: 'acme/b' },
+  { id: 3, full_name: 'acme/c' },
+];
+
+const models = [
+  { id: 'model-a', name: 'Model A', variants: ['high'] },
+  { id: 'model-b', name: 'Model B', variants: [] },
+  { id: 'model-c', name: 'Model C', variants: [] },
+];
+
+function card(
+  repositoryId: number,
+  repoFullName: string,
+  modelSlug: string,
+  branches: string[]
+): RepositoryOverrideCardState {
+  return {
+    repositoryId,
+    repoFullName,
+    availability: 'available',
+    inScope: true,
+    override: { repoFullName, modelSlug, thinkingEffort: null },
+    branches,
+    councilEnabled: true,
+  };
+}
+
+const initialCards = [
+  card(1, 'acme/a', 'model-a', ['a']),
+  card(2, 'acme/b', 'model-b', ['b']),
+  card(3, 'acme/c', 'model-c', ['c']),
+];
+
+type AddHandler = (repository: { id: RepositoryId; full_name: string }) => void;
+type RemoveHandler = (repositoryId: RepositoryId) => void;
+type OverrideHandler = (
+  repositoryId: RepositoryId,
+  value: RepositoryModelOverrideValue | null
+) => void;
+type BranchesHandler = (
+  repositoryId: RepositoryId,
+  repoFullName: string,
+  branches: string[]
+) => void;
+type CouncilHandler = (repositoryId: RepositoryId, enabled: boolean) => void;
+
+function baseProps() {
+  return {
+    cards: initialCards,
+    repositories,
+    inheritedModelSlug: 'model-a',
+    inheritedThinkingEffort: null,
+    models,
+    isLoadingModels: false,
+    councilAvailable: true,
+    disabled: false,
+    onAddRepository: jest.fn<AddHandler>(),
+    onRemoveRepository: jest.fn<RemoveHandler>(),
+    onOverrideChange: jest.fn<OverrideHandler>(),
+    onBranchesChange: jest.fn<BranchesHandler>(),
+    onCouncilChange: jest.fn<CouncilHandler>(),
+  };
+}
+
+type SectionProps = React.ComponentProps<SectionComponent>;
+
+function makeProps(overrides: Partial<ReturnType<typeof baseProps>> = {}) {
+  return Object.assign(baseProps(), overrides);
+}
+
+function snapshot(keys: string[]) {
+  return keys.map(key => renderCounts.get(key) ?? 0);
+}
+
+describe('RepositoryOverrideSection', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    renderCounts.clear();
+    addButtonRenderCount = 0;
+    const dom = installDom();
+    container = dom.container;
+    cleanup = dom.cleanup;
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  async function render(props: SectionProps) {
+    await act(async () => {
+      root?.render(createElement(RepositoryOverrideSection, props));
+    });
+    await flush();
+  }
+
+  function click(testIdOrSelector: string) {
+    const element = testIdOrSelector.startsWith('[')
+      ? container.querySelector<HTMLElement>(testIdOrSelector)
+      : container.querySelector<HTMLElement>(`[data-testid="${testIdOrSelector}"]`);
+    if (!element) throw new Error(`Element not found: ${testIdOrSelector}`);
+    element.dispatchEvent(new Event('click', { bubbles: true }));
+  }
+
+  it('skips unchanged cards on section rerender and updates only the changed card', async () => {
+    const props = makeProps();
+    await render(props);
+
+    const cardKeys = [
+      'model:model-a',
+      'branches:a',
+      'model:model-b',
+      'branches:b',
+      'model:model-c',
+      'branches:c',
+    ];
+    const initial = snapshot(cardKeys);
+    expect(initial).toEqual([1, 1, 1, 1, 1, 1]);
+
+    // The section rerenders because its add-control props changed, while every
+    // card keeps the same card object and stable handlers.
+    await render({ ...props, repositories: [...repositories, { id: 9, full_name: 'acme/z' }] });
+    expect(snapshot(cardKeys)).toEqual(initial);
+
+    // Replacing one card rerenders only that card's subtree.
+    const updatedCards = [initialCards[0], card(2, 'acme/b', 'model-b2', ['b']), initialCards[2]];
+    await render({ ...props, cards: updatedCards });
+    expect(snapshot(cardKeys)).toEqual([1, 1, 1, 2, 1, 1]);
+    expect(renderCounts.get('model:model-b2')).toBe(1);
+  });
+
+  it('skips re-executing the section when its props are unchanged', async () => {
+    const props = makeProps();
+    await render(props);
+    const initialAddRenders = addButtonRenderCount;
+    expect(initialAddRenders).toBeGreaterThan(0);
+
+    await render({ ...props });
+    expect(addButtonRenderCount).toBe(initialAddRenders);
+  });
+
+  it('passes the exact repository and updated values to keyed handlers', async () => {
+    const props = makeProps({ cards: [initialCards[0]] });
+    await render(props);
+
+    await act(async () => click('model-model-a'));
+    expect(props.onOverrideChange).toHaveBeenLastCalledWith(1, {
+      repoFullName: 'acme/a',
+      modelSlug: 'model-a-next',
+      thinkingEffort: null,
+    });
+
+    await act(async () => click('select-change-__default__'));
+    expect(props.onOverrideChange).toHaveBeenLastCalledWith(1, {
+      repoFullName: 'acme/a',
+      modelSlug: 'model-a',
+      thinkingEffort: 'high',
+    });
+
+    await act(async () => click('add-branch-a'));
+    expect(props.onBranchesChange).toHaveBeenLastCalledWith(1, 'acme/a', ['a', 'release']);
+
+    await act(async () => click('clear-branches-a'));
+    expect(props.onBranchesChange).toHaveBeenLastCalledWith(1, 'acme/a', []);
+
+    await act(async () => click('[id="council-n:1"]'));
+    expect(props.onCouncilChange).toHaveBeenLastCalledWith(1, false);
+
+    await act(async () => click('[aria-label="Remove per-repository settings for acme/a"]'));
+    expect(props.onRemoveRepository).toHaveBeenLastCalledWith(1);
+  });
+});

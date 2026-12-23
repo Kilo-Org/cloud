@@ -156,45 +156,6 @@ export const UserByokProviderIdSchema = VercelUserByokInferenceProviderIdSchema.
 
 export type UserByokProviderId = z.infer<typeof UserByokProviderIdSchema>;
 
-export const UserByokTestModels = {
-  [VercelUserByokInferenceProviderIdSchema.enum.anthropic]: 'anthropic/claude-haiku-4.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.azure]: 'openai/gpt-5.4-nano',
-  [VercelUserByokInferenceProviderIdSchema.enum.bedrock]: 'anthropic/claude-haiku-4.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.cohere]: 'cohere/command-a',
-  [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v4.1-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.6',
-  [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
-  [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.google]: 'google/gemini-3.5-flash-lite',
-  [VercelUserByokInferenceProviderIdSchema.enum.minimax]: 'minimax/minimax-m3.1-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.mistral]: 'mistral/mistral-medium-3.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.openai]: 'openai/gpt-5.4-nano',
-  [VercelUserByokInferenceProviderIdSchema.enum.vertex]: 'google/gemini-3.5-flash-lite',
-  [VercelUserByokInferenceProviderIdSchema.enum.xai]: 'spacexai/grok-4.7',
-  [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2.6-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'qwen3.8-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'dola-seed-2.0-lite',
-  [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'google/gemma-4-26B-A4B-it-TEE',
-  [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
-  [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
-  [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
-  [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen4-35b-a3b',
-  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'qwen3.6-35b',
-  [DirectUserByokInferenceProviderIdSchema.enum['nvidia-byok']]:
-    'nvidia/nemotron-3.5-lightning-30b-a3b',
-  [DirectUserByokInferenceProviderIdSchema.enum['orcarouter']]: 'google/gemini-3.6-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.3-Flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'gemma4:31b',
-  [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2.6-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2.6-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-5.3-flash',
-  [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5.4-nano',
-  [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5.4-nano',
-} satisfies Record<Exclude<UserByokProviderId, ByokPrivateProviderId>, string>;
-
 // This is a registry of provider IDs referenced explicitly in our mappings, not
 // an exhaustive schema for the open-ended provider IDs returned by Vercel.
 export const VercelNonUserByokInferenceProviderIdSchema = z.enum([

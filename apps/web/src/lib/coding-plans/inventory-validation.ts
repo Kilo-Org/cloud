@@ -5,9 +5,10 @@ import { timingSafeEqual } from 'node:crypto';
 import { createGateway, generateText } from 'ai';
 import type { GatewayProviderOptions } from '@ai-sdk/gateway';
 
-import { UserByokTestModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import byteplusCoding from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
+import byteplusCoding, {
+  type BYTEPLUS_CODING_MODELS,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
@@ -23,6 +24,11 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logWarning = sentryLogger('coding-plans-inventory-validation', 'warning');
 const MINIMAX_PROVIDER_ID = 'minimax';
+
+// The models inventory credentials are validated with, which the plans must include.
+const MINIMAX_VALIDATION_MODEL = 'minimax/minimax-m3.1-flash';
+const BYTEPLUS_VALIDATION_MODEL =
+  'dola-seed-2.0-lite' satisfies (typeof BYTEPLUS_CODING_MODELS)[number]['id'];
 
 type BytePlusValidationStage = 'configuration' | 'inference' | 'seat_lookup' | 'seat_match';
 type BytePlusValidationReason =
@@ -72,7 +78,7 @@ async function validateMiniMaxCodingPlanCredential(
 
   const platformKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey);
   const output = await generateText({
-    model: createGateway({ apiKey: platformKey })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
+    model: createGateway({ apiKey: platformKey })(MINIMAX_VALIDATION_MODEL),
     prompt: 'Say hi',
     maxOutputTokens: 1,
     providerOptions: {
@@ -100,7 +106,7 @@ async function validateBytePlusCodingPlanCredential(
     return { valid: false };
   }
 
-  const model = UserByokTestModels[byteplusCoding.id];
+  const model = BYTEPLUS_VALIDATION_MODEL;
   let apiKeyHeaderValue: string;
   try {
     apiKeyHeaderValue = providerApiKeyHeaderValue(apiKey, 'raw');

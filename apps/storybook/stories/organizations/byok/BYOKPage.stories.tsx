@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQueryClient, type DataTag } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/nextjs';
-import { fn, userEvent, within } from 'storybook/test';
+import { fn, screen, userEvent, within } from 'storybook/test';
 import { useRouter, useSearchParams } from '@storybook/nextjs/navigation.mock';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ConfirmProvider } from '@/components/ui/confirm';
@@ -64,32 +64,45 @@ const keys: Outputs['byok']['list'] = [
   },
 ];
 
+function testableModel(
+  id: string,
+  name: string,
+  keyTest: 'default' | 'supported' = 'supported'
+): Outputs['byok']['listModelDetails'][string][number] {
+  return { id, name, costTracking: true, keyTest };
+}
+
 const supportedModels: Outputs['byok']['listModelDetails'] = {
   anthropic: [
-    { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', costTracking: true },
-    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: true },
+    testableModel('anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5'),
+    testableModel('anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'default'),
+  ],
+  bedrock: [
+    { id: 'amazon/nova-embed', name: 'Nova Embed, embeddings', costTracking: true },
+    testableModel('amazon/nova-micro-v1', 'Amazon: Nova Micro 1.0', 'default'),
+    testableModel('anthropic/claude-haiku-5.5', 'Anthropic: Claude Haiku 5.5'),
+    testableModel('anthropic/claude-sonnet-5.5', 'Anthropic: Claude Sonnet 5.5'),
   ],
   openai: [
-    { id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra', costTracking: true },
-    { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna', costTracking: true },
+    testableModel('openai/gpt-6-luna', 'GPT-6 Luna', 'default'),
+    testableModel('openai/gpt-6.1-terra', 'GPT-6.1 Terra'),
   ],
 };
 
 const prefixedModels: Outputs['byok']['listModelDetails'] = {
   ...supportedModels,
   'opencode-go': [
-    { id: 'opencode-go/claude-haiku-5-5', name: 'Claude Haiku 5.5', costTracking: false },
-    { id: 'opencode-go/deepseek-v4-pro', name: 'DeepSeek V4 Pro', costTracking: false },
-    { id: 'opencode-go/glm-5.2', name: 'GLM-5.2', costTracking: false },
-  ],
+    testableModel('opencode-go/claude-haiku-5-5', 'Claude Haiku 5.5', 'default'),
+    testableModel('opencode-go/deepseek-v4-pro', 'DeepSeek V4 Pro'),
+    testableModel('opencode-go/glm-5.2', 'GLM-5.2'),
+  ].map(model => ({ ...model, costTracking: false })),
 };
 
 const catalogModeModels: Outputs['byok']['listModelDetails'] = {
-  ...supportedModels,
   'opencode-go': [
-    { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', costTracking: false },
-    { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false },
-  ],
+    testableModel('anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'default'),
+    testableModel('z-ai/glm-5.2', 'GLM-5.2'),
+  ].map(model => ({ ...model, costTracking: false })),
 };
 
 function modelEntry(id: string, name: string): Outputs['models']['selectorList']['data'][number] {
@@ -261,11 +274,11 @@ export const Personal: Story = {
   ),
 };
 
-async function openAddKeyDialog(canvasElement: HTMLElement) {
+async function openAddKeyDialog(canvasElement: HTMLElement, provider = 'OpenCode Go') {
   const page = within(canvasElement.ownerDocument.body);
   await userEvent.click(await page.findByRole('button', { name: 'Add Key' }));
   await userEvent.click(await page.findByRole('combobox', { name: 'Provider' }));
-  await userEvent.click(await page.findByRole('option', { name: 'OpenCode Go' }));
+  await userEvent.click(await page.findByRole('option', { name: provider }));
   return page;
 }
 
@@ -281,5 +294,29 @@ export const AddKeyProviderModelIds: Story = {
   play: async ({ canvasElement }) => {
     const page = await openAddKeyDialog(canvasElement);
     await userEvent.click(await page.findByRole('switch', { name: 'Use Kilo catalog model IDs' }));
+  },
+};
+
+export const AddKeyTestModel: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = await openAddKeyDialog(canvasElement, 'AWS Bedrock');
+    await userEvent.click(await page.findByRole('combobox', { name: /^Test model/ }));
+  },
+};
+
+export const AddKeyWithoutModels: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    await openAddKeyDialog(canvasElement, 'Cohere');
+  },
+};
+
+export const TestStoredKey: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(await page.findByRole('button', { name: 'Test Anthropic API key' }));
+    await screen.findByRole('dialog');
   },
 };

@@ -82,8 +82,10 @@ export function SlackIntegrationDetails({
   } = useQuery(trpc.slack.getInstallation.queryOptions(input));
 
   // Fetch models for the model selector
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    Boolean(installationData?.installation)
+  );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     return (

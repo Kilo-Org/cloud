@@ -73,8 +73,10 @@ export function LinearIntegrationDetails({
     refetch,
   } = useQuery(trpc.linear.getInstallation.queryOptions(input));
 
-  const { data: openRouterModels, isLoading: isLoadingModels } =
-    useModelSelectorList(organizationId);
+  const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
+    organizationId,
+    Boolean(installationData?.installation)
+  );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     return (

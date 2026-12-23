@@ -172,11 +172,6 @@ dynamic:
         - e086da7e2179491d91ee5f35b3ca210a
         - 28f4b596e7d643029c524985477ae49a
         - c8fed203ed3043cba015a93ad1616f1f
-      kilo-ops:
-        - e086da7e2179491d91ee5f35b3ca210a
-        - bdbcd690c763475a985e8641dddc09f7
-        - 28f4b596e7d643029c524985477ae49a
-        - c8fed203ed3043cba015a93ad1616f1f
       kiloclaw:
         - e086da7e2179491d91ee5f35b3ca210a
         - 28f4b596e7d643029c524985477ae49a
@@ -256,7 +251,6 @@ dynamic:
       kilo-chat: [9f7103cbcadbe93a052c120f231e8507]
       kilo-code-review-worker: [9f7103cbcadbe93a052c120f231e8507]
       kilo-mcp: [9f7103cbcadbe93a052c120f231e8507]
-      kilo-ops: [9f7103cbcadbe93a052c120f231e8507]
       kiloclaw: [3edc43fcb932d0f7678af035a2dc1faf, 947a49e543b03ac79e48ac4d37159165]
       latency-ingest: [9f7103cbcadbe93a052c120f231e8507]
       model-eval-ingest: [9f7103cbcadbe93a052c120f231e8507]

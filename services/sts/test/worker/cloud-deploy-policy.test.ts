@@ -216,14 +216,18 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ]);
     expect(
       deployTokenPolicies(ACCOUNT, grant, {
-        scriptTags: [tags['kilo-ops']],
+        scriptTags: [tags['auto-routing-benchmark']],
         pins: CLOUDFLARE_DEPLOY_PINS,
-        script: 'kilo-ops',
+        script: 'auto-routing-benchmark',
       })
     ).toEqual([
       {
         effect: 'allow',
-        permission_groups: [{ id: 'bdbcd690c763475a985e8641dddc09f7' }],
+        permission_groups: [
+          { id: 'bdbcd690c763475a985e8641dddc09f7' },
+          { id: '366f57075ffc42689627bcf8242a1b6d' },
+          { id: '09b2857d1c31407795e75e3fed8617a1' },
+        ],
         resources: { [`com.cloudflare.api.account.${ACCOUNT}`]: '*' },
       },
       {
@@ -231,7 +235,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
         resources: {
           [`com.cloudflare.api.account.${ACCOUNT}`]: {
-            [`com.cloudflare.edge.worker.script.${tags['kilo-ops']}`]: '*',
+            [`com.cloudflare.edge.worker.script.${tags['auto-routing-benchmark']}`]: '*',
           },
         },
       },

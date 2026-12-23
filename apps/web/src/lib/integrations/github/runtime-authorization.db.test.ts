@@ -3,6 +3,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   github_app_installations,
   kilocode_users,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -66,5 +67,99 @@ describe('GitHub installation runtime authorization', () => {
     await expect(
       assertGitHubInstallationRuntimeAuthorized(installationId, 'standard')
     ).rejects.toBeInstanceOf(GitHubRuntimeAuthorizationError);
+  });
+
+  it('revalidates organization-owned agent-only admission after family departure', async () => {
+    const previousAllowlist = process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    const externalInstallationId = '880322';
+    try {
+      const [root] = await db
+        .insert(organizations)
+        .values({ name: 'Runtime admission root' })
+        .returning();
+      const [holder] = await db
+        .insert(organizations)
+        .values({ name: 'Runtime admission holder', parent_organization_id: root.id })
+        .returning();
+      const [sibling] = await db
+        .insert(organizations)
+        .values({ name: 'Runtime admission sibling', parent_organization_id: root.id })
+        .returning();
+      const [outsider] = await db
+        .insert(organizations)
+        .values({ name: 'Runtime admission outsider' })
+        .returning();
+      const [installation] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'standard',
+          installation_id: externalInstallationId,
+          account_login: 'acme',
+          lifecycle_state: 'active',
+          sharing_mode: 'web_cloud_agent',
+          repository_access: 'selected',
+          repositories: [],
+        })
+        .returning();
+      const seedLink = async (organizationId: string, role: 'workflow' | 'agent_only') => {
+        const [link] = await db
+          .insert(platform_integrations)
+          .values({
+            owned_by_organization_id: organizationId,
+            platform: 'github',
+            integration_type: 'app',
+            platform_installation_id: externalInstallationId,
+            platform_account_login: 'acme',
+            github_app_type: 'standard',
+            github_installation_id: installation.id,
+            github_connection_role: role,
+            integration_status: 'active',
+          })
+          .returning();
+        return link;
+      };
+      await seedLink(holder.id, 'workflow');
+      const siblingLink = await seedLink(sibling.id, 'agent_only');
+      const outsiderLink = await seedLink(outsider.id, 'agent_only');
+
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          externalInstallationId,
+          'standard',
+          siblingLink.id,
+          'agent'
+        )
+      ).resolves.toBeUndefined();
+
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: null })
+        .where(eq(organizations.id, holder.id));
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          externalInstallationId,
+          'standard',
+          siblingLink.id,
+          'agent'
+        )
+      ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+
+      process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = outsider.id;
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          externalInstallationId,
+          'standard',
+          outsiderLink.id,
+          'management'
+        )
+      ).resolves.toBeUndefined();
+    } finally {
+      if (previousAllowlist === undefined) {
+        delete process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS;
+      } else {
+        process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = previousAllowlist;
+      }
+    }
   });
 });

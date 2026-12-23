@@ -10,6 +10,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
+  filterOrganizationsInGitHubReviewFamily,
   findGitHubRepositoryIdForReview,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
@@ -180,6 +181,42 @@ describe('GitHub review repository assignments', () => {
     await expect(
       isOrganizationInGitHubReviewFamily(secondInstallation.canonicalId, holderOfDeletedParent.id)
     ).resolves.toBe(false);
+  });
+
+  test('filters organizations in the workflow holder family in one query', async () => {
+    const root = await seedOrganization('Filter family root');
+    const holder = await seedOrganization('Filter family holder', root.id);
+    const sibling = await seedOrganization('Filter family sibling', root.id);
+    const outsider = await seedOrganization('Filter family outsider');
+    const installation = await seedInstallation();
+    await seedLink({ organizationId: holder.id, installation, role: 'workflow' });
+    const { client, counts } = createCountingClient();
+
+    await expect(
+      filterOrganizationsInGitHubReviewFamily(
+        installation.canonicalId,
+        [root.id, holder.id, sibling.id, outsider.id, root.id],
+        client
+      )
+    ).resolves.toEqual([root.id, holder.id, sibling.id]);
+    expect(counts.select).toBe(1);
+    counts.select = 0;
+
+    await markOrganizationDeleted(sibling.id);
+    await expect(
+      filterOrganizationsInGitHubReviewFamily(
+        installation.canonicalId,
+        [root.id, holder.id, sibling.id],
+        client
+      )
+    ).resolves.toEqual([root.id, holder.id]);
+    expect(counts.select).toBe(1);
+    counts.select = 0;
+
+    await expect(
+      filterOrganizationsInGitHubReviewFamily(installation.canonicalId, [], client)
+    ).resolves.toEqual([]);
+    expect(counts.select).toBe(0);
   });
 
   test('resolves review routing in a single query for every routing outcome', async () => {

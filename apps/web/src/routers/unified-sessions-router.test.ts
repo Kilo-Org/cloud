@@ -1,3 +1,4 @@
+import { afterEach, jest } from '@jest/globals';
 import { createCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -9,7 +10,8 @@ import {
   type Organization,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { unifiedSessionsRouter } from './unified-sessions-router';
@@ -378,5 +380,159 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       headersList: new Headers(),
     });
     await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
+  });
+});
+
+describe('unifiedSessionsRouter cross-table list and search', () => {
+  let user: User;
+  let needle: string;
+  const v1Newest = crypto.randomUUID();
+  const v1Third = crypto.randomUUID();
+  const v2Second = `ses_unified_order_${crypto.randomUUID()}`;
+  const v2Oldest = `ses_unified_order_${crypto.randomUUID()}`;
+  const v1Ids = [v1Newest, v1Third];
+  const v2Ids = [v2Second, v2Oldest];
+
+  const rows = {
+    updated_at: [v1Newest, v2Second, v1Third, v2Oldest],
+    created_at: [v2Second, v2Oldest, v1Third, v1Newest],
+  } as const;
+
+  beforeAll(async () => {
+    user = await insertTestUser();
+    needle = `unifiedorder${crypto.randomUUID().replaceAll('-', '')}`;
+
+    await db.insert(cliSessions).values([
+      {
+        session_id: v1Newest,
+        kilo_user_id: user.id,
+        title: `${needle} v1 newest`,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-04T00:00:00.000Z',
+      },
+      {
+        session_id: v1Third,
+        kilo_user_id: user.id,
+        title: `${needle} v1 third`,
+        created_at: '2026-01-03T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: v2Second,
+        kilo_user_id: user.id,
+        title: `${needle} v2 second`,
+        created_at: '2026-01-05T00:00:00.000Z',
+        updated_at: '2026-01-03T00:00:00.000Z',
+      },
+      {
+        session_id: v2Oldest,
+        kilo_user_id: user.id,
+        title: `${needle} v2 oldest`,
+        created_at: '2026-01-04T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await db.delete(cliSessions).where(inArray(cliSessions.session_id, v1Ids));
+    await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.session_id, v2Ids));
+  });
+
+  it.each(['updated_at', 'created_at'] as const)(
+    'orders and paginates merged v1/v2 sessions by %s',
+    async orderBy => {
+      const caller = await createCallerForUser(user.id);
+      const first = await caller.unifiedSessions.list({
+        organizationId: null,
+        limit: 2,
+        orderBy,
+      });
+      expect(first.cliSessions.map(session => session.session_id)).toEqual(
+        rows[orderBy].slice(0, 2)
+      );
+      expect(first.nextCursor).not.toBeNull();
+
+      const second = await caller.unifiedSessions.list({
+        organizationId: null,
+        limit: 2,
+        orderBy,
+        cursor: first.nextCursor ?? undefined,
+      });
+      expect(second.cliSessions.map(session => session.session_id)).toEqual(rows[orderBy].slice(2));
+      expect(second.nextCursor).toBeNull();
+    }
+  );
+
+  it.each(['updated_at', 'created_at'] as const)(
+    'pushes a bounded ORDER BY and LIMIT into each UNION branch for %s',
+    async orderBy => {
+      const executeSpy = jest.spyOn(db, 'execute');
+      const caller = await createCallerForUser(user.id);
+      await caller.unifiedSessions.list({ organizationId: null, limit: 2, orderBy });
+
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const text = new PgDialect()
+        .sqlToQuery(executeSpy.mock.calls[0]?.[0] as SQL)
+        .sql.replace(/\s+/g, ' ');
+      const unionIndex = text.indexOf('UNION ALL');
+      const unifiedIndex = text.indexOf(') unified');
+      expect(unionIndex).toBeGreaterThan(-1);
+      expect(unifiedIndex).toBeGreaterThan(unionIndex);
+      const firstBranch = text.slice(0, unionIndex);
+      const secondBranch = text.slice(unionIndex, unifiedIndex);
+      const outerQuery = text.slice(unifiedIndex);
+
+      expect(firstBranch).toMatch(new RegExp(`ORDER BY\\s+${orderBy} DESC LIMIT \\$\\d+`));
+      expect(secondBranch).toMatch(new RegExp(`ORDER BY\\s+${orderBy} DESC LIMIT \\$\\d+`));
+      expect(outerQuery).toMatch(
+        new RegExp(`\\) unified ORDER BY\\s+${orderBy} DESC LIMIT \\$\\d+`)
+      );
+    }
+  );
+
+  it('executes search in one statement and returns exact totals for offsets past the end', async () => {
+    const executeSpy = jest.spyOn(db, 'execute');
+    const caller = await createCallerForUser(user.id);
+
+    const page = await caller.unifiedSessions.search({
+      organizationId: null,
+      search_string: needle,
+      limit: 2,
+      offset: 1,
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(page.results.map(session => session.session_id)).toEqual(rows.updated_at.slice(1, 3));
+    expect(page.results.every(session => !('count' in session))).toBe(true);
+    expect(page.total).toBe(4);
+    expect(page.limit).toBe(2);
+    expect(page.offset).toBe(1);
+
+    const pastEnd = await caller.unifiedSessions.search({
+      organizationId: null,
+      search_string: needle,
+      limit: 2,
+      offset: 10,
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+    expect(pastEnd.results).toEqual([]);
+    expect(pastEnd.total).toBe(4);
+    expect(pastEnd.limit).toBe(2);
+    expect(pastEnd.offset).toBe(10);
+  });
+
+  it('returns zero total and empty results when search matches nothing', async () => {
+    const caller = await createCallerForUser(user.id);
+    const result = await caller.unifiedSessions.search({
+      organizationId: null,
+      search_string: `missing-${crypto.randomUUID()}`,
+    });
+    expect(result).toEqual({ results: [], total: 0, limit: 10, offset: 0 });
   });
 });

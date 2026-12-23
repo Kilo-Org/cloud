@@ -8260,6 +8260,9 @@ export const cliSessions = pgTable(
     index('IDX_cli_sessions_updated_at').on(table.updated_at),
     index('IDX_cli_sessions_organization_id').on(table.organization_id),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Mirror `IDX_cli_sessions_v2_user_created` so `orderBy: 'created_at'` list
+    // queries can read per-user rows in order without a full sort.
+    index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]

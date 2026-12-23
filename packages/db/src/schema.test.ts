@@ -3,6 +3,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import * as fs from 'fs';
 import * as path from 'path';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
 import { SCHEMA_CHECK_ENUMS } from './schema';
 import { createDrizzleClient } from './client';
@@ -1572,6 +1573,75 @@ describe('database schema', () => {
           `\n\nPending changes:\n${migrationStatements.join('\n')}`
       );
     }
+  });
+
+  it('keeps migration 0560 cli_sessions created_at index retry-safe across migrations', () => {
+    const migration = fs.readFileSync(
+      path.join(__dirname, 'migrations/0560_cli_sessions_user_created_index.sql'),
+      'utf-8'
+    );
+    expect(migration.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_user_created";',
+      'CREATE INDEX CONCURRENTLY "IDX_cli_sessions_user_created" ON "cli_sessions" USING btree ("kilo_user_id","created_at");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const index = getTableConfig(schema.cliSessions).indexes.find(
+      candidate => candidate.config.name === 'IDX_cli_sessions_user_created'
+    );
+    expect(index?.config.concurrently).toBe(true);
+    expect(index?.config.unique).toBe(false);
+    expect(index?.config.columns.map(column => (column as { name?: unknown }).name)).toEqual([
+      'kilo_user_id',
+      'created_at',
+    ]);
+
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; tag: string }[] };
+    const migrationEntry = journal.entries.find(
+      entry => entry.tag === '0560_cli_sessions_user_created_index'
+    );
+    expect(migrationEntry).toBeDefined();
+    type Snapshot = {
+      tables: Record<string, { indexes: Record<string, { concurrently: boolean }> }>;
+    };
+    const snapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${migrationEntry!.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as Snapshot;
+    expect(
+      snapshot.tables['public.cli_sessions']?.indexes.IDX_cli_sessions_user_created?.concurrently
+    ).toBe(true);
+
+    const latest = journal.entries.at(-1);
+    expect(latest).toBeDefined();
+    const latestSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${latest!.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as Snapshot;
+    expect(
+      latestSnapshot.tables['public.cli_sessions']?.indexes.IDX_cli_sessions_user_created
+        ?.concurrently
+    ).toBe(true);
   });
 
   it('requires cloud agent run diagnostic text and expiry to be set and cleared together', async () => {

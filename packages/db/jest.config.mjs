@@ -17,6 +17,12 @@ const databaseBackedSuites = [
   '<rootDir>/src/device-session-realtime-outbox.test.ts',
 ];
 
+// The workspace-tests matrix has no database and skips these suites. An explicit
+// `--runTestsByPath` target (for example a schema-only migration test filtered
+// with `-t`) or a configured POSTGRES_URL means the caller asked for them.
+const includeDatabaseBackedSuites =
+  Boolean(process.env.POSTGRES_URL) || process.argv.includes('--runTestsByPath');
+
 /** @type {import('jest').Config} */
 export default {
   testEnvironment: 'node',
@@ -33,5 +39,8 @@ export default {
     ],
   },
   testMatch: ['<rootDir>/src/**/*.test.ts'],
-  testPathIgnorePatterns: ['/node_modules/', ...databaseBackedSuites],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    ...(includeDatabaseBackedSuites ? [] : databaseBackedSuites),
+  ],
 };

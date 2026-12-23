@@ -1,8 +1,10 @@
-import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { auditEventJson } from '../audit/write';
 import { recentSignInInterval } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
+  auditEvents,
   browserSessions,
   deviceSessions,
   emailCodes,
@@ -11,10 +13,8 @@ import {
   signInMethods,
   stepUps,
 } from '../db/schema';
-import { useTierACode } from './email/store';
 import { bytes, col, dbInputError, requireInputs } from './identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
-import { writeSignInAudit } from './store-effects';
 
 const now = sql<string>`now()`;
 const recent = sql<string>`now() - ${recentSignInInterval}`;
@@ -180,54 +180,129 @@ async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Pr
       .from(m)
       .where(and(eq(m.accountId, accountId), gt(m.addedAt, yesterday)))
   );
+  if (!session.provenRecent) return deny('gate_required', 'strongest-method sign-in required');
   const {
     rows: [checks],
   } = await tx.execute<{ has_passkey: boolean; has_sso: boolean; method_added: boolean }>(sql`
     select ${hasPasskey} as has_passkey, ${hasSso} as has_sso, ${cooled ? sql`${newKey} or ${newMethod}` : sql`false`} as method_added
   `);
   if (
-    !session.provenRecent ||
-    (checks.has_passkey
+    checks.has_passkey
       ? !session.amr.includes('passkey')
-      : checks.has_sso && !session.amr.includes('sso'))
+      : checks.has_sso && !session.amr.includes('sso')
   ) {
     return deny('gate_required', 'strongest-method sign-in required');
   }
   if (checks.method_added) return deny('cooling_off', 'method added in the last 24 hours');
 
   const changingEmail = action === 'email_change';
-  const currentCode = await useTierACode(tx, accountId, 'current', input.emailHash, input.codeHash);
-  const newCode = changingEmail
-    ? await useTierACode(tx, accountId, 'new', input.newEmailHash, input.newCodeHash)
-    : null;
-  if (!currentCode || (changingEmail && !newCode))
-    return deny('code_invalid', 'email code invalid');
-  await tx
-    .update(emailCodes)
-    .set({ status: 'consumed', consumedAt: now })
-    .where(inArray(emailCodes.id, newCode ? [currentCode, newCode] : [currentCode]));
+  if (input.emailHash === null || input.codeHash === null) throw dbInputError('22004');
+  const currentHash = bytes(input.emailHash);
+  const currentCodeHash = bytes(input.codeHash);
+  const newHash = input.newEmailHash === null ? null : bytes(input.newEmailHash);
+  const newCodeHash = input.newCodeHash === null ? null : bytes(input.newCodeHash);
   const gateChecks = changingEmail
     ? ['recent_sign_in', 'email_code', 'email_code_new']
     : ['recent_sign_in', 'email_code'];
-  const sessionColumn = g.browserSessionId;
+  const eventId = crypto.randomUUID();
+  const auditEvent = auditEventJson(
+    eventId,
+    {
+      environment,
+      type: 'ai.kilo.uts.gate.passed',
+      classUid: 3001,
+      activityId: 99,
+      outcome: 'success',
+      outcomeDetail: null,
+      accountId,
+      attributes: { action, tier: 'a', gateChecks, ...actor },
+    },
+    new Date().toISOString()
+  );
+  const c = emailCodes;
   const {
     rows: [pass],
-  } = await tx.execute<{ id: string; expires_at: string }>(sql`
-    insert into ${g} (${col(g.accountId)}, ${col(sessionColumn)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.emailProofId)})
-    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + ${recentSignInInterval},
-      ${action === 'passkey_add' || action === 'method_add' ? currentCode : null})
-    returning ${g.id}, ${g.expiresAt}
+  } = await tx.execute<{
+    valid: boolean;
+    gate_pass_id: string | null;
+    expires_at: string | null;
+  }>(sql`
+    with candidates as (
+      select distinct on (c.address) c.id
+      from ${c} as c
+      where c.purpose = 'tier_a'
+        and c.account_id = ${accountId}
+        and c.status = 'pending'
+        and c.expires_at > now()
+        and (
+          (c.address = 'current' and c.email_hash = ${currentHash}::bytea)
+          ${changingEmail ? sql`or (c.address = 'new' and c.email_hash = ${newHash}::bytea)` : sql``}
+        )
+      order by c.address, c.created_at desc, c.id desc
+    ),
+    locked as (
+      select c.id, c.address, c.attempts,
+        coalesce(c.code_hash = ${currentCodeHash}::bytea, false) as current_match,
+        coalesce(c.code_hash = ${newCodeHash}::bytea, false) as new_match
+      from ${c} as c
+      join candidates as t on t.id = c.id
+      where c.status = 'pending' and c.expires_at > now()
+      order by c.id
+      for update of c
+    ),
+    summary as (
+      select
+        coalesce(bool_or(l.address = 'current' and l.current_match), false)
+          and (${changingEmail ? sql`coalesce(bool_or(l.address = 'new' and l.new_match), false)` : sql`true`}) as valid
+      from locked as l
+    ),
+    updated as (
+      update ${c} as c
+      set attempts = c.attempts + 1,
+        status = case when c.attempts + 1 >= 5 then 'exhausted'::uts.email_code_status
+          else 'pending'::uts.email_code_status end
+      from locked as l, summary as s
+      where c.id = l.id
+        and not s.valid
+        and ((l.address = 'current' and not l.current_match)
+          ${changingEmail ? sql`or (l.address = 'new' and not l.new_match)` : sql``})
+      returning c.id
+    ),
+    consumed as (
+      update ${c} as c
+      set status = 'consumed'::uts.email_code_status, consumed_at = now()
+      from locked as l, summary as s
+      where c.id = l.id and s.valid
+      returning c.id
+    ),
+    inserted as (
+      insert into ${g} (${col(g.accountId)}, ${col(g.browserSessionId)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.emailProofId)})
+      select ${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + ${recentSignInInterval},
+        ${
+          action === 'passkey_add' || action === 'method_add'
+            ? sql`(select id from locked where address = 'current')`
+            : sql`null`
+        }
+      from summary as s
+      where s.valid
+      returning ${g.id}, ${g.expiresAt}
+    ),
+    audited as (
+      insert into ${auditEvents} (event_id, event_type, account_id, event)
+      select ${eventId}, ${'ai.kilo.uts.gate.passed'}, ${accountId},
+        jsonb_set(${auditEvent}::jsonb, '{data,attributes,gatePassId}', to_jsonb(inserted.id::text))
+      from inserted
+      returning event_id
+    )
+    select s.valid, inserted.id as gate_pass_id, inserted.expires_at as expires_at
+    from summary as s
+    left join inserted on true
   `);
-  await writeSignInAudit(
-    tx,
-    environment,
-    'ai.kilo.uts.gate.passed',
-    3001,
-    99,
-    'success',
-    null,
-    accountId,
-    { action, tier: 'a', gateChecks, gatePassId: pass.id, ...actor }
-  );
-  return { outcome: 'opened', gatePassId: pass.id, expiresAt: new Date(pass.expires_at) };
+  if (!pass?.valid || pass.gate_pass_id === null || pass.expires_at === null)
+    return deny('code_invalid', 'email code invalid');
+  return {
+    outcome: 'opened',
+    gatePassId: pass.gate_pass_id,
+    expiresAt: new Date(pass.expires_at),
+  };
 }

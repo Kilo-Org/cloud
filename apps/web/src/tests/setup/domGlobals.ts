@@ -148,9 +148,15 @@ export function installLoopbackFetchGuard(
           : targetInput.raw
         : undefined;
 
+    const initialRedirectInit: RequestInit =
+      typeof Request !== 'undefined' && input instanceof Request
+        ? { method: input.method, headers: input.headers, signal: input.signal, ...init }
+        : { ...init };
+
     const checkResponse = async (
       response: Response,
       currentUrl: string | undefined,
+      currentInit: RequestInit,
       hopsRemaining: number
     ): Promise<Response> => {
       if (response && typeof response.url === 'string' && response.url.length > 0) {
@@ -176,6 +182,7 @@ export function installLoopbackFetchGuard(
       if (!shouldFollowLoopback || !location) {
         return response;
       }
+      void response.body?.cancel?.();
       let nextUrl: URL;
       try {
         nextUrl = new URL(location, currentUrl || response.url || undefined);
@@ -183,25 +190,24 @@ export function installLoopbackFetchGuard(
         throw blockedFetchError();
       }
       if (!isAllowedFetchHostname(nextUrl.hostname)) {
-        void response.body?.cancel?.();
         throw blockedFetchError(nextUrl.origin);
       }
       if (hopsRemaining <= 0) {
         throw new TypeError('Too many redirects');
       }
-      const nextMethod =
-        response.status === 303 ||
-        ((response.status === 301 || response.status === 302) && init?.method === 'POST')
-          ? 'GET'
-          : init?.method;
+      const currentMethod = (currentInit.method ?? 'GET').toUpperCase();
+      const shouldSwitchToGet =
+        (response.status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD') ||
+        ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
+      const nextMethod = shouldSwitchToGet ? 'GET' : currentInit.method;
       const nextInit: RequestInit = {
-        ...init,
+        ...currentInit,
         method: nextMethod,
-        body: nextMethod === 'GET' ? undefined : init?.body,
+        body: shouldSwitchToGet ? undefined : currentInit.body,
         redirect: 'manual',
       };
       const nextResponse = await nativeFetch.call(target, nextUrl.toString(), nextInit);
-      return checkResponse(nextResponse, nextUrl.toString(), hopsRemaining - 1);
+      return checkResponse(nextResponse, nextUrl.toString(), nextInit, hopsRemaining - 1);
     };
 
     const callInit =
@@ -211,7 +217,7 @@ export function installLoopbackFetchGuard(
           ? { redirect: 'manual' as const }
           : init;
     return Promise.resolve(nativeFetch.call(target, input, callInit)).then(response =>
-      checkResponse(response, baseUrl, 20)
+      checkResponse(response, baseUrl, initialRedirectInit, 20)
     );
   } as typeof fetch & { __kilocodeLoopbackGuard?: boolean };
   Object.defineProperty(guarded, '__kilocodeLoopbackGuard', {

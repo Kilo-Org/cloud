@@ -168,4 +168,43 @@ describe('loopback-only fetch guard', () => {
     );
     expect(calls).toEqual(['http://127.0.0.1:3000/start']);
   });
+
+  it('threads method downgrade and Request headers across multi-hop loopback redirects', async () => {
+    const seen: Array<{
+      url: string;
+      method?: string;
+      cookie: string | null;
+      body?: BodyInit | null;
+    }> = [];
+    const target: { fetch?: typeof fetch } = {
+      fetch: async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = init?.method ?? (input instanceof Request ? input.method : undefined);
+        const headers = new Headers(
+          init?.headers ?? (input instanceof Request ? input.headers : undefined)
+        );
+        seen.push({ url, method, cookie: headers.get('cookie'), body: init?.body });
+        if (url.endsWith('/submit')) {
+          return new Response(null, { status: 303, headers: { location: '/hop2' } });
+        }
+        if (url.endsWith('/hop2')) {
+          return new Response(null, { status: 307, headers: { location: '/done' } });
+        }
+        return new Response('ok', { status: 200 });
+      },
+    };
+    installLoopbackFetchGuard(target, { CI: 'true' });
+
+    const req = new Request('http://127.0.0.1:3000/submit', {
+      method: 'POST',
+      headers: { cookie: 'sid=1' },
+    });
+    const res = await target.fetch!(req, { method: 'post', body: 'payload' });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual([
+      { url: 'http://127.0.0.1:3000/submit', method: 'post', cookie: 'sid=1', body: 'payload' },
+      { url: 'http://127.0.0.1:3000/hop2', method: 'GET', cookie: 'sid=1', body: undefined },
+      { url: 'http://127.0.0.1:3000/done', method: 'GET', cookie: 'sid=1', body: undefined },
+    ]);
+  });
 });

@@ -316,4 +316,21 @@ describe('pprof decoder frame caching', () => {
     // without memoization + raw cap, 200 functions * 5,003 segments would exceed 1,000,000 calls.
     expect(redact.mock.calls.length).toBeLessThan(1_500);
   });
+
+  it('redacts boundary-severed JWTs and URL userinfo on raw strings exceeding MAX_RAW_STRING_CHARS', async () => {
+    const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(5_000)}.sig`;
+    const longUrl = `https://user:${'s'.repeat(5_000)}@internal.example/apps/web/src/index.ts`;
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', longJwt, longUrl],
+      functions: [fn(1n, 3, 4)],
+      locations: [location(1n, 1n, 12n)],
+      samples: [sample([1n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.profile.hotFrames[0]?.symbol).toBe('[secret]');
+    expect(outcome.profile.hotFrames[0]?.file).toBe('https://[secret]');
+  });
 });

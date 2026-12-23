@@ -265,8 +265,26 @@ function truncate(value: string, maxChars: number): string {
   return value.trim().slice(0, maxChars);
 }
 
+const TRUNCATED_URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+$/i;
+const TRUNCATED_JWT_RE = /eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?$/;
+
+function redactBoundedString(value: string, redact: (input: string) => string): string {
+  if (value.length <= MAX_RAW_STRING_CHARS) {
+    return redact(value);
+  }
+  const sliced = value.slice(0, MAX_RAW_STRING_CHARS);
+  const redacted = redact(sliced);
+  return redacted.replace(TRUNCATED_URL_USERINFO_RE, '$1[secret]').replace(TRUNCATED_JWT_RE, '[secret]');
+}
+
 function boundRawString(value: string): string {
-  return value.length <= MAX_RAW_STRING_CHARS ? value : value.slice(0, MAX_RAW_STRING_CHARS);
+  if (value.length <= MAX_RAW_STRING_CHARS) {
+    return value;
+  }
+  return value
+    .slice(0, MAX_RAW_STRING_CHARS)
+    .replace(TRUNCATED_URL_USERINFO_RE, '$1[secret]')
+    .replace(TRUNCATED_JWT_RE, '[secret]');
 }
 
 function normalizeFile(raw: string, redact: (value: string) => string): string | undefined {
@@ -442,7 +460,7 @@ function decodeProfile(
       if (raw.length === 0) return 'unknown';
       const cached = projectedSymbols.get(index);
       if (cached !== undefined) return cached;
-      const symbol = truncate(redact(boundRawString(raw)), MAX_SYMBOL_CHARS) || 'unknown';
+      const symbol = truncate(redactBoundedString(raw, redact), MAX_SYMBOL_CHARS) || 'unknown';
       projectedSymbols.set(index, symbol);
       return symbol;
     };

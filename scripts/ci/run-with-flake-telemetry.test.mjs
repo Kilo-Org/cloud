@@ -716,6 +716,7 @@ test('redactFlakeExcerpt scrubs quoted JSON and Jest/Vitest diff credentials as 
     `Env: AXIOM_API_TOKEN=env_tok_999 CLIENT_SECRET=env_sec_888`,
     `Header: Authorization: Bearer ${syntheticBearer}`,
     `Truncated: {"secret": "unterminated_secret_val`,
+    `Escaped: {"password": "part1\\"part2_leaked"}`,
   ].join('\n');
   const scrubbed = redactFlakeExcerpt(raw);
   assert.equal(scrubbed.includes('demo pass multi word'), false);
@@ -726,5 +727,6 @@ test('redactFlakeExcerpt scrubs quoted JSON and Jest/Vitest diff credentials as 
   assert.equal(scrubbed.includes('env_sec_888'), false);
   assert.equal(scrubbed.includes(syntheticBearer), false);
   assert.equal(scrubbed.includes('unterminated_secret_val'), false);
+  assert.equal(scrubbed.includes('part2_leaked'), false);
   assert.equal(scrubbed.includes('[REDACTED]'), true);
 });

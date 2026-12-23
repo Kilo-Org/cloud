@@ -709,12 +709,12 @@ describe('screenshot geometry', () => {
       );
 
     await expect(readForQuad([10, 20, 110, 20, 110, 120])).resolves.toHaveProperty('error');
-    await expect(
-      readForQuad([10, 20, 110, 20, 110, 120, 10, 120, 0, 0])
-    ).resolves.toHaveProperty('error');
-    await expect(
-      readForQuad([Number.NaN, 20, 110, 20, 110, 120, 10, 120])
-    ).resolves.toHaveProperty('error');
+    await expect(readForQuad([10, 20, 110, 20, 110, 120, 10, 120, 0, 0])).resolves.toHaveProperty(
+      'error'
+    );
+    await expect(readForQuad([Number.NaN, 20, 110, 20, 110, 120, 10, 120])).resolves.toHaveProperty(
+      'error'
+    );
     await expect(
       readForQuad([-1e308, 0, 1e308, 0, 1e308, 100, -1e308, 100])
     ).resolves.toHaveProperty('error');

@@ -365,7 +365,7 @@ describe('BitbucketAuthorizationService', () => {
     database.integrationUpdateDenied = true;
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
+      vi.fn().mockImplementation(async () =>
         Response.json({
           access_token: 'next-access-token',
           refresh_token: 'next-refresh-token',
@@ -379,11 +379,13 @@ describe('BitbucketAuthorizationService', () => {
     await expect(
       service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'not_connected' });
+    expect(database.rows).toEqual([]);
 
     database.rows = [expiring, expiring, expiring, expiring, activeRow()];
     await expect(
       service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.rows).toEqual([]);
   });
 
   it('fails closed before using a nullable OAuth authorizer', async () => {

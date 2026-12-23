@@ -727,13 +727,29 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
 //
 // Known remaining gaps: a `?` in the endpoint and endpoint pinning for the glab
 // forms.
+const CODE_REVIEW_GLAB_HEADER_SUFFIXES = [
+  ' -H "Content-Type: application/json"',
+  ' /\n  -H "Content-Type: application/json"',
+];
+
 const CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES = [
   'gh api repos/*/pulls/*/reviews',
   'gh api repos/*/issues/*/comments',
   'gh api repos/*/issues/comments/* -X PATCH',
-  'glab api --method POST *merge_requests/*/notes*',
-  'glab api --method PUT *merge_requests/*/notes/*',
-  'glab api --method POST *merge_requests/*/discussions*',
+  'glab api --method POST projects/*/merge_requests/*/notes',
+  'glab api --method POST "projects/*/merge_requests/*/notes"',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method POST "projects/*/merge_requests/*/notes"${suffix}`
+  ),
+  'glab api --method PUT projects/*/merge_requests/*/notes/*',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method PUT "projects/*/merge_requests/*/notes/*"${suffix}`
+  ),
+  'glab api --method POST projects/*/merge_requests/*/discussions',
+  'glab api --method POST "projects/*/merge_requests/*/discussions"',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method POST "projects/*/merge_requests/*/discussions"${suffix}`
+  ),
 ];
 
 const CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS = [
@@ -783,6 +799,21 @@ const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
     `gh api *${token}* -X PATCH --input -`,
     `glab api *${token}*--input -*<<*`,
   ]),
+  // Prevent wrapping `--input - << 'EOF'\n` inside a quoted multiline argument
+  // before a real unquoted `<<EOF` heredoc or redirect.
+  ...["'", '"', '\n'].flatMap(token => [
+    `gh api *${token}*--input -*<<*`,
+    `gh api *${token}* -X PATCH --input -`,
+  ]),
+  "glab api *'*--input -*<<*",
+  'glab api */"*--input -*<<*',
+  'glab api * projects/*"*--input -*<<*',
+  'glab api *projects/*"*/merge_requests/*--input -*<<*',
+  'glab api */merge_requests/*"*/notes*--input -*<<*',
+  'glab api */merge_requests/*"*/discussions*--input -*<<*',
+  'glab api */notes/*"*"* -H *--input -*<<*',
+  'glab api */notes/*"*"* /\n*--input -*<<*',
+  'glab api *"*"*"*"*"*--input -*<<*',
 ];
 
 // The policy denies the edit tool, so a review session writes no file. An output

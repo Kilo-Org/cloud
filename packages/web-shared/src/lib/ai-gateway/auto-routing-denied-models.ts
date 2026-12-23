@@ -440,11 +440,14 @@ async function resolveCatalogModeCandidateIds(
   );
 }
 
-async function policyForCaller(request: GatewayDeniedModelsRequest) {
+export async function autoRoutingPolicyForCaller(request: GatewayDeniedModelsRequest) {
   if (!request.organizationId) return null;
   // An organization bot key is not a member: organization-level policy only.
   return request.organizationBot
-    ? resolveOrganizationDefaultModelPolicy({ organizationId: request.organizationId })
+    ? resolveOrganizationDefaultModelPolicy({
+        organizationId: request.organizationId,
+        fromDb: readDb,
+      })
     : resolveOrganizationMemberModelPolicy({
         organizationId: request.organizationId,
         kiloUserId: request.userId,
@@ -453,9 +456,11 @@ async function policyForCaller(request: GatewayDeniedModelsRequest) {
 }
 
 export async function deniedAutoRoutingModelIdsForMember(
-  request: GatewayDeniedModelsRequest
+  request: GatewayDeniedModelsRequest,
+  callerPolicy?: EffectiveOrganizationModelPolicy | null
 ): Promise<string[]> {
-  const policy = await policyForCaller(request);
+  const policy =
+    callerPolicy === undefined ? await autoRoutingPolicyForCaller(request) : callerPolicy;
   const candidateIds = [...new Set(request.modelIds.filter(id => !isVirtualAutoModelId(id)))];
   const owner = byokOwner(request.userId, request.organizationId);
   let storedKeys: Promise<StoredByokKeys> | undefined;

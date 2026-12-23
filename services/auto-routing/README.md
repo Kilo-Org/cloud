@@ -21,6 +21,29 @@ valid entries also reads as unknown. An explicit empty list stays `[]`. Legacy d
 `routing` remain readable, and a malformed record cannot reject the decision around it. Storage
 consumers may apply stricter reporting bounds of their own.
 
+## Classifier policy
+
+Every classifier call goes to System One on Kilo's OpenRouter connection, and obeys the policies of
+the organization the request runs in. `/decide`, `/classify` and `/preview` payloads carry two fields:
+
+- `classifierProvider`: the `data_collection` and `zdr` preferences to send. For `/decide` this is the
+  stricter of the request's and the organization's settings; `/preview` has only the organization's.
+- `allowedClassifiers`: the permitted classifier models, each with the concrete model to send, so an
+  alias cannot move to a denied one, and the only providers that may serve it. Absent means
+  unrestricted. It reflects the organization's model and provider lists and group policies, and
+  leaves out free models under `data_collection: deny` or `zdr`. It is empty when
+  `disable_openrouter` or `data_region` is set: this worker has no Vercel AI Gateway key, and
+  OpenRouter cannot pin a region.
+
+The gateway lists every permitted System One model because only this worker knows which one it is
+configured to use. For custom router requests that reach this worker directly, both fields come from
+the gateway's denied-models endpoint; an unreadable policy permits no classifier.
+
+A classifier that is not permitted never receives the prompt. The decision is recorded as `policy_denied` and continues like a
+failed classification: a cached classification or the conversation's current pick still serves,
+otherwise the usual fallback does. That is intended: organizations that block the classifier give up
+routing by task.
+
 ## Draft routing preview
 
 `POST /preview` is a private worker route. It evaluates a normalized draft with the selected
@@ -56,7 +79,7 @@ minute across profiles and organizations. The quota fails closed if Redis is una
 Each classifier call is billed to the resolved payer even if the draft is never submitted.
 The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
 transport return a refusal before the draft reaches the worker.
-The organization data-collection setting is sent to System One for the classifier request.
+The [classifier policy](#classifier-policy) applies; a blocked classifier makes the preview unavailable.
 The gateway applies its existing account flood limit and Bouncer admission before dispatch.
 The classifier's usage record carries the durable Bouncer event when spend watch is active.
 

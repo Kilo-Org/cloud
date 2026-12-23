@@ -512,6 +512,17 @@ describe('auto routing worker', () => {
       );
     });
 
+    it('sends no draft to a classifier the policy does not allow', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const response = await previewRequest({
+        ...previewPayload('efficient'),
+        allowedClassifiers: {},
+      });
+
+      expect(response.status).toBe(503);
+      expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    });
+
     it('adds the actual classifier cost to the durable Bouncer usage event', async () => {
       const bouncerSpendWatch = {
         requestId: '00000000-0000-4000-8000-000000000001',
@@ -2522,6 +2533,64 @@ describe('auto routing worker', () => {
         classifierResult.cost ?? 0
       );
     });
+  });
+
+  it.each([
+    { path: 'sync', messageCount: 3 },
+    { path: 'speculative', messageCount: 1 },
+    { path: 'background', messageCount: 3 },
+  ])('applies the policy to the $path classifier call', async ({ path, messageCount }) => {
+    if (path === 'background') {
+      mockStoredConversation().set('sticky', {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      });
+    }
+    const classifierProvider = { data_collection: 'deny', zdr: true };
+    const input = { ...normalizedInput, messageCount };
+
+    const denied = await decideRequest(
+      mirrorPayload({ input, classifierProvider, allowedClassifiers: {} })
+    );
+    await expect(denied.json()).resolves.toMatchObject({
+      decision: path === 'background' ? { model: 'google/gemini-2.5-flash-lite' } : null,
+      classifierResult: null,
+    });
+    await drainBackgroundTasks();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
+    expect(writeDataPoint).toHaveBeenCalledTimes(1);
+    expect(writeDataPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ blobs: expect.arrayContaining(['policy_denied']) })
+    );
+
+    const allowedClassifiers = {
+      'typesafe/jev-1.13': { model: 'typesafe/jev-1.13', only: ['typesafe'] },
+    };
+    const response = await decideRequest(
+      mirrorPayload({ input, classifierProvider, allowedClassifiers })
+    );
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      input,
+      expect.any(String),
+      executionCtx,
+      { ...classifierProvider, only: ['typesafe'] },
+      path === 'background' ? undefined : expect.any(Number)
+    );
+  });
+
+  it('refuses a data policy it does not understand instead of classifying without it', async () => {
+    const response = await decideRequest(
+      mirrorPayload({ classifierProvider: { data_collection: 'deny', region: 'eu' } })
+    );
+    expect(response.status).toBe(400);
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
   it('returns the incumbent immediately, refreshes the next route, and bills background cost once', async () => {

@@ -57,6 +57,7 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { getAllowedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
@@ -329,6 +330,7 @@ function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
     apiKind: ctx.request.kind,
     body: ctx.request.body,
     providerHints: ctx.providerHints,
+    classifierProvider: ctx.effectivePrivacy,
     bodyBytes: Buffer.byteLength(
       ctx.requestBodyText === undefined ? JSON.stringify(ctx.request.body) : ctx.requestBodyText
     ),
@@ -407,6 +409,21 @@ async function resolveAutoModelId(
     AutoRouter,
     { deniedModelIds: string[]; tableCandidateIds: Promise<string[]> | undefined }
   >();
+  const loadAllowedClassifiers = async () => {
+    const [caller, { plan }, policy, routing] = await Promise.all([
+      ctx.callerPromise,
+      ctx.balanceAndSettingsPromise,
+      ctx.organizationGroupPolicyPromise,
+      getGatewaySettingsRouting(),
+    ]);
+    // Settings are not loaded for a member who cannot spend, such as a billing manager.
+    if (caller.kind === 'signed-in' && caller.organizationId && !plan) return {};
+    return await getAllowedClassifiers({
+      policy,
+      privacy: ctx.effectivePrivacy,
+      openRouterDisabled: routing !== null,
+    });
+  };
 
   const decisionForRouter = async (router: AutoRouter) => {
     const tier = router === 'frontier' ? KILO_AUTO_FRONTIER_MODEL.id : KILO_AUTO_EFFICIENT_MODEL.id;
@@ -430,34 +447,38 @@ async function resolveAutoModelId(
       (tableCandidateIds ??= getCachedRoutingTable(router)
         .then(candidateModelIdsFromTable)
         .catch(() => []));
-    const deniedModelIds = await autoRoutingDenials(
-      ctx,
-      (policy, memo) => {
-        if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
-        return memo
-          ? collectDeniedAutoRoutingModelIds(policy, router, memo)
-          : collectDeniedAutoRoutingModelIds(policy, router);
-      },
-      options => {
-        void getTableCandidateIds();
-        return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
-      },
-      async memo =>
-        builtInRouteDenials(
-          ctx,
-          await getGatewaySettingsRouting(),
-          getTableCandidateIds,
-          false,
-          memo
-        ),
-      getTableCandidateIds
-    );
+    const [deniedModelIds, allowedClassifiers] = await Promise.all([
+      autoRoutingDenials(
+        ctx,
+        (policy, memo) => {
+          if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
+          return memo
+            ? collectDeniedAutoRoutingModelIds(policy, router, memo)
+            : collectDeniedAutoRoutingModelIds(policy, router);
+        },
+        options => {
+          void getTableCandidateIds();
+          return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
+        },
+        async memo =>
+          builtInRouteDenials(
+            ctx,
+            await getGatewaySettingsRouting(),
+            getTableCandidateIds,
+            false,
+            memo
+          ),
+        getTableCandidateIds
+      ),
+      loadAllowedClassifiers(),
+    ]);
     routerDenials.set(router, { deniedModelIds, tableCandidateIds });
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
       ...(router === 'frontier' ? { router } : {}),
       requestedModel,
       deniedModelIds,
+      allowedClassifiers,
     });
     classifierCostUsd = result?.costUsd ?? 0;
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
@@ -615,6 +636,7 @@ async function resolveAutoModelId(
           customRouterAliasTargets: aliasTargets,
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
+          allowedClassifiers: await loadAllowedClassifiers(),
         });
         if (outcome.kind === 'ok') classifierCostUsd = outcome.costUsd;
         return outcome;

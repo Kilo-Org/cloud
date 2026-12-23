@@ -65,6 +65,21 @@ describe('classifyWithSystemOne', () => {
     expect(body?.provider).toEqual({ data_collection: 'deny' });
   });
 
+  it('keeps the policy on the retry', async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 403 }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const provider = { data_collection: 'deny' as const, zdr: true, only: ['typesafe'] };
+
+    await expect(
+      classifyWithSystemOne(client, input, 'typesafe/jev-1.13', provider)
+    ).rejects.toThrow('System One returned HTTP 403');
+
+    const providers = fetchMock.mock.calls.map(([, init]) =>
+      typeof init.body === 'string' ? JSON.parse(init.body).provider : null
+    );
+    expect(providers).toEqual([provider, provider]);
+  });
+
   it('sends the classifier questions to OpenRouter System One and decodes the answers', async () => {
     const fetchMock = mockFetch(
       Response.json({

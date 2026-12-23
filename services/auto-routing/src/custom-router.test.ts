@@ -517,6 +517,7 @@ async function errorResponse(res: Response) {
 
 const fetchMock = vi.fn<typeof fetch>();
 let gatewayDeniedModelIds: string[] = [];
+let gatewayClassifierPolicy: Record<string, unknown> = {};
 let gatewayFailuresLeft = 0;
 let gatewayFailureStatus = 503;
 
@@ -556,6 +557,7 @@ beforeEach(() => {
     isActive: true,
   });
   gatewayDeniedModelIds = [];
+  gatewayClassifierPolicy = { allowedClassifiers: null };
   gatewayFailuresLeft = 0;
   gatewayFailureStatus = 503;
   fetchMock.mockReset().mockImplementation(async input => {
@@ -565,7 +567,7 @@ beforeEach(() => {
         gatewayFailuresLeft--;
         return new Response('down', { status: gatewayFailureStatus });
       }
-      return Response.json({ deniedModelIds: gatewayDeniedModelIds });
+      return Response.json({ deniedModelIds: gatewayDeniedModelIds, ...gatewayClassifierPolicy });
     }
     return new Response('not found', { status: 404 });
   });
@@ -806,6 +808,44 @@ describe('public custom router decide', () => {
       }
     }
     expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      { allowedClassifiers: null, classifierProvider: { data_collection: 'deny' } },
+      { data_collection: 'deny' },
+    ],
+    [
+      {
+        allowedClassifiers: { 'test/classifier': { model: 'test/classifier', only: ['host-a'] } },
+        classifierProvider: { data_collection: 'deny' },
+      },
+      { data_collection: 'deny', only: ['host-a'] },
+    ],
+    [{ allowedClassifiers: { 'test/classifier': { model: 'test/classifier' } } }, undefined],
+  ])('classifies an organization request under %j', async (policy, provider) => {
+    gatewayClassifierPolicy = policy;
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), { 'X-KiloCode-OrganizationId': ORG_ID })
+    );
+    expect(decision).toMatchObject({ fallback: false });
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+    expect(classifyNormalizedInput.mock.calls[0]?.[4]).toEqual(provider);
+  });
+
+  it.each([
+    { allowedClassifiers: {} },
+    { allowedClassifiers: { 'other/classifier': { model: 'other/classifier' } } },
+    {},
+  ])('serves the fallback without sending the prompt under %j', async policy => {
+    gatewayClassifierPolicy = policy;
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), { 'X-KiloCode-OrganizationId': ORG_ID })
+    );
+    expect(decision).toMatchObject({ fallback: true });
+    await drainBackgroundTasks();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    expect(recordUsage).not.toHaveBeenCalled();
   });
 
   it('drops client entries the CLI did not list', async () => {
@@ -1726,9 +1766,8 @@ describe('public custom router decide', () => {
     expect(retried.status).toBe(200);
   });
 
-  it('serves a listed client entry when the organization policy cannot be read', async () => {
+  it('serves a listed client entry unclassified when the organization policy cannot be read', async () => {
     gatewayFailuresLeft = 2;
-    classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
     const { decision } = await decisionOf(
       await post(
         CUSTOM_ROUTER_DECIDE_PATH,
@@ -1741,6 +1780,8 @@ describe('public custom router decide', () => {
       variant: 'fast',
       fallback: true,
     });
+    await drainBackgroundTasks();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
   it('refuses a user in a blocked email domain', async () => {

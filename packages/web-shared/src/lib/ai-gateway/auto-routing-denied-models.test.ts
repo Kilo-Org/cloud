@@ -1255,9 +1255,10 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
 
     await deniedAutoRoutingModelIdsForMember({ ...member, organizationBot: true, modelIds });
 
-    expect(resolveOrganizationDefaultModelPolicy).toHaveBeenCalledWith({
-      organizationId: member.organizationId,
-    });
+    const defaultPolicyParams = jest.mocked(resolveOrganizationDefaultModelPolicy).mock
+      .lastCall?.[0];
+    expect(defaultPolicyParams?.organizationId).toBe(member.organizationId);
+    expect(defaultPolicyParams?.fromDb).toBe(readDb);
     expect(lastRouting().caller).toEqual({
       userId: member.userId,
       organizationId: member.organizationId,

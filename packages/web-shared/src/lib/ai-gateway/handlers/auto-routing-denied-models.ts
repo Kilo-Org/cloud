@@ -1,7 +1,6 @@
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
   AutoRoutingDeniedModelsRequestSchema,
-  type AutoRoutingDeniedModelsResponse,
 } from '@kilocode/auto-routing-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
@@ -14,7 +13,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
-import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { productionStsRoute } from './production-sts-route';
 
@@ -95,7 +94,7 @@ async function authorize(request: NextRequest): Promise<Response | null> {
   });
 }
 
-// Internal: apply the gateway's organization model policy to a custom router's gateway entries.
+// Internal: the gateway's organization policy for a custom router's gateway entries and classifier.
 export async function handleAutoRoutingDeniedModelsRequest(
   request: NextRequest
 ): Promise<Response> {
@@ -108,8 +107,7 @@ export async function handleAutoRoutingDeniedModelsRequest(
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
   try {
-    const deniedModelIds = await deniedAutoRoutingModelIdsForMember(parsed.data);
-    return NextResponse.json({ deniedModelIds } satisfies AutoRoutingDeniedModelsResponse);
+    return NextResponse.json(await autoRoutingPolicyForMember(parsed.data));
   } catch (error) {
     if (
       error instanceof TRPCError &&

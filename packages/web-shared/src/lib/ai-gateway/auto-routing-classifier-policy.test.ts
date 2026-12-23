@@ -1,0 +1,207 @@
+import { beforeEach, describe, expect, it } from '@jest/globals';
+import {
+  getOpenRouterSystemOneModelIdsFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getProviderSlugsForModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  autoRoutingPolicyForMember,
+  getAllowedClassifiers,
+} from './auto-routing-classifier-policy';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+  ...jest.requireActual<object>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+  ),
+  getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
+  resolveOpenRouterModelAlias: jest.fn(),
+}));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => ({
+    ...jest.requireActual<object>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    ),
+    getProviderSlugsForModels: jest.fn(),
+  })
+);
+
+const JEV = 'typesafe/jev-1.13';
+const JEV_LATEST = '~typesafe/jev-latest';
+const CLEF = 'cloudflare/clef';
+
+function policy(
+  overrides: Partial<EffectiveOrganizationModelPolicy> = {}
+): EffectiveOrganizationModelPolicy {
+  return {
+    requireModelInCurrentSnapshot: true,
+    organizationModelDenyList: [],
+    memberGrant: { mode: 'organization_baseline' },
+    policyRevision: 1,
+    customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  jest
+    .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+    .mockReset()
+    .mockResolvedValue(new Set([JEV, JEV_LATEST, CLEF]));
+  jest
+    .mocked(resolveOpenRouterModelAlias)
+    .mockReset()
+    .mockImplementation(async id => (id === JEV_LATEST ? JEV : id));
+  jest
+    .mocked(getProviderSlugsForModels)
+    .mockReset()
+    .mockResolvedValue(
+      new Map([
+        [JEV, new Set(['typesafe'])],
+        [CLEF, new Set(['cloudflare', 'deepinfra'])],
+      ])
+    );
+});
+
+describe('getAllowedClassifiers', () => {
+  it.each([
+    null,
+    policy({ requireModelInCurrentSnapshot: false, memberGrant: { mode: 'unrestricted' } }),
+  ])('restricts nothing without an organization model policy', async unrestricted => {
+    await expect(
+      getAllowedClassifiers({ policy: unrestricted, privacy: undefined, openRouterDisabled: false })
+    ).resolves.toBeUndefined();
+    expect(getOpenRouterSystemOneModelIdsFromDatabase).not.toHaveBeenCalled();
+  });
+
+  it('permits no classifier when OpenRouter is off, whatever the model policy', async () => {
+    await expect(
+      getAllowedClassifiers({ policy: null, privacy: undefined, openRouterDisabled: true })
+    ).resolves.toEqual({});
+  });
+
+  it.each([
+    [
+      'nothing denied',
+      {},
+      { [JEV]: { model: JEV }, [JEV_LATEST]: { model: JEV }, [CLEF]: { model: CLEF } },
+    ],
+    [
+      'a denied model and its alias',
+      { organizationModelDenyList: [JEV] },
+      { [CLEF]: { model: CLEF } },
+    ],
+    [
+      'an allow list',
+      { organizationModelAllowList: new Set([JEV]) },
+      { [JEV]: { model: JEV }, [JEV_LATEST]: { model: JEV } },
+    ],
+    [
+      'a provider ceiling',
+      { organizationProviderCeiling: ['deepinfra'] },
+      { [CLEF]: { model: CLEF, only: ['deepinfra'] } },
+    ],
+    [
+      'a group grant for one provider',
+      {
+        memberGrant: {
+          mode: 'selected' as const,
+          includeOrganizationBaseline: false,
+          modelAllowList: new Set<string>(),
+          providerAllowList: new Set(['typesafe']),
+        },
+      },
+      {
+        [JEV]: { model: JEV, only: ['typesafe'] },
+        [JEV_LATEST]: { model: JEV, only: ['typesafe'] },
+      },
+    ],
+  ])('applies %s', async (_name, overrides, expected) => {
+    await expect(
+      getAllowedClassifiers({
+        policy: policy(overrides),
+        privacy: undefined,
+        openRouterDisabled: false,
+      })
+    ).resolves.toEqual(expected);
+  });
+
+  it.each([
+    [{ data_collection: 'deny' as const }, null],
+    [{ zdr: true }, null],
+    [{ data_collection: 'deny' as const }, policy()],
+  ])('leaves out an alias that resolves to a free model under %j', async (privacy, restricted) => {
+    jest
+      .mocked(resolveOpenRouterModelAlias)
+      .mockImplementation(async id => (id === JEV_LATEST ? 'typesafe/jev-2:free' : id));
+    await expect(
+      getAllowedClassifiers({ policy: restricted, privacy, openRouterDisabled: false })
+    ).resolves.toEqual({ [JEV]: { model: JEV }, [CLEF]: { model: CLEF } });
+  });
+
+  it('leaves out an alias whose current target is unknown', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async id => id);
+    const allowed = await getAllowedClassifiers({
+      policy: policy(),
+      privacy: undefined,
+      openRouterDisabled: false,
+    });
+    expect(Object.keys(allowed ?? {})).toEqual([JEV, CLEF]);
+  });
+
+  it('permits no classifier for a restricted organization while the catalog is empty', async () => {
+    jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());
+    await expect(
+      getAllowedClassifiers({ policy: policy(), privacy: undefined, openRouterDisabled: false })
+    ).resolves.toEqual({});
+  });
+});
+
+describe('autoRoutingPolicyForMember', () => {
+  async function policyWith(settings: object, teams = false) {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `classifier-${user.id}`,
+      user.id,
+      0,
+      settings,
+      teams
+    );
+    return autoRoutingPolicyForMember({
+      userId: user.id,
+      organizationId: organization.id,
+      modelIds: [],
+    });
+  }
+
+  it.each([{ disable_openrouter: true }, { data_region: 'eu' }])(
+    'permits no classifier for an enterprise organization with %j',
+    async settings => {
+      await expect(policyWith(settings)).resolves.toEqual({
+        deniedModelIds: [],
+        allowedClassifiers: {},
+      });
+    }
+  );
+
+  it('reports an unrestricted organization explicitly', async () => {
+    await expect(policyWith({}, true)).resolves.toEqual({
+      deniedModelIds: [],
+      allowedClassifiers: null,
+    });
+  });
+
+  it('sends the organization data policy and leaves out free classifiers', async () => {
+    jest
+      .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
+      .mockResolvedValue(new Set([JEV, `${CLEF}:free`]));
+    await expect(policyWith({ data_collection: 'deny' }, true)).resolves.toEqual({
+      deniedModelIds: [],
+      allowedClassifiers: { [JEV]: { model: JEV } },
+      classifierProvider: { data_collection: 'deny' },
+    });
+  });
+});

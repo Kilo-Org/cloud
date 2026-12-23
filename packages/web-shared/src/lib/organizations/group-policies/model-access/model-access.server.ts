@@ -312,11 +312,13 @@ export async function resolveOrganizationMemberModelPolicy(params: {
  */
 export async function resolveOrganizationDefaultModelPolicy(params: {
   organizationId: string;
+  fromDb?: typeof db;
 }): Promise<EffectiveOrganizationModelPolicy> {
   return evaluateEffectiveModelAccessPolicy(
     await getOrganizationGroupPolicyContext({
       organizationId: params.organizationId,
       subject: { type: 'defaultAccess' },
+      fromDb: params.fromDb,
     })
   );
 }

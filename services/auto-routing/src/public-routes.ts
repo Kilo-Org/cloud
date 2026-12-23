@@ -16,6 +16,7 @@ import {
   parseCustomRouterModelId,
   poolAliasTargets,
   signAutoDecision,
+  type ClassifierPolicy,
   type CustomRouterDecideResponse,
   type CustomRouterDefinition,
   type MirrorPayload,
@@ -52,7 +53,7 @@ import {
 } from './custom-router-store';
 import { runDecision } from './decide';
 import type { HonoEnv } from './hono-env';
-import { deniedOrganizationModelIds } from './organization-policy';
+import { organizationRoutingPolicy } from './organization-policy';
 
 function publicHandler(handle: (c: Context<HonoEnv>) => Promise<Response>): Handler<HonoEnv> {
   return async c => {
@@ -203,6 +204,7 @@ export const publicDecideHandler = publicHandler(async c => {
     ),
   ];
   let policyDeniedModelIds: string[] | null;
+  let classifierPolicy: ClassifierPolicy = {};
   if (caller.organizationId === null) {
     if (gatewayModelIds.length === 0) {
       policyDeniedModelIds = [];
@@ -214,7 +216,7 @@ export const publicDecideHandler = publicHandler(async c => {
       policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
     }
   } else {
-    policyDeniedModelIds = await deniedOrganizationModelIds(
+    const policy = await organizationRoutingPolicy(
       c.env,
       {
         userId: caller.userId,
@@ -223,6 +225,14 @@ export const publicDecideHandler = publicHandler(async c => {
       },
       requestContext(c)
     );
+    policyDeniedModelIds = gatewayModelIds.length === 0 ? [] : (policy?.deniedModelIds ?? null);
+    // An unknown policy permits no classifier; null is the gateway's answer for an unrestricted one.
+    const allowedClassifiers =
+      policy?.allowedClassifiers === undefined ? {} : policy.allowedClassifiers;
+    classifierPolicy = {
+      ...(policy?.classifierProvider && { classifierProvider: policy.classifierProvider }),
+      ...(allowedClassifiers && { allowedClassifiers }),
+    };
   }
   // An unreadable policy admits no gateway entry. The listed client entries can still serve;
   // without one the request is retryable, not a permanently unavailable router.
@@ -254,6 +264,7 @@ export const publicDecideHandler = publicHandler(async c => {
     input,
     router: router.baseRouter,
     ...(deniedModelIds.length > 0 ? { routingPolicy: { deniedModelIds } } : {}),
+    ...classifierPolicy,
     ...(requiredInputModalities.length > 0 || promptTokensEstimate > 0
       ? {
           constraints: {

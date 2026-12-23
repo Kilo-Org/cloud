@@ -151,8 +151,13 @@ treat a bare entry as a wildcard.
 enterprise organizations. BYOK, ChatGPT and Claude billing are exempt. Disabling
 OpenRouter also skips partners and lifts the Vercel opt-out list, but permits
 non-OpenRouter custom endpoints. A region implies OpenRouter off and admits only
-Kilo's Vercel route pinned to that region. Check classifier traffic separately:
-filtering answer candidates does not constrain where classification runs.
+Kilo's Vercel route pinned to that region.
+
+The Auto classifier is a separate Kilo-paid request that sees the start of the prompt, and
+it obeys the same policies plus organization model access. `auto-routing-classifier-policy.ts`
+names the permitted classifiers and the auto-routing Worker sends the prompt to no other.
+When none is permitted, classification fails and Auto serves its fallback. That is
+deliberate; do not exempt the classifier to keep routing by task.
 
 Apply [organization model access](../../apps/web/AGENTS.md#organization-model-access)
 independently. `gateway-settings-candidates.ts` filters Auto and custom router candidates,

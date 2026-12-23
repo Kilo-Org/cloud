@@ -15,6 +15,7 @@ import {
   isConcreteModelId,
   isVirtualAutoModelId,
 } from './virtual-auto-model';
+import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier-policy';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
@@ -1325,5 +1326,9 @@ export type AutoRoutingDeniedModelsRequest = z.infer<typeof AutoRoutingDeniedMod
 
 export const AutoRoutingDeniedModelsResponseSchema = z.object({
   deniedModelIds: z.array(z.string()),
+  classifierProvider: ClassifierProviderSchema.optional(),
+  // Null when no policy restricts the classifier; missing only from an older gateway, which leaves
+  // the policy unknown.
+  allowedClassifiers: AllowedClassifiersSchema.nullable().optional(),
 });
 export type AutoRoutingDeniedModelsResponse = z.infer<typeof AutoRoutingDeniedModelsResponseSchema>;

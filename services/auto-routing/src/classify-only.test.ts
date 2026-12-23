@@ -208,6 +208,28 @@ describe('classify-only endpoint', () => {
     );
   });
 
+  it('sends nothing to a classifier the policy does not allow', async () => {
+    configGet.mockResolvedValue('1');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await classifyRequest(payload({ allowedClassifiers: {} }));
+    await expect(response.json()).resolves.toEqual({ sampled: true, classification: null });
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+
+  it('sends the caller data policy to the classifier', async () => {
+    configGet.mockResolvedValue('1');
+    const classifierProvider = { data_collection: 'deny' };
+    await classifyRequest(payload({ classifierProvider }));
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      normalizedInput,
+      expect.any(String),
+      executionCtx,
+      classifierProvider,
+      undefined
+    );
+  });
+
   it('returns a null label when the classifier fails, but reports the turn as selected', async () => {
     configGet.mockResolvedValue('1');
     classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
@@ -296,7 +318,9 @@ describe('classify-only endpoint', () => {
       env,
       normalizedInput,
       expect.any(String),
-      executionCtx
+      executionCtx,
+      undefined,
+      undefined
     );
   });
 

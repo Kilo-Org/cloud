@@ -491,6 +491,30 @@ describe('server-backed workspace chat tabs', () => {
     }
   });
 
+  it('starts the workspace summary fetch while an active tab refetch is still pending', async () => {
+    const pendingTabs = Promise.withResolvers<{ chats: { sessionId: string }[] }>();
+    await render();
+    const observer = new QueryObserver(queryClient, {
+      queryKey: TAB_KEY,
+      queryFn: () => pendingTabs.promise,
+      initialData: { chats: [{ sessionId: 'a' }] },
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await act(async () => probe?.closeChatTab('a'));
+      await flush();
+      expect(mockSummaries).toHaveBeenCalledWith({
+        organizationId: null,
+        worktreeIds: [WORKTREE],
+      });
+    } finally {
+      await act(async () => pendingTabs.resolve({ chats: [] }));
+      await flush();
+      unsubscribe();
+    }
+  });
+
   it('deletes the legacy key only after successful import and does not import it twice', async () => {
     let finish: (value: { worktreeIds: string[] }) => void = () => undefined;
     mockImport.mockReturnValue(

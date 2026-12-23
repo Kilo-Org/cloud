@@ -14,10 +14,15 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
+import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
+import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
+import { invalidateCloudflareBillingCache } from '../../src/billing/cloudflare';
+import { invalidateVercelBillingCache } from '../../src/billing/vercel';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import type { RouteExecutionOutput } from '../../src/routes';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -129,6 +134,12 @@ async function callRoute(
 }
 
 describe('billing & sentry stats IRP routes for kwf-scanner', () => {
+  beforeEach(() => {
+    invalidateVercelBillingCache();
+    invalidateCloudflareBillingCache();
+    invalidateAxiomIngestBillingCache();
+  });
+
   it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrlOf(input);
@@ -637,5 +648,279 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(partialAxiom.response.status).toBe(503);
     expect(partialAxiom.json.status).toBe('unavailable');
+  });
+});
+
+describe('billing result cache', () => {
+  beforeEach(() => {
+    invalidateVercelBillingCache();
+    invalidateCloudflareBillingCache();
+    invalidateAxiomIngestBillingCache();
+  });
+
+  it('reuses successful Vercel, Cloudflare, and Axiom outputs for repeated date windows', async () => {
+    const vercelJsonl = JSON.stringify({
+      EffectiveCost: 2,
+      ServiceName: 'Fluid Compute',
+      ChargeCategory: 'Usage',
+    });
+    const vercelFetch = vi.fn(async () => new Response(vercelJsonl, { status: 200 }));
+    const vercelBody = { startDate: '2026-12-01', endDate: '2026-12-07' };
+    const vercelSecrets = { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' };
+
+    const firstVercel = await callRoute(
+      PATHS.billingVercelCharges,
+      vercelBody,
+      vercelFetch,
+      vercelSecrets
+    );
+    const secondVercel = await callRoute(
+      PATHS.billingVercelCharges,
+      vercelBody,
+      vercelFetch,
+      vercelSecrets
+    );
+    expect(firstVercel.json).toEqual(secondVercel.json);
+    expect(vercelFetch).toHaveBeenCalledTimes(1);
+
+    await callRoute(
+      PATHS.billingVercelCharges,
+      { startDate: '2026-12-02', endDate: '2026-12-07' },
+      vercelFetch,
+      vercelSecrets
+    );
+    expect(vercelFetch).toHaveBeenCalledTimes(2);
+
+    const cloudflareFetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (requestUrlOf(input).includes('/billable-usage')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            errors: null,
+            result: [
+              {
+                ServiceName: 'Workers Paid',
+                ServiceFamilyName: 'Workers',
+                ConsumedQuantity: 10,
+                ConsumedUnit: 'Requests',
+                BilledCost: 1,
+                EffectiveCost: 1,
+                BillingCurrency: 'USD',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            viewer: {
+              accounts: [
+                {
+                  rows: [
+                    {
+                      dimensions: { scriptName: 'bouncer' },
+                      sum: { requests: 5, subrequests: 0, errors: 0 },
+                      quantiles: { cpuTimeP50: 1000, cpuTimeP99: 2000 },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const cloudflareSecrets = { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' };
+    const workersBody = { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-16' };
+    const billableBody = { kind: 'billable', startDate: '2026-12-01', endDate: '2026-12-07' };
+
+    await callRoute(PATHS.billingCloudflareUsage, workersBody, cloudflareFetch, cloudflareSecrets);
+    await callRoute(PATHS.billingCloudflareUsage, workersBody, cloudflareFetch, cloudflareSecrets);
+    expect(cloudflareFetch).toHaveBeenCalledTimes(1);
+
+    await callRoute(PATHS.billingCloudflareUsage, billableBody, cloudflareFetch, cloudflareSecrets);
+    await callRoute(PATHS.billingCloudflareUsage, billableBody, cloudflareFetch, cloudflareSecrets);
+    expect(cloudflareFetch).toHaveBeenCalledTimes(2);
+
+    const axiomFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            tables: [
+              {
+                fields: [
+                  { name: 'dataset', type: 'string' },
+                  { name: 'totalBytes', type: 'int64' },
+                  { name: 'hours', type: 'int64' },
+                ],
+                columns: [['vercel'], [100], [24]],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const axiomSecrets = { IRP_AXIOM_AUDIT_READ_TOKEN: ['xaat', 'synthetic-audit-only'].join('-') };
+    const axiomBody = { startDate: '2026-12-01', endDate: '2026-12-07' };
+
+    await callRoute(PATHS.billingAxiomIngest, axiomBody, axiomFetch, axiomSecrets);
+    await callRoute(PATHS.billingAxiomIngest, axiomBody, axiomFetch, axiomSecrets);
+    expect(axiomFetch).toHaveBeenCalledTimes(1);
+
+    await callRoute(
+      PATHS.billingAxiomIngest,
+      { startDate: '2026-12-02', endDate: '2026-12-07' },
+      axiomFetch,
+      axiomSecrets
+    );
+    expect(axiomFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches failed billing outcomes', async () => {
+    const vercelFetch = vi.fn(async () => new Response('{}\n', { status: 200 }));
+    const vercelBody = { startDate: '2026-12-01', endDate: '2026-12-07' };
+    const vercelSecrets = { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' };
+    const firstVercel = await callRoute(
+      PATHS.billingVercelCharges,
+      vercelBody,
+      vercelFetch,
+      vercelSecrets
+    );
+    const secondVercel = await callRoute(
+      PATHS.billingVercelCharges,
+      vercelBody,
+      vercelFetch,
+      vercelSecrets
+    );
+    expect(firstVercel.json.status).toBe('unavailable');
+    expect(secondVercel.json.status).toBe('unavailable');
+    expect(vercelFetch).toHaveBeenCalledTimes(2);
+
+    const cloudflareFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ success: false, errors: [{ message: 'query failed' }] }), {
+          status: 200,
+        })
+    );
+    const cloudflareBody = { kind: 'billable', startDate: '2026-12-01', endDate: '2026-12-07' };
+    const cloudflareSecrets = { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' };
+    const firstCloudflare = await callRoute(
+      PATHS.billingCloudflareUsage,
+      cloudflareBody,
+      cloudflareFetch,
+      cloudflareSecrets
+    );
+    const secondCloudflare = await callRoute(
+      PATHS.billingCloudflareUsage,
+      cloudflareBody,
+      cloudflareFetch,
+      cloudflareSecrets
+    );
+    expect(firstCloudflare.json.status).toBe('query_error');
+    expect(secondCloudflare.json.status).toBe('query_error');
+    expect(cloudflareFetch).toHaveBeenCalledTimes(2);
+
+    const axiomFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: { isPartial: true, isEstimate: false },
+            tables: [],
+          }),
+          { status: 200 }
+        )
+    );
+    const axiomBody = { startDate: '2026-12-01', endDate: '2026-12-07' };
+    const axiomSecrets = { IRP_AXIOM_AUDIT_READ_TOKEN: ['xaat', 'synthetic-audit-only'].join('-') };
+    const firstAxiom = await callRoute(
+      PATHS.billingAxiomIngest,
+      axiomBody,
+      axiomFetch,
+      axiomSecrets
+    );
+    const secondAxiom = await callRoute(
+      PATHS.billingAxiomIngest,
+      axiomBody,
+      axiomFetch,
+      axiomSecrets
+    );
+    expect(firstAxiom.json.status).toBe('unavailable');
+    expect(secondAxiom.json.status).toBe('unavailable');
+    expect(axiomFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports per-key and full invalidation', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            EffectiveCost: 2,
+            ServiceName: 'Fluid Compute',
+            ChargeCategory: 'Usage',
+          }),
+          { status: 200 }
+        )
+    );
+    const secrets = { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' };
+    const first = { startDate: '2026-12-01', endDate: '2026-12-07' };
+    const second = { startDate: '2026-12-02', endDate: '2026-12-08' };
+
+    await callRoute(PATHS.billingVercelCharges, first, fetchMock, secrets);
+    await callRoute(PATHS.billingVercelCharges, second, fetchMock, secrets);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    invalidateVercelBillingCache('2026-12-01:2026-12-07');
+    await callRoute(PATHS.billingVercelCharges, first, fetchMock, secrets);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await callRoute(PATHS.billingVercelCharges, second, fetchMock, secrets);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await callRoute(PATHS.billingVercelCharges, first, fetchMock, secrets);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    invalidateVercelBillingCache();
+    await callRoute(PATHS.billingVercelCharges, first, fetchMock, secrets);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('enforces TTL, entry count, byte cap, LRU eviction, and bounded cache size', () => {
+    const cache = new BillingResultCache({
+      ttlMs: BILLING_RESULT_CACHE_TTL_MS,
+      maxEntries: 2,
+      maxBytes: 8,
+    });
+    const output = (byteLength: number): RouteExecutionOutput => ({
+      status: 'ok',
+      httpStatus: 200,
+      retryAfterSeconds: undefined,
+      durationMs: 1,
+      rowCount: 0,
+      truncated: false,
+      encodedBody: new Uint8Array(byteLength),
+    });
+
+    cache.set('a', output(4), 0);
+    cache.set('b', output(4), 0);
+    expect(cache.get('a', 1)).toBeDefined();
+    cache.set('c', output(3), 2);
+    expect(cache.get('b', 2)).toBeUndefined();
+    expect(cache.get('a', 2)).toBeDefined();
+    expect(cache.get('c', 2)).toBeDefined();
+
+    // Byte cap evicts the least recently used entry before inserting.
+    cache.set('d', output(5), 3);
+    expect(cache.get('a', 3)).toBeUndefined();
+    expect(cache.get('c', 3)).toBeDefined();
+    expect(cache.get('d', 3)).toBeDefined();
+
+    // Entries larger than maxBytes are skipped.
+    cache.set('too-big', output(9), 3);
+    expect(cache.get('too-big', 3)).toBeUndefined();
+
+    // TTL expiry removes entries relative to their insertion time.
+    expect(cache.get('d', 3 + BILLING_RESULT_CACHE_TTL_MS + 1)).toBeUndefined();
+    expect(cache.get('c', 3 + BILLING_RESULT_CACHE_TTL_MS + 1)).toBeUndefined();
   });
 });

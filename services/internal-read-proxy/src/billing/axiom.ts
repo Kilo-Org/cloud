@@ -13,12 +13,28 @@ import {
   readBoundedResponse,
   redactSensitive,
 } from '../upstream';
+import {
+  BILLING_RESULT_CACHE_MAX_BYTES,
+  BILLING_RESULT_CACHE_MAX_ENTRIES,
+  BILLING_RESULT_CACHE_TTL_MS,
+  BillingResultCache,
+} from './cache';
 
 const AXIOM_QUERY_URL = 'https://us-east-1.aws.edge.axiom.co/v1/query/_apl?format=tabular';
 const MAX_UPSTREAM_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
+
+const axiomIngestBillingCache = new BillingResultCache({
+  ttlMs: BILLING_RESULT_CACHE_TTL_MS,
+  maxEntries: BILLING_RESULT_CACHE_MAX_ENTRIES,
+  maxBytes: BILLING_RESULT_CACHE_MAX_BYTES,
+});
+
+export function invalidateAxiomIngestBillingCache(key?: string): void {
+  axiomIngestBillingCache.invalidate(key);
+}
 
 // Server-owned aggregate query only; never exposes raw audit events or caller-supplied APL.
 const AXIOM_INGEST_APL =
@@ -57,6 +73,9 @@ export async function executeAxiomIngestBilling(args: {
   hardDeadlineMs: number;
 }): Promise<RouteExecutionOutput> {
   const startedAtMs = Date.now();
+  const cacheKey = `${args.body.startDate}:${args.body.endDate}`;
+  const cached = axiomIngestBillingCache.get(cacheKey, startedAtMs);
+  if (cached !== undefined) return cached;
   const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const deadlineMs = startedAtMs + timeoutMs;
@@ -180,6 +199,10 @@ export async function executeAxiomIngestBilling(args: {
       truncated,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    if (output.status === 'ok') {
+      axiomIngestBillingCache.set(cacheKey, output);
+    }
+    return output;
   });
 }

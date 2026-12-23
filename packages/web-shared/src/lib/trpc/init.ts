@@ -6,6 +6,7 @@ import {
   freshStaffSessionRefusal,
   getUserFromAuth,
   refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
@@ -308,6 +309,11 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * An authentication result the caller already resolved for this request. Ignored when `uts`
+   * is set, so UTS-scoped contexts always run their scoped credential verification.
+   */
+  resolvedAuth?: GetAuthResponse;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -466,6 +472,16 @@ export function readContextAuth(opts: {
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
   const headersList = opts?.req?.headers ?? (await headers());
   const startedAt = performance.now();
+  const authResult =
+    opts?.resolvedAuth !== undefined && opts.uts === undefined
+      ? opts.resolvedAuth
+      : await readContextAuth({
+          headersList,
+          requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+          info: opts?.info,
+          startedAt,
+          uts: opts?.uts,
+        });
   const {
     user,
     deviceSessionId,
@@ -494,13 +510,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserRefusal,
     ssoSourceOrganizationId,
     browserSessionSsoOrganization,
-  } = await readContextAuth({
-    headersList,
-    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-    info: opts?.info,
-    startedAt,
-    uts: opts?.uts,
-  });
+  } = authResult;
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),

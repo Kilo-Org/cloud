@@ -5,6 +5,7 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sessionScopeHref } from '@/lib/cloud-agent/session-resume-target';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 
 /**
  * The stream refuses a session outside the chat page's account scope, so a link
@@ -17,11 +18,13 @@ export async function redirectToSessionScope({
   userId,
   organizationId,
   anchorMessageId,
+  resolvedAuth,
 }: {
   sessionId: string;
   userId: string;
   organizationId: string | null;
   anchorMessageId: string | null;
+  resolvedAuth?: GetAuthResponse;
 }): Promise<void> {
   const [session] = await db
     .select({
@@ -36,6 +39,7 @@ export async function redirectToSessionScope({
   if (session?.organization_id) {
     const target = await getAuthorizedOrgContext(session.organization_id, undefined, {
       surface: 'server-component',
+      resolvedAuth,
     });
     if (!target.success) return;
   }

@@ -6,6 +6,7 @@ import {
   adminProcedure,
   baseProcedure,
   createCallerFactory,
+  createTRPCContext,
   createTRPCRouter,
   requireStaffAuthority,
   type TRPCContext,
@@ -918,5 +919,18 @@ describe('cloudAgentAuthorityMiddleware exact procedure allowlist', () => {
         organizationId: '22222222-2222-4222-8222-222222222222',
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('createTRPCContext resolved auth', () => {
+  test('reuses a resolved request auth result without re-authenticating', async () => {
+    const user = defineTestUser({ id: 'resolved-user' });
+
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/user.getMe'),
+      resolvedAuth: { user, authFailedResponse: null },
+    });
+
+    expect(context.user).toEqual(user);
   });
 });

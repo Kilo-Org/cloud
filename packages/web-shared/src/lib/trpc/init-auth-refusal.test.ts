@@ -16,7 +16,7 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 /** A request the way the fetch adapter builds it, optionally naming its client. */
 function requestAt(path: string, client?: string): Request {
-  return new Request(`http://localhost${path}`, {
+  return new Request(`https://example.test${path}`, {
     headers: client === undefined ? undefined : { 'x-kilo-client': client },
   });
 }
@@ -201,6 +201,28 @@ describe('createTRPCContext blocked-account refusal', () => {
     expect(data.authRequired).toBe(true);
     expect(data.accountBlocked).toBeUndefined();
     expect(data.accountBlockedReason).toBeUndefined();
+  });
+});
+
+describe('createTRPCContext resolved auth', () => {
+  test('ignores a resolved auth result when a UTS scope is set', async () => {
+    const resolvedUser = { id: 'resolved-user' } as never;
+    const verifiedUser = { id: 'verified-user' } as never;
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: verifiedUser,
+      authFailedResponse: null,
+    } as never);
+
+    const context = await createTRPCContext({
+      req: requestAt('/api/trpc/user.getMe'),
+      uts: { scope: 'kilo-api:user.read' } as never,
+      resolvedAuth: { user: resolvedUser, authFailedResponse: null },
+    });
+
+    expect(context.user).toEqual(verifiedUser);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ uts: expect.objectContaining({ scope: 'kilo-api:user.read' }) })
+    );
   });
 });
 

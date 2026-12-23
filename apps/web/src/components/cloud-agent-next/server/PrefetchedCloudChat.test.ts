@@ -15,10 +15,11 @@ const mockIngestPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockOrgCloudPage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<unknown>>();
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: async () => ({ user: { id: 'oauth/test' } }),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
 }));
 jest.mock('@/routers/root-router', () => ({
   rootRouter: {
@@ -107,6 +108,8 @@ describe('chat server prefetch', () => {
     mockIngestPage.mockReset();
     mockCloudPage.mockReset();
     mockOrgCloudPage.mockReset();
+    mockCreateTRPCContext.mockReset();
+    mockCreateTRPCContext.mockResolvedValue({ user: { id: 'oauth/test' } });
     mockCloudPage.mockResolvedValue(previewPage());
     mockOrgCloudPage.mockResolvedValue(previewPage());
   });
@@ -188,5 +191,23 @@ describe('chat server prefetch', () => {
 
     expect(await seededPage(null)).toBeUndefined();
     expect(mockCaptureException).toHaveBeenCalledWith(error);
+  });
+
+  it('reuses resolved request auth without children for sibling hydration', async () => {
+    mockGetSession.mockResolvedValue(session());
+    const resolvedAuth = {
+      user: { id: 'oauth/test' },
+      authFailedResponse: null,
+    };
+
+    const element = await PrefetchedCloudChat({
+      sessionId: kiloSessionId,
+      organizationId: null,
+      resolvedAuth: resolvedAuth as never,
+    });
+
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth });
+    expect(element.props.children).toBeUndefined();
+    expect(element.props.state.queries).toHaveLength(1);
   });
 });

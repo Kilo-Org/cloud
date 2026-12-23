@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
@@ -37,17 +38,22 @@ export async function PrefetchedCloudChat({
   sessionId,
   organizationId,
   children,
+  resolvedAuth,
 }: {
   sessionId: string;
   organizationId: string | null;
-  children: ReactNode;
+  children?: ReactNode;
+  resolvedAuth?: GetAuthResponse;
 }) {
   const queryClient = new QueryClient();
-  const seed = seedCachedTranscript(queryClient, sessionId as KiloSessionId, organizationId).catch(
-    (error: unknown) => {
-      if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
-    }
-  );
+  const seed = seedCachedTranscript(
+    queryClient,
+    sessionId as KiloSessionId,
+    organizationId,
+    resolvedAuth
+  ).catch((error: unknown) => {
+    if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
+  });
   const cutoff = Promise.withResolvers<'cutoff'>();
   const timer = setTimeout(() => cutoff.resolve('cutoff'), CHAT_PREFETCH_TIMEOUT_MS);
   const outcome = await Promise.race([seed, cutoff.promise]);
@@ -131,9 +137,12 @@ async function readFirstPage(
 async function seedCachedTranscript(
   queryClient: QueryClient,
   sessionId: KiloSessionId,
-  organizationId: string | null
+  organizationId: string | null,
+  resolvedAuth?: GetAuthResponse
 ): Promise<void> {
-  const context = await createTRPCContext();
+  const context = await createTRPCContext(
+    resolvedAuth === undefined ? undefined : { resolvedAuth }
+  );
   const caller = rootRouter.createCaller(context);
   const session = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
   if (session.organization_id !== organizationId) return;

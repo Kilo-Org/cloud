@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { LegacySessionViewer } from '@/components/cloud-agent-next/LegacySessionViewer';
@@ -6,7 +7,7 @@ import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/Prefet
 import { readKnownModels } from '@/components/cloud-agent-next/server/read-known-models';
 import { redirectToSessionScope } from '@/components/cloud-agent-next/server/redirect-to-session-scope';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
-import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
 import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
 import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -17,11 +18,16 @@ type PageProps = {
 };
 
 export default async function OrganizationCloudChatPage({ params, searchParams }: PageProps) {
-  const { id } = await params;
+  const [{ id }, { sessionId, at }, resolvedAuth] = await Promise.all([
+    params,
+    searchParams,
+    getUserFromAuth({ adminOnly: false }),
+  ]);
   const organizationId = decodeURIComponent(id);
 
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     surface: 'server-component',
+    resolvedAuth,
   });
   if (!result.success) {
     if (result.nextResponse.status === 401) {
@@ -41,18 +47,22 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
     redirect('/profile');
   }
 
-  const { sessionId, at } = await searchParams;
-
   if (!sessionId || isNewSession(sessionId)) {
+    let knownModels: Awaited<ReturnType<typeof readKnownModels>>;
     if (sessionId) {
-      await redirectToSessionScope({
-        sessionId,
-        userId: result.data.user.id,
-        organizationId,
-        anchorMessageId: at ?? null,
-      });
+      [, knownModels] = await Promise.all([
+        redirectToSessionScope({
+          sessionId,
+          userId: result.data.user.id,
+          organizationId,
+          anchorMessageId: at ?? null,
+          resolvedAuth,
+        }),
+        readKnownModels(result.data.user.id),
+      ]);
+    } else {
+      knownModels = await readKnownModels(result.data.user.id);
     }
-    const knownModels = await readKnownModels(result.data.user.id);
     const page = (
       <CloudChatPageWrapperNext
         organizationId={organizationId}
@@ -62,12 +72,18 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
         knownModels={knownModels}
       />
     );
-    return sessionId ? (
-      <PrefetchedCloudChat sessionId={sessionId} organizationId={organizationId}>
+    if (!sessionId) return page;
+    return (
+      <>
         {page}
-      </PrefetchedCloudChat>
-    ) : (
-      page
+        <Suspense fallback={null}>
+          <PrefetchedCloudChat
+            sessionId={sessionId}
+            organizationId={organizationId}
+            resolvedAuth={resolvedAuth}
+          />
+        </Suspense>
+      </>
     );
   }
 

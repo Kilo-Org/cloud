@@ -375,13 +375,23 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    this.saveAttachment(pair[1], state);
-    this.emit(pair[1], state, 'hello', {
-      heartbeatMs: LIVE_LIMITS.heartbeatMs,
-      reconnectAfterMs: reconnectHint(),
-      expiresAt: new Date(ticket.exp * 1000).toISOString(),
-      reauthAt: new Date(Math.max(now, ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs)).toISOString(),
-    });
+    if (
+      !this.saveAttachment(pair[1], state) ||
+      !this.emit(pair[1], state, 'hello', {
+        heartbeatMs: LIVE_LIMITS.heartbeatMs,
+        reconnectAfterMs: reconnectHint(),
+        expiresAt: new Date(ticket.exp * 1000).toISOString(),
+        reauthAt: new Date(
+          Math.max(now, ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs)
+        ).toISOString(),
+      })
+    ) {
+      this.close(pair[1], state, 1011, 'Transport unavailable');
+      return Response.json(
+        { error: { code: 'service_unavailable', message: 'Presence transport unavailable' } },
+        { status: 503, headers: { 'retry-after': String(Math.ceil(reconnectHint() / 1000)) } }
+      );
+    }
     await this.schedule();
     liveMetric(this.env, { route: 'presence_connect', role: ticket.role });
     const protocol = socketProtocol(request);
@@ -421,7 +431,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
       state.rateCount = 0;
     }
     state.rateCount++;
-    this.saveAttachment(ws, state);
+    if (!this.saveAttachment(ws, state)) {
+      this.closeAndBroadcast(ws, state, 1011, 'Transport unavailable', 'socket_error');
+      return;
+    }
     if (state.rateCount > LIVE_LIMITS.rates[state.ticket.role]) {
       this.closeAndBroadcast(ws, state, 1008, 'Rate limit exceeded', 'rate_limited');
       return;
@@ -641,8 +654,11 @@ export class SessionPresenceDO extends DurableObject<Env> {
       for (const [oldSocket, oldState] of replaced) {
         this.close(oldSocket, oldState, 4009, 'Instance reconnected');
       }
-      this.saveAttachment(ws, next);
-      this.emit(ws, next, 'heartbeat_ack', { lastHeartbeatAt: now });
+      if (!this.saveAttachment(ws, next)) {
+        this.closeAndBroadcast(ws, next, 1011, 'Transport unavailable', 'socket_error');
+        return;
+      }
+      if (!this.emit(ws, next, 'heartbeat_ack', { lastHeartbeatAt: now })) return;
       for (const watch of this.watches) {
         if (
           watch.expiresAt > now &&
@@ -1079,9 +1095,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
     return this.attachments.get(ws);
   }
 
-  private saveAttachment(ws: WebSocket, state: Attachment): void {
-    ws.serializeAttachment(state);
-    this.attachments.set(ws, state);
+  private saveAttachment(ws: WebSocket, state: Attachment): boolean {
+    let saved = false;
+    try {
+      ws.serializeAttachment(state);
+      saved = true;
+    } catch {
+      saved = false;
+    }
+    if (state.closed) this.attachments.delete(ws);
+    else if (saved) this.attachments.set(ws, state);
+    return saved;
   }
 
   private connections(): [WebSocket, Attachment][] {
@@ -1149,9 +1173,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
     channel: 'commands' | 'control' = 'control',
     from = 'server'
   ): boolean {
+    if (state.closed) return false;
     state.seq++;
-    this.saveAttachment(ws, state);
     if (
+      !this.saveAttachment(ws, state) ||
       !sendEnvelope(
         ws,
         {
@@ -1171,9 +1196,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
+    if (state.closed) {
+      this.attachments.delete(ws);
+      return;
+    }
     state.closed = true;
-    this.saveAttachment(ws, state);
     this.attachments.delete(ws);
+    this.saveAttachment(ws, state);
     this.db
       .delete(presenceAdvertisements)
       .where(eq(presenceAdvertisements.connection_id, state.connectionID))
@@ -1201,6 +1230,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     closeReason: string,
     reason: BroadcastReason
   ): void {
+    if (state.closed) return;
     const visible = this.contributesToInstances(state);
     this.close(ws, state, code, closeReason);
     if (visible) this.broadcast(reason);
@@ -1211,6 +1241,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     const snapshots = new Map<string, Instance[]>();
     for (const [ws, state] of this.connections()) {
       if (
+        !state.closed &&
         state.ticket.role !== 'runner' &&
         state.subscribed &&
         state.ticket.exp * 1000 > Date.now()
@@ -1221,8 +1252,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
           instances = this.instances(state.ticket.tenant);
           snapshots.set(key, instances);
         }
-        this.emit(ws, state, 'instances', { instances });
-        fanout++;
+        if (this.emit(ws, state, 'instances', { instances })) fanout++;
       }
     }
     liveMetric(this.env, { route: 'presence_broadcast', role: 'viewer', reason, fanout });

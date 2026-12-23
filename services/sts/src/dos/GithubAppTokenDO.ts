@@ -26,6 +26,7 @@ import {
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
+  RELAY_DELAY_MS,
   STS_INTERNAL_IDENTITY,
   type GithubAppInstallationConfig,
 } from '../constants';
@@ -231,6 +232,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #manager: InfisicalClient;
   readonly #github: GithubAppTokens;
   readonly #alarm: AlarmTracker;
+  /** Slots this instance is creating, mapped to the alarm each pre-armed before `#create`. */
+  readonly #creating = new Map<number, number>();
+  /** True while `alarm()` runs, so the handler reschedules through `replaceAt`. */
+  #servicingAlarm = false;
+  /** True when a scheduling failure left work without a durable alarm to recover. */
+  #alarmRecoveryNeeded = false;
   /**
    * The imported App key and its public thumbprint per installation, read through the manager at
    * most once per cache period each. The thumbprint names the key for cache validation; it holds
@@ -322,6 +329,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(this.#db, migrations)
       );
+      if (!this.#servicingAlarm) await this.#tryScheduleAlarm(Date.now(), false);
     });
   }
 
@@ -345,6 +353,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       )
     ) {
       return UNAVAILABLE;
+    }
+    if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
     const input = GithubAppTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
@@ -525,7 +536,20 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       })
       .returning({ slot: schema.githubAppToken.slot })
       .get();
+    const preArmAt = callStartedAt + RELAY_DELAY_MS;
+    this.#creating.set(slot, preArmAt);
     try {
+      try {
+        await this.#alarm.scheduleAt(preArmAt);
+      } catch (error) {
+        this.#alarmRecoveryNeeded = true;
+        console.warn('sts: github app token alarm could not be pre-armed; no token is minted', {
+          workload: caller.workload,
+          reason: errorName(error),
+        });
+        this.#failSlot(slot, deadline);
+        return UNAVAILABLE;
+      }
       return await this.#create(
         slot,
         caller,
@@ -537,7 +561,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         currentPolicyIdentityDigest
       );
     } finally {
-      await this.#scheduleAlarm(Date.now(), false);
+      this.#creating.delete(slot);
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
   }
 
@@ -1274,26 +1299,50 @@ export class GithubAppTokenDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     this.#alarm.clear();
-    const now = Date.now();
-    let failed = false;
+    this.#servicingAlarm = true;
     try {
-      await this.#audit.relay(this.#stream);
+      const now = Date.now();
+      let failed = false;
+      try {
+        await this.#audit.relay(this.#stream);
+      } catch (error) {
+        failed = true;
+        console.warn('sts: github app token audit relay failed; rows stay for the next alarm', {
+          reason: errorName(error),
+        });
+      }
+      this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
+      this.#db
+        .delete(schema.githubAppToken)
+        .where(lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS))
+        .run();
+      this.#audit.pruneIfDue(now);
+      try {
+        await this.#scheduleAlarm(Date.now(), failed, true);
+        this.#alarmRecoveryNeeded = false;
+      } catch (error) {
+        this.#alarmRecoveryNeeded = true;
+        throw error;
+      }
+    } finally {
+      this.#servicingAlarm = false;
+    }
+  }
+
+  /** Schedules the next alarm; a storage failure is logged and retried by the next call. */
+  async #tryScheduleAlarm(now: number, failed: boolean): Promise<void> {
+    try {
+      await this.#scheduleAlarm(now, failed, false);
+      this.#alarmRecoveryNeeded = false;
     } catch (error) {
-      failed = true;
-      console.warn('sts: github app token audit relay failed; rows stay for the next alarm', {
+      this.#alarmRecoveryNeeded = true;
+      console.warn('sts: github app token alarm could not be scheduled', {
         reason: errorName(error),
       });
     }
-    this.#nextRevokeCheckAt = await this.#revokeWithdrawnTokens(now);
-    this.#db
-      .delete(schema.githubAppToken)
-      .where(lt(schema.githubAppToken.createdAt, now - GITHUB_APP_TOKEN_ROW_RETENTION_MS))
-      .run();
-    this.#audit.pruneIfDue(now);
-    await this.#scheduleAlarm(Date.now(), failed);
   }
 
-  async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
+  async #scheduleAlarm(now: number, failed: boolean, afterAlarm = false): Promise<void> {
     // A failed mint row no audit row follows still needs an alarm at its prune deadline; the audit
     // log has none of its own then.
     const oldest = this.#db
@@ -1306,16 +1355,30 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       this.#nextRevokeCheckAt === null &&
       [...this.ctx.storage.kv.list({ prefix: TOKEN_REVOKE_PREFIX, limit: 1 })].length > 0
     ) {
-      // A cold instance with sealed tokens from an earlier one still owes their revalidation.
-      this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+      // A cold instance with sealed tokens from an earlier one still owes their revalidation:
+      // keep an active backoff, resume an interrupted sweep promptly, else check periodically.
+      const storedBackoff = RevocationBackoffSchema.safeParse(
+        this.ctx.storage.kv.get(TOKEN_REVOKE_BACKOFF_KEY)
+      );
+      if (storedBackoff.success && storedBackoff.data.until > now) {
+        this.#nextRevokeCheckAt = storedBackoff.data.until;
+      } else if (this.ctx.storage.kv.get(TOKEN_REVOKE_CURSOR_KEY) !== undefined) {
+        this.#nextRevokeCheckAt = now + 1_000;
+      } else {
+        this.#nextRevokeCheckAt = now + TOKEN_REVOKE_CHECK_MS;
+      }
     }
     const candidates = [
       this.#nextRevokeCheckAt,
       this.#audit.nextAlarmAt(now, failed),
       // One past retention: the alarm deletes rows strictly older than the cutoff.
       oldest === undefined ? null : oldest.createdAt + GITHUB_APP_TOKEN_ROW_RETENTION_MS + 1,
+      // An in-flight mint's pre-armed alarm must not be pushed back by a concurrent alarm.
+      ...this.#creating.values(),
     ].filter((at): at is number => at !== null);
     if (candidates.length === 0) return;
-    await this.#alarm.scheduleAt(Math.max(Math.min(...candidates), now + 1_000));
+    const target = Math.max(Math.min(...candidates), now + 1_000);
+    if (afterAlarm) await this.#alarm.replaceAt(target);
+    else await this.#alarm.scheduleAt(target);
   }
 }

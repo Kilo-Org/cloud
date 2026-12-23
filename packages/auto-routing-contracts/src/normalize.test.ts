@@ -37,6 +37,13 @@ describe('classifier input normalization', () => {
       { content: `<task>${' '.repeat(500_000)}`, prefix: '<task>' },
       { content: `<task>open${' '.repeat(500_000)}`, prefix: '<task>open' },
       { content: '<thinking>'.repeat(50_000), prefix: '<thinking>'.repeat(100) },
+      // Upstream stripping yields each stripped block as its own one-character
+      // chunk. An incomplete attribute opener and a leading `[label] Result:`
+      // prefix must keep scanning only newly appended input, not rescan the
+      // whole accumulated buffer on every pull.
+      { content: `<file ${'<thinking></thinking>'.repeat(45_000)}`, prefix: '<file' },
+      { content: `<file_content ${'<file></file>'.repeat(78_000)}`, prefix: '<file_content' },
+      { content: `[a]${'<thinking></thinking>'.repeat(45_000)}`, prefix: '[a]' },
     ];
 
     const started = performance.now();

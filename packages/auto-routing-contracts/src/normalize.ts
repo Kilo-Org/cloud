@@ -458,27 +458,123 @@ const WHITESPACE = /\s/;
 
 type OpenerMatch = { start: number; end: number };
 
-// Next opener at or after `from`, or null when none can match. An attribute
-// opener is the tag name, then `>`, or one whitespace character and the next
-// `>` anywhere after it.
-function nextOpener(pass: BlockPass, text: string, from: number): OpenerMatch | null {
-  pass.open.lastIndex = from;
+// State carried across pulls of an incomplete open scan, so every character is
+// scanned once even when upstream yields it a character at a time. Without it,
+// an attribute opener waiting for its `>` rescans the whole buffer on every
+// pull, which amplifies client prompt text into quadratic CPU.
+type OpenScanState = {
+  // Next index to resume the opener regex search from.
+  scanFrom: number;
+  // Start and tag-name end of an attribute opener awaiting its following
+  // character or its `>`, or -1 when none is pending.
+  pendingStart: number;
+  pendingTagEnd: number;
+  awaitingFollowing: boolean;
+  // Next index to resume the `>` search from while awaiting a bracket.
+  bracketFrom: number;
+  // Absolute index of a `>` found in a newly pulled chunk, or -1. Checking
+  // appended chunks directly avoids flattening the growing buffer on every
+  // pull while an attribute opener waits for its `>`.
+  bracketFound: number;
+};
+
+function createOpenScanState(): OpenScanState {
+  return {
+    scanFrom: 0,
+    pendingStart: -1,
+    pendingTagEnd: -1,
+    awaitingFollowing: false,
+    bracketFrom: -1,
+    bracketFound: -1,
+  };
+}
+
+function clearPendingOpener(state: OpenScanState): void {
+  state.pendingStart = -1;
+  state.pendingTagEnd = -1;
+  state.awaitingFollowing = false;
+  state.bracketFrom = -1;
+  state.bracketFound = -1;
+}
+
+function resetOpenScanState(state: OpenScanState): void {
+  state.scanFrom = 0;
+  clearPendingOpener(state);
+}
+
+// Next opener in `text`, or null when none can match yet. An attribute opener
+// is the tag name, then `>`, or one whitespace character and the next `>`
+// anywhere after it. The state lets the scan continue on newly appended input
+// instead of starting over; callers reset it after consuming a match.
+function nextOpener(pass: BlockPass, text: string, state: OpenScanState): OpenerMatch | null {
   for (;;) {
-    const open = pass.open.exec(text);
-    if (!open) return null;
+    if (state.pendingStart >= 0) {
+      if (state.awaitingFollowing) {
+        if (state.pendingTagEnd >= text.length) return null;
+        const following = text.charAt(state.pendingTagEnd);
+        if (following === '>') {
+          const match = { start: state.pendingStart, end: state.pendingTagEnd + 1 };
+          clearPendingOpener(state);
+          return match;
+        }
+        if (!WHITESPACE.test(following)) {
+          // Not an attribute opener: continue searching after the tag name.
+          state.scanFrom = state.pendingTagEnd;
+          clearPendingOpener(state);
+          continue;
+        }
+        state.awaitingFollowing = false;
+        state.bracketFrom = state.pendingTagEnd + 1;
+      }
 
-    const end = open.index + open[0].length;
-    if (!pass.attributes) return { start: open.index, end };
-
-    const following = text[end];
-    if (following === '>') return { start: open.index, end: end + 1 };
-    if (following !== undefined && WHITESPACE.test(following)) {
-      const bracket = text.indexOf('>', end + 1);
-      // No `>` left in the text: this opener fails, so every later one does.
-      return bracket < 0 ? null : { start: open.index, end: bracket + 1 };
+      let bracket: number;
+      if (state.bracketFound >= 0) {
+        bracket = state.bracketFound;
+      } else if (state.bracketFrom >= text.length) {
+        return null;
+      } else {
+        bracket = text.indexOf('>', state.bracketFrom);
+        if (bracket < 0) {
+          // No `>` left in the text: this opener fails, so every later one does.
+          state.bracketFrom = text.length;
+          return null;
+        }
+      }
+      const match = { start: state.pendingStart, end: bracket + 1 };
+      clearPendingOpener(state);
+      return match;
     }
 
-    pass.open.lastIndex = end;
+    pass.open.lastIndex = state.scanFrom;
+    const open = pass.open.exec(text);
+    if (!open) {
+      // A future match can only start within the last literal-length-1
+      // characters of the text, so keep the cursor near the tail.
+      const tail = text.length - (pass.openLiteral.length - 1);
+      if (tail > state.scanFrom) state.scanFrom = tail;
+      return null;
+    }
+
+    const start = open.index;
+    const end = start + open[0].length;
+    if (!pass.attributes) return { start, end };
+
+    if (end >= text.length) {
+      state.pendingStart = start;
+      state.pendingTagEnd = end;
+      state.awaitingFollowing = true;
+      return null;
+    }
+    const following = text.charAt(end);
+    if (following === '>') return { start, end: end + 1 };
+    if (WHITESPACE.test(following)) {
+      state.pendingStart = start;
+      state.pendingTagEnd = end;
+      state.awaitingFollowing = false;
+      state.bracketFrom = end + 1;
+      continue;
+    }
+    state.scanFrom = end;
   }
 }
 
@@ -496,14 +592,11 @@ function asciiLowerCode(code: number): number {
   return code >= 65 && code <= 90 ? code + 32 : code;
 }
 
-// Earliest index in `text` from which an incomplete opener could still grow
-// into a complete opener once more input arrives. `text.length` when none.
-function incompleteOpenerStart(pass: BlockPass, text: string): number {
+// Earliest index in `text` from which a suffix could still grow into the
+// opener literal once more input arrives. `text.length` when none.
+function incompleteLiteralStart(pass: BlockPass, text: string): number {
   const literal = pass.openLiteral;
   const length = text.length;
-  let best = length;
-
-  // A suffix shorter than the literal that matches its prefix.
   const maxSuffix = Math.min(length, literal.length - 1);
   for (let suffixLength = maxSuffix; suffixLength >= 1; suffixLength--) {
     const start = length - suffixLength;
@@ -516,44 +609,9 @@ function incompleteOpenerStart(pass: BlockPass, text: string): number {
         break;
       }
     }
-    if (matches) {
-      best = start;
-      break;
-    }
+    if (matches) return start;
   }
-
-  if (!pass.attributes) return best;
-
-  // An attribute opener whose tag name is present but whose `>` (or following
-  // character) has not arrived yet.
-  pass.open.lastIndex = 0;
-  for (;;) {
-    const open = pass.open.exec(text);
-    if (!open) break;
-    const start = open.index;
-    const end = start + open[0].length;
-    if (end === length) {
-      if (start < best) best = start;
-      break;
-    }
-    const following = text.charAt(end);
-    if (following === '>') {
-      pass.open.lastIndex = end;
-      continue;
-    }
-    if (WHITESPACE.test(following)) {
-      const bracket = text.indexOf('>', end + 1);
-      if (bracket < 0) {
-        if (start < best) best = start;
-        break;
-      }
-      pass.open.lastIndex = bracket + 1;
-      continue;
-    }
-    pass.open.lastIndex = end;
-  }
-
-  return best;
+  return length;
 }
 
 // Lazy equivalent of stripBlocks: replaces every `open ... close` block with a
@@ -567,30 +625,36 @@ function* stripBlocksLazy(
   let buffer = '';
   let eof = false;
   let awaitingClose = false;
-  let closeSearchFrom = 0;
+  // Window of the buffer still eligible for a close match, and its start
+  // offset in the buffer. Searching the window instead of the whole growing
+  // buffer keeps close matching linear when input arrives in small chunks.
+  let closeWindow = '';
+  let closeOffset = 0;
+  const openState = createOpenScanState();
 
-  const pull = (): void => {
+  const pull = (): string | null => {
     while (!eof) {
       const next = source.next();
       if (next.done) {
         eof = true;
-        return;
+        return null;
       }
       if (next.value.length > 0) {
         buffer += next.value;
-        return;
+        return next.value;
       }
     }
+    return null;
   };
 
   for (;;) {
     if (awaitingClose) {
-      pass.close.lastIndex = closeSearchFrom;
-      const close = pass.close.exec(buffer);
+      pass.close.lastIndex = 0;
+      const close = pass.close.exec(closeWindow);
       if (close) {
-        buffer = buffer.slice(close.index + close[0].length);
+        buffer = buffer.slice(closeOffset + close.index + close[0].length);
         awaitingClose = false;
-        closeSearchFrom = 0;
+        closeWindow = '';
         yield ' ';
         continue;
       }
@@ -603,22 +667,28 @@ function* stripBlocksLazy(
         return;
       }
       const overlap = pass.closeLiteral.length - 1;
-      closeSearchFrom = Math.max(closeSearchFrom, buffer.length - overlap);
-      pull();
+      if (closeWindow.length > overlap) {
+        closeWindow = closeWindow.slice(closeWindow.length - overlap);
+      }
+      closeOffset = buffer.length - closeWindow.length;
+      const appended = pull();
+      if (appended !== null) closeWindow += appended;
       continue;
     }
 
-    const open = nextOpener(pass, buffer, 0);
+    const open = nextOpener(pass, buffer, openState);
     if (open) {
       const start = open.start;
       const end = open.end - start;
+      resetOpenScanState(openState);
       if (start > 0) {
         const before = buffer.slice(0, start);
         buffer = buffer.slice(start);
         yield before;
       }
       awaitingClose = true;
-      closeSearchFrom = end;
+      closeWindow = buffer.slice(end);
+      closeOffset = end;
       continue;
     }
 
@@ -631,14 +701,32 @@ function* stripBlocksLazy(
       return;
     }
 
-    const keepFrom = incompleteOpenerStart(pass, buffer);
+    // An attribute opener waiting for its `>` keeps its whole buffer; keep only
+    // the pending opener or a possible partial literal suffix.
+    const keepFrom =
+      openState.pendingStart >= 0 ? openState.pendingStart : incompleteLiteralStart(pass, buffer);
     if (keepFrom > 0) {
       const safe = buffer.slice(0, keepFrom);
       buffer = buffer.slice(keepFrom);
+      if (openState.pendingStart >= 0) {
+        openState.pendingStart -= keepFrom;
+        openState.pendingTagEnd -= keepFrom;
+        if (openState.bracketFrom >= 0) openState.bracketFrom -= keepFrom;
+      }
+      openState.scanFrom = 0;
       yield safe;
       continue;
     }
-    pull();
+    const beforeLength = buffer.length;
+    const appended = pull();
+    if (appended !== null && openState.pendingStart >= 0 && !openState.awaitingFollowing) {
+      const bracketOffset = appended.indexOf('>');
+      if (bracketOffset >= 0) {
+        openState.bracketFound = beforeLength + bracketOffset;
+      } else {
+        openState.bracketFrom = buffer.length;
+      }
+    }
   }
 }
 
@@ -653,92 +741,131 @@ function extractTaskText(text: string): string {
   return text.slice(open.index + open[0].length, close.index).trim();
 }
 
-const LEADING_RESULT_NEED = -2;
-const LEADING_RESULT_FAIL = -1;
+const LEADING_RESULT_LITERAL = 'result:';
 
-// Matches the `[label] Result:` prefix at the start of the stream. Returns the
-// index just past the prefix, or NEED/FAIL until enough input is available.
-function leadingResultMatchEnd(text: string, eof: boolean): number {
-  let index = 1;
-  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
-  if (text[index] === ']') return LEADING_RESULT_FAIL;
-  const bracket = text.indexOf(']', 1);
-  if (bracket < 0) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
-  index = bracket + 1;
-  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
-  if (!WHITESPACE.test(text.charAt(index))) return LEADING_RESULT_FAIL;
-  index += 1;
-  while (index < text.length && WHITESPACE.test(text.charAt(index))) index++;
-  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
-  const literal = 'result:';
-  for (let offset = 0; offset < literal.length; offset++) {
-    if (index + offset >= text.length) {
-      return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
-    }
-    if (asciiLowerCode(text.charCodeAt(index + offset)) !== literal.charCodeAt(offset)) {
-      return LEADING_RESULT_FAIL;
-    }
-  }
-  return index + literal.length;
-}
+type LeadingResultPhase = 'labelStart' | 'label' | 'afterLabel' | 'whitespace' | 'literal';
 
+// Matches the `[label] Result:` prefix at the start of the stream and drops it
+// when present. Parsing walks input chunks forward-only: each appended
+// character is inspected once, and the growing prefix is never re-scanned or
+// flattened on repeated pulls.
 function* stripLeadingResultLazy(source: Iterator<string>): Generator<string, void, void> {
-  let buffer = '';
-  let eof = false;
-
-  const pull = (): boolean => {
-    while (!eof) {
-      const next = source.next();
-      if (next.done) {
-        eof = true;
-        return false;
-      }
-      if (next.value.length > 0) {
-        buffer += next.value;
-        return true;
-      }
-    }
-    return false;
-  };
-
-  while (buffer.length === 0 && pull()) {
-    // Fill the initial buffer.
-  }
-  if (buffer.length === 0) return;
-
-  const drain = function* (initial: string): Generator<string, void, void> {
-    if (initial.length > 0) yield initial;
+  const pullChunk = (): string | null => {
     for (;;) {
-      if (!pull()) return;
-      const next = buffer;
-      buffer = '';
-      if (next.length > 0) yield next;
+      const next = source.next();
+      if (next.done) return null;
+      if (next.value.length > 0) return next.value;
     }
   };
 
-  if (buffer.charCodeAt(0) !== 91) {
-    const initial = buffer;
-    buffer = '';
-    yield* drain(initial);
+  const drain = function* (): Generator<string, void, void> {
+    for (;;) {
+      const next = pullChunk();
+      if (next === null) return;
+      yield next;
+    }
+  };
+
+  const first = pullChunk();
+  if (first === null) return;
+  if (first.charCodeAt(0) !== 91) {
+    yield first;
+    yield* drain();
     return;
   }
+
+  const chunks: string[] = [first];
+  let chunkIndex = 0;
+  let offset = 1;
+  let phase: LeadingResultPhase = 'labelStart';
+  let literalOffset = 0;
+  // Characters up to and including the last inspected one (the leading `[` is
+  // already consumed).
+  let consumed = 1;
 
   for (;;) {
-    const matchEnd = leadingResultMatchEnd(buffer, eof);
-    if (matchEnd === LEADING_RESULT_NEED) {
-      if (!pull()) continue;
-      continue;
+    let chunk = chunks[chunkIndex];
+    if (chunk === undefined) {
+      const next = pullChunk();
+      if (next === null) {
+        // The prefix never matched: keep the input as it was.
+        for (const part of chunks) yield part;
+        return;
+      }
+      chunks.push(next);
+      chunk = next;
     }
-    if (matchEnd === LEADING_RESULT_FAIL) {
-      const initial = buffer;
-      buffer = '';
-      yield* drain(initial);
+    let failed = false;
+    let matched = false;
+    for (; offset < chunk.length; offset++) {
+      const char = chunk.charAt(offset);
+      consumed++;
+      switch (phase) {
+        case 'labelStart':
+          if (char === ']') {
+            failed = true;
+          } else {
+            phase = 'label';
+          }
+          break;
+        case 'label':
+          if (char === ']') phase = 'afterLabel';
+          break;
+        case 'afterLabel':
+          if (!WHITESPACE.test(char)) {
+            failed = true;
+          } else {
+            phase = 'whitespace';
+          }
+          break;
+        case 'whitespace':
+          if (WHITESPACE.test(char)) break;
+          if (asciiLowerCode(char.charCodeAt(0)) !== LEADING_RESULT_LITERAL.charCodeAt(0)) {
+            failed = true;
+          } else {
+            phase = 'literal';
+            literalOffset = 1;
+          }
+          break;
+        case 'literal':
+          if (
+            asciiLowerCode(char.charCodeAt(0)) !== LEADING_RESULT_LITERAL.charCodeAt(literalOffset)
+          ) {
+            failed = true;
+          } else {
+            literalOffset++;
+            if (literalOffset === LEADING_RESULT_LITERAL.length) matched = true;
+          }
+          break;
+      }
+      if (failed || matched) break;
+    }
+
+    if (failed) {
+      for (const part of chunks) yield part;
+      yield* drain();
       return;
     }
-    const initial = buffer.slice(matchEnd);
-    buffer = '';
-    yield* drain(initial);
-    return;
+    if (matched) {
+      let skip = consumed;
+      for (const part of chunks) {
+        if (skip >= part.length) {
+          skip -= part.length;
+          continue;
+        }
+        if (skip > 0) {
+          yield part.slice(skip);
+          skip = 0;
+        } else {
+          yield part;
+        }
+      }
+      yield* drain();
+      return;
+    }
+
+    chunkIndex++;
+    offset = 0;
   }
 }
 

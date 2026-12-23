@@ -816,6 +816,25 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
   }
 });
 
+test('path-gated jobs run only when their changed inputs need them', () => {
+  const guards = ciJobs['repo-guards'];
+  assert.equal(guards.needs, 'changes');
+  assert.equal(guards.if, "needs.changes.outputs.main_reused != 'true'");
+  const aclStep = guards.steps.find(step => step.name === 'Check browser table privileges');
+  assert.equal(aclStep?.if, "needs.changes.outputs.browser_acl == 'true'");
+  const firewall = ciJobs['vercel-firewall-rules'];
+  assert.equal(firewall.needs, 'changes');
+  assert.match(
+    firewall.if,
+    /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+  );
+  assert.equal(ciJobs.changes.outputs.browser_acl, '${{ steps.filters.outputs.browser_acl }}');
+  assert.equal(
+    ciJobs.changes.outputs.vercel_firewall_rules,
+    '${{ steps.filters.outputs.vercel_firewall_rules }}'
+  );
+});
+
 // mobile-native-build needs the same single producer for a different reason:
 // both platform jobs start together after the gate, so running the action in
 // each made a dist cache miss pay the typia compile twice and raced both to
@@ -1772,6 +1791,14 @@ test('the build job installs the closure its Next build reads', () => {
   );
   const build = job.steps.find(step => step.name === 'Build application');
   assert.equal(build.run, 'pnpm run build', 'the production build is unchanged');
+  assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
+  assert.equal(job.env.CI_SKIP_SENTRY, '1');
+  assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');
+  const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+  assert.equal(checkout.with.lfs, false, 'the web build validates the LFS pointer only');
+  const gateway = ciJobs['build-ai-gateway'];
+  assert.equal(gateway.env.CI_SKIP_NEXT_TYPECHECK, '1');
+  assert.equal(gateway.env.CI_SKIP_SENTRY, '1');
 });
 
 // The test-scripts job runs two unrelated input sets: the script chain behind
@@ -1832,6 +1859,27 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     ciJobs.changes.outputs.test_scripts_db,
     '${{ steps.filters.outputs.test_scripts_db }}'
   );
+  assert.equal(
+    ciJobs.changes.outputs.test_scripts_db_suites,
+    '${{ steps.affected.outputs.test_scripts_db_suites }}'
+  );
+  const affectedStep = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.equal(affectedStep.env.TEST_SCRIPTS_DB, '${{ steps.filters.outputs.test_scripts_db }}');
+  assert.match(
+    affectedStep.run,
+    /echo "test_scripts_db_suites=\[\]"/,
+    'main reuse selects no DB suite'
+  );
+  assert.ok(
+    affectedStep.run.includes(
+      `test_scripts_db_suites='["container-usage","session-ingest","worker-utils"]'`
+    ),
+    'the data filter selects every DB suite'
+  );
+  assert.match(affectedStep.run, /contains\(\["container-usage-meter"\]\)/);
+  assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
+  assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
+  assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
 
   for (const path of scriptSuiteInputs) {
     assert.equal(matches(scripts, path), true, `a script-suite input: ${path}`);
@@ -1864,9 +1912,13 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     scriptJob['runs-on'],
     "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
   );
-  assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
+  assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
+  assert.equal(dbJob.strategy['fail-fast'], false);
+  assert.equal(
+    dbJob.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}'
+  );
+  assert.equal(dbJob.name, 'test-scripts-db (${{ matrix.suite }})');
   assert.doesNotMatch(
     scriptJob.if,
     /kilocode_backend/,
@@ -1895,7 +1947,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptRun.run, 'pnpm run test:scripts');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
-    "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
+    "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
     'the meter suite reads its filter and the detector answer'
   );
   for (const name of [
@@ -1904,14 +1956,24 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   ]) {
     assert.equal(
       dbStep(name).if,
-      "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true'",
-      `${name}: gated on the data filter and the detector answer`
+      "matrix.suite == 'session-ingest' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')",
+      `${name}: gated on the data filter, its matrix suite, and the detector answer`
     );
   }
   assert.equal(
     dbStep('Run Session Ingest Postgres tests').run,
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres',
     'the session ingest suite migrates its own schema'
+  );
+  assert.equal(
+    dbStep('Run worker-utils membership Postgres tests').if,
+    "matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')",
+    'the worker-utils suite keeps the data filters alongside its matrix suite'
+  );
+  assert.equal(
+    dbStep('Run worker-utils membership Postgres tests').run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres',
+    'the worker-utils suite migrates its own schema'
   );
   const heartbeat = ciJobs['workspace-tests'].steps.find(
     candidate => candidate.name === 'Test native heartbeat attachment compatibility'
@@ -2488,6 +2550,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
     ['workspace-tests', 'test'],
     ['typecheck-groups', 'typecheck'],
     ['lint-groups', 'lint'],
+    ['build', 'build'],
+    ['build-ai-gateway', 'build'],
   ];
   const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
   const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
@@ -2516,6 +2580,19 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');
       assert.match(key.run, /--shard full/);
       assert.match(key.run, /--shard partial --dirs/);
+    } else if (name === 'build') {
+      assert.equal(key.env.CHECK_TARGET, 'apps/web');
+    } else if (name === 'build-ai-gateway') {
+      assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway');
+    }
+    if (name === 'build' || name === 'build-ai-gateway') {
+      const setupNode = steps.find(step => String(step.uses).startsWith('actions/setup-node@'));
+      assert.ok(setupNode, `${name} sets up Node`);
+      assert.ok(
+        steps.indexOf(setupNode) < steps.indexOf(key),
+        `${name} sets up Node before computing the check cache key`
+      );
+      assert.equal(setupNode.if, undefined, `${name} always sets up Node for the key step`);
     }
     const restore = steps.find(step => step.id === 'check_cache');
     assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);
@@ -2541,6 +2618,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
         'Run web tests',
         'Test AWS templates',
         'Run STS mint tests',
+        'Build application',
+        'Build ai-gateway',
       ].includes(step.name)
     );
     assert.ok(checkRuns.length > 0, `${name} has check steps`);

@@ -8,13 +8,16 @@ import { fileURLToPath } from 'node:url';
 
 import {
   LINT_GROUPS,
+  expandWorkspacePattern,
   isModuleSpecifier,
   isNeutral,
   lintGroupForWorkspace,
   packageTypecheckGroups,
   packageTypecheckGroupsForRepository,
+  parseWorkspacePatterns,
   selectAffected,
   selectGroups,
+  workspaceDirectories,
 } from './affected-workspaces.mjs';
 
 const workspace = (name, dir, dependencies = {}, scripts = { test: 'vitest run' }) => ({
@@ -488,6 +491,41 @@ test('the groups mode prints the groups for a selection on standard input', () =
     typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: ['trpc', 'web', 'packages', 'services'],
   });
+});
+
+test('workspace patterns support exclusions and fail closed on unsupported syntax', t => {
+  const root = mkdtempSync(join(tmpdir(), 'affected-workspaces-patterns-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['packages/a', 'packages/b', 'packages/excluded']) {
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, dir, 'package.json'), JSON.stringify({ name: dir }) + '\n');
+  }
+
+  const excluded = 'packages:\n  - packages/*\n  - "!packages/excluded"\n';
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), excluded);
+  assert.deepEqual(parseWorkspacePatterns(excluded), ['packages/*', '!packages/excluded']);
+  assert.deepEqual(expandWorkspacePattern(root, 'packages/*').sort(), [
+    'packages/a',
+    'packages/b',
+    'packages/excluded',
+  ]);
+  assert.deepEqual(workspaceDirectories(root), ['packages/a', 'packages/b']);
+
+  const excludedFirst = 'packages:\n  - "!packages/excluded"\n  - packages/*\n';
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), excludedFirst);
+  assert.deepEqual(workspaceDirectories(root), ['packages/a', 'packages/b']);
+
+  for (const [name, content] of [
+    ['recursive glob', 'packages:\n  - packages/**\n'],
+    ['brace expansion', 'packages:\n  - packages/{a,b}\n'],
+    ['character class', 'packages:\n  - "packages/[ab]"\n'],
+    ['inline list', 'packages: [packages/*]\n'],
+  ]) {
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), content);
+    assert.throws(() => workspaceDirectories(root), /unsupported/, name);
+  }
+  assert.throws(() => expandWorkspacePattern(root, 'packages/**'), /unsupported/);
+  assert.throws(() => parseWorkspacePatterns('packages: [packages/*]\n'), /unsupported/);
 });
 
 test('the packages typecheck groups partition sorted package names alternately', () => {

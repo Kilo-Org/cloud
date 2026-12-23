@@ -52,7 +52,7 @@
 // changed test file is not the data it reads.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { posix } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Root paths that change how every workspace is checked. A dependency patch is
@@ -227,24 +227,46 @@ const MODULE_CALLS = new Set([
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
-function parseWorkspacePatterns(text) {
+function validateWorkspacePattern(pattern) {
+  const negated = pattern.startsWith('!');
+  const body = negated ? pattern.slice(1) : pattern;
+  if (!body || body.startsWith('!')) throw new Error(`invalid workspace pattern: ${pattern}`);
+  if (body.includes('**')) throw new Error(`unsupported workspace glob: ${pattern}`);
+  for (const token of ['{', '}', '[', ']', '?', '\\']) {
+    if (body.includes(token)) throw new Error(`unsupported workspace glob: ${pattern}`);
+  }
+}
+
+export function parseWorkspacePatterns(text) {
   const patterns = [];
+  let sawPackages = false;
   let inPackages = false;
   for (const line of text.split(/\r?\n/)) {
-    if (/^packages:\s*(?:#.*)?$/.test(line)) {
+    if (!inPackages) {
+      const key = line.match(/^packages:(.*)$/);
+      if (!key) continue;
+      sawPackages = true;
+      const rest = key[1].replace(/#.*$/, '').trim();
+      if (rest) throw new Error(`unsupported packages value: ${rest}`);
       inPackages = true;
       continue;
     }
-    if (!inPackages) continue;
     if (/^\s*#/.test(line)) continue;
+    if (!line.trim()) continue;
     if (/^\S/.test(line)) break;
     const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
-    if (item) patterns.push(item[1]);
+    if (!item) throw new Error(`unsupported workspace pattern: ${line.trim()}`);
+    validateWorkspacePattern(item[1]);
+    patterns.push(item[1]);
   }
+  if (!sawPackages) throw new Error('pnpm-workspace.yaml has no packages list');
   return patterns;
 }
 
-function expandWorkspacePattern(root, pattern) {
+export function expandWorkspacePattern(root, pattern) {
+  if (pattern.startsWith('!'))
+    throw new Error(`negated workspace pattern requires workspace discovery: ${pattern}`);
+  validateWorkspacePattern(pattern);
   const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
   let current = [''];
   for (const segment of segments) {
@@ -258,10 +280,9 @@ function expandWorkspacePattern(root, pattern) {
         .join('.*');
       const matcher = new RegExp(`^${escaped}$`);
       for (const base of current) {
-        const basePath = base ? `${root}/${base}` : root;
         let entries;
         try {
-          entries = readdirSync(basePath, { withFileTypes: true });
+          entries = readdirSync(join(root, base), { withFileTypes: true });
         } catch (error) {
           if (error?.code === 'ENOENT') continue;
           throw error;
@@ -275,7 +296,21 @@ function expandWorkspacePattern(root, pattern) {
     }
     current = next;
   }
-  return current.filter(relative => existsSync(`${root}/${relative}/package.json`));
+  return current.filter(relative => existsSync(join(root, relative, 'package.json')));
+}
+
+export function workspaceDirectories(root) {
+  const patterns = parseWorkspacePatterns(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'));
+  const dirs = new Set();
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) continue;
+    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
+  }
+  for (const pattern of patterns) {
+    if (!pattern.startsWith('!')) continue;
+    for (const dir of expandWorkspacePattern(root, pattern.slice(1))) dirs.delete(dir);
+  }
+  return [...dirs].sort();
 }
 
 // Every workspace directory from pnpm-workspace.yaml, expanded against the
@@ -283,42 +318,16 @@ function expandWorkspacePattern(root, pattern) {
 // scripts/lint-all.sh and scripts/ci/check-cache-key.mjs all read this one list,
 // so a workspace glob change applies to every consumer at once.
 export function workspaceDirs(root = process.cwd()) {
-  let text;
-  try {
-    text = readFileSync(`${root}/pnpm-workspace.yaml`, 'utf8');
-  } catch (error) {
-    throw new Error(`cannot read pnpm-workspace.yaml: ${error.message}`);
-  }
-  const patterns = parseWorkspacePatterns(text);
-  if (patterns.length === 0) {
-    throw new Error('pnpm-workspace.yaml lists no packages patterns');
-  }
-  const included = [];
-  const excluded = [];
-  for (const pattern of patterns) {
-    if (pattern.startsWith('!')) excluded.push(pattern.slice(1));
-    else included.push(pattern);
-  }
-  const dirs = new Set();
-  for (const pattern of included) {
-    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
-  }
-  if (excluded.length > 0) {
-    for (const dir of [...dirs]) {
-      if (excluded.some(pattern => posix.matchesGlob(dir, pattern))) dirs.delete(dir);
-    }
-  }
-  const result = [...dirs].sort();
+  const result = workspaceDirectories(root);
   if (result.length === 0) {
     throw new Error('pnpm-workspace.yaml resolves no workspace directories');
   }
   return result;
 }
-
 function workspaces() {
   const root = process.cwd();
-  return workspaceDirs(root).map(dir => {
-    const manifest = JSON.parse(readFileSync(`${root}/${dir}/package.json`, 'utf8'));
+  return workspaceDirectories(root).map(dir => {
+    const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
     return { name: manifest.name, dir, manifest };
   });
 }

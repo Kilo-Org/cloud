@@ -2848,15 +2848,21 @@ describe('recovery-clear staff mint', () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([UTS_KEYS_REVOKE_KID_SCOPE, 'uts:pats.manage'] as const)(
+  it.each([
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
     'rejects recovery_clear on non-recovery scope %s with invalid_request',
-    async scope => {
+    async (scope, extraParams) => {
       const { response, calls } = await mintRecoveryClear(
-        { [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target) },
+        { ...extraParams, [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target) },
         scope
       );
       expect(response.status).toBe(400);
-      expect(await errorOf(response)).toBe('invalid_request');
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'recovery_clear names no other scope',
+      });
       expect(calls).toEqual([]);
     }
   );

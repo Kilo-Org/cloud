@@ -39,6 +39,7 @@ describe('adminUserDataExportsRouter', () => {
   let subjectOrganizationId: string;
   let cleanupDueBaseline = 0;
   let recoveryAuditEvents: DataExportRecoveryAuditEvent[] = [];
+  const extraUserIds: string[] = [];
 
   beforeAll(async () => {
     const suffix = `${Date.now()}-${crypto.randomUUID()}`;
@@ -195,6 +196,8 @@ describe('adminUserDataExportsRouter', () => {
         .where(inArray(user_data_export_object_deletions.object_key, deletionKeys));
     deletionKeys = [];
     await db.delete(organizations).where(eq(organizations.id, subjectOrganizationId));
+    if (extraUserIds.length > 0)
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, extraUserIds.splice(0)));
     setDataExportRecoveryAuditSinkForTest(null);
     jest.clearAllMocks();
   });
@@ -302,6 +305,33 @@ describe('adminUserDataExportsRouter', () => {
       dispatch: 'published',
       reasons: expect.arrayContaining(['processing_without_lease']),
     });
+  });
+
+  it('matches email-shaped user IDs even when the email differs', async () => {
+    const emailShapedId = `oauth/email:data-export-${crypto.randomUUID()}@example.com`;
+    const emailShapedOwner = await insertTestUser({
+      id: emailShapedId,
+      google_user_email: `different-${crypto.randomUUID()}@example.com`,
+    });
+    extraUserIds.push(emailShapedOwner.id);
+    const [emailShapedExport] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: emailShapedOwner.id,
+        status: 'queued',
+        snapshot_at: new Date().toISOString(),
+      })
+      .returning({ id: user_data_exports.id });
+    exportIds.push(emailShapedExport.id);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const byUserId = await caller.admin.userDataExports.list({ search: emailShapedId });
+    const byEmail = await caller.admin.userDataExports.list({
+      search: emailShapedOwner.google_user_email,
+    });
+
+    expect(byUserId.rows.map(row => row.id)).toEqual([emailShapedExport.id]);
+    expect(byEmail.rows.map(row => row.id)).toEqual([emailShapedExport.id]);
   });
 
   it('keeps legacy part rows out of list needs-attention checks while detail still reports them', async () => {

@@ -353,7 +353,9 @@ function listConditions(input: z.infer<typeof ListInputSchema>) {
     if (UUID_PATTERN.test(search)) {
       conditions.push(sql`(e.id = ${search}::uuid OR e.kilo_user_id = ${search})`);
     } else if (search.includes('@')) {
-      conditions.push(sql`lower(u.google_user_email) = lower(${search})`);
+      conditions.push(
+        sql`(lower(u.google_user_email) = lower(${search}) OR e.kilo_user_id = ${search})`
+      );
     } else {
       conditions.push(sql`e.kilo_user_id = ${search}`);
     }

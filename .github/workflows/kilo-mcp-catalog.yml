@@ -44,12 +44,10 @@ on:
   push:
     branches: [main]
 
-# New commits to the same PR supersede in-progress runs; main pushes get unique
-# workflow groups so unrelated main pushes do not cancel each other. Only
-# catalog-index-sts serializes Vectorize upserts (with a staleness check against
-# origin/main so an older commit never overwrites a newer catalog).
+# New commits to the same PR supersede in-progress runs; a main push must not
+# be cancelled mid-Vectorize-upsert.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -575,9 +573,6 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
-    concurrency:
-      group: kilo-mcp-catalog-index-main
-      cancel-in-progress: false
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
@@ -697,39 +692,21 @@ jobs:
           NODE
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
-      # Guard against out-of-order upserts when concurrent main pushes reach
-      # catalog-index-sts: if origin/main already has a different catalog.json,
-      # a newer main push owns the Vectorize index state.
-      - name: Verify commit still matches latest main catalog
-        id: current_catalog
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --filter=blob:none --depth=1 origin refs/heads/main
-          if git diff --quiet HEAD FETCH_HEAD -- services/kilo-mcp/catalog.json; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Skipping Vectorize upsert because origin/main already carries a newer services/kilo-mcp/catalog.json"
-            echo "current=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # Masks the token and hands it on only as a step output. A refusal fails the job: there is
       # no stored-token fallback.
       - name: Get a deploy token from STS
         id: sts
-        if: steps.current_catalog.outputs.current == 'true'
         env:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Wait for Workers AI authentication
-        if: steps.current_catalog.outputs.current == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
         run: bash scripts/ci/check-catalog-workers-ai.sh
 
       - name: Upsert Vectorize index and prune removed procedures
-        if: steps.current_catalog.outputs.current == 'true'
         run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}

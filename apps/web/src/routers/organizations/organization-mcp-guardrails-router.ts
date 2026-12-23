@@ -57,6 +57,11 @@ import { isUniqueViolation } from '@/lib/db-errors';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 
+/** Serializes guardrail creation per organization so the count/insert cap check is atomic. */
+export function organizationGuardrailLockKey(organizationId: string): string {
+  return `organization-guardrails:${organizationId}`;
+}
+
 const GuardrailStatusSchema = z.enum(ORGANIZATION_GUARDRAIL_STATUSES);
 const McpCatalogSourceSchema = z.enum(['kilo_marketplace', 'mcp_registry']);
 
@@ -330,6 +335,11 @@ async function createGuardrail(params: {
 }) {
   const identityKey = identityKeyForAllowList(params.target);
   return await db.transaction(async tx => {
+    // Every create path counts and inserts under this lock; without it, concurrent adds
+    // could each observe the same pre-insert count and exceed the organization limit.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationGuardrailLockKey(params.organizationId)}, 0))`
+    );
     const [{ total }] = await tx
       .select({ total: count() })
       .from(organization_guardrails)

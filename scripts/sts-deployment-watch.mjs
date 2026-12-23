@@ -3,8 +3,8 @@
 // this job, run by GitHub on a schedule, lists the Cloudflare deployments of `sts` and
 // `sts-staging` and reports each one that no STS deploy job of this repository made.
 //
-// `watch` reads Cloudflare with a token that holds Workers Scripts Read (the routes and Custom
-// Domains reads are gated on `STS_WATCH_ROUTES_DOMAINS_ENABLED`, below), and GitHub with the
+// `watch` reads Cloudflare with a token that holds Workers Scripts Read, Workers Routes Read,
+// Workers Custom Domains Read, Zone DNS Read and Zone Firewall Services Read, and GitHub with the
 // job's own token (actions: read). The window opens at the start of the newest automatic (attempt
 // 1) scheduled success less five minutes, and the run skips the deployments the newest successful
 // check logged as handled: reported or acknowledged. A quiet run therefore carries its receipts
@@ -27,9 +27,7 @@ export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
  * that hostname: routes run before Custom Domains. The zone id and the pinned script `tag` (the
  * tag `ci-deploy-sts` may write, services/sts/src/policy/... scriptTags) are overridable by env:
  * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a
- * new tag. The route, Custom Domain, DNS and WAF checks run only when
- * `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'` (see `readIntegrityFindings`); the script-tag
- * check always runs.
+ * new tag. The route, Custom Domain, DNS, WAF and script-tag checks always run unconditionally.
  */
 export const STS_HOSTNAME = 'sts.kilo-sts.dev';
 export const KILO_STS_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
@@ -386,9 +384,7 @@ export function routeInterceptsSts(pattern) {
  * is reached by Custom Domain), so every intercepting route is a finding, whatever it points
  * at. An ephemeral STS token carries the `sts-<environment>-` name prefix and an expiry (STS
  * always sets one); a same-named token without an expiry is not one STS handed over.
- * `tokens` is null when the token check is not configured. `routes`, `domains` and `zone` are
- * null when the routes/Custom Domains checks are not enabled
- * (`STS_WATCH_ROUTES_DOMAINS_ENABLED` is not `true`), and then produce no findings at all.
+ * `tokens` is null when the token check is not configured.
  * `zone` is the dedicated-zone read (`{ dnsRecords, wafRules }`): that zone is single-purpose,
  * so a DNS record of any other name, an unproxied record for the hostname, or a WAF custom
  * rule that skips or allows is a finding.
@@ -1020,16 +1016,10 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
  * Reads the same-account integrity surface and returns its findings. Every read is fail-closed,
  * like the deployments read: a non-200 (getJson throws), `success !== true`, or a result of the
  * wrong shape throws, so the run fails and health pages the outage — a read failure is never
- * quiet. The script-tag check always runs: the existing watch token already holds Workers
- * Scripts Read. The Workers Routes and Workers Custom Domains checks run only when
- * `STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true'`, so scheduled runs keep passing until the watch
- * token gains those two read scopes and `vars.STS_WATCH_ROUTES_DOMAINS_ENABLED` is flipped to
- * `true`; when enabled, any Cloudflare read error still fails the run closed. The token check
- * runs only when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated allowlist): until the
- * watch token holds Account API Tokens Read, the other checks still run.
+ * quiet. The Workers Routes, Custom Domains, DNS, WAF (a 404 entrypoint is an empty ruleset),
+ * and script-tag checks always run unconditionally and fail closed on any Cloudflare read error.
+ * The token check runs when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated allowlist).
  * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG` override the pinned defaults when set.
- * Under the same routes/domains gate, the dedicated zone also reads its DNS records and its WAF
- * custom rules entrypoint (a 404 entrypoint is an empty ruleset).
  */
 async function readIntegrityFindings(env, fetchImpl, now) {
   if (env.STS_WATCH_ZONE_ID === RETIRED_SHARED_ZONE_ID)
@@ -1038,7 +1028,6 @@ async function readIntegrityFindings(env, fetchImpl, now) {
   const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
   const zoneId = env.STS_WATCH_ZONE_ID || KILO_STS_ZONE_ID;
   const expectedTag = env.STS_WATCH_EXPECTED_SCRIPT_TAG || PINNED_STS_SCRIPT_TAG;
-  const routesDomainsEnabled = env.STS_WATCH_ROUTES_DOMAINS_ENABLED === 'true';
   const cfList = async (url, what) => {
     const body = await getJson(fetchImpl, url, headers);
     if (body?.success !== true || !Array.isArray(body.result))
@@ -1067,64 +1056,57 @@ async function readIntegrityFindings(env, fetchImpl, now) {
       throw new Error(`Cloudflare ${what} could not be read`);
     return Math.max(1, Math.ceil(totalCount / perPage));
   };
-  let routes = null;
-  let domains = null;
-  let zone = null;
-  if (routesDomainsEnabled) {
-    routes = await cfList(
-      `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
-      'routes of the dedicated STS zone'
-    );
-    for (const route of routes)
-      if (typeof route?.pattern !== 'string')
-        throw new Error('Cloudflare routes of the dedicated STS zone could not be read');
-    {
-      const dnsRecords = [];
-      for (let page = 1; page <= 20; page += 1) {
-        const url = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/dns_records?page=${page}&per_page=100`;
-        const body = await getJson(fetchImpl, url, headers);
-        if (body?.success !== true || !Array.isArray(body.result))
-          throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
-        for (const record of body.result)
-          if (typeof record?.name !== 'string' || typeof record?.type !== 'string')
-            throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
-        dnsRecords.push(...body.result);
-        const totalPages = totalPagesOf(body, 'DNS records of the dedicated STS zone');
-        if (page >= totalPages) break;
-        if (page === 20)
-          throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
-      }
-      const wafBody = await getJson(
-        fetchImpl,
-        `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,
-        headers,
-        { allowNotFound: true }
-      );
-      let wafRules = [];
-      if (wafBody !== NOT_FOUND) {
-        if (wafBody?.success !== true || !Array.isArray(wafBody.result?.rules))
-          throw new Error('Cloudflare WAF rules of the dedicated STS zone could not be read');
-        wafRules = wafBody.result.rules;
-        for (const rule of wafRules)
-          if (typeof rule?.action !== 'string')
-            throw new Error('Cloudflare WAF rules of the dedicated STS zone could not be read');
-      }
-      zone = { dnsRecords, wafRules };
-    }
-    domains = [];
-    for (let page = 1; page <= 20; page += 1) {
-      const url = `${account}/workers/domains?page=${page}&per_page=100`;
-      const body = await getJson(fetchImpl, url, headers);
-      if (body?.success !== true || !Array.isArray(body.result))
+  const routes = await cfList(
+    `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
+    'routes of the dedicated STS zone'
+  );
+  for (const route of routes)
+    if (typeof route?.pattern !== 'string')
+      throw new Error('Cloudflare routes of the dedicated STS zone could not be read');
+  const dnsRecords = [];
+  for (let page = 1; page <= 20; page += 1) {
+    const url = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/dns_records?page=${page}&per_page=100`;
+    const body = await getJson(fetchImpl, url, headers);
+    if (body?.success !== true || !Array.isArray(body.result))
+      throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+    for (const record of body.result)
+      if (typeof record?.name !== 'string' || typeof record?.type !== 'string')
+        throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+    dnsRecords.push(...body.result);
+    const totalPages = totalPagesOf(body, 'DNS records of the dedicated STS zone');
+    if (page >= totalPages) break;
+    if (page === 20)
+      throw new Error('Cloudflare DNS records of the dedicated STS zone could not be read');
+  }
+  const wafBody = await getJson(
+    fetchImpl,
+    `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+    headers,
+    { allowNotFound: true }
+  );
+  let wafRules = [];
+  if (wafBody !== NOT_FOUND) {
+    if (wafBody?.success !== true || !Array.isArray(wafBody.result?.rules))
+      throw new Error('Cloudflare WAF rules of the dedicated STS zone could not be read');
+    wafRules = wafBody.result.rules;
+    for (const rule of wafRules)
+      if (typeof rule?.action !== 'string')
+        throw new Error('Cloudflare WAF rules of the dedicated STS zone could not be read');
+  }
+  const zone = { dnsRecords, wafRules };
+  const domains = [];
+  for (let page = 1; page <= 20; page += 1) {
+    const url = `${account}/workers/domains?page=${page}&per_page=100`;
+    const body = await getJson(fetchImpl, url, headers);
+    if (body?.success !== true || !Array.isArray(body.result))
+      throw new Error('Cloudflare Worker Custom Domains could not be read');
+    for (const domain of body.result)
+      if (typeof domain?.hostname !== 'string' || typeof domain?.service !== 'string')
         throw new Error('Cloudflare Worker Custom Domains could not be read');
-      for (const domain of body.result)
-        if (typeof domain?.hostname !== 'string' || typeof domain?.service !== 'string')
-          throw new Error('Cloudflare Worker Custom Domains could not be read');
-      domains.push(...body.result);
-      const totalPages = totalPagesOf(body, 'Worker Custom Domains');
-      if (page >= totalPages) break;
-      if (page === 20) throw new Error('Cloudflare Worker Custom Domains could not be read');
-    }
+    domains.push(...body.result);
+    const totalPages = totalPagesOf(body, 'Worker Custom Domains');
+    if (page >= totalPages) break;
+    if (page === 20) throw new Error('Cloudflare Worker Custom Domains could not be read');
   }
   // The tag comes from the script LIST endpoint: `GET /workers/scripts` answers
   // `{ success: true, result: [{ id, tag, ... }] }` (services/sts listScripts). The

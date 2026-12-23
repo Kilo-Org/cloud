@@ -125,6 +125,62 @@ describe('organization SSO policy', () => {
     }
   });
 
+  test('fails closed for legacy human bearer credentials on SSO-required organizations', async () => {
+    const organization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
+      'legacy-bearer.example',
+    ]);
+    const plain = await createOrganization({ name: 'Legacy Bearer Plain Organization' });
+
+    await expect(
+      assertOrganizationSso(
+        { user: { is_bot: false }, credential: 'human_bearer' },
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationSso({ user: { is_bot: false }, credential: 'human_bearer' }, plain.id)
+    ).resolves.toBeUndefined();
+  });
+
+  test('fails closed for unwrapped personal non-interactive UTS bearers on SSO-required organizations', async () => {
+    const organization = await createOrganization({ name: 'Personal UTS SSO Organization' }, [
+      'personal-uts.example',
+    ]);
+    const plain = await createOrganization({ name: 'Personal UTS Plain Organization' });
+
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertOrganizationSso({ userBearerFamily: 'uts' }, plain.id)
+    ).resolves.toBeUndefined();
+    await expect(
+      assertOrganizationSso(
+        { userBearerFamily: 'uts', signedOrganizationId: organization.id },
+        organization.id
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  test('keeps grant-based admission for legacy non-interactive credentials', async () => {
+    const organization = await createOrganization({ name: 'Legacy Workload SSO Organization' }, [
+      'legacy-workload.example',
+    ]);
+    const exemptContexts = [
+      { user: { is_bot: true } },
+      { botId: 'bot-1' },
+      { cloudAgentAuthority: {} },
+      { delegatedWorkload: true },
+      { internalApiUse: true },
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+    ];
+
+    for (const ctx of exemptContexts) {
+      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
+    }
+  });
+
   test("reads the claiming organization's WorkOS binding", async () => {
     const organization = await createOrganization(
       { name: 'Bound SSO Organization', external_org_id: 'org_sso_policy_fixture' },

@@ -2349,6 +2349,69 @@ describe('organization credential binding', () => {
     ).resolves.toBe(user.id);
   });
 
+  test('refuses a legacy human bearer on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const ctx: TRPCContext = {
+      ...utsCtx(user),
+      userBearerFamily: undefined,
+      credential: 'human_bearer',
+      tokenSource: null,
+    };
+
+    await expect(
+      createCaller(ctx).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationsAccess(ctx, [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  test('refuses an unwrapped personal non-interactive UTS bearer on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    const plain = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ensureOrganizationsAccess(utsCtx(user), [organization.id])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(createCaller(utsCtx(user)).memberPing({ organizationId: plain.id })).resolves.toBe(
+      user.id
+    );
+  });
+
+  test('admits exempt non-interactive credentials to an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: organization.id })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+    for (const extra of [
+      { credential: 'delegated_workload' },
+      { credential: 'service_assertion' },
+      { internalApiUse: true },
+    ] as Partial<TRPCContext>[]) {
+      const ctx: TRPCContext = {
+        ...utsCtx(user),
+        userBearerFamily: undefined,
+        credential: 'human_bearer',
+        ...extra,
+      };
+      await expect(createCaller(ctx).memberPing({ organizationId: organization.id })).resolves.toBe(
+        user.id
+      );
+    }
+  });
+
   test('refuses a signed organization when the procedure names another', async () => {
     const user = await insertTestUser({ is_admin: false });
     const signed = await ownedOrganization(user.id);

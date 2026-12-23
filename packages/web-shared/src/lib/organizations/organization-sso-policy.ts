@@ -6,7 +6,6 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
@@ -15,11 +14,14 @@ import {
   browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
@@ -402,6 +404,63 @@ export type InteractiveOrganizationSsoContext = {
 };
 
 /**
+ * The credential fields the live organization SSO admission reads. Non-interactive
+ * workload, service, and bot credentials are identified by the same markers used
+ * elsewhere in the auth layer, plus the user's bot flag.
+ */
+export type OrganizationSsoProofContext = InteractiveOrganizationSsoContext & {
+  user?: { id?: string; is_bot?: boolean };
+  botId?: string;
+  cloudAgentAuthority?: unknown;
+  delegatedWorkload?: boolean;
+  internalApiUse?: boolean;
+  credential?: string;
+};
+
+function isLegacyNonInteractiveCredential(ctx: OrganizationSsoProofContext): boolean {
+  return (
+    ctx.user?.is_bot === true ||
+    ctx.botId !== undefined ||
+    ctx.cloudAgentAuthority !== undefined ||
+    ctx.delegatedWorkload === true ||
+    ctx.internalApiUse === true ||
+    ctx.credential === 'delegated_workload' ||
+    ctx.credential === 'service_assertion'
+  );
+}
+
+/**
+ * Resolves the SSO proof a credential presents to an organization's live policy.
+ * Returns `null` only for credentials that keep grant-based admission: org-bound
+ * non-interactive UTS bearers and legacy non-interactive workload, service, or bot
+ * credentials. Interactive UTS bearers, browser sessions, unwrapped personal UTS
+ * bearers, and legacy human bearer tokens answer to the live policy; the latter two
+ * carry no verified SSO provenance and therefore present {@link NO_SSO_PROOF}.
+ */
+export function resolveOrganizationSsoProof(ctx: OrganizationSsoProofContext): SsoProof | null {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily === 'uts') {
+    if (sso !== undefined) {
+      return interactiveSsoProof({
+        amr: sso.amr,
+        tokenOrganizationId: ctx.signedOrganizationId,
+        workosOrganizationId: sso.ssoOrganizationId,
+      });
+    }
+    if (typeof ctx.signedOrganizationId === 'string') return null;
+    return NO_SSO_PROOF;
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  if (isLegacyNonInteractiveCredential(ctx)) return null;
+  return NO_SSO_PROOF;
+}
+
+/**
  * The SSO context of a personal UTS user bearer (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the
  * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in, so it
@@ -428,58 +487,22 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
  * A failed policy read refuses with a retryable 503 rather than failing open.
  */
 export async function assertOrganizationSso(
-  ctx: InteractiveOrganizationSsoContext,
+  ctx: OrganizationSsoProofContext,
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
-    let policy: EffectiveOrganizationSsoPolicy;
-    try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
-    } catch {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Organization SSO policy is unavailable',
-      });
-    }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'This organization requires SSO sign-in',
-      });
-    }
-    return;
-  }
-  let admitted: boolean;
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
+  let policy: EffectiveOrganizationSsoPolicy;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
-    });
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
   }
-  if (!admitted) {
+  if (!admitsSsoPolicy(policy, proof)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

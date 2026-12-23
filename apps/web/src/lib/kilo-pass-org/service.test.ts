@@ -40,6 +40,37 @@ const window = {
   end: new Date('2026-08-01T00:00:00.000Z'),
 };
 
+const SEAT_PRODUCT_ID = [...SEAT_PRODUCT_IDS][0] ?? 'prod_seat';
+
+function activeSeatSubscription(input: {
+  id: string;
+  quantity: number;
+  cadence: 'monthly' | 'yearly';
+  periodStart: string;
+  periodEnd: string;
+}) {
+  return {
+    id: input.id,
+    status: 'active',
+    ended_at: null,
+    items: {
+      data: [
+        {
+          id: 'si_seat',
+          quantity: input.quantity,
+          price: {
+            id: 'price_seat',
+            product: SEAT_PRODUCT_ID,
+            recurring: { interval: input.cadence === 'yearly' ? 'year' : 'month' },
+          },
+          current_period_start: Math.floor(Date.parse(input.periodStart) / 1000),
+          current_period_end: Math.floor(Date.parse(input.periodEnd) / 1000),
+        },
+      ],
+    },
+  } as unknown as Stripe.Response<Stripe.Subscription>;
+}
+
 let stripeClient: Stripe;
 beforeAll(async () => {
   stripeClient = await getStripeClient();
@@ -757,11 +788,15 @@ describe('Kilo Pass organization agreement service', () => {
       })
     );
     const subscriptionId = `sub_${crypto.randomUUID()}`;
-    jest.spyOn(stripeClient.subscriptions, 'retrieve').mockResolvedValue({
-      id: subscriptionId,
-      status: 'active',
-      ended_at: null,
-    } as Stripe.Response<Stripe.Subscription>);
+    jest.spyOn(stripeClient.subscriptions, 'retrieve').mockResolvedValue(
+      activeSeatSubscription({
+        id: subscriptionId,
+        quantity: parent.seat_count,
+        cadence: 'yearly',
+        periodStart: '2025-09-01T00:00:00.000Z',
+        periodEnd: '2026-09-01T00:00:00.000Z',
+      })
+    );
     await db.insert(organization_seats_purchases).values({
       organization_id: parent.id,
       subscription_stripe_id: subscriptionId,
@@ -880,10 +915,19 @@ describe('Kilo Pass organization agreement service', () => {
         },
       ]);
       jest.spyOn(stripeClient.subscriptions, 'retrieve').mockImplementation(async id => {
+        if (id === replacementId) {
+          return activeSeatSubscription({
+            id,
+            quantity: 8,
+            cadence: 'yearly',
+            periodStart: '2026-08-01T00:00:00.000Z',
+            periodEnd: '2027-08-01T00:00:00.000Z',
+          });
+        }
         return {
           id,
-          status: id === replacementId ? 'active' : 'canceled',
-          ended_at: id === replacementId ? null : 1785542400,
+          status: 'canceled',
+          ended_at: 1785542400,
         } as Stripe.Response<Stripe.Subscription>;
       });
 
@@ -992,7 +1036,7 @@ describe('Kilo Pass organization agreement service', () => {
     const seatItem = {
       id: 'si_seat',
       quantity: 1,
-      price: { id: 'price_seat', product: [...SEAT_PRODUCT_IDS][0] ?? 'prod_seat' },
+      price: { id: 'price_seat', product: SEAT_PRODUCT_ID },
     };
     const seatOnlyEvent = (schedule: string | null) =>
       ({

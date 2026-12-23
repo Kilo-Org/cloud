@@ -12,7 +12,6 @@ import {
 } from '@kilocode/db/schema-types';
 import type {
   KiloPassCadence,
-  KiloPassCadenceValue,
   KiloPassTier,
   KiloPassTierValue,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
@@ -89,7 +88,12 @@ import {
   scheduleOrganizationPassCapacity,
   suspendAgreementForPaymentReview,
 } from './service';
-import { getActiveKiloPassSeatSubscription } from './seat-subscription';
+import {
+  getActiveKiloPassSeatSubscription,
+  paidSeatItem,
+  periodForItem,
+  seatPurchaseSnapshot,
+} from './seat-subscription';
 import {
   activeAndFuturePhases,
   classifyCancellationSchedule,
@@ -120,24 +124,8 @@ export {
   ORGANIZATION_KILO_PASS_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 
-function intervalToCadence(
-  interval: Stripe.Price.Recurring.Interval | undefined
-): KiloPassCadenceValue {
-  if (interval === 'year') return 'yearly';
-  return 'monthly';
-}
-
 function subscriptionMetadata(subscription: Stripe.Subscription) {
   return getOrganizationKiloPassMetadata(subscription.metadata);
-}
-
-function periodForItem(item: Stripe.SubscriptionItem) {
-  if (!item.current_period_start || !item.current_period_end)
-    throw new Error(`Organization Kilo Pass item ${item.id} has no billing period`);
-  return {
-    start: new Date(item.current_period_start * 1000),
-    end: new Date(item.current_period_end * 1000),
-  };
 }
 
 function isPendingProviderItemId(itemId: string | null | undefined): boolean {
@@ -206,12 +194,6 @@ function organizationPassItem(
     boundProviderItemId,
   });
   if (!item) throw new Error(`Subscription ${subscription.id} has no Kilo Pass organization item`);
-  return item;
-}
-
-function paidSeatItem(subscription: Stripe.Subscription) {
-  const item = subscription.items.data.find(isSeatLineItem);
-  if (!item) throw new Error(`Subscription ${subscription.id} has no seat item`);
   return item;
 }
 
@@ -1045,10 +1027,7 @@ export async function createOrganizationKiloPassCheckout(input: {
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });
   if (existingPassItem) throw new Error('KILO_PASS_ORG_ALREADY_EXISTS');
   await releaseCheckoutSchedule({ subscription, organizationId: input.organizationId });
-  const seatItem = paidSeatItem(subscription);
-  const cadence = intervalToCadence(seatItem.price.recurring?.interval);
-  const paidSeats = seatItem.quantity ?? 0;
-  const period = periodForItem(seatItem);
+  const { cadence, paidSeatCount: paidSeats, period } = seatPurchaseSnapshot(subscription);
   // Read before any durable side effect: a failed read must not leave a staged fee item or an
   // agreement that blocks the retry.
   const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);

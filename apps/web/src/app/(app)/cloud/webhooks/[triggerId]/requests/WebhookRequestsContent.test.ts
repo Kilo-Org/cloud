@@ -206,6 +206,7 @@ it('renders expanded details for JSON, admin summaries, and scheduled triggers',
   )
     .replace(/&quot;/g, '"')
     .replace(/&#x27;/g, "'");
+  expect(jsonMarkup).toContain('<details open=""');
   expect(jsonMarkup).toContain('"x-test": "value"');
   expect(jsonMarkup).toContain('"hello": "world"');
 

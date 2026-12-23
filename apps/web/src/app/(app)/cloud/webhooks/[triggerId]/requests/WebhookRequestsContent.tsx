@@ -169,6 +169,7 @@ export function WebhookRequestDetails({
 
   return (
     <details
+      open={isOpen}
       className="shrink-0 overflow-auto rounded-md border p-3 open:max-h-[35%]"
       onToggle={event => setIsOpen(event.currentTarget.open)}
     >

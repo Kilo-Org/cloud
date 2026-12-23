@@ -1279,6 +1279,53 @@ process.stdout.write(JSON.stringify(event));`;
     );
   });
 
+  it('redacts emails encoded during embedded URL sanitization', () => {
+    const encodedCanary = 'canary.encoded.marker@example.invalid';
+    const rawCanary = 'canary.raw.marker@example.invalid';
+    const secret = 'canary-secret-marker-9c4e2b';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Contact https://app.kilo.ai/foo?contact=${rawCanary}&token=${secret}`,
+        attr__title: `Profile https://app.kilo.ai/foo?contact=${encodeURIComponent(encodedCanary)}&tab=1`,
+      },
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('canary.encoded.marker');
+    expect(serialized).not.toContain('canary.raw.marker');
+    expect(serialized).not.toContain('canary-secret-marker-9c4e2b');
+    expect(event.properties.$el_text).toBe(
+      'Contact https://app.kilo.ai/foo?contact=[redacted-email]'
+    );
+    expect(event.properties.attr__title).toBe(
+      'Profile https://app.kilo.ai/foo?contact=[redacted-email]&tab=1'
+    );
+  });
+
+  it('preserves retina asset filenames that contain @ while redacting nearby emails', () => {
+    const canaryEmail = 'canary.asset.marker@example.invalid';
+
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $el_text: `Loaded image@2x.png and logo@3x.webp for ${canaryEmail}`,
+        attr__src: 'logo@2x.png',
+        attr__srcset: 'logo@2x.png 2x, logo@3x.webp 3x',
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('canary.asset.marker');
+    expect(event.properties.$el_text).toBe(
+      'Loaded image@2x.png and logo@3x.webp for [redacted-email]'
+    );
+    expect(event.properties.attr__src).toBe('logo@2x.png');
+    expect(event.properties.attr__srcset).toBe('logo@2x.png 2x, logo@3x.webp 3x');
+  });
+
   it('returns unchanged events without mutating them', () => {
     const event = {
       uuid: 'test-event',

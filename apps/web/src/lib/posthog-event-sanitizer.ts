@@ -51,7 +51,8 @@ const TRAILING_CLOSERS = new Map([
 const NESTED_PATH_QUERY_PARAM = 'callbackpath';
 const MAX_NESTED_PATH_DEPTH = 4;
 const MAX_EMBEDDED_URL_DEPTH = 6;
-const EMAIL_ADDRESS_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
+const EMAIL_ADDRESS_PATTERN =
+  /[\p{L}\p{N}._%+-]+(?:@|%40)(?!\d+(?:\.\d+)?[xX]\.)[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 const REDACTED_EMAIL = '[redacted-email]';
 
 function isRecord(value: unknown): value is Properties {

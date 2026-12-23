@@ -66,10 +66,7 @@ describe('POST /api/auth/account-verification', () => {
     ['contradictory Sec-Fetch-Site cross-site', { 'sec-fetch-site': 'cross-site' }],
     ['sibling subdomain Sec-Fetch-Site same-site', { 'sec-fetch-site': 'same-site' }],
     ['direct Sec-Fetch-Site none', { 'sec-fetch-site': 'none' }],
-    [
-      'missing both Origin and Sec-Fetch-Site',
-      { origin: undefined, 'sec-fetch-site': undefined },
-    ],
+    ['missing both Origin and Sec-Fetch-Site', { origin: undefined, 'sec-fetch-site': undefined }],
   ])('rejects %s with 403 and never authenticates or calls Stytch', async (_label, headers) => {
     const response = await POST(makeRequest({ telemetryId: 'telemetry-1' }, headers));
 

@@ -138,7 +138,11 @@ import type * as BotUserService from '@/lib/bot-users/bot-user-service';
 import { generateBotUserId } from '@/lib/bot-users/types';
 import { BitbucketCodeReviewWebhookConfigurationError } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import {
+  createCallerForUser,
+  createSessionCallerForUser,
+  createUtsBearerCallerForUser,
+} from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
@@ -604,6 +608,48 @@ describe('codeReviewRouter.listForUser budget', () => {
         message: 'Your code reviews took too long to load. Try again.',
       });
     } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
+describe('codeReviewRouter.listForUser organization scope enforcement', () => {
+  it('rejects organization-bound credentials from listing personal code reviews while allowing personal credentials', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'list-for-user-org-scope@example.com',
+      google_user_name: 'List For User Org Scope',
+      is_admin: false,
+    });
+    const org = await createTestOrganization('List For User Scope Org', user.id, 0, {}, false);
+    const [personalReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues(user.id, 'completed'))
+      .returning();
+
+    try {
+      const orgScopedCaller = await createUtsBearerCallerForUser(user.id, {
+        signedOrganizationId: org.id,
+      });
+
+      await expect(orgScopedCaller.codeReviews.listForUser({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+
+      const personalCaller = await createCallerForUser(user.id);
+      const result = await personalCaller.codeReviews.listForUser({});
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.reviews.map(review => review.id)).toContain(personalReview.id);
+      }
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, personalReview.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, org.id));
+      await db.delete(organizations).where(eq(organizations.id, org.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
   });

@@ -1114,6 +1114,120 @@ describe('public session route', () => {
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
+  it('returns shared metadata with a hosted snapshot when requested', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    const cloudAgentSessionId = 'workspace_test_hosted_share';
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${sessionId}`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            deleted: false,
+            position: 2,
+            revision: 4,
+          });
+        }
+        if (url.pathname === `/v1/sessions/${sessionId}/entities`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            revision: 4,
+            position: 2,
+            next: null,
+            entities: [
+              {
+                kind: 'session',
+                id: sessionId,
+                revision: 4,
+                value: {
+                  id: sessionId,
+                  origin: { directory: '/workspace' },
+                  title: 'Published title',
+                  time: { created: 1, updated: 2 },
+                },
+              },
+              {
+                kind: 'message',
+                id: 'msg_published',
+                revision: 4,
+                value: {
+                  seq: 0,
+                  message: {
+                    id: 'msg_published',
+                    type: 'user',
+                    time: { created: 10 },
+                    text: 'published',
+                  },
+                },
+              },
+              {
+                kind: 'message-part',
+                id: 'msg_published/0',
+                revision: 4,
+                value: {
+                  messageID: 'msg_published',
+                  ordinal: 0,
+                  position: 1,
+                  part: { type: 'text', text: 'published' },
+                },
+              },
+            ],
+          });
+        }
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      },
+    } as unknown as Fetcher;
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const sharedRow = {
+      sessionId,
+      kiloUserId: 'usr_123',
+      organizationId: null,
+      cloudAgentSessionId,
+      ownerName: 'Shared owner',
+      createdAt: '2026-08-19T09:00:00.000Z',
+    };
+    selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sharedRow])
+      .mockResolvedValueOnce([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId,
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+      frozenTitle: 'Published title',
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = (await response.json()) as {
+      metadata: Record<string, unknown>;
+      snapshot: { info: Record<string, unknown>; messages: { info: { id: string } }[] };
+    };
+    expect(body.metadata).toEqual({
+      success: true,
+      title: 'Published title',
+      owner_name: 'Shared owner',
+      git_url: null,
+      git_branch: null,
+      created_at: '2026-08-19T09:00:00.000Z',
+    });
+    expect(body.snapshot.info).toEqual({ id: sessionId });
+    expect(body.snapshot.messages.map(message => message.info.id)).toEqual(['msg_published']);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
   it('returns shared metadata alongside an unavailable hosted transcript when requested', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);

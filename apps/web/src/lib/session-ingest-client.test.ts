@@ -1078,6 +1078,27 @@ describe('fetchSharedSessionWithMetadata', () => {
     expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain('secret.share.jwt.token');
   });
 
+  it('falls back to metadata when the combined response fails mid-stream', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.reject(new SyntaxError('Unexpected end of JSON input')),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(metadata) });
+    });
+
+    const shared = await fetchSharedSessionWithMetadata('share.jwt.token');
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(shared?.metadata.ownerName).toBe('Sam');
+    expect(shared?.snapshot).toBeNull();
+    expect(shared?.transcriptUnavailable).toBe(true);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('falls back for an older worker transcript-unavailable 503 without metadata', async () => {
     mockFetch.mockImplementation((url: string) => {
       if (url.includes('include_metadata=1')) {
@@ -1876,6 +1897,41 @@ describe('bounded upstream budget', () => {
         }))
       )
     );
+  });
+
+  it('shares one upstream budget across a sequential metadata fallback', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('include_metadata=1')) {
+        return new Promise(resolve => {
+          setTimeout(() => {
+            resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve({ info: {}, messages: [] }),
+            } as Response);
+          }, 5_000);
+        });
+      }
+      return new Promise<Response>(() => {});
+    });
+
+    const outcome = fetchSharedSessionWithMetadata('share.jwt.token').then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 5_000 - 1);
+    expect(settled).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('bounds signing a page credential before starting the fetch', async () => {

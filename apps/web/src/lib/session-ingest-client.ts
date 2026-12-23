@@ -796,14 +796,15 @@ export type SharedSessionMetadata = {
  * or Sentry context.
  */
 export async function fetchSharedSessionMetadata(
-  shareToken: string
+  shareToken: string,
+  budgetMs?: number
 ): Promise<SharedSessionMetadata | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' });
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, budgetMs);
 
   if (response.status === 404) {
     return null;
@@ -884,6 +885,20 @@ export type SharedSessionWithMetadata = {
 };
 
 /**
+ * Resolve a share's identity without its transcript when a transcript read
+ * failed, so the viewer still renders the session with the transcript marked
+ * unavailable. `budgetMs` is what is left of the caller's one upstream budget.
+ */
+async function resolveSharedSessionMetadataFallback(
+  shareToken: string,
+  budgetMs: number
+): Promise<SharedSessionWithMetadata | null> {
+  const metadata = await fetchSharedSessionMetadata(shareToken, budgetMs);
+  if (!metadata) return null;
+  return { metadata, snapshot: null, transcriptUnavailable: true };
+}
+
+/**
  * Read a public share's metadata and snapshot in one worker request.
  *
  * Returns null when the token names no live share. A valid share whose
@@ -899,8 +914,14 @@ export async function fetchSharedSessionWithMetadata(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
+  // One upstream budget covers the combined read and any fallback /metadata
+  // read it needs, so a rolling-deploy fallback never spends two full budgets
+  // and trips the control-plane procedure deadline.
+  const startedAt = Date.now();
+  const remainingBudgetMs = (): number =>
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt));
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}?include_metadata=1`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' });
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
 
   if (response.status === 404) {
     return null;
@@ -924,9 +945,7 @@ export async function fetchSharedSessionWithMetadata(
         // metadata; fall back to resolving the share's identity separately so
         // the viewer can still render it. Other 503s (such as a failed share
         // lookup) report without a second request.
-        const metadata = await fetchSharedSessionMetadata(shareToken);
-        if (!metadata) return null;
-        return { metadata, snapshot: null, transcriptUnavailable: true };
+        return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
       }
     }
     const error = new Error(
@@ -939,7 +958,16 @@ export async function fetchSharedSessionWithMetadata(
     throw error;
   }
 
-  const body = await response.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    // On the pre-cutover DO path the worker sends 200 as soon as the transcript
+    // stream exists, so a mid-stream read failure rejects the body after the
+    // headers. Resolve the share's identity separately so a valid capability
+    // still renders with the transcript marked unavailable.
+    return await resolveSharedSessionMetadataFallback(shareToken, remainingBudgetMs());
+  }
   if (
     typeof body === 'object' &&
     body !== null &&
@@ -972,7 +1000,7 @@ export async function fetchSharedSessionWithMetadata(
     });
     throw error;
   }
-  const metadata = await fetchSharedSessionMetadata(shareToken);
+  const metadata = await fetchSharedSessionMetadata(shareToken, remainingBudgetMs());
   if (!metadata) return null;
   return { metadata, snapshot: parsedSnapshot.data, transcriptUnavailable: false };
 }

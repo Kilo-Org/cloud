@@ -88,6 +88,7 @@ import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/st
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
 import { createOrReuseKiloPassCheckoutSession } from '@/lib/kilo-pass/checkout-session';
+import { buildKiloPassCheckoutMetadata } from '@/lib/kilo-pass/checkout-metadata';
 import {
   hasPaidScheduledChangeInvoice,
   invoiceMatchesScheduledChangeId,
@@ -1369,14 +1370,13 @@ export async function createPersonalKiloPassCheckoutSession(params: {
     deps,
   });
 
-  const productMetadata = {
-    type: 'kilo-pass',
+  const productMetadata = buildKiloPassCheckoutMetadata({
     kiloUserId: params.kiloUserId,
     tier: params.tier,
     cadence: params.cadence,
     affiliateTrackingId: params.affiliateTrackingId,
-    paid_credit_policy: paidCreditTerms,
-  };
+    paidCreditPolicy: paidCreditTerms,
+  });
   const sessionMetadata = mergeServiceFeeCommercialMetadata(
     productMetadata,
     prepared.commercialMetadata
@@ -2997,14 +2997,13 @@ export const kiloPassRouter = createTRPCRouter({
       const priceId = getStripePriceIdForKiloPass({ tier, cadence });
       const attribution = await getAffiliateAttribution(ctx.user.id, 'impact');
       const paidCreditTerms = getPaidCreditTerms('pass');
-      const sessionMetadata = {
-        type: 'kilo-pass',
+      const sessionMetadata = buildKiloPassCheckoutMetadata({
         kiloUserId: ctx.user.id,
         tier,
         cadence,
         affiliateTrackingId: attribution?.tracking_id ?? '',
-        paid_credit_policy: paidCreditTerms,
-      };
+        paidCreditPolicy: paidCreditTerms,
+      });
 
       await assertChargeAllowed({
         userId: ctx.user.id,

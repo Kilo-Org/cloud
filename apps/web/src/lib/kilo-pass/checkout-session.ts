@@ -5,6 +5,7 @@ import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/stat
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/checkout';
+import { checkoutSessionMatchesProductMetadata } from '@/lib/kilo-pass/checkout-metadata';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { kiloPassCheckoutLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { TRPCError } from '@trpc/server';
@@ -34,14 +35,6 @@ type CreateOrReuseKiloPassCheckoutSessionParams = {
 
 const STRIPE_CHECKOUT_TIMEOUT_MS = 10_000;
 const MAX_STRIPE_PAGES = 3;
-const PRODUCT_METADATA_KEYS = [
-  'tier',
-  'cadence',
-  'kiloclawHostingPlan',
-  'kiloclawInstanceId',
-  'kiloclawPriceVersion',
-  'paid_credit_policy',
-] as const;
 
 const ACTIVE_SUBSCRIPTION_MESSAGE = 'You already have an active Kilo Pass subscription.';
 const UNPAID_INVOICE_SUBSCRIPTION_MESSAGE =
@@ -297,7 +290,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
   const isUserKiloPassSession = (session: Stripe.Checkout.Session) =>
     session.metadata?.type === 'kilo-pass' && session.metadata.kiloUserId === params.userId;
   const matchesRequestedProduct = (session: Stripe.Checkout.Session) =>
-    PRODUCT_METADATA_KEYS.every(key => session.metadata?.[key] === params.metadata[key]);
+    checkoutSessionMatchesProductMetadata(session.metadata, params.metadata);
   let checkoutCursor: string | undefined;
   let checkoutPageCount = 0;
   let reusableSession: Stripe.Checkout.Session | undefined;

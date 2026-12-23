@@ -598,14 +598,34 @@ describe('TextPartRenderer streaming coalescing', () => {
   });
 
   it('cancels a pending timer on unmount', async () => {
-    let parseCount = 0;
-    await withMountedRoot(async rerender => {
-      await rerender(React.createElement(TextPartRenderer, { text: 'first', isStreaming: true }));
-      await rerender(React.createElement(TextPartRenderer, { text: 'second', isStreaming: true }));
-      parseCount = mockMarkdownRenders.mock.calls.length;
-    });
+    const originalSetTimeout = globalThis.setTimeout;
+    const scheduledTimers: ReturnType<typeof setTimeout>[] = [];
+    const setTimeoutSpy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) => {
+        const timer = originalSetTimeout(callback, delay, ...args);
+        if (delay === 64) scheduledTimers.push(timer);
+        return timer;
+      });
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    try {
+      await withMountedRoot(async rerender => {
+        await rerender(React.createElement(TextPartRenderer, { text: 'first', isStreaming: true }));
+        await rerender(
+          React.createElement(TextPartRenderer, { text: 'second', isStreaming: true })
+        );
+      });
+
+      expect(scheduledTimers).toHaveLength(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(scheduledTimers[0]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
 
     await advanceTimers(500);
-    expect(mockMarkdownRenders).toHaveBeenCalledTimes(parseCount);
+    expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+    expect(mockMarkdownRenders).toHaveBeenLastCalledWith('first');
   });
 });

@@ -76,9 +76,9 @@ function parseIPv6CIDR(cidr: string): ParsedIPv6Range | null {
   return { maskedAddr: addr & mask, mask };
 }
 
-// --- Parsed ranges (computed once at module evaluation) ---
+// --- Canonical Cloudflare ranges (from https://api.cloudflare.com/client/v4/ips) ---
 
-const IPV4_RANGES = [
+export const CLOUDFLARE_IPV4_RANGES = [
   '173.245.48.0/20',
   '103.21.244.0/22',
   '103.22.200.0/22',
@@ -94,12 +94,9 @@ const IPV4_RANGES = [
   '104.24.0.0/14',
   '172.64.0.0/13',
   '131.0.72.0/22',
-].flatMap(cidr => {
-  const parsed = parseIPv4CIDR(cidr);
-  return parsed ? [parsed] : [];
-});
+];
 
-const IPV6_RANGES = [
+export const CLOUDFLARE_IPV6_RANGES = [
   '2400:cb00::/32',
   '2606:4700::/32',
   '2803:f800::/32',
@@ -107,7 +104,16 @@ const IPV6_RANGES = [
   '2405:8100::/32',
   '2a06:98c0::/29',
   '2c0f:f248::/32',
-].flatMap(cidr => {
+];
+
+// --- Parsed ranges (computed once at module evaluation) ---
+
+const IPV4_RANGES = CLOUDFLARE_IPV4_RANGES.flatMap(cidr => {
+  const parsed = parseIPv4CIDR(cidr);
+  return parsed ? [parsed] : [];
+});
+
+const IPV6_RANGES = CLOUDFLARE_IPV6_RANGES.flatMap(cidr => {
   const parsed = parseIPv6CIDR(cidr);
   return parsed ? [parsed] : [];
 });

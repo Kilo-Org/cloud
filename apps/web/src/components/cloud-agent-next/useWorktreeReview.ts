@@ -58,23 +58,60 @@ const WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS = [1_000, 3_000];
 const WORKTREE_REVIEW_SESSION_STALE_TIME_MS = 30_000;
 const WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES = 6;
 
-function createConcurrencyLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+type ConcurrencyLimiter = <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
+
+function createAbortError(): Error {
+  const error = new Error('Concurrency-limited task was cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
   const normalizedLimit = Number.isNaN(limit) ? 1 : Math.max(1, Math.floor(limit));
   let active = 0;
-  const waiting: Array<() => void> = [];
+  type Waiter = {
+    start: () => void;
+  };
+  const waiting: Waiter[] = [];
   const grantNextSlot = () => {
     while (active < normalizedLimit && waiting.length > 0) {
       active += 1;
-      waiting.shift()?.();
+      waiting.shift()?.start();
     }
   };
-  return async function runLimited<T>(task: () => Promise<T>): Promise<T> {
+  return async function runLimited<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw createAbortError();
     if (active >= normalizedLimit) {
-      await new Promise<void>(resolve => waiting.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const index = waiting.indexOf(waiter);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(createAbortError());
+        };
+        const waiter: Waiter = {
+          start: () => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          },
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        waiting.push(waiter);
+      });
+      if (signal?.aborted) {
+        active -= 1;
+        grantNextSlot();
+        throw createAbortError();
+      }
     } else {
       active += 1;
     }
     try {
+      if (signal?.aborted) throw createAbortError();
       return await task();
     } finally {
       active -= 1;
@@ -157,6 +194,9 @@ export function useWorktreeReview({
   const deletingRef = useRef(deletingSessionIds);
   deletingRef.current = deletingSessionIds;
   const [store] = useState(() => createWorktreeReviewStore(createWorktreeReviewPersistence()));
+  const [verificationLimiter] = useState(() =>
+    createConcurrencyLimiter(WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES)
+  );
   const drafts = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const scope = useMemo<WorktreeReviewScope | null>(
     () =>
@@ -498,6 +538,8 @@ export function useWorktreeReview({
     if (!isOpen || !scope || hydration !== 'ready') return;
 
     let cancelled = false;
+    const aborter = new AbortController();
+    const cancellationError = createAbortError();
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const pendingRetries: Array<(retry: boolean) => void> = [];
     const started = new Map<string, string>();
@@ -563,9 +605,6 @@ export function useWorktreeReview({
       group.entries.push({ comment, commentId: comment.id, signature, capture });
     }
 
-    const runLimitedVerification = createConcurrencyLimiter(
-      WORKTREE_REVIEW_MAX_CONCURRENT_FILE_FETCHES
-    );
     for (const group of groups.values()) {
       void (async () => {
         let active: Entry[] = group.entries;
@@ -581,15 +620,33 @@ export function useWorktreeReview({
           active = currentEntries;
           if (active.length === 0) return;
           const snapshot = group.snapshot;
-          const results = await runLimitedVerification(() =>
-            verifyWorktreeReviewComments({
+          const results = await verificationLimiter(() => {
+            if (cancelled || aborter.signal.aborted) {
+              return Promise.resolve(
+                active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+              );
+            }
+            const hasCurrentEntry = active.some(entry =>
+              stillCurrent(entry.commentId, entry.signature, entry.capture)
+            );
+            if (!hasCurrentEntry) {
+              return Promise.resolve(
+                active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+              );
+            }
+            return verifyWorktreeReviewComments({
               comments: active.map(entry => entry.comment),
               scope,
               snapshotForSource: () => snapshot,
               snapshotIndex: snapshotIndex?.snapshot === snapshot ? snapshotIndex : null,
-              fetchFile: input => fetchFileRef.current(input.sourceCloudAgentSessionId, input),
-            })
-          ).catch(() => active.map((): WorktreeReviewVerification => ({ status: 'unverified' })));
+              fetchFile: input => {
+                if (cancelled || aborter.signal.aborted) throw cancellationError;
+                return fetchFileRef.current(input.sourceCloudAgentSessionId, input);
+              },
+            });
+          }, aborter.signal).catch(() =>
+            active.map((): WorktreeReviewVerification => ({ status: 'unverified' }))
+          );
           const retryEntries: Entry[] = [];
           const appliedUpdates: Array<{
             dispatched: WorktreeReviewComment;
@@ -664,6 +721,7 @@ export function useWorktreeReview({
 
     return () => {
       cancelled = true;
+      aborter.abort();
       for (const timer of timers) clearTimeout(timer);
       for (const resolve of pendingRetries) resolve(false);
       for (const [id, signature] of started) releaseInflight(id, signature);

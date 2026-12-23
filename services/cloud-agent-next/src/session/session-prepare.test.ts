@@ -47,7 +47,10 @@ import type * as SecretsModule from '../secrets.js';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
-import { mergeProfileConfiguration } from '@kilocode/cloud-agent-profile';
+import {
+  mergeExplicitProfileConfiguration,
+  mergeProfileConfiguration,
+} from '@kilocode/cloud-agent-profile';
 import {
   assertSessionOperationIdentity,
   createSessionWithLedger,
@@ -57,6 +60,7 @@ import {
   SESSION_CREATE_DROPPED_ALLOCATION_KEY,
   SESSION_CREATE_ABANDONED_OUTCOME_CODE,
   SESSION_CREATE_SAVED_ALLOCATION_KEY,
+  SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY,
   SESSION_CREATE_FINALIZATION_VERSION_KEY,
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
   SESSION_CREATE_TOMBSTONED_IDS_KEY,
@@ -247,6 +251,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => {
     getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
     loadEnvironmentForSession: vi.fn().mockResolvedValue({ status: 'none' }),
     mergeProfileConfiguration: vi.fn(),
+    mergeExplicitProfileConfiguration: vi.fn(),
   };
 });
 
@@ -613,27 +618,119 @@ describe('stale environment revision admission', () => {
     expect(admitOperationMock).not.toHaveBeenCalled();
   });
 
-  it('allows a stale selection to replay a completed create without using the resolved environment', async () => {
-    const request = staleEnvironmentRequest();
+  it('allows a stale completed replay after an environment command edit', async () => {
+    const original = {
+      ...staleEnvironmentRequest(),
+      profile: {
+        resolved: { setupCommands: ['pnpm old-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const retried = {
+      ...staleEnvironmentRequest(),
+      profile: {
+        resolved: { setupCommands: ['pnpm new-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const originalFingerprint = await sessionCreateIntentFingerprint(original);
+    expect(await sessionCreateIntentFingerprint(retried)).not.toBe(originalFingerprint);
     const row = makeLedgerRow({
       status: 'completed',
       canonical_result: {
         cloudAgentSessionId: WORKSPACE_SESSION_ID,
         kiloSessionId: KILO_SESSION_ID,
-        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: originalFingerprint,
+        [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+          original,
+          false,
+          { clientDeclaredProfileOnly: true }
+        ),
       },
     });
     const doStub = makeDoStub();
     getPgDbMock.mockReturnValue(makeDb([[row], []]));
     admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
 
-    await expect(runCreate(makeContext(doStub), request)).resolves.toEqual({
+    await expect(runCreate(makeContext(doStub), retried)).resolves.toEqual({
       cloudAgentSessionId: WORKSPACE_SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
       replayed: true,
     });
     expect(generateSessionIdMock).not.toHaveBeenCalled();
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale completed replay when the client intent changed', async () => {
+    const original = {
+      ...staleEnvironmentRequest(),
+      profile: {
+        resolved: { setupCommands: ['pnpm old-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const changed = {
+      ...staleEnvironmentRequest(),
+      initialTurn: { type: 'prompt' as const, prompt: 'Changed prompt' },
+      profile: {
+        resolved: { setupCommands: ['pnpm new-env-setup'], environmentSetupCommandCount: 1 },
+      },
+    };
+    const row = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(original),
+        [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+          original,
+          false,
+          { clientDeclaredProfileOnly: true }
+        ),
+      },
+    });
+    const doStub = makeDoStub();
+    getPgDbMock.mockReturnValue(makeDb([[row], []]));
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+
+    await expect(runCreate(makeContext(doStub), changed)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'session_create_intent_conflict',
+    });
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  it('records the environment replay fingerprint at admission and progress', async () => {
+    const request = {
+      ...staleEnvironmentRequest(),
+      environment: {
+        ...staleEnvironmentRequest().environment!,
+        configurationRevision: 4,
+      },
+    };
+    getPgDbMock.mockReturnValue(makeDb([]));
+    admitOperationMock.mockImplementationOnce(
+      async (_db: unknown, admitted: { initialCanonicalResult: Record<string, unknown> }) => ({
+        admission: 'admitted' as const,
+        row: makeLedgerRow({
+          status: 'admitted',
+          canonical_result: admitted.initialCanonicalResult,
+        }),
+      })
+    );
+    const doStub = makeDoStub();
+
+    await runCreate(makeContext(doStub), request);
+
+    const admitted = admitOperationMock.mock.calls[0]?.[1] as {
+      initialCanonicalResult: Record<string, unknown>;
+    };
+    expect(admitted.initialCanonicalResult).toHaveProperty(
+      SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY,
+      await sessionCreateIntentFingerprint(request, false, { clientDeclaredProfileOnly: true })
+    );
+    const progress = recordOperationProgressMock.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(progress).toHaveProperty(
+      SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY,
+      await sessionCreateIntentFingerprint(request, false, { clientDeclaredProfileOnly: true })
+    );
   });
 
   it('discards a freshly admitted stale row when a completed row expires before admission', async () => {
@@ -4902,6 +4999,9 @@ describe('createSessionWithLedger admission ladder', () => {
       vi.mocked(mergeProfileConfiguration).mockResolvedValue({
         setupCommands: ['pnpm build'],
       });
+      vi.mocked(mergeExplicitProfileConfiguration).mockResolvedValue({
+        setupCommands: ['pnpm build'],
+      });
       admitOperationMock.mockResolvedValueOnce({
         admission: 'duplicate_settled',
         row: makeLedgerRow({
@@ -4932,13 +5032,14 @@ describe('createSessionWithLedger admission ladder', () => {
       const childCall = doStub.recordChild.mock.calls.at(-1)?.[0];
       expect(childCall).not.toHaveProperty('worktreeId');
       if (input.profile?.id) {
-        expect(mergeProfileConfiguration).toHaveBeenCalledWith(
+        expect(mergeExplicitProfileConfiguration).toHaveBeenCalledWith(
           expect.anything(),
           expect.objectContaining({ profileId: input.profile.id, environment: undefined })
         );
       } else {
-        expect(mergeProfileConfiguration).not.toHaveBeenCalled();
+        expect(mergeExplicitProfileConfiguration).not.toHaveBeenCalled();
       }
+      expect(mergeProfileConfiguration).not.toHaveBeenCalled();
     }
   );
 
@@ -5025,6 +5126,7 @@ describe('createSessionWithLedger admission ladder', () => {
     'rejects a legacy scoped child fingerprint when $name changed',
     async ({ change }) => {
       vi.mocked(mergeProfileConfiguration).mockResolvedValue({});
+      vi.mocked(mergeExplicitProfileConfiguration).mockResolvedValue({});
       const input = scopedChildRequest();
       const legacyFingerprint = await sessionCreateIntentFingerprint({
         ...input,

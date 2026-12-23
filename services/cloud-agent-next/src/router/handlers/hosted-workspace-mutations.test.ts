@@ -252,6 +252,10 @@ describe('createHostedWorkspace profile preflight', () => {
       resolvedProfileId: validProfile.id,
       setupCommands: ['pnpm install'],
     });
+    mocks.mergeExplicitProfileConfiguration.mockResolvedValue({
+      resolvedProfileId: validProfile.id,
+      setupCommands: ['pnpm install'],
+    });
     mocks.loadEnvironmentForSession.mockResolvedValue({ status: 'none' });
     mocks.getBuiltinAgentSettings.mockResolvedValue({});
     mocks.getCloudAgentUserSettings.mockResolvedValue({
@@ -330,13 +334,14 @@ describe('createHostedWorkspace profile preflight', () => {
 
     await caller.createHostedWorkspace(input);
 
-    expect(mocks.mergeProfileConfiguration).toHaveBeenCalledWith(
+    expect(mocks.mergeExplicitProfileConfiguration).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         profileId: validProfile.id,
         owner: { type: 'user', id: context.userId },
       })
     );
+    expect(mocks.mergeProfileConfiguration).not.toHaveBeenCalled();
     expect(mocks.createSessionWithLedger).toHaveBeenCalledWith(
       expect.objectContaining({
         profile: expect.objectContaining({
@@ -351,10 +356,12 @@ describe('createHostedWorkspace profile preflight', () => {
   });
 
   it('rejects an explicit profile that is not accessible to the caller before registration', async () => {
-    const { mergeProfileConfiguration } = await vi.importActual<typeof CloudAgentProfile>(
+    const { mergeExplicitProfileConfiguration } = await vi.importActual<typeof CloudAgentProfile>(
       '@kilocode/cloud-agent-profile'
     );
-    mocks.mergeProfileConfiguration.mockImplementationOnce(mergeProfileConfiguration);
+    mocks.mergeExplicitProfileConfiguration.mockImplementationOnce(
+      mergeExplicitProfileConfiguration
+    );
     mocks.getPgDb.mockReturnValue(sequenceDb([]));
     const input = CreateHostedWorkspaceInput.parse({ ...validCreate, profile: validProfile });
     const caller = appRouter.createCaller(context);
@@ -363,7 +370,7 @@ describe('createHostedWorkspace profile preflight', () => {
       code: 'NOT_FOUND',
       message: `Profile '${validProfile.id}' not found`,
     });
-    expect(mocks.mergeProfileConfiguration).toHaveBeenCalledWith(
+    expect(mocks.mergeExplicitProfileConfiguration).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         profileId: validProfile.id,

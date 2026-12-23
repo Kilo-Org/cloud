@@ -640,7 +640,7 @@ describe('session creation preflight', () => {
     }
   );
 
-  it('resolves an explicit profile for a non-approved origin', async () => {
+  it('resolves an explicit profile for a non-approved origin with the explicit merge', async () => {
     await preflightSessionCreation(
       request({
         profile: { id: '123e4567-e89b-12d3-a456-426614174011' },
@@ -650,7 +650,8 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledOnce();
+    expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledOnce();
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('accepts a built-in mode without resolved runtime agents', async () => {
@@ -1054,10 +1055,11 @@ describe('session creation preflight', () => {
         );
 
         expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
-        expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+        expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
           db,
           expect.objectContaining({ environment: undefined })
         );
+        expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
         expect(resolved.environment).toBeUndefined();
       }
     );

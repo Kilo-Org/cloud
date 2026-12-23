@@ -317,7 +317,7 @@ async function resolveProfileForSessionCreateRequest(
 
   try {
     const merge =
-      environment !== undefined && policy.defaultProfileResolution === 'explicit-profile-only'
+      policy.defaultProfileResolution === 'explicit-profile-only'
         ? mergeExplicitProfileConfiguration
         : mergeProfileConfiguration;
     return await merge(db ?? getPgDb(ctx.env), {

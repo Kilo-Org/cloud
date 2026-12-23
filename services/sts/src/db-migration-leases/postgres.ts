@@ -18,6 +18,12 @@ import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
  */
 export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
 
+/**
+ * Bound on closing a lease client in the `finally` blocks. A stalled TCP teardown must not wedge a
+ * migration lease slot or stall serial Durable Object alarms after the lease outcome is known.
+ */
+export const DB_LEASE_CLOSE_TIMEOUT_MS = 1_000;
+
 export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
 
 /**
@@ -266,6 +272,51 @@ function stepBudget(deadlineMs?: number): number {
   return Math.min(remaining, DB_MIGRATION_LEASE_STEP_TIMEOUT_MS);
 }
 
+/** Structural view of the socket stream `pg.Client` holds, independent of `@types/pg` version. */
+type ClosableLeaseClient = pg.Client & {
+  readonly connection?: { readonly stream?: { destroy?: () => void } } | undefined;
+};
+
+/**
+ * Closes a lease client without letting a stalled teardown outlive the lease outcome. If
+ * `client.end()` does not settle within `DB_LEASE_CLOSE_TIMEOUT_MS`, force-destroy the underlying
+ * stream without emitting an error event. Close failures, synchronous or asynchronous, are
+ * swallowed so they cannot mask the already-determined outcome.
+ */
+async function closeClient(client: pg.Client | null): Promise<void> {
+  if (client === null) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const ending = (() => {
+    try {
+      return Promise.resolve(client.end());
+    } catch {
+      return Promise.resolve();
+    }
+  })();
+  // Attach the rejection handler before racing so a rejection arriving after the timeout is still
+  // observed and cannot surface as an unhandled rejection.
+  const closed = ending.then(
+    () => undefined,
+    () => undefined
+  );
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, DB_LEASE_CLOSE_TIMEOUT_MS);
+  });
+  await Promise.race([closed, deadline]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (timedOut) {
+    try {
+      (client as ClosableLeaseClient).connection?.stream?.destroy?.();
+    } catch {
+      // Best-effort teardown: the lease outcome has already been determined.
+    }
+  }
+}
+
 /**
  * One query bounded by its own read timeout, recomputed from the absolute deadline after the
  * connect: `pg` reads `query_timeout` from each query config, which its type declarations omit.
@@ -462,7 +513,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
     } catch (error) {
       return classifyDbError(error);
     } finally {
-      await client?.end().catch(() => undefined);
+      await closeClient(client);
     }
   }
 
@@ -520,7 +571,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
         detail: classified.detail,
       };
     } finally {
-      await client?.end().catch(() => undefined);
+      await closeClient(client);
     }
   }
 }

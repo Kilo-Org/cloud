@@ -24,6 +24,7 @@ import {
   MINTING_FOLDER,
 } from '../../src/constants';
 import {
+  DB_LEASE_CLOSE_TIMEOUT_MS,
   DB_LEASE_QUERY_TIMEOUT_MS,
   PgDbMigrationClient,
   classifyDbError,
@@ -2678,6 +2679,157 @@ describe('PgDbMigrationClient error classification', () => {
       );
       expect(create?.values[3]).toBe('readonly');
       expect(create?.values[4]).toBe('60000');
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  const stalledConnection: DbMigrationIssuerConnection = {
+    mode: 'direct',
+    host: '127.0.0.1',
+    port: 5432,
+    database: 'postgres',
+    user: 'kilo_lease_issuer',
+    password: 'issuer-password',
+  };
+
+  async function createLeaseParams() {
+    return {
+      roleName: 'kilo_mig_42_ab12cd34ef56',
+      passwordVerifier: await scramVerifier('issuer-password'),
+      validUntil: new Date(),
+      target: 'app' as const,
+    };
+  }
+
+  function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`operation did not settle within ${ms}ms`)), ms);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
+  function stubClient(client: {
+    connect: () => Promise<void>;
+    query: (config: { text: string; values?: string[] }) => Promise<{ rows: unknown[] }>;
+    end: () => Promise<void>;
+    connection: { stream: { destroy: () => void } };
+  }) {
+    PgDbMigrationClient.createClient = async () =>
+      client as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+  }
+
+  it('bounds createLease cleanup when client.end() never settles after success', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async () => ({ rows: [] }),
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().createLease(stalledConnection, await createLeaseParams()),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome).toEqual({ status: 'ok' });
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('bounds createLease cleanup when client.end() never settles after an error', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async config => {
+        if (config.text.startsWith('SELECT kilo_mig_lease.create_lease')) {
+          throw new Error('write failed');
+        }
+        return { rows: [] };
+      },
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().createLease(stalledConnection, await createLeaseParams()),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome.status).toBe('unavailable');
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('bounds dropLease cleanup when client.end() never settles', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    stubClient({
+      connect: async () => {},
+      query: async config => {
+        if (config.text.includes('drop_lease($1) AS outcome')) {
+          return { rows: [{ outcome: 'dropped' }] };
+        }
+        return { rows: [] };
+      },
+      end: () => new Promise<void>(() => {}),
+      connection: { stream: { destroy } },
+    });
+    try {
+      const outcome = await settleWithin(
+        new PgDbMigrationClient().dropLease(stalledConnection, 'kilo_mig_42_ab12cd34ef56'),
+        DB_LEASE_CLOSE_TIMEOUT_MS * 3
+      );
+      expect(outcome).toEqual({ status: 'dropped' });
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledWith();
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('does not destroy the stream when client.end() settles cleanly or throws synchronously', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const destroy = vi.fn();
+    const ended = vi.fn(async () => {});
+    stubClient({
+      connect: async () => {},
+      query: async () => ({ rows: [] }),
+      end: ended,
+      connection: { stream: { destroy } },
+    });
+    try {
+      const client = new PgDbMigrationClient();
+      expect(await client.createLease(stalledConnection, await createLeaseParams())).toEqual({
+        status: 'ok',
+      });
+      expect(ended).toHaveBeenCalledTimes(1);
+      expect(destroy).not.toHaveBeenCalled();
+
+      stubClient({
+        connect: async () => {},
+        query: async () => ({ rows: [] }),
+        end: () => {
+          throw new Error('synchronous close failure');
+        },
+        connection: { stream: { destroy } },
+      });
+      expect(await client.createLease(stalledConnection, await createLeaseParams())).toEqual({
+        status: 'ok',
+      });
+      expect(destroy).not.toHaveBeenCalled();
     } finally {
       PgDbMigrationClient.createClient = original;
     }

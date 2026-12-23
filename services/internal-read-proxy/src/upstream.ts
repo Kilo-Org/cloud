@@ -525,20 +525,20 @@ export function isClosingDelimiterQuote(
     if (
       EQUALS_EXTRA_KEY_RE.test(key) ||
       /(?:^|[_.-])session(?:$|[_.-])/i.test(key) ||
-      /(?:^|[_.-])(?:session|Session)(?=[A-Z])/.test(key) ||
-      /(?:^|[_.-])SESSION(?=[A-Z][a-z])/.test(key) ||
-      /[a-z0-9](?:Session|SESSION)(?:$|[A-Z_.-])/.test(key)
+      /(?:^|[_.-])(?:session|Session)(?=[A-Z0-9])/.test(key) ||
+      /(?:^|[_.-])SESSION(?=[A-Z][a-z]|[0-9])/.test(key) ||
+      /[a-z0-9](?:Session|SESSION)(?:$|[A-Z0-9_.-])/.test(key)
     ) {
       return true;
     }
     if (!isSensitiveFieldKey(key)) return false;
-    // If matched only via a short 3-letter token (`jwt`/`dsn`/`pat`), require a word, acronym, or camelCase boundary.
+    // If matched only via a short 3-letter token (`jwt`/`dsn`/`pat`), require a word, acronym, digit, or camelCase boundary.
     if (/(?:jwt|dsn|pat)/i.test(key)) {
       const hasBoundedShort =
         /(?:^|[_.-])(?:jwt|dsn|pat)(?:$|[_.-])/i.test(key) ||
-        /(?:^|[_.-])(?:jwt|dsn|pat|Jwt|Dsn|Pat)(?=[A-Z])/.test(key) ||
-        /(?:^|[_.-])(?:JWT|DSN|PAT)(?=[A-Z][a-z])/.test(key) ||
-        /[a-z0-9](?:Jwt|Dsn|Pat|JWT|DSN|PAT)(?:$|[A-Z_.-])/.test(key);
+        /(?:^|[_.-])(?:jwt|dsn|pat|Jwt|Dsn|Pat)(?=[A-Z0-9])/.test(key) ||
+        /(?:^|[_.-])(?:JWT|DSN|PAT)(?=[A-Z][a-z]|[0-9])/.test(key) ||
+        /[a-z0-9](?:Jwt|Dsn|Pat|JWT|DSN|PAT)(?:$|[A-Z0-9_.-])/.test(key);
       if (!hasBoundedShort && !isSensitiveFieldKey(key.replace(/(?:jwt|dsn|pat)/gi, 'x'))) {
         return false;
       }

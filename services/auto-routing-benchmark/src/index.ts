@@ -13,6 +13,7 @@ import { registerClientEvalRoutes } from './client-eval';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
 import { isRetryableContainerAvailabilityError } from './cli-runner';
+import { DeciderGraderRetryError } from './grading';
 import {
   verifyCaseResultCapability,
   type BenchmarkCaseResultClaim,
@@ -526,7 +527,8 @@ export default {
             );
           }
         }
-        console.error(
+        const logRetry = error instanceof DeciderGraderRetryError ? console.warn : console.error;
+        logRetry(
           JSON.stringify({
             event: 'benchmark_job_retry',
             runId: message.body.runId,

@@ -56,6 +56,7 @@ import {
   publishPlatformRoutingTable,
   type BenchmarkJobMessage,
 } from './run';
+import { DeciderGraderRetryError } from './grading';
 import worker from './index';
 
 const send = vi.fn();
@@ -170,6 +171,31 @@ describe('queue handler — jobs branch', () => {
     await worker.queue(batch, env);
     expect(messages[0].ack).not.toHaveBeenCalled();
     expect(messages[0].retry).toHaveBeenCalledOnce();
+  });
+
+  it('warns instead of logging an error for expected retryable grading failures', async () => {
+    vi.mocked(processJob).mockRejectedValueOnce(
+      new DeciderGraderRetryError('This case is already being graded.')
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const body = { runId: 'r1', kind: 'decider', model: 'm/x' };
+    const { batch, messages } = fakeBatch('auto-routing-benchmark-jobs', [body]);
+
+    await worker.queue(batch, env);
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(warn.mock.calls[0][0]))).toMatchObject({
+      event: 'benchmark_job_retry',
+      runId: 'r1',
+      errorType: 'DeciderGraderRetryError',
+    });
+    expect(error).not.toHaveBeenCalled();
+    expect(messages[0].retry).toHaveBeenCalledOnce();
+    expect(messages[0].ack).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    warn.mockRestore();
+    error.mockRestore();
   });
 
   it('retries an infrastructure failure and processes the remaining jobs', async () => {

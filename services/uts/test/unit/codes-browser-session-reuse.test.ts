@@ -1,4 +1,12 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+} from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +14,17 @@ import type { UtsDb } from '../../src/db/client';
 import { exchangeCode, issueCode } from '../../src/grants/codes';
 import type { ExchangeCodeInput, IssueCodeInput } from '../../src/grants/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
+
+// Shift the canonical contract values so issuance must read them instead of inline literals.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  return {
+    ...actual,
+    KILO_API_AUDIENCE: 'drift-api',
+    KILO_MCP_AUDIENCE: 'drift-mcp',
+    KILO_EXTENSION_ORG_AGENT_SCOPES: ['drift-api:agent.read', 'drift-api:agent.write'],
+  };
+});
 
 vi.mock('../../src/grants/limits', () => ({
   codeIssuanceAllowed: vi.fn(async () => true),
@@ -358,6 +377,73 @@ describe('codes browser session query reuse', () => {
     expect(state.authCodeInsert!.params).toEqual(
       expect.arrayContaining([CONNECTION, WORKOS_ORG, ACTIVATION])
     );
+  });
+
+  it('issueCode follows the canonical extension scope and audience contract values', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        browserSessionId: null,
+        client: {
+          kind: 'first_party',
+          clientId: KILO_EXTENSION_CLIENT_ID,
+          dpopJkt: new Uint8Array(32).fill(2),
+        },
+        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+  });
+
+  it('issueCode refuses extension scopes from outside the canonical contract', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        browserSessionId: null,
+        client: {
+          kind: 'first_party',
+          clientId: KILO_EXTENSION_CLIENT_ID,
+          dpopJkt: new Uint8Array(32).fill(2),
+        },
+        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: ['kilo-api:cloud-agent.sessions.read', 'kilo-api:cloud-agent.sessions.write'],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode follows the canonical mobile audience contract value', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        browserSessionId: null,
+        client: {
+          kind: 'first_party',
+          clientId: KILO_MOBILE_CLIENT_ID,
+          dpopJkt: new Uint8Array(32).fill(2),
+        },
+        redirectUri: KILO_MOBILE_REDIRECT_URI,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    // The mobile pending read still needs a browser-selected SSO proof; the audience gate passes.
+    expect(result).toEqual({ outcome: 'access_denied' });
   });
 
   it('issueCode fails retryably on an unavailable approving-session connection authority', async () => {

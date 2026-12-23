@@ -1,5 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_AUDIENCE,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { identityStoreAttestations, type AttestationStore } from '../../src/attest/store';
@@ -166,6 +169,27 @@ describe('mobile organization-bound grant', () => {
     await grants.exchangeCode(code);
     authorityFixture.policy(orgId, 'required');
     expect(await grants.refreshFirstParty(refresh)).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('refuses the pending read on an audience other than the Kilo API', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const result = await grants.issueCode({
+      environment,
+      codeHash: sha256(token()),
+      client: { kind: 'first_party', clientId: 'kilo-mobile', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: null,
+      redirectUri: MOBILE_REDIRECT,
+      audiences: [KILO_MCP_AUDIENCE],
+      scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE],
+      orgId,
+      codeChallenge: sha256(token()).toString('base64url'),
+      authTime: new Date(),
+      amr: ['oauth'],
+    });
+    expect(result).toEqual({ outcome: 'invalid_scope' });
   });
 
   it('keeps the selected-organization pending read a browser sign-in grant', async () => {

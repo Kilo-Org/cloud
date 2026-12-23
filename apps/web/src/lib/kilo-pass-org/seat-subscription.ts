@@ -3,7 +3,10 @@ import 'server-only';
 import { organization_seats_purchases, type BillingCycle } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
-import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import {
+  isSeatLineItem,
+  SEAT_PRICE_IDS,
+} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { and, desc, eq } from 'drizzle-orm';
 import Stripe from 'stripe';
 
@@ -43,13 +46,23 @@ export function periodForItem(item: Stripe.SubscriptionItem) {
   };
 }
 
+export function findPaidSeatItem(
+  subscription: Stripe.Subscription
+): Stripe.SubscriptionItem | undefined {
+  return subscription.items.data.find(
+    item =>
+      SEAT_PRICE_IDS.has(item.price.id) ||
+      (isSeatLineItem(item) && (item.price.unit_amount ?? 0) > 0)
+  );
+}
+
 export function paidSeatItem(subscription: Stripe.Subscription) {
-  const item = subscription.items.data.find(isSeatLineItem);
+  const item = findPaidSeatItem(subscription) ?? subscription.items.data.find(isSeatLineItem);
   if (!item) throw new Error(`Subscription ${subscription.id} has no seat item`);
   return item;
 }
 
-/** Derive the active paid-seat snapshot from the live Stripe seat line item. */
+/** Derive the active paid-seat snapshot from the live Stripe seat line items. */
 export function seatPurchaseSnapshot(
   subscription: Stripe.Subscription
 ): KiloPassSeatPurchaseSnapshot {
@@ -59,7 +72,9 @@ export function seatPurchaseSnapshot(
     seatItem,
     cadence: intervalToCadence(seatItem.price.recurring?.interval),
     renewalAt: period.end.toISOString(),
-    paidSeatCount: seatItem.quantity ?? 0,
+    paidSeatCount: subscription.items.data
+      .filter(isSeatLineItem)
+      .reduce((total, item) => total + (item.quantity ?? 0), 0),
     period,
   };
 }

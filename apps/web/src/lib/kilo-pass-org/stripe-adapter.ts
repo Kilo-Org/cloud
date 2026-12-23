@@ -21,10 +21,7 @@ import {
   getKnownStripePriceIdsForKiloPass,
   getStripePriceIdForKiloPass,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
-import {
-  isSeatLineItem,
-  SEAT_PRICE_IDS,
-} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
   handleKiloPassInvoiceCreated,
@@ -89,6 +86,7 @@ import {
   suspendAgreementForPaymentReview,
 } from './service';
 import {
+  findPaidSeatItem,
   getActiveKiloPassSeatSubscription,
   paidSeatItem,
   periodForItem,
@@ -195,16 +193,6 @@ function organizationPassItem(
   });
   if (!item) throw new Error(`Subscription ${subscription.id} has no Kilo Pass organization item`);
   return item;
-}
-
-function paidSeatItemForQuantitySync(
-  subscription: Stripe.Subscription
-): Stripe.SubscriptionItem | undefined {
-  return subscription.items.data.find(
-    item =>
-      SEAT_PRICE_IDS.has(item.price.id) ||
-      (isSeatLineItem(item) && (item.price.unit_amount ?? 0) > 0)
-  );
 }
 
 export type OrganizationKiloPassServiceFeeAttachment = {
@@ -1732,7 +1720,7 @@ export async function handleOrganizationKiloPassSubscriptionEvent(
   ) {
     return true;
   }
-  const seatItem = paidSeatItemForQuantitySync(subscription);
+  const seatItem = findPaidSeatItem(subscription);
   if (
     typeof seatItem?.quantity === 'number' &&
     typeof item.quantity === 'number' &&
@@ -1741,7 +1729,7 @@ export async function handleOrganizationKiloPassSubscriptionEvent(
   ) {
     const stripe = await getStripeClient();
     const fresh = await stripe.subscriptions.retrieve(subscription.id);
-    const freshSeatItem = paidSeatItemForQuantitySync(fresh);
+    const freshSeatItem = findPaidSeatItem(fresh);
     const freshPassItem = resolveOrganizationKiloPassSubscriptionItem({
       subscription: fresh,
       boundProviderItemId: agreement.provider_seat_add_on_item_id,

@@ -521,6 +521,23 @@ describe('worktree review DOM range highlight', () => {
     };
   }
 
+  it('deduplicates overlapping comments into unique selectors per side and line', () => {
+    const first = comment('first', 4);
+    const second = comment('second', 4);
+    const duplicateLine = quoteComment('third', 5, 'addition');
+    const css = worktreeReviewRangeHighlightCSS(
+      [first, second, duplicateLine],
+      capture,
+      first.anchor.path
+    );
+    assert.deepEqual(selectorsOf(css), [
+      '[data-code][data-unified] [data-line="4"]:not([data-line-type="change-deletion"])',
+      '[data-code][data-additions] [data-line="4"]:not([data-line-type="change-deletion"])',
+      '[data-code][data-unified] [data-line="5"]:not([data-line-type="change-deletion"])',
+      '[data-code][data-additions] [data-line="5"]:not([data-line-type="change-deletion"])',
+    ]);
+  });
+
   it('scopes a split context quote to the additions column at the new-side number', async () => {
     const dom = await renderContainer(splitPatch, 'split');
     try {

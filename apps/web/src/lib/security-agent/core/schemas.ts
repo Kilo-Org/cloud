@@ -12,6 +12,7 @@ import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
 } from '@kilocode/worker-utils/security-notification-policy';
+import { SandboxSuggestedAction, SecurityFindingAnalysisStatus } from './types';
 
 // 'closed' is a UI-only filter that maps to status IN ('fixed', 'ignored').
 export const SecurityFindingStatusSchema = z.enum(SECURITY_FINDING_STATUSES);
@@ -120,7 +121,12 @@ export const SetEnabledInputSchema = z.object({
   selectedRepositoryIds: z.array(z.number().int()).optional(),
 });
 
-export const AnalysisStatusSchema = z.enum(['pending', 'running', 'completed', 'failed']);
+export const AnalysisStatusSchema = z.enum(
+  Object.values(SecurityFindingAnalysisStatus) as [
+    SecurityFindingAnalysisStatus,
+    ...SecurityFindingAnalysisStatus[],
+  ]
+);
 export const TriageSuggestedActionSchema = z.enum(['dismiss', 'analyze_codebase', 'manual_review']);
 export const TriageConfidenceSchema = z.enum(['high', 'medium', 'low']);
 
@@ -132,12 +138,9 @@ export const SecurityFindingTriageSchema = z.object({
   triageAt: z.string(),
 });
 
-export const SandboxSuggestedActionSchema = z.enum([
-  'dismiss',
-  'open_pr',
-  'manual_review',
-  'monitor',
-]);
+export const SandboxSuggestedActionSchema = z.enum(
+  Object.values(SandboxSuggestedAction) as [SandboxSuggestedAction, ...SandboxSuggestedAction[]]
+);
 
 export const SecurityFindingSandboxAnalysisSchema = z.object({
   isExploitable: z.union([z.boolean(), z.literal('unknown')]),

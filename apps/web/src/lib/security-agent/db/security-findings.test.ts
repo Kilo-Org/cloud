@@ -12,7 +12,9 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
-import { eq, and, inArray } from 'drizzle-orm';
+import type { SecurityOutcomeFilter } from '@kilocode/app-shared/security-agent';
+import { eq, and, inArray, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -27,8 +29,108 @@ import {
   getSecurityFindingsSummary,
   deleteFindingsByRepository,
   DELETE_FINDINGS_CHUNK_SIZE,
+  buildFindingsOrderBy,
+  buildOutcomeFilterPredicates,
 } from './security-findings';
 import type { DependabotAlertRaw, ParsedSecurityFinding, SecurityReviewOwner } from '../core/types';
+
+const sqlDialect = new PgDialect();
+
+function serializeSqlFragments(fragments: SQL[]): string {
+  return fragments
+    .map(fragment => {
+      const { sql, params } = sqlDialect.sqlToQuery(fragment);
+      return `${sql} ${JSON.stringify(params)}`;
+    })
+    .join(' ');
+}
+
+describe('buildOutcomeFilterPredicates', () => {
+  const expectedTokens = {
+    not_analyzed: ['IS NULL'],
+    analyzing: ['pending', 'running'],
+    failed: ['failed'],
+    exploitable: ['open', 'completed', 'true'],
+    not_exploitable: ['open', 'completed', 'false'],
+    safe_to_dismiss: ['open', 'completed', 'dismiss', 'unknown'],
+    needs_review: ['open', 'completed', 'manual_review', 'unknown'],
+    triage_complete: ['open', 'completed', 'unknown', 'analyze_codebase'],
+    fixed: ['fixed'],
+    dismissed: ['ignored'],
+  } satisfies Record<Exclude<SecurityOutcomeFilter, 'all'>, string[]>;
+
+  it.each(Object.entries(expectedTokens))(
+    'builds the expected predicates for %s',
+    (outcomeFilter, tokens) => {
+      const predicates = buildOutcomeFilterPredicates(outcomeFilter as keyof typeof expectedTokens);
+      expect(predicates.length).toBeGreaterThan(0);
+      const serialized = serializeSqlFragments(predicates);
+      for (const token of tokens) {
+        expect(serialized).toContain(token);
+      }
+    }
+  );
+
+  it('throws on unknown outcome filter values instead of returning unfiltered findings', () => {
+    expect(() => buildOutcomeFilterPredicates('unknown_outcome' as never)).toThrow(
+      'Unhandled security finding outcome filter'
+    );
+  });
+});
+
+describe('buildFindingsOrderBy', () => {
+  const columns = {
+    severity: security_findings.severity,
+    sla_due_at: security_findings.sla_due_at,
+    created_at: security_findings.created_at,
+  };
+
+  it('orders severity_desc critical first through low, with unknown last', () => {
+    const serialized = serializeSqlFragments(
+      buildFindingsOrderBy({ ...columns, sortBy: 'severity_desc' })
+    );
+    expect(serialized).toContain("'critical' THEN 1");
+    expect(serialized).toContain("'high' THEN 2");
+    expect(serialized).toContain("'medium' THEN 3");
+    expect(serialized).toContain("'low' THEN 4");
+    expect(serialized).toContain('ELSE 5');
+  });
+
+  it('orders severity_asc low first through critical, with unknown first', () => {
+    const serialized = serializeSqlFragments(
+      buildFindingsOrderBy({ ...columns, sortBy: 'severity_asc' })
+    );
+    expect(serialized).toContain("'low' THEN 1");
+    expect(serialized).toContain("'medium' THEN 2");
+    expect(serialized).toContain("'high' THEN 3");
+    expect(serialized).toContain("'critical' THEN 4");
+    expect(serialized).toContain('ELSE 0');
+  });
+
+  it('orders sla_due_at_asc by deadline then descending severity', () => {
+    const serialized = serializeSqlFragments(
+      buildFindingsOrderBy({ ...columns, sortBy: 'sla_due_at_asc' })
+    );
+    expect(serialized).toContain('ASC NULLS LAST');
+    expect(serialized).toContain("'critical' THEN 1");
+    expect(serialized).toContain("'low' THEN 4");
+    expect(serialized).toContain('ELSE 5');
+  });
+
+  it('defaults to descending severity when sortBy is omitted', () => {
+    const serialized = serializeSqlFragments(
+      buildFindingsOrderBy({ ...columns, sortBy: undefined })
+    );
+    expect(serialized).toContain("'critical' THEN 1");
+    expect(serialized).toContain("'low' THEN 4");
+  });
+
+  it('throws on unknown sort options instead of silently misordering', () => {
+    expect(() => buildFindingsOrderBy({ ...columns, sortBy: 'unknown_sort' as never })).toThrow(
+      'Unhandled security finding sort option'
+    );
+  });
+});
 
 const rawDependabotAlertFixture: DependabotAlertRaw = {
   number: 1,

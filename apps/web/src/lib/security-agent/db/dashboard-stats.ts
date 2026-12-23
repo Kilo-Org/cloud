@@ -10,6 +10,7 @@ import {
   isSecurityFindingDbStatus,
   isSecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
+import { buildSecuritySeverityRankSql } from './severity-rank-sql';
 
 export type DashboardStats = {
   sla: {
@@ -227,6 +228,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     const priorityDeadlineDateOrder = slaEnabled
       ? sql`sla_due_at ASC NULLS LAST`
       : sql`first_detected_at ASC`;
+    const prioritySeverityOrder = buildSecuritySeverityRankSql(sql`severity`);
 
     // Dashboard aggregates and lists run as one set-based read on a single
     // pooled connection with a shared open-findings base CTE.
@@ -317,13 +319,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             END AS days_overdue
           FROM base
           ORDER BY
-            CASE severity
-              WHEN 'critical' THEN 0
-              WHEN 'high' THEN 1
-              WHEN 'medium' THEN 2
-              WHEN 'low' THEN 3
-              ELSE 4
-            END,
+            ${prioritySeverityOrder},
             ${priorityDeadlineOrder},
             CASE
               WHEN analysis_status IS NULL OR analysis_status = 'failed' THEN 0

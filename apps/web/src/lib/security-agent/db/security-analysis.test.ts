@@ -273,6 +273,24 @@ describe('updateAnalysisStatus terminal projections and audit events', () => {
 });
 
 describe('enqueueBacklogFindings', () => {
+  it('derives severity_rank from the canonical severity ordering', async () => {
+    const mockExecute = jest.fn(async (_query: unknown) => ({ rows: [{ id: 'a' }] }));
+
+    await enqueueBacklogFindings({
+      owner: { userId: 'user-1' },
+      autoAnalysisMinSeverity: 'high',
+      tx: { execute: mockExecute } as never,
+      admittedConfigRevision: 7,
+    });
+
+    const { sql: text } = new PgDialect().sqlToQuery(mockExecute.mock.calls[0]?.[0] as never);
+    expect(text).toContain("'critical' THEN 0");
+    expect(text).toContain("'high' THEN 1");
+    expect(text).toContain("'medium' THEN 2");
+    expect(text).toContain("'low' THEN 3");
+    expect(text).toContain('ELSE 3');
+  });
+
   it('writes admitted_config_revision into the queue rows', async () => {
     const mockExecute = jest.fn(async (_query: unknown) => ({ rows: [{ id: 'a' }, { id: 'b' }] }));
 

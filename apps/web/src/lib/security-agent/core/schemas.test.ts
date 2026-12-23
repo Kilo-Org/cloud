@@ -1,11 +1,35 @@
 import { parseSecurityAgentConfig } from './constants';
 import {
+  AnalysisStatusSchema,
   ListFindingsInputSchema,
+  SandboxSuggestedActionSchema,
   SaveSecurityConfigInputSchema,
   SetEnabledInputSchema,
 } from './schemas';
+import { SandboxSuggestedAction, SecurityFindingAnalysisStatus } from './types';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
+
+describe('canonical analysis and sandbox action schemas', () => {
+  it.each(Object.values(SecurityFindingAnalysisStatus))(
+    'AnalysisStatusSchema accepts canonical status %s',
+    status => {
+      expect(AnalysisStatusSchema.safeParse(status).success).toBe(true);
+    }
+  );
+
+  it.each(Object.values(SandboxSuggestedAction))(
+    'SandboxSuggestedActionSchema accepts canonical action %s',
+    action => {
+      expect(SandboxSuggestedActionSchema.safeParse(action).success).toBe(true);
+    }
+  );
+
+  it('rejects values outside the canonical vocabularies', () => {
+    expect(AnalysisStatusSchema.safeParse('unknown').success).toBe(false);
+    expect(SandboxSuggestedActionSchema.safeParse('unknown').success).toBe(false);
+  });
+});
 
 const STORED_SLA_FIELDS = {
   slaCriticalDays: 'sla_critical_days',

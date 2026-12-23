@@ -196,9 +196,7 @@ async function adoptRegistrySessions(
         }
         // Recompute after awaits so a session opened by the incoming account
         // while checking/disconnecting foreign sessions keeps its owner mirror.
-        const hasCurrentEpochLive = [...live.values()].some(
-          entry => entry.authEpoch === authEpoch
-        );
+        const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
         await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
       });
       if (!isRehydrationCurrent(authEpoch)) {

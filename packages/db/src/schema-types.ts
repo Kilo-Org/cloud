@@ -1870,18 +1870,28 @@ export const OrganizationGuardrailsSettingsSchema = z.object({
 
 export type OrganizationGuardrailsSettings = z.infer<typeof OrganizationGuardrailsSettingsSchema>;
 
+export const ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS = ['npm', 'pypi'] as const;
+export type OrganizationMcpPackageEcosystem = (typeof ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS)[number];
+
+export const OrganizationMcpConnectTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
+  z.object({
+    kind: z.literal('package'),
+    ecosystem: z.enum(ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS),
+    identifier: z.string().max(300),
+  }),
+]);
+export type OrganizationMcpConnectTarget = z.infer<typeof OrganizationMcpConnectTargetSchema>;
+
 export type OrganizationMcpGuardrailConfig =
-  | { kind: 'remote'; url: string }
-  | {
-      kind: 'package';
-      ecosystem: 'npm' | 'pypi';
-      identifier: string;
+  | Extract<OrganizationMcpConnectTarget, { kind: 'remote' }>
+  | (Extract<OrganizationMcpConnectTarget, { kind: 'package' }> & {
       version_spec: string | null;
       /** True when a stored range or legacy minimum cannot be parsed. */
       version_spec_invalid?: boolean;
       /** Transitional floor for clients deployed before version ranges. */
       min_version?: string | null;
-    };
+    });
 
 export type OrganizationGuardrailConfig = OrganizationMcpGuardrailConfig;
 
@@ -1892,10 +1902,6 @@ export type OrganizationGuardrailSource = {
 
 export const ORGANIZATION_MCP_CONNECT_DECISIONS = ['allowed', 'denied'] as const;
 export type OrganizationMcpConnectDecision = (typeof ORGANIZATION_MCP_CONNECT_DECISIONS)[number];
-
-export type OrganizationMcpConnectTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
 
 // The Vercel AI Gateway inference regions: https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
 // The region list lives in @kilocode/app-shared/organizations so the audit-log

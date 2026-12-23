@@ -99,6 +99,19 @@ describe('POST /api/organizations/[id]/guardrails/mcp-connections', () => {
     expect(await db.select().from(organization_mcp_connect_events)).toHaveLength(0);
   });
 
+  test('accepts every canonical package ecosystem target', async () => {
+    const { organization } = await setup('shadow');
+
+    for (const ecosystem of ['npm', 'pypi'] as const) {
+      const response = await post(organization.id, {
+        client: 'cli',
+        connections: [{ target: { kind: 'package', ecosystem, identifier: 'pkg' } }],
+      });
+
+      expect(response.status).toBe(200);
+    }
+  });
+
   test('records and blocks denied connects when the allow list is enforced', async () => {
     const { organization, user } = await setup('enforce');
 

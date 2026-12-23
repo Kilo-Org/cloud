@@ -69,6 +69,8 @@ vi.mock('./account-credential-context', () => ({
 vi.mock('./agent-conversation-storage', async importOriginal => {
   const actual = await importOriginal<typeof import('./agent-conversation-storage')>();
   const { useCallback, useState } = await import('react');
+  const { getDefaultStore } = await import('jotai');
+  const { conversationStoreAtom } = await import('./agent-chat-atoms');
 
   return {
     ...actual,
@@ -95,6 +97,7 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
 
           const next = typeof update === 'function' ? update(current) : update;
           panelFixture.conversationStore = next;
+          getDefaultStore().set(conversationStoreAtom, next);
           setStoreState(next);
         },
         []
@@ -260,6 +263,7 @@ import {
   conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
+  queuedMessageAtomFamily,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -1055,6 +1059,45 @@ describe('streamed conversation updates', () => {
       stored: 'saved on unmount',
       streaming: undefined,
     });
+  });
+
+  it('drops queued messages for aborted runs on unmount', async () => {
+    const assistant: Extract<AgentConversationEvent, { readonly type: 'message' }> = {
+      id: 'assistant-1',
+      role: 'assistant',
+      text: 'Part',
+      type: 'message',
+    };
+    const started = Promise.withResolvers<void>();
+    const finishRun = Promise.withResolvers<void>();
+
+    panelFixture.runAgentHandler = async options => {
+      options.onAssistantStreaming?.(assistant.id);
+      options.appendEvents([assistant]);
+      started.resolve();
+      await finishRun.promise;
+    };
+
+    const view = renderPanel();
+    await waitFor(() => {
+      expect(panelFixture.composer).toBeDefined();
+    });
+    await act(async () => {
+      store.set(draftAtomFamily('conversation-1'), 'question');
+      panelFixture.composer?.onSubmit();
+      await started.promise;
+    });
+    act(() => {
+      store.set(draftAtomFamily('conversation-1'), 'queued follow-up');
+      panelFixture.composer?.onSubmit();
+    });
+    expect(store.get(queuedMessageAtomFamily('conversation-1'))).toBe('queued follow-up');
+
+    view.unmount();
+    finishRun.resolve();
+    await Promise.resolve();
+
+    expect(store.get(queuedMessageAtomFamily('conversation-1'))).toBeUndefined();
   });
 
   it('invalidates aborted runs on unmount so late callbacks cannot touch state', async () => {

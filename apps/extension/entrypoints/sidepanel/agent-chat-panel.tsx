@@ -628,6 +628,11 @@ export const AgentChatPanel = ({
         if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
           store.set(streamingMessageIdAtomFamily(conversationId), undefined);
         }
+        // Unmount aborts every active run. Its finished callback sees isCurrentRun() === false
+        // And skips dropQueuedMessageIfAborted, so unmount must be a drop path itself.
+        if (hasAtomFamilyParam(queuedMessageAtomFamily, conversationId)) {
+          store.set(queuedMessageAtomFamily(conversationId), undefined);
+        }
       }
       const committed = commitStreamingFor(
         new Set([...pendingConversationIds(), ...runConversationIds])

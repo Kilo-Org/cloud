@@ -453,21 +453,22 @@ describe('kilo gateway chat stream client', () => {
     const contentDeltas: string[] = [];
     const reasoningDeltas: string[] = [];
     const malformedPayloads = [
-      '{"choices":{"delta":{"content":"bad"}}}',
-      '{"choices":["bad"]}',
-      '{"choices":[{"delta":"bad"}]}',
-      '{"choices":[{"delta":{"content":42}}]}',
-      '{"choices":[{"delta":{"reasoning":42}}]}',
-      '{"choices":[{"delta":{"reasoning_details":"bad"}}]}',
-      '{"choices":[{"delta":{"tool_calls":"bad"}}]}',
-      '{"choices":[{"finish_reason":1,"delta":{"content":"bad"}}]}',
-      '{"usage":"bad","choices":[{"delta":{"content":"bad"}}]}',
-      '{"usage":{"prompt_tokens":"10"},"choices":[{"delta":{"content":"bad"}}]}',
-      '{"usage":{"cost":"free","prompt_tokens":10},"choices":[{"delta":{"content":"bad"}}]}',
+      '{"choices":{"delta":{"content":"leaked-content"}}}',
+      '{"choices":["bad",{"delta":{"content":"leaked-content"}}]}',
+      '{"choices":[{"delta":"bad","finish_reason":"stop"}]}',
+      '{"choices":[{"delta":{"content":42,"reasoning":"leaked-reasoning"}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","reasoning":42}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","reasoning_details":"bad"}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","tool_calls":"bad"}}]}',
+      '{"choices":[{"finish_reason":1,"delta":{"content":"leaked-content"}}]}',
+      '{"usage":"bad","choices":[{"delta":{"content":"leaked-content"}}]}',
+      '{"usage":{"prompt_tokens":"10"},"choices":[{"delta":{"content":"leaked-content"}}]}',
+      '{"usage":{"cost":"free","prompt_tokens":10},"choices":[{"delta":{"content":"leaked-content"}}]}',
     ];
     const sse = [
       ...malformedPayloads.map(payload => `data: ${payload}\n\n`),
       'data: {"choices":[{"delta":{"content":"ok","reasoning_details":null}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"","reasoning":"ok-thought","reasoning_details":null}}]}\n\n',
       'data: [DONE]\n\n',
     ].join('');
 
@@ -482,9 +483,13 @@ describe('kilo gateway chat stream client', () => {
       }
     );
 
-    expect(completion).toStrictEqual({ content: 'ok', toolCalls: [] });
+    expect(completion).toStrictEqual({
+      content: 'ok',
+      reasoning: 'ok-thought',
+      toolCalls: [],
+    });
     expect(contentDeltas).toStrictEqual(['ok']);
-    expect(reasoningDeltas).toStrictEqual([]);
+    expect(reasoningDeltas).toStrictEqual(['ok-thought']);
   });
 
   it.each([

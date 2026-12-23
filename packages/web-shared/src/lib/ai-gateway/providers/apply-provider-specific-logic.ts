@@ -23,7 +23,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
   isGatewayUserByokProviderId,
-  normalizeInferenceProviderId,
+  normalizeProviderPreferenceId,
+  providerIgnoreIds,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   applyMoonshotModelSettings,
@@ -98,8 +99,10 @@ export function remainingOnlyProviders(
   ignoredProviders: readonly string[]
 ): string[] | null {
   if (!only || only.length === 0) return null;
-  const ignored = new Set(ignoredProviders);
-  return only.filter(provider => !ignored.has(normalizeInferenceProviderId(provider)));
+  const restrictions = only.filter(provider => normalizeProviderPreferenceId(provider) !== '');
+  if (restrictions.length === 0) return null;
+  const ignored = new Set(providerIgnoreIds(ignoredProviders));
+  return restrictions.filter(provider => !ignored.has(normalizeProviderPreferenceId(provider)));
 }
 
 export function withIgnoredProviders(

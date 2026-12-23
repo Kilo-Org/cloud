@@ -370,6 +370,26 @@ describe('getProvider with a partner', () => {
     expect(result.routes).toHaveLength(2);
   });
 
+  test('serves the partner when the request only list is empty', async () => {
+    await insertPartner();
+
+    const { result } = await routeAndRecord({
+      request: chatRequest({ only: [] }),
+    });
+
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
+  test('serves the partner when ignore names an endpoint tag of its provider', async () => {
+    await insertPartner();
+
+    const { result } = await routeAndRecord({
+      request: chatRequest({ ignore: [`${PARTNER_PROVIDER}/eu`] }),
+    });
+
+    expect((await result.routes[0]()).provider.type).toBe('partner');
+  });
+
   test('keeps a user BYOK key ahead of the partner without a partner route', async () => {
     await insertPartner();
     await db.insert(byok_api_keys).values({

@@ -6,10 +6,12 @@ import {
   AzureCredentialsSchema,
   BedrockCredentialsSchema,
   getRequestIgnoredVercelProviderIds,
+  hasProviderPreferenceRestriction,
   isGatewayUserByokProviderId,
-  normalizeInferenceProviderId,
-  normalizeVercelInferenceProviderIdForRouting,
+  normalizeProviderPreferenceId,
   openRouterToVercelInferenceProviderId,
+  providerIgnoreIds,
+  providerOnlyIds,
   VertexCredentialsSchema,
   VercelUserByokInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -73,8 +75,8 @@ function routableVercelProviderIds(
   return [
     ...new Set(
       providerIds
-        .map(providerId => normalizeVercelInferenceProviderIdForRouting(providerId))
-        .filter(isAllowed)
+        .map(providerId => normalizeProviderPreferenceId(providerId))
+        .filter(providerId => providerId !== '' && isAllowed(providerId))
     ),
   ];
 }
@@ -84,10 +86,9 @@ export function getVercelInferenceProvidersExcludingIgnored(
   onlyProviders: string[] | undefined,
   vercelInferenceProviders: string[]
 ) {
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
-  const only = onlyProviders
-    ? new Set(onlyProviders.map(openRouterToVercelInferenceProviderId))
-    : null;
+  const ignored = new Set(providerIgnoreIds(ignoredProviders));
+  const onlyIds = providerOnlyIds(onlyProviders);
+  const only = onlyIds ? new Set(onlyIds) : null;
 
   return routableVercelProviderIds(
     vercelInferenceProviders,
@@ -112,14 +113,12 @@ function getVercelOnlyProvidersExcludingIgnored(
       vercelInferenceProviders
     );
   }
-  if (!onlyProviders) {
+  const onlyIds = providerOnlyIds(onlyProviders);
+  if (!onlyIds) {
     throw new Error('Vercel inference provider data is unavailable to apply provider.ignore');
   }
-  const ignored = new Set(ignoredProviders.map(openRouterToVercelInferenceProviderId));
-  return routableVercelProviderIds(
-    onlyProviders.map(openRouterToVercelInferenceProviderId),
-    providerId => !ignored.has(providerId)
-  );
+  const ignored = new Set(providerIgnoreIds(ignoredProviders));
+  return routableVercelProviderIds(onlyIds, providerId => !ignored.has(providerId));
 }
 
 /**
@@ -132,12 +131,14 @@ function effectiveVercelOnlyProviders(
   provider: Pick<OpenRouterProviderConfig, 'only' | 'ignore'> | undefined,
   vercelInferenceProviders: string[] | null
 ): string[] | undefined {
-  if (!provider?.ignore?.length) {
-    return provider?.only?.map(openRouterToVercelInferenceProviderId);
+  const ignoreIds = providerIgnoreIds(provider?.ignore);
+  if (ignoreIds.length === 0) {
+    const onlyIds = providerOnlyIds(provider?.only);
+    return onlyIds ? [...new Set(onlyIds)] : undefined;
   }
   return getVercelOnlyProvidersExcludingIgnored(
-    provider.ignore,
-    provider.only,
+    ignoreIds,
+    provider?.only,
     vercelInferenceProviders
   );
 }
@@ -216,7 +217,7 @@ export async function shouldRouteToVercel(
       // Both halves of the opt-out decision need the config. Read it once, so
       // neither half can observe a different snapshot than the other.
       const provider = await getRoutingProviderConfig();
-      const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));
+      const hasProviderFilter = hasProviderPreferenceRestriction(provider);
       if (hasProviderFilter) {
         const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
           readCachedWithSource(getOpenRouterModelsMetadataFromDatabase),
@@ -254,7 +255,7 @@ async function allowsOnlyVercelProviders(
   requestedModel: string,
   provider: OpenRouterProviderConfig | undefined
 ): Promise<boolean> {
-  if (!provider || (!provider.only && !provider.ignore?.length)) return false;
+  if (!provider || !hasProviderPreferenceRestriction(provider)) return false;
   const { only, ignore = [] } = provider;
   const [openRouterModels, vercelModelId] = await Promise.all([
     getOpenRouterModelsMetadataFromDatabase(),
@@ -271,13 +272,16 @@ async function allowsOnlyVercelProviders(
       : undefined;
   if (!openRouterModel) return false;
 
-  const onlyProviders = only && new Set(only.map(normalizeInferenceProviderId));
-  const ignoredProviders = new Set(ignore.map(normalizeInferenceProviderId));
+  const onlyIds = providerOnlyIds(only);
+  const onlyProviders = onlyIds ? new Set(onlyIds) : null;
+  const ignoredProviders = new Set(providerIgnoreIds(ignore));
   const openRouterServesAllowedProvider = openRouterModel.endpoints.some(({ tag }) => {
     // An endpoint without a tag could belong to any provider.
     if (!tag) return true;
-    const providerId = normalizeInferenceProviderId(tag);
-    return !ignoredProviders.has(providerId) && (!onlyProviders || onlyProviders.has(providerId));
+    const providerId = normalizeProviderPreferenceId(tag);
+    return (
+      !ignoredProviders.has(providerId) && (onlyProviders === null || onlyProviders.has(providerId))
+    );
   });
   if (openRouterServesAllowedProvider) return false;
 
@@ -449,12 +453,13 @@ export async function canRouteToVercel(
     return true;
   }
 
-  if (provider && (provider.only || provider.ignore?.length)) {
+  if (provider && hasProviderPreferenceRestriction(provider)) {
     const { only, ignore } = provider;
     const vercelInferenceProviders =
       await getCachedVercelInferenceProviderIdsForModel(vercelModelId);
 
-    if (ignore?.length) {
+    const ignoreIds = providerIgnoreIds(ignore);
+    if (ignoreIds.length > 0) {
       if (!vercelInferenceProviders) {
         console.debug(
           '[shouldRouteToVercel] not routing to Vercel because inference provider data is unavailable'
@@ -463,7 +468,7 @@ export async function canRouteToVercel(
       }
 
       const effectiveOnly = getVercelInferenceProvidersExcludingIgnored(
-        ignore,
+        ignoreIds,
         only,
         vercelInferenceProviders
       );
@@ -648,16 +653,16 @@ export async function getNonChatGatewayOptions(params: {
       },
     };
   }
-  const vercelInferenceProviders =
-    provider?.only || provider?.ignore?.length
-      ? await getCachedVercelInferenceProviderIdsForModel(vercelModelId)
-      : null;
+  const vercelInferenceProviders = hasProviderPreferenceRestriction(provider)
+    ? await getCachedVercelInferenceProviderIdsForModel(vercelModelId)
+    : null;
   // The chat path was already vetted by `canRouteToVercel`, so it sends a mapped `only` list even
   // when none of those providers is compatible. This path has no such check, so it rejects instead.
+  const onlyIds = providerOnlyIds(provider?.only);
   const only =
-    provider?.only &&
-    !provider.ignore?.length &&
-    hasVercelInferenceProviderFor(provider.only, vercelInferenceProviders) === false
+    onlyIds &&
+    providerIgnoreIds(provider?.ignore).length === 0 &&
+    hasVercelInferenceProviderFor(provider?.only ?? [], vercelInferenceProviders) === false
       ? []
       : effectiveVercelOnlyProviders(provider, vercelInferenceProviders);
   if (only?.length === 0) {

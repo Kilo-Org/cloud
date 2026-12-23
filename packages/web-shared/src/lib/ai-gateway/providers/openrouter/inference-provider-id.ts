@@ -316,9 +316,64 @@ export function normalizeInferenceProviderId(providerId: string | undefined) {
  */
 export { normalizeInferenceProviderIds } from '@kilocode/app-shared/organizations/model-access-providers';
 
+export function normalizeProviderPreferenceId(providerId: string): string {
+  const normalized = normalizeInferenceProviderId(providerId);
+  if (!normalized) return '';
+  if (
+    normalized === VercelNonUserByokInferenceProviderIdSchema.enum.vertexAnthropic.toLowerCase()
+  ) {
+    return VercelUserByokInferenceProviderIdSchema.enum.vertex;
+  }
+  return normalizeVercelInferenceProviderIdForRouting(
+    vercelInferenceProviderIdByOpenRouterId.get(normalized) ?? normalized
+  );
+}
+
+/**
+ * Canonical provider ids named by an `only` list. An absent or empty list (including entries that
+ * name no provider) means no only-restriction.
+ */
+export function providerOnlyIds(only: readonly string[] | undefined): string[] | undefined {
+  const canonical = (only ?? []).map(normalizeProviderPreferenceId).filter(id => id !== '');
+  return canonical.length > 0 ? canonical : undefined;
+}
+
+/**
+ * Provider ids `ignore` excludes at provider level. Entries containing `/` are endpoint tags and
+ * leave the provider's other endpoints eligible.
+ */
+export function providerIgnoreIds(ignore: readonly string[] | undefined): string[] {
+  return (ignore ?? [])
+    .filter(providerId => !providerId.includes('/'))
+    .map(normalizeProviderPreferenceId)
+    .filter(id => id !== '');
+}
+
+/** Whether the provider-level `only`/`ignore` settings admit `providerId`. */
+export function providerPreferenceAllows(
+  providerId: string,
+  provider: { only?: readonly string[]; ignore?: readonly string[] } | undefined
+): boolean {
+  if (!provider) return true;
+  const canonical = normalizeProviderPreferenceId(providerId);
+  if (!canonical) return true;
+  const only = providerOnlyIds(provider.only);
+  if (only && !only.includes(canonical)) return false;
+  return !providerIgnoreIds(provider.ignore).includes(canonical);
+}
+
+/** Whether the settings restrict providers at provider level (endpoint ignores do not). */
+export function hasProviderPreferenceRestriction(
+  provider: { only?: readonly string[]; ignore?: readonly string[] } | undefined
+): boolean {
+  return Boolean(
+    provider &&
+    (providerOnlyIds(provider.only) !== undefined || providerIgnoreIds(provider.ignore).length > 0)
+  );
+}
+
 export function openRouterToVercelInferenceProviderId(providerId: string): string {
-  const normalizedProviderId = normalizeInferenceProviderId(providerId);
-  return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
+  return normalizeProviderPreferenceId(providerId);
 }
 
 /**
@@ -328,7 +383,7 @@ export function openRouterToVercelInferenceProviderId(providerId: string): strin
 export function getRequestIgnoredVercelProviderIds(
   provider: { ignore?: string[] } | undefined
 ): ReadonlySet<string> {
-  return new Set((provider?.ignore ?? []).map(openRouterToVercelInferenceProviderId));
+  return new Set(providerIgnoreIds(provider?.ignore));
 }
 
 const providerPolicyVercelProviderIds: ReadonlySet<string> = new Set(
@@ -349,9 +404,11 @@ export function isVercelUserByokProviderAllowed(
 ): boolean {
   if (!allowedProviders) return true;
   const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId).data;
-  if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
+  if (!vercelProviderId) return true;
+  const canonicalProviderId = normalizeProviderPreferenceId(vercelProviderId);
+  if (!providerPolicyVercelProviderIds.has(canonicalProviderId)) return true;
   for (const provider of allowedProviders) {
-    if (openRouterToVercelInferenceProviderId(provider) === vercelProviderId) return true;
+    if (normalizeProviderPreferenceId(provider) === canonicalProviderId) return true;
   }
   return false;
 }
@@ -366,8 +423,10 @@ export function isVercelUserByokProviderAllowedInNormalizedSet(
 ): boolean {
   if (!normalizedAllowedProviders) return true;
   const vercelProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId).data;
-  if (!vercelProviderId || !providerPolicyVercelProviderIds.has(vercelProviderId)) return true;
-  return normalizedAllowedProviders.has(vercelProviderId);
+  if (!vercelProviderId) return true;
+  const canonicalProviderId = normalizeProviderPreferenceId(vercelProviderId);
+  if (!providerPolicyVercelProviderIds.has(canonicalProviderId)) return true;
+  return normalizedAllowedProviders.has(canonicalProviderId);
 }
 
 export function getVercelUserByokProviderIdForEndpoint(
@@ -383,7 +442,8 @@ export function normalizeVercelInferenceProviderIdForRouting(
   providerId: string | undefined
 ): string | undefined;
 export function normalizeVercelInferenceProviderIdForRouting(providerId: string | undefined) {
-  return providerId === VercelNonUserByokInferenceProviderIdSchema.enum.vertexAnthropic
+  return providerId?.toLowerCase() ===
+    VercelNonUserByokInferenceProviderIdSchema.enum.vertexAnthropic.toLowerCase()
     ? VercelUserByokInferenceProviderIdSchema.enum.vertex
     : providerId;
 }

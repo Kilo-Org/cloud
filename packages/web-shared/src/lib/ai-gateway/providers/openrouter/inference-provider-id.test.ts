@@ -9,7 +9,9 @@ import {
   UserByokProviderIdSchema,
   UserByokTestModels,
   normalizeInferenceProviderIds,
+  normalizeProviderPreferenceId,
   normalizeVercelInferenceProviderIdForRouting,
+  providerPreferenceAllows,
   openRouterToVercelInferenceProviderId,
   OpenRouterInferenceProviderIdSchema,
   VercelInferenceProviderIdSchema,
@@ -221,6 +223,24 @@ describe('inference provider ids', () => {
       'anthropic',
       'openai',
     ]);
+  });
+});
+
+describe('provider preference comparisons', () => {
+  test('maps OpenRouter, Vercel, case, and suffix variants to one canonical key', () => {
+    expect(normalizeProviderPreferenceId(' Google-Vertex/gemini ')).toBe('vertex');
+    expect(normalizeProviderPreferenceId('vertexAnthropic')).toBe('vertex');
+    expect(normalizeProviderPreferenceId('z-ai/glm-5')).toBe('zai');
+    expect(normalizeProviderPreferenceId('ZAI')).toBe('zai');
+    expect(normalizeProviderPreferenceId(' /model ')).toBe('');
+  });
+
+  test('treats empty only lists and endpoint ignore tags as no provider-level restriction', () => {
+    expect(providerPreferenceAllows('openai', { only: [] })).toBe(true);
+    expect(providerPreferenceAllows('openai', { only: ['', '   '] })).toBe(true);
+    expect(providerPreferenceAllows('azure', { ignore: ['azure/eu'] })).toBe(true);
+    expect(providerPreferenceAllows('azure', { ignore: ['Azure'] })).toBe(false);
+    expect(providerPreferenceAllows('google-vertex', { only: ['vertexAnthropic'] })).toBe(true);
   });
 });
 

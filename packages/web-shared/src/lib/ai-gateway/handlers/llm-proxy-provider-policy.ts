@@ -38,7 +38,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   isVercelUserByokProviderAllowed,
-  normalizeInferenceProviderId,
+  providerIgnoreIds,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
@@ -479,10 +479,10 @@ export async function resolveProviderAndPolicy(
       const routingProvider = effectiveProviderConfig ?? request.body.provider;
       // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
       // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
-      const requestIgnored = (routingProvider?.ignore ?? [])
-        .filter(provider => !provider.includes('/'))
-        .map(provider => normalizeInferenceProviderId(provider))
-        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const kiloIgnored = new Set(providerIgnoreIds(kiloIgnoredProviders));
+      const requestIgnored = providerIgnoreIds(routingProvider?.ignore).filter(
+        provider => !kiloIgnored.has(provider)
+      );
       const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
       if (
         requestRemaining?.length &&

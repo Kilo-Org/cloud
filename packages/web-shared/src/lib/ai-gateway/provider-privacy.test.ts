@@ -188,6 +188,45 @@ describe('composeProviderPreferences', () => {
     ).toEqual({ kind: 'eligible', provider: { only: ['openai', 'azure'] } });
   });
 
+  it('matches request and organization routes through the canonical provider rule', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['Google-Vertex/gemini'] };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['vertex'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['Google-Vertex/gemini'] } });
+  });
+
+  it('does not drop a provider for an endpoint ignore tag', () => {
+    const requestProvider: OpenRouterProviderConfig = {
+      only: ['openai', 'azure'],
+      ignore: ['azure/eu'],
+    };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['openai', 'azure'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({
+      kind: 'eligible',
+      provider: { only: ['openai', 'azure'], ignore: ['azure/eu'] },
+    });
+  });
+
+  it('treats empty-only entries as no restriction before applying organization routes', () => {
+    const requestProvider: OpenRouterProviderConfig = { only: ['', '   '] };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['openai'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['openai'] } });
+  });
+
   it('leaves the provider undefined when neither the request nor the organization sets one', () => {
     expect(
       composeProviderPreferences({

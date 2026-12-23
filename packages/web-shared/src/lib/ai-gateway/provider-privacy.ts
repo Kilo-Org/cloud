@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
+import {
+  normalizeProviderPreferenceId,
+  providerIgnoreIds,
+} from './providers/openrouter/inference-provider-id';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 export const providerPrivacySchema = z.object({
@@ -46,13 +50,23 @@ export function composeProviderPreferences(params: {
   effectivePrivacy: Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'>;
 }): ComposedProviderPreferences {
   const { requestProvider, organizationOnly, effectivePrivacy } = params;
-  const requestOnly = requestProvider?.only?.length ? requestProvider.only : undefined;
-  const requestIgnore = requestProvider?.ignore ?? [];
-  const only = organizationOnly
-    ? (requestOnly ?? organizationOnly).filter(
-        provider => organizationOnly.includes(provider) && !requestIgnore.includes(provider)
-      )
-    : requestOnly;
+  const requestOnlyEntries = (requestProvider?.only ?? []).filter(
+    provider => normalizeProviderPreferenceId(provider) !== ''
+  );
+  const requestOnly = requestOnlyEntries.length > 0 ? requestOnlyEntries : undefined;
+  let only = requestOnly;
+  if (organizationOnly !== undefined) {
+    const organizationOnlyIds = new Set(
+      organizationOnly.map(normalizeProviderPreferenceId).filter(Boolean)
+    );
+    const requestIgnored = new Set(providerIgnoreIds(requestProvider?.ignore));
+    only = (requestOnly ?? organizationOnly).filter(provider => {
+      const canonical = normalizeProviderPreferenceId(provider);
+      return (
+        canonical !== '' && organizationOnlyIds.has(canonical) && !requestIgnored.has(canonical)
+      );
+    });
+  }
   if (only?.length === 0) return { kind: 'none' };
   if (!requestProvider && !only && Object.keys(effectivePrivacy).length === 0) {
     return { kind: 'eligible', provider: undefined };

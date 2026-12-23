@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import {
+  autoProviderPreferences,
   createBatchedProviderLookup,
   resolveModelProviderAccess,
 } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
@@ -228,5 +229,29 @@ describe('createBatchedProviderLookup', () => {
     expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
     expect(getProviderSlugsForModels).toHaveBeenCalledWith(batchIds);
     expect(getProviderSlugsForModel).toHaveBeenCalledWith('anthropic/claude');
+  });
+});
+
+describe('autoProviderPreferences', () => {
+  it('treats an empty only list as no restriction', () => {
+    const preferences = autoProviderPreferences({ only: [] });
+
+    expect(preferences.allows('openai')).toBe(true);
+    expect(preferences.allows('vertex')).toBe(true);
+  });
+
+  it('normalizes aliases and ignores endpoint ignore tags', () => {
+    const onlyPreferences = autoProviderPreferences({ only: ['google-vertex/gemini'] });
+    expect(onlyPreferences.allows('vertex')).toBe(true);
+    expect(onlyPreferences.allows('openai')).toBe(false);
+
+    const ignoredPreferences = autoProviderPreferences({
+      ignore: ['Azure/eu', 'OpenAI/gpt-4o'],
+    });
+    expect(ignoredPreferences.ignores('azure')).toBe(false);
+    expect(ignoredPreferences.ignores('openai')).toBe(false);
+    expect(ignoredPreferences.ignoredVercel.size).toBe(0);
+
+    expect(autoProviderPreferences({ ignore: ['OpenAI'] }).ignores('openai')).toBe(true);
   });
 });

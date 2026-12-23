@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
+  allowedInferenceProviders,
   inferenceProvidersNotAllowedResponse,
   unknownModelResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -66,5 +67,23 @@ describe('inferenceProvidersNotAllowedResponse', () => {
       error_type: ProxyErrorType.provider_not_allowed,
       message: error,
     });
+  });
+});
+
+describe('allowedInferenceProviders', () => {
+  it('treats an empty only list as no restriction and skips endpoint ignore tags', () => {
+    expect(
+      allowedInferenceProviders(['openai', 'azure'], { only: [] }, { ignore: ['azure/eu'] })
+    ).toEqual(['openai', 'azure']);
+  });
+
+  it('compares provider aliases and case through the canonical rule', () => {
+    expect(
+      allowedInferenceProviders(['google-vertex', 'amazon-bedrock', 'openai'], {
+        only: ['Vertex', 'bedrock', 'OpenAI/gpt-4o'],
+      })
+    ).toEqual(['google-vertex', 'amazon-bedrock', 'openai']);
+    expect(allowedInferenceProviders(['azure'], { ignore: ['Azure/eu'] })).toEqual(['azure']);
+    expect(allowedInferenceProviders(['azure'], { ignore: ['Azure'] })).toEqual([]);
   });
 });

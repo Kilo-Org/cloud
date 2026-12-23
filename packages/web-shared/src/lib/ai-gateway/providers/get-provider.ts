@@ -6,6 +6,8 @@ import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
   getRequestIgnoredVercelProviderIds,
+  normalizeProviderPreferenceId,
+  providerPreferenceAllows,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -513,13 +515,12 @@ function providerSettingsAllowPartner(
   isFree: boolean
 ): boolean {
   // The slug schema keeps partner slugs lowercase; callers may send provider ids in any case.
-  const slug = partner.definition.partner.inference_provider;
+  const slug = normalizeProviderPreferenceId(partner.definition.partner.inference_provider);
   const names = (providerIds: Iterable<string>) =>
-    [...providerIds].some(providerId => providerId.toLowerCase() === slug);
+    [...providerIds].some(providerId => normalizeProviderPreferenceId(providerId) === slug);
   if (allowedProviders && !names(allowedProviders)) return false;
   if (!provider) return true;
-  if (provider.only && !names(provider.only)) return false;
-  if (provider.ignore && names(provider.ignore)) return false;
+  if (!providerPreferenceAllows(slug, provider)) return false;
   if (provider.allow_fallbacks === false && provider.order && !names(provider.order)) {
     return false;
   }

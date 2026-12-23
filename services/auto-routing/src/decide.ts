@@ -547,7 +547,9 @@ export async function runDecision(
       payload,
       identity,
       usageCreatedAt,
-      Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)))
+      kind === 'background'
+        ? undefined
+        : Math.floor(Math.max(500, DECIDE_CLASSIFIER_BUDGET_MS - (performance.now() - startedAt)))
     );
   };
 

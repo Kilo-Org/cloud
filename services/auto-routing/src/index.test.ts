@@ -2736,6 +2736,12 @@ describe('auto routing worker', () => {
       await expect(response.json()).resolves.toMatchObject({ cost: 0 });
       await drainBackgroundTasks();
       expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+      const classifierBudgetMs = classifyNormalizedInput.mock.calls[0]?.[5];
+      if (path === 'background') {
+        expect(classifierBudgetMs).toBeUndefined();
+      } else {
+        expect(classifierBudgetMs).toBeGreaterThanOrEqual(500);
+      }
       expect(cacheRecordClassifierUsage).toHaveBeenCalledTimes(1);
       expect(mockedFetch).toHaveBeenCalledTimes(1);
       const usage = cacheRecordClassifierUsage.mock.calls[0]?.[0];

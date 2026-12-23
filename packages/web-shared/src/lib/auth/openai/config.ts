@@ -1,5 +1,9 @@
 import 'server-only';
-import { UTS_OPENAI_ISSUER, UTS_OPENAI_TOKEN_ENDPOINT } from '@kilocode/uts-contracts';
+import {
+  UTS_OPENAI_ISSUER,
+  UTS_OPENAI_TOKEN_ENDPOINT,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -28,7 +32,7 @@ export const OPENAI_TOKEN_ENDPOINT =
  * The callback path registered with the OpenAI OAuth client. It is a fixed
  * part of the registration and must not be changed without re-registering.
  */
-export const OPENAI_REDIRECT_PATH = '/auth/openai/callback';
+export const OPENAI_REDIRECT_PATH = UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH;
 
 /**
  * The exact `redirect_uri` sent to the authorization endpoint. Derived from

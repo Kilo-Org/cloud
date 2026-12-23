@@ -609,7 +609,14 @@ describe('control-plane file log archive', () => {
 
   it('skips leading-dash homes and log filenames without invoking tar option injection', async () => {
     const files = await fixture();
-    const dashHomeLogDir = path.join(files.homeRoot, '--checkpoint=1', '.local', 'share', 'kilo2', 'log');
+    const dashHomeLogDir = path.join(
+      files.homeRoot,
+      '--checkpoint=1',
+      '.local',
+      'share',
+      'kilo2',
+      'log'
+    );
     const execHomeLogDir = path.join(
       files.homeRoot,
       '--checkpoint-action=exec=touch tar-pwned',
@@ -681,7 +688,8 @@ describe('control-plane file log archive', () => {
       signal: AbortSignal.timeout(10_000),
     });
     expect(worldWritableBody).toBeDefined();
-    if (!worldWritableBody) throw new Error('Expected wrapper-only archive for world-writable root');
+    if (!worldWritableBody)
+      throw new Error('Expected wrapper-only archive for world-writable root');
     const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
     expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
   });

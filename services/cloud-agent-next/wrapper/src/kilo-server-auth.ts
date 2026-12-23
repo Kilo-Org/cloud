@@ -81,7 +81,6 @@ const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
   RUBYOPT: true,
 };
 
-
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }

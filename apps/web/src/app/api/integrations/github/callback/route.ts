@@ -53,6 +53,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { consumeGitHubBotConsent, verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { getGitHubBotLinkRedirectUri } from '@/lib/bot/github-link-oauth';
 import { linkKiloUser } from '@/lib/bot-identity';
 import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
@@ -172,7 +173,12 @@ async function handleGitHubBotLinkCallback(
   }
 
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
-  const githubUser = await exchangeGitHubOAuthCode(code, appType);
+  const githubUser = await exchangeGitHubOAuthCode(
+    code,
+    appType,
+    undefined,
+    getGitHubBotLinkRedirectUri()
+  );
 
   const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();

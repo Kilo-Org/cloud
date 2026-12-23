@@ -4,9 +4,11 @@
 // it. The organization screen titles both switches "Email organization owners",
 // so a heading is the only thing that tells the two of them apart.
 
+import { SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PillGroup } from '@/components/security-agent/settings-pill-group';
 import { Section } from '@/components/ui/section';
 import { i18n } from '@/i18n';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -184,6 +186,23 @@ function sectionHeadings(screen: TestRenderer.ReactTestRenderer): string[] {
 }
 
 describe('personal scope', () => {
+  it('offers the shared security severities in contract order', () => {
+    const screen = mount(PERSONAL_SCOPE);
+    const [picker] = screen.root.findAllByType(PillGroup);
+    if (!picker) {
+      throw new Error('severity picker was not rendered');
+    }
+    const options = picker.props.options as readonly { value: string; label: string }[];
+
+    expect(options.map(option => option.value)).toEqual([...SECURITY_SEVERITIES]);
+    expect(options).toEqual([
+      { value: 'critical', label: i18n.t('common.critical') },
+      { value: 'high', label: i18n.t('securityAgent.filter.severityHigh') },
+      { value: 'medium', label: i18n.t('securityAgent.filter.severityMedium') },
+      { value: 'low', label: i18n.t('securityAgent.filter.severityLow') },
+    ]);
+  });
+
   it('titles each switch after its notification and shows no section heading', () => {
     const screen = mount(PERSONAL_SCOPE);
     const copy = screen.root.findAllByType('Text').map(node => node.props.children);

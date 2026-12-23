@@ -7,6 +7,49 @@ import {
   toSharedTranscriptMessages,
 } from './shared-transcript';
 
+function userMessage(id: string, parts: unknown[]) {
+  return {
+    info: {
+      id,
+      sessionID: 'ses_test',
+      role: 'user',
+      time: { created: 1_700_000_000_000 },
+      agent: 'build',
+      model: { providerID: 'anthropic', modelID: 'claude' },
+    },
+    parts,
+  };
+}
+
+function assistantMessage(id: string, parts: unknown[]) {
+  return {
+    info: {
+      id,
+      sessionID: 'ses_test',
+      role: 'assistant',
+      time: { created: 1_700_000_000_001 },
+      parentID: '',
+      modelID: 'claude',
+      providerID: 'anthropic',
+      mode: 'build',
+      agent: 'build',
+      path: { cwd: '/workspace', root: '/workspace' },
+      cost: 0,
+      tokens: {
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    },
+    parts,
+  };
+}
+
+function textPart(messageID: string, id: string, text: string) {
+  return { id, sessionID: 'ses_test', messageID, type: 'text', text };
+}
+
 function makeTextPart(id: string, text: string): TextPart {
   return {
     id,
@@ -59,14 +102,8 @@ function makeStepStart(id: string): Part {
 describe('toSharedTranscriptMessages', () => {
   it('keeps user and assistant messages that have a created timestamp', () => {
     const messages = [
-      {
-        info: { id: 'user_1', role: 'user', time: { created: 1 } },
-        parts: [{ id: 'p1' }],
-      },
-      {
-        info: { id: 'assistant_1', role: 'assistant', time: { created: 2 } },
-        parts: [{ id: 'p2' }],
-      },
+      userMessage('msg_1', [textPart('msg_1', 'prt_1', 'hello')]),
+      assistantMessage('msg_2', [textPart('msg_2', 'prt_2', 'world')]),
     ];
 
     expect(toSharedTranscriptMessages(messages)).toHaveLength(2);
@@ -74,14 +111,12 @@ describe('toSharedTranscriptMessages', () => {
 
   it('sorts messages by id so ingest order matches the session viewers', () => {
     const messages = [
-      {
-        info: { id: 'msg_01b7fa18c001cFOIstYxPGt15e', role: 'assistant', time: { created: 2 } },
-        parts: [{ id: 'prt_2' }],
-      },
-      {
-        info: { id: 'msg_01b7f4849000FKpn0X20lnhq7c', role: 'user', time: { created: 1 } },
-        parts: [{ id: 'prt_1' }],
-      },
+      assistantMessage('msg_01b7fa18c001cFOIstYxPGt15e', [
+        textPart('msg_01b7fa18c001cFOIstYxPGt15e', 'prt_2', 'second'),
+      ]),
+      userMessage('msg_01b7f4849000FKpn0X20lnhq7c', [
+        textPart('msg_01b7f4849000FKpn0X20lnhq7c', 'prt_1', 'first'),
+      ]),
     ];
 
     expect(toSharedTranscriptMessages(messages).map(message => message.info.id)).toEqual([
@@ -92,12 +127,27 @@ describe('toSharedTranscriptMessages', () => {
 
   it('drops messages without a role or created timestamp', () => {
     const messages = [
-      { info: { id: 'no_role' }, parts: [{ id: 'p1' }] },
-      { info: { id: 'system', role: 'system', time: { created: 1 } }, parts: [{ id: 'p2' }] },
-      { info: { id: 'no_time', role: 'user' }, parts: [{ id: 'p3' }] },
+      { info: { id: 'no_role' }, parts: [{ id: 'prt_1' }] },
+      {
+        info: { ...userMessage('msg_2', []).info, role: 'system' },
+        parts: [{ id: 'prt_2' }],
+      },
+      { info: { id: 'msg_3', role: 'user' }, parts: [{ id: 'prt_3' }] },
     ];
 
     expect(toSharedTranscriptMessages(messages)).toEqual([]);
+  });
+
+  it('fills persisted part sessionID and drops unreadable parts through the shared transcript entrypoint', () => {
+    const persistedPart = { id: 'prt_1', messageID: 'msg_1', type: 'text', text: 'hello' };
+    const unreadablePart = { id: 'prt_2', messageID: 'msg_1', type: 'future-part-kind' };
+
+    const messages = toSharedTranscriptMessages([
+      userMessage('msg_1', [persistedPart, unreadablePart]),
+    ]);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.parts).toEqual([{ ...persistedPart, sessionID: 'ses_test' }]);
   });
 });
 
@@ -331,7 +381,7 @@ describe('shared transcript message shape', () => {
         agent: 'build',
         model: { providerID: 'openrouter', modelID: 'anthropic/claude-sonnet-4' },
       },
-      parts: [makeTextPart('p1', 'hello')],
+      parts: [makeTextPart('prt_p1', 'hello')],
     };
 
     expect(toSharedTranscriptMessages([message])).toEqual([message]);

@@ -4,6 +4,7 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewPlatform, Owner } from './schemas';
+import { isCouncilEntitledByClassification } from './council-entitlement-rule';
 
 /**
  * One countable line per automated review skipped before a review row exists.
@@ -62,12 +63,9 @@ export async function readAutomatedReviewEntitlement(
   }
   try {
     const entitlement = await readCachedOrganizationEntitlementClassification(owner.id);
-    const billingOrganization = entitlement?.billingOrganization;
     return {
       admission: entitlement?.isTrialExpiredForEnforcement ? 'access_blocked' : 'admitted',
-      councilEntitled:
-        localDevelopment ||
-        (billingOrganization?.plan === 'enterprise' && entitlement?.hasEntitlement === true),
+      councilEntitled: localDevelopment || isCouncilEntitledByClassification(entitlement),
     };
   } catch {
     logAutomatedReviewAdmissionCheckFailed(platform);

@@ -256,4 +256,54 @@ describe('connected identity isolation for organization worktrees', () => {
     expect(tokens.getToken).toHaveBeenCalledWith('123', 'standard');
     expect(tokens.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [101, 202], 'standard');
   });
+
+  it('still looks up sibling metadata when an owner-read accompanies a sibling read', async () => {
+    const identity = {
+      ...auth,
+      source: 'installation' as const,
+      githubToken: 'current-repository-token',
+    };
+    const request: GitHubTaskRequest = {
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      contentType: 'application/json',
+      body: new TextEncoder().encode(
+        JSON.stringify({
+          query:
+            'query { organization(login:"acme") { repositories(first:10) { nodes { name } } } repository(owner:"acme",name:"sibling") { object(expression:"HEAD:file") { ... on Blob { text } } } }',
+        })
+      ),
+    };
+    expect(await credential(request, identity)).toBe('scoped-installation-token');
+    expect(tokens.getToken).toHaveBeenCalledOnce();
+    expect(tokens.getToken).toHaveBeenCalledWith('123', 'standard');
+    expect(tokens.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [101, 202], 'standard');
+  });
+
+  it('does not mint an installation-wide token for owner-read with a public repository read', async () => {
+    const identity = {
+      ...auth,
+      source: 'installation' as const,
+      githubToken: 'current-repository-token',
+    };
+    const request: GitHubTaskRequest = {
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      contentType: 'application/json',
+      body: new TextEncoder().encode(
+        JSON.stringify({
+          query:
+            'query { organization(login:"acme") { repositories(first:10) { nodes { name } } } repository(owner:"public-owner",name:"public") { object(expression:"HEAD:file") { ... on Blob { text } } } }',
+        })
+      ),
+    };
+    expect(await credential(request, identity)).toBe('current-repository-token');
+    expect(tokens.getToken).not.toHaveBeenCalled();
+    expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+    const foreign = fetchMock.mock.calls.filter(([url]) =>
+      new URL(url).pathname.startsWith('/repos/public-owner/')
+    );
+    expect(foreign).toHaveLength(1);
+    expect(new Headers(foreign[0][1].headers).has('authorization')).toBe(false);
+  });
 });

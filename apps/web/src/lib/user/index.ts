@@ -2837,28 +2837,48 @@ export async function anonymizeCloudUserData(
         )
       );
   }
-  // Lock every inventory row this account's subscriptions reference before checking
-  // live ownership again. A concurrent subscriber can claim recycled available stock
-  // and commit while this statement waits on the row lock; taking the lock in a
-  // separate statement guarantees the following update's snapshot sees that committed
-  // live subscription instead of revoking another user's freshly assigned credential.
-  // Lock every referenced row, including rows another live subscription currently
-  // owns, so the update cannot match a row that became available and was claimed
-  // between the two statements.
-  const { rows: lockedInventoryRows } = await tx.execute<{ id: string }>(sql`
-    SELECT inventory.id
-    FROM coding_plan_key_inventory AS inventory
-    WHERE inventory.id IN (
-      SELECT key_inventory_id
-      FROM coding_plan_subscriptions
-      WHERE user_id = ${userId}
-        AND key_inventory_id IS NOT NULL
-    )
-    ORDER BY inventory.id
-    FOR UPDATE
-  `);
-  if (lockedInventoryRows.length > 0) {
-    const lockedInventoryIds = lockedInventoryRows.map(row => row.id);
+  // Lock this account's subscription rows before reading their inventory ids,
+  // matching reassignSubscriptionCredential, terminateCodingPlanImmediately, and
+  // the billing cron (subscription row first, then inventory row). A concurrent
+  // reassignment locks the subscription row and can move it onto another inventory
+  // row while erasure waits for the old row; taking the subscription locks first
+  // makes the reassignment wait instead, so the inventory ids derived from the
+  // locked rows include the newly assigned credential.
+  const lockedSubscriptions = await tx
+    .select({
+      id: coding_plan_subscriptions.id,
+      keyInventoryId: coding_plan_subscriptions.key_inventory_id,
+    })
+    .from(coding_plan_subscriptions)
+    .where(eq(coding_plan_subscriptions.user_id, userId))
+    .orderBy(coding_plan_subscriptions.id)
+    .for('update');
+  const lockedInventoryIds = [
+    ...new Set(
+      lockedSubscriptions.flatMap(subscription =>
+        subscription.keyInventoryId ? [subscription.keyInventoryId] : []
+      )
+    ),
+  ].sort();
+  if (lockedInventoryIds.length > 0) {
+    // Lock every referenced inventory row before checking live ownership again. A
+    // concurrent subscriber can claim recycled available stock and commit while this
+    // statement waits on the row lock; taking the lock in a separate statement
+    // guarantees the following update's snapshot sees that committed live
+    // subscription instead of revoking another user's freshly assigned credential.
+    // Lock every referenced row, including rows another live subscription currently
+    // owns, so the update cannot match a row that became available and was claimed
+    // between the two statements.
+    await tx.execute(sql`
+      SELECT id
+      FROM coding_plan_key_inventory
+      WHERE id IN (${sql.join(
+        lockedInventoryIds.map(id => sql`${id}`),
+        sql`, `
+      )})
+      ORDER BY id
+      FOR UPDATE
+    `);
     await tx.execute(sql`
       UPDATE coding_plan_key_inventory AS inventory
       SET status = CASE

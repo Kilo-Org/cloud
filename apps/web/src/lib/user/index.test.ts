@@ -11301,8 +11301,9 @@ describe('User', () => {
       await claimInserted.promise;
 
       const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 4_000;
       let observedWait = false;
+      let pollError: unknown;
       try {
         for (;;) {
           const { rows } = await db.execute<{ n: number }>(sql`
@@ -11321,11 +11322,14 @@ describe('User', () => {
           if (Date.now() > deadline) break;
           await new Promise(resolve => setTimeout(resolve, 20));
         }
+      } catch (error) {
+        pollError = error;
       } finally {
         releaseClaim.resolve();
       }
       await claim;
       await erasure;
+      if (pollError) throw pollError;
       expect(observedWait).toBe(true);
 
       const [after] = await db
@@ -11413,6 +11417,136 @@ describe('User', () => {
       expect(after.status).toBe('assigned');
       expect(after.assigned_to_user_id).toBe(liveOwner.id);
       expect(after.encrypted_api_key_envelope).not.toBeNull();
+    });
+
+    it('should queue a reassigned credential when reassignment commits while erasure waits', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const deletedUser = await insertTestUser();
+      const [previousKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-gdpr-reassign-previous-${randomUUID()}`,
+          ...sealedInventoryColumns('gdpr-reassign-previous'),
+          credential_fingerprint: `gdpr-reassign-previous-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: deletedUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [reassignedKey] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: `minimax-gdpr-reassign-next-${randomUUID()}`,
+          ...sealedInventoryColumns('gdpr-reassign-next'),
+          credential_fingerprint: `gdpr-reassign-next-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: deletedUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [subscription] = await db
+        .insert(coding_plan_subscriptions)
+        .values({
+          user_id: deletedUser.id,
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          key_inventory_id: previousKey.id,
+          status: 'active',
+          cost_microdollars: 20_000_000,
+          billing_period_days: 30,
+          current_period_start: new Date().toISOString(),
+          current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        })
+        .returning();
+
+      // Mirrors reassignSubscriptionCredential's lock order: subscription row first, then
+      // the credential rows. The reassignment is paused before commit while erasure starts.
+      const reassigned = Promise.withResolvers<void>();
+      const releaseReassignment = Promise.withResolvers<void>();
+      const reassignment = db.transaction(async tx => {
+        await tx.execute(sql`
+          SELECT id FROM coding_plan_subscriptions WHERE id = ${subscription.id} FOR UPDATE
+        `);
+        await tx.execute(sql`
+          SELECT id FROM coding_plan_key_inventory WHERE id = ${previousKey.id} FOR UPDATE
+        `);
+        await tx
+          .update(coding_plan_subscriptions)
+          .set({ key_inventory_id: reassignedKey.id })
+          .where(eq(coding_plan_subscriptions.id, subscription.id));
+        await tx
+          .update(coding_plan_key_inventory)
+          .set({
+            status: 'revocation_pending',
+            encrypted_api_key_envelope: null,
+            assigned_to_user_id: null,
+            assigned_at: null,
+            revocation_requested_at: sql`now()`,
+          })
+          .where(eq(coding_plan_key_inventory.id, previousKey.id));
+        reassigned.resolve();
+        await releaseReassignment.promise;
+      });
+      await reassigned.promise;
+
+      const erasure = db.transaction(tx => anonymizeCloudUserData(tx, deletedUser.id));
+      const deadline = Date.now() + 4_000;
+      let observedWait = false;
+      let pollError: unknown;
+      try {
+        for (;;) {
+          const { rows } = await db.execute<{ n: number }>(sql`
+            SELECT count(DISTINCT locked.pid)::int AS n
+            FROM pg_locks locked
+            JOIN pg_stat_activity activity ON activity.pid = locked.pid
+            WHERE NOT locked.granted
+              AND locked.pid <> pg_backend_pid()
+              AND activity.datname = current_database()
+              AND (
+                activity.query ILIKE '%coding_plan_subscriptions%'
+                OR activity.query ILIKE '%coding_plan_key_inventory%'
+              )
+          `);
+          if (Number(rows[0]?.n ?? 0) >= 1) {
+            observedWait = true;
+            break;
+          }
+          if (Date.now() > deadline) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      } catch (error) {
+        pollError = error;
+      } finally {
+        releaseReassignment.resolve();
+      }
+      await reassignment;
+      await erasure;
+      if (pollError) throw pollError;
+      expect(observedWait).toBe(true);
+
+      const [cancelled] = await db
+        .select()
+        .from(coding_plan_subscriptions)
+        .where(eq(coding_plan_subscriptions.id, subscription.id));
+      expect(cancelled.status).toBe('canceled');
+      expect(cancelled.cancellation_reason).toBe('account_deleted');
+      expect(cancelled.key_inventory_id).toBe(reassignedKey.id);
+
+      const [reassignedAfter] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, reassignedKey.id));
+      expect(reassignedAfter.status).toBe('revocation_pending');
+      expect(reassignedAfter.encrypted_api_key_envelope).toBeNull();
+      expect(reassignedAfter.assigned_to_user_id).toBeNull();
+      expect(reassignedAfter.assigned_at).toBeNull();
+      expect(reassignedAfter.revocation_requested_at).not.toBeNull();
     });
 
     it('should delete device sessions and refresh tokens', async () => {

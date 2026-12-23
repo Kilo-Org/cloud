@@ -6,6 +6,7 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
+  type Organization,
 } from '@kilocode/db/schema';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
@@ -190,13 +191,34 @@ async function hasInvitedTeam(organization: {
   return pendingInvitation || hasQualifyingMembers;
 }
 
+export async function getOrganizationOnboardingStateForOrganization(
+  organization: Pick<Organization, 'id' | 'created_by_kilo_user_id'>
+): Promise<OrganizationOnboardingState> {
+  const organizationId = organization.id;
+  const [sourceControlConnected, codeReviewerEnabled, teamInvited] = await Promise.all([
+    hasHealthyGitHubIntegration(organizationId),
+    hasEnabledGitHubCodeReviewer(organizationId),
+    hasInvitedTeam({
+      id: organizationId,
+      createdByKiloUserId: organization.created_by_kilo_user_id,
+    }),
+  ]);
+
+  return OrganizationOnboardingStateSchema.parse({
+    sourceControlConnected,
+    connectedPlatform: sourceControlConnected ? PLATFORM.GITHUB : null,
+    codeReviewerEnabled,
+    teamInvited,
+  });
+}
+
 export async function getOrganizationOnboardingState(
   organizationId: string
 ): Promise<OrganizationOnboardingState> {
   const [organization] = await db
     .select({
       id: organizations.id,
-      createdByKiloUserId: organizations.created_by_kilo_user_id,
+      created_by_kilo_user_id: organizations.created_by_kilo_user_id,
     })
     .from(organizations)
     .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
@@ -209,16 +231,5 @@ export async function getOrganizationOnboardingState(
     });
   }
 
-  const [sourceControlConnected, codeReviewerEnabled, teamInvited] = await Promise.all([
-    hasHealthyGitHubIntegration(organizationId),
-    hasEnabledGitHubCodeReviewer(organizationId),
-    hasInvitedTeam(organization),
-  ]);
-
-  return OrganizationOnboardingStateSchema.parse({
-    sourceControlConnected,
-    connectedPlatform: sourceControlConnected ? PLATFORM.GITHUB : null,
-    codeReviewerEnabled,
-    teamInvited,
-  });
+  return getOrganizationOnboardingStateForOrganization(organization);
 }

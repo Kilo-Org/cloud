@@ -199,6 +199,81 @@ describe('getDashboardStats', () => {
     }
   });
 
+  it('excludes fixed findings older than the MTTR window while preserving the total fixed count', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+
+    await db.insert(security_findings).values([
+      finding(user.id, 'dashboard-mttr-recent', {
+        severity: 'high',
+        status: 'fixed',
+        first_detected_at: new Date(now - 5 * day).toISOString(),
+        fixed_at: new Date(now - 3 * day).toISOString(),
+      }),
+      finding(user.id, 'dashboard-mttr-stale', {
+        severity: 'high',
+        status: 'fixed',
+        first_detected_at: new Date(now - 120 * day).toISOString(),
+        fixed_at: new Date(now - 91 * day).toISOString(),
+      }),
+    ]);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.status.fixed).toBe(2);
+    expect(result.mttr.bySeverity.high).toMatchObject({
+      count: 1,
+      avgDays: 2,
+      medianDays: 2,
+    });
+  });
+
+  it('bounds MTTR sampling to the most recently fixed findings', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+
+    const findings: NewSecurityFinding[] = [];
+    for (let index = 0; index < 1000; index += 1) {
+      findings.push(
+        finding(user.id, `dashboard-mttr-sample-${index}`, {
+          severity: 'medium',
+          status: 'fixed',
+          first_detected_at: new Date(now - 25 * 60 * 60 * 1000).toISOString(),
+          fixed_at: new Date(now - 60 * 60 * 1000).toISOString(),
+        })
+      );
+    }
+    findings.push(
+      finding(user.id, 'dashboard-mttr-sample-oldest', {
+        severity: 'medium',
+        status: 'fixed',
+        first_detected_at: new Date(now - 80 * day).toISOString(),
+        fixed_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+      })
+    );
+
+    await db.insert(security_findings).values(findings);
+
+    const result = await getDashboardStats({
+      owner: { userId: user.id },
+      slaEnabled: true,
+      slaConfig,
+    });
+
+    expect(result.status.fixed).toBe(1001);
+    expect(result.mttr.bySeverity.medium).toMatchObject({
+      count: 1000,
+      avgDays: 1,
+      medianDays: 1,
+    });
+  });
+
   it('returns the same aggregates for a repository filter as the owner-wide view restricted to that repository', async () => {
     const user = await insertTestUser();
     const otherUser = await insertTestUser();

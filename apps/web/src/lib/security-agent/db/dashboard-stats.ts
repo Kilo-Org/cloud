@@ -80,6 +80,11 @@ export type DashboardStats = {
   repositoryCount: number;
 };
 
+// MTTR is a rolling recent-quality signal; keep the scan bounded so the
+// dashboard does not sort the owner's entire fixed-finding history per request.
+const MTTR_WINDOW_DAYS = 90;
+const MTTR_MAX_SAMPLE_ROWS = 1000;
+
 type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
 function toOwner(owner: SecurityReviewOwner): Owner {
@@ -281,8 +286,11 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
           FROM ${security_findings}
           WHERE ${security_findings.status} = 'fixed'
             AND ${security_findings.fixed_at} IS NOT NULL
+            AND ${security_findings.fixed_at} >= now() - make_interval(days => ${MTTR_WINDOW_DAYS})
             AND ${security_findings.first_detected_at} IS NOT NULL
             AND ${whereClause}
+          ORDER BY ${security_findings.fixed_at} DESC
+          LIMIT ${MTTR_MAX_SAMPLE_ROWS}
         ),
         overdue AS (
           SELECT

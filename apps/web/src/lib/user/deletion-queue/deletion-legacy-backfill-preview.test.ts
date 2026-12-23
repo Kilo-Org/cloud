@@ -11,6 +11,8 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import {
   enqueueHistoricalUserDeletion,
   previewHistoricalUserDeletions,
@@ -83,6 +85,23 @@ describe('previewHistoricalUserDeletions', () => {
       .returning({ id: user_deletion_requests.id });
     if (!activeRequest) throw new Error('expected active request');
 
+    const emailKeyedUser = await historicalUser();
+    const emailKeyedHmac = await hmacDeletionEmail(
+      normalizeDeletionEmail(`deleted+${emailKeyedUser.id}@deleted.invalid`),
+      Buffer.from(hmacKey, 'base64')
+    );
+    const [emailKeyedRequest] = await db
+      .insert(user_deletion_requests)
+      .values({
+        user_id: null,
+        status: UserDeletionRequestStatus.InProgress,
+        target_email: `email-keyed-${crypto.randomUUID()}@example.com`,
+        target_email_hmac: emailKeyedHmac,
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      })
+      .returning({ id: user_deletion_requests.id });
+    if (!emailKeyedRequest) throw new Error('expected email-keyed active request');
+
     const subscriptionUser = await historicalUser();
     await db.insert(kiloclaw_subscriptions).values({
       user_id: subscriptionUser.id,
@@ -99,9 +118,10 @@ describe('previewHistoricalUserDeletions', () => {
       invalidTimestamp.id,
       existingUser.id,
       activeUser.id,
+      emailKeyedUser.id,
       subscriptionUser.id,
       regular.id,
-      ...Array.from({ length: 92 }, (_, index) => `${missingId}-${index}`),
+      ...Array.from({ length: 91 }, (_, index) => `${missingId}-${index}`),
     ];
     const requestsBefore = await db
       .select()
@@ -136,9 +156,14 @@ describe('previewHistoricalUserDeletions', () => {
         code: 'active_deletion_request',
         requestId: activeRequest.id,
       },
+      {
+        status: 'refused',
+        code: 'active_deletion_request',
+        requestId: emailKeyedRequest.id,
+      },
       { status: 'refused', code: 'live_subscription' },
       { status: 'refused', code: 'not_canonical_soft_deleted_user' },
-      ...Array.from({ length: 92 }, () => ({
+      ...Array.from({ length: 91 }, () => ({
         status: 'refused' as const,
         code: 'user_not_found',
       })),

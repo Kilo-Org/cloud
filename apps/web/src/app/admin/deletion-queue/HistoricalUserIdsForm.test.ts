@@ -604,6 +604,24 @@ describe('HistoricalUserIdsForm', () => {
     expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
   });
 
+  it('preserves input order when a fresh ID precedes a cached ID', async () => {
+    mockPreview.mockImplementation(async ({ userIds }) =>
+      userIds.map(userId => ({ userId, status: 'eligible' as const }))
+    );
+    editText('user-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([['user-a']]);
+
+    editText('user-b\nuser-a');
+    await advanceTime(401);
+    expect(mockPreview.mock.calls.map(([input]) => input.userIds)).toEqual([
+      ['user-a'],
+      ['user-b'],
+    ]);
+    expect(resultText().indexOf('user-b')).toBeLessThan(resultText().indexOf('user-a'));
+    expect(dom.container.textContent).toContain('Ready to queue: 2 of 2');
+  });
+
   it('does not cache failed preview outcomes for incremental edits', async () => {
     mockPreview
       .mockResolvedValueOnce([{ userId: 'flaky-user', status: 'failed' }])

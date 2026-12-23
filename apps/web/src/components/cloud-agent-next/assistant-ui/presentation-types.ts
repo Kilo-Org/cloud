@@ -7,6 +7,19 @@ import type {
 import type { Part, StoredMessage } from '../types';
 import type { SharedTranscriptSegment } from '../shared-transcript-presentation';
 
+export type CloudProjectedSegment =
+  | (Extract<SharedTranscriptSegment, { type: 'chat' }> & {
+      id: string;
+      partIndices: readonly number[];
+    })
+  | (Extract<SharedTranscriptSegment, { type: 'agent-work' }> & {
+      id: string;
+      partIndices: readonly number[];
+      scrollAnchorIds: readonly string[];
+      working: boolean;
+      activity?: string;
+    });
+
 export type CloudPartPresentation = {
   id: string;
   messageId: string;
@@ -19,7 +32,7 @@ export type CloudMessagePresentation = {
   messageIds: readonly string[];
   sources: readonly StoredMessage[];
   parts: readonly CloudPartPresentation[];
-  segments: readonly (SharedTranscriptSegment & { id: string })[];
+  segments: readonly CloudProjectedSegment[];
   displayTimestamp: number;
   isStreaming: boolean;
   deliveryState?: MessageDeliveryState;

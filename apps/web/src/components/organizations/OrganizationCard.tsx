@@ -75,7 +75,7 @@ export function OrganizationCard({ org }: OrganizationCardProps) {
       <span className="text-foreground group-hover:text-foreground group-focus-visible:text-foreground inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-medium whitespace-nowrap transition-colors duration-150 motion-reduce:transition-none lg:col-start-4 lg:row-start-1 lg:justify-self-end">
         <span className="sr-only sm:not-sr-only">{workspaceActionLabel}</span>
         <ChevronRight
-          className="text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground size-4 shrink-0 transition-[color,transform] duration-150 group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5 motion-reduce:transform-none motion-reduce:transition-none"
+          className="text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground size-4 shrink-0 transition-[color,translate] duration-150 motion-safe:group-hover:translate-x-0.5 motion-safe:group-focus-visible:translate-x-0.5 motion-reduce:transition-none"
           aria-hidden="true"
         />
       </span>

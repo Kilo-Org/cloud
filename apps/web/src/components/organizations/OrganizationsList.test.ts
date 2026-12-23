@@ -260,9 +260,8 @@ describe('OrganizationCard', () => {
     expect(html).toContain('lg:col-start-4 lg:row-start-1 lg:justify-self-end');
     expect(html).toContain('group-last/org-row:rounded-b-xl');
     expect(html).toContain('focus-visible:ring-inset');
-    expect(html).toContain('motion-reduce:transform-none');
-    expect(html).toContain('group-hover:translate-x-0.5');
-    expect(html).toContain('group-focus-visible:translate-x-0.5');
+    expect(html).toContain('motion-safe:group-hover:translate-x-0.5');
+    expect(html).toContain('motion-safe:group-focus-visible:translate-x-0.5');
     expect(html.match(/Owner/g)).toHaveLength(1);
     expect(html.match(/8 members/g)).toHaveLength(1);
 
@@ -281,8 +280,10 @@ describe('OrganizationCard', () => {
     expect(chevronClasses).toContain('text-muted-foreground');
     expect(chevronClasses).toContain('group-hover:text-foreground');
     expect(chevronClasses).toContain('group-focus-visible:text-foreground');
-    expect(chevronClasses).toContain('transition-[color,transform]');
-    expect(chevronClasses).toContain('motion-reduce:transform-none');
+    expect(chevronClasses).toContain('transition-[color,translate]');
+    expect(chevronClasses).toContain('motion-safe:group-hover:translate-x-0.5');
+    expect(chevronClasses).toContain('motion-safe:group-focus-visible:translate-x-0.5');
+    expect(chevronClasses).not.toContain('motion-reduce:transform-none');
     expect(chevronClasses).toContain('motion-reduce:transition-none');
     expect(html).toContain('lucide-piggy-bank');
   });

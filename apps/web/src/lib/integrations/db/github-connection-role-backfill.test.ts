@@ -289,6 +289,14 @@ describe('organization GitHub installation role backfill', () => {
       )
       .returning();
 
+    const matchedBeforeBackfill = await db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(organizationWorkflowGitHubConnectionSql());
+    expect(matchedBeforeBackfill.map(row => row.id).sort()).toEqual(
+      [soleCompletedRow.id, otherOrgRow.id].sort()
+    );
+
     await applyConnectionRoleBackfill();
 
     expect(await readRole(pendingRow.id)).toBeNull();
@@ -372,6 +380,12 @@ describe('organization GitHub installation role backfill', () => {
       .values(organizationIntegration(organizationB, '880014'))
       .returning();
 
+    const matchedBeforeBackfill = await db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(organizationWorkflowGitHubConnectionSql());
+    expect(matchedBeforeBackfill).toEqual([]);
+
     await applyConnectionRoleBackfill();
 
     expect(await readRole(rolelessWithAgentSibling.id)).toBeNull();
@@ -441,6 +455,20 @@ describe('forward cleanup migration 0558 (demote invalid GitHub workflow roles)'
         })
       )
       .returning();
+    await db.insert(github_app_installations).values({
+      ...installation('881008'),
+      lifecycle_state: 'deleted',
+      deleted_at: null,
+    });
+    const [unboundDeletedCanonicalWorkflow] = await db
+      .insert(platform_integrations)
+      .values(
+        organizationIntegration(organizationB, '881008', {
+          github_installation_id: null,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
 
     await applyInvalidWorkflowRoleCleanup();
 
@@ -448,6 +476,7 @@ describe('forward cleanup migration 0558 (demote invalid GitHub workflow roles)'
     expect(await readRole(pendingWorkflow.id)).toBeNull();
     expect(await readRole(dedupWorkflow.id)).toBeNull();
     expect(await readRole(deletedCanonicalWorkflow.id)).toBeNull();
+    expect(await readRole(unboundDeletedCanonicalWorkflow.id)).toBeNull();
   });
 
   test('preserves valid completed_installation, live auth-invalid, and multi-org workflow+agent_only rows', async () => {

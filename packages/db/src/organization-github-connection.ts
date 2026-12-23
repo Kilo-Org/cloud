@@ -43,6 +43,8 @@ export function organizationWorkflowGitHubConnectionEligibility() {
 const siblingAliasName = 'sibling';
 const claimingAliasName = 'claimed';
 const canonicalClaimAliasName = 'canonical_claim';
+const personalClaimAliasName = 'personal_claim';
+const competingAliasName = 'competing';
 
 /**
  * The `platform_integrations` relation, named however a caller references it:
@@ -124,6 +126,7 @@ export function organizationWorkflowGitHubConnectionSql(): SQL {
   const sibling = alias(platform_integrations, siblingAliasName);
   const claiming = alias(platform_integrations, claimingAliasName);
   const canonicalClaim = alias(platform_integrations, canonicalClaimAliasName);
+  const personalClaim = alias(platform_integrations, personalClaimAliasName);
   return sql`(
     ${organizationGitHubAppSql(platform_integrations)}
     AND (
@@ -152,6 +155,23 @@ export function organizationWorkflowGitHubConnectionSql(): SQL {
               AND ${canonicalClaim.github_installation_id} =
                 ${platform_integrations.github_installation_id}
           )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ${aliasedRelationSql(personalClaimAliasName)}
+          WHERE ${personalClaim.platform} = 'github'
+            AND ${personalClaim.integration_type} = 'app'
+            AND ${personalClaim.owned_by_user_id} IS NOT NULL
+            AND ${personalClaim.owned_by_organization_id} IS NULL
+            AND ${personalClaim.platform_installation_id} =
+              ${platform_integrations.platform_installation_id}
+            AND COALESCE(${personalClaim.github_app_type}, 'standard') =
+              COALESCE(${platform_integrations.github_app_type}, 'standard')
+            AND NOT (COALESCE(${personalClaim.metadata}, '{}'::jsonb) ? 'github_dedup')
+            AND ${personalClaim.integration_status} = 'active'
+            AND ${personalClaim.suspended_at} IS NULL
+            AND ${personalClaim.auth_invalid_at} IS NULL
+            AND ${personalClaim.github_disconnected_at} IS NULL
         )
         AND NOT EXISTS (
           SELECT 1
@@ -217,6 +237,7 @@ function aliasedRelationSql(aliasName: string): SQL {
  * role itself.
  */
 function eligibleRolelessOrganizationGitHubAppSql(connection: ConnectionRelation): SQL {
+  const competing = alias(platform_integrations, competingAliasName);
   return sql`(
     ${organizationGitHubAppSql(connection)}
     AND ${connection.owned_by_user_id} IS NULL
@@ -235,6 +256,20 @@ function eligibleRolelessOrganizationGitHubAppSql(connection: ConnectionRelation
     AND ${connection.auth_invalid_at} IS NULL
     AND ${connection.github_disconnected_at} IS NULL
     AND NOT (COALESCE(${connection.metadata}, '{}'::jsonb) ?| ARRAY['github_dedup', 'pending_approval'])
+    AND (
+      NOT (COALESCE(${connection.metadata}, '{}'::jsonb) ? 'completed_installation')
+      OR NOT EXISTS (
+        SELECT 1
+        FROM ${aliasedRelationSql(competingAliasName)}
+        WHERE ${competing.id} <> ${connection.id}
+          AND ${competing.platform} = 'github'
+          AND ${competing.integration_type} = 'app'
+          AND ${competing.platform_installation_id} = ${connection.platform_installation_id}
+          AND COALESCE(${competing.github_app_type}, 'standard') =
+            COALESCE(${connection.github_app_type}, 'standard')
+          AND NOT (COALESCE(${competing.metadata}, '{}'::jsonb) ? 'github_dedup')
+      )
+    )
     AND (
       EXISTS (
         SELECT 1

@@ -27,13 +27,20 @@ WHERE pi.platform = 'github'
       WHERE o.id = pi.owned_by_organization_id
         AND o.deleted_at IS NOT NULL
     )
-    OR (
-      pi.github_installation_id IS NOT NULL
-      AND EXISTS (
-        SELECT 1
-        FROM github_app_installations installation
-        WHERE installation.id = pi.github_installation_id
-          AND installation.deleted_at IS NOT NULL
+    OR EXISTS (
+      SELECT 1
+      FROM github_app_installations installation
+      WHERE (
+        installation.id = pi.github_installation_id
+        OR (
+          pi.github_installation_id IS NULL
+          AND installation.installation_id = pi.platform_installation_id
+          AND installation.github_app_type = COALESCE(pi.github_app_type, 'standard')
+        )
       )
+        AND (
+          installation.deleted_at IS NOT NULL
+          OR installation.lifecycle_state = 'deleted'
+        )
     )
   );

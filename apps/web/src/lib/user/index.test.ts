@@ -11325,6 +11325,32 @@ describe('User', () => {
           assigned_at: new Date().toISOString(),
         })
         .returning();
+      const [canceledRevokedInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-canceled-revoked',
+          ...sealedInventoryColumns('test-key-for-gdpr-revoked'),
+          credential_fingerprint: `gdpr-revoked-${randomUUID()}`,
+          status: 'revoked',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      const [canceledAssignedInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-canceled-assigned',
+          ...sealedInventoryColumns('test-key-for-gdpr-assigned'),
+          credential_fingerprint: `gdpr-assigned-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: user.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
       const [byokKey] = await db
         .insert(byok_api_keys)
         .values({
@@ -11336,26 +11362,45 @@ describe('User', () => {
         })
         .returning();
 
-      await db.insert(coding_plan_subscriptions).values({
+      const subscriptionValues = {
         user_id: user.id,
         plan_id: 'minimax-token-plan-plus',
         provider_id: 'minimax',
-        key_inventory_id: inventoryKey.id,
-        installed_byok_key_id: byokKey.id,
-        status: 'active',
         cost_microdollars: 20_000_000,
         billing_period_days: 30,
         current_period_start: new Date().toISOString(),
         current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
         credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      });
+      };
+      await db.insert(coding_plan_subscriptions).values([
+        {
+          ...subscriptionValues,
+          key_inventory_id: inventoryKey.id,
+          installed_byok_key_id: byokKey.id,
+          status: 'active',
+        },
+        {
+          ...subscriptionValues,
+          key_inventory_id: canceledRevokedInventory.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date().toISOString(),
+        },
+        {
+          ...subscriptionValues,
+          key_inventory_id: canceledAssignedInventory.id,
+          status: 'canceled',
+          cancellation_reason: 'user_canceled',
+          canceled_at: new Date().toISOString(),
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       const [subscription] = await db
         .select()
         .from(coding_plan_subscriptions)
-        .where(eq(coding_plan_subscriptions.user_id, user.id));
+        .where(eq(coding_plan_subscriptions.key_inventory_id, inventoryKey.id));
       expect(subscription.status).toBe('canceled');
       expect(subscription.cancellation_reason).toBe('account_deleted');
       expect(subscription.canceled_at).not.toBeNull();
@@ -11369,13 +11414,80 @@ describe('User', () => {
       expect(retainedInventory.upstream_plan_id).toBe('minimax-gdpr-plan');
       expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
+      expect(retainedInventory.assigned_at).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
+
+      const [revokedInventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, canceledRevokedInventory.id));
+      expect(revokedInventoryAfterDelete.status).toBe('revoked');
+      expect(revokedInventoryAfterDelete.assigned_to_user_id).toBeNull();
+      expect(revokedInventoryAfterDelete.assigned_at).toBeNull();
+
+      const [assignedInventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, canceledAssignedInventory.id));
+      expect(assignedInventoryAfterDelete.status).toBe('revocation_pending');
+      expect(assignedInventoryAfterDelete.encrypted_api_key_envelope).toBeNull();
+      expect(assignedInventoryAfterDelete.assigned_to_user_id).toBeNull();
+      expect(assignedInventoryAfterDelete.assigned_at).toBeNull();
+      expect(assignedInventoryAfterDelete.revocation_requested_at).not.toBeNull();
 
       const byokKeys = await db
         .select()
         .from(byok_api_keys)
         .where(eq(byok_api_keys.kilo_user_id, user.id));
       expect(byokKeys).toHaveLength(0);
+    });
+
+    it('should not revoke a recycled inventory row reassigned to another user on soft delete', async () => {
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
+      const erasedUser = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [recycledInventory] = await db
+        .insert(coding_plan_key_inventory)
+        .values({
+          plan_id: 'minimax-token-plan-plus',
+          provider_id: 'minimax',
+          upstream_plan_id: 'minimax-gdpr-recycled',
+          ...sealedInventoryColumns('test-key-for-recycled'),
+          credential_fingerprint: `gdpr-recycled-${randomUUID()}`,
+          status: 'assigned',
+          assigned_to_user_id: otherUser.id,
+          assigned_at: new Date().toISOString(),
+        })
+        .returning();
+      await db.insert(coding_plan_subscriptions).values({
+        user_id: erasedUser.id,
+        plan_id: 'minimax-token-plan-plus',
+        provider_id: 'minimax',
+        key_inventory_id: recycledInventory.id,
+        cost_microdollars: 20_000_000,
+        billing_period_days: 30,
+        current_period_start: new Date().toISOString(),
+        current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        credit_renewal_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        status: 'canceled',
+        cancellation_reason: 'user_canceled',
+        canceled_at: new Date().toISOString(),
+      });
+
+      await softDeleteUser(erasedUser.id);
+
+      const [inventoryAfterDelete] = await db
+        .select()
+        .from(coding_plan_key_inventory)
+        .where(eq(coding_plan_key_inventory.id, recycledInventory.id));
+      expect(inventoryAfterDelete.status).toBe('assigned');
+      expect(inventoryAfterDelete.assigned_to_user_id).toBe(otherUser.id);
+      expect(inventoryAfterDelete.assigned_at).toEqual(recycledInventory.assigned_at);
+      expect(inventoryAfterDelete.encrypted_api_key_envelope).toEqual(
+        recycledInventory.encrypted_api_key_envelope
+      );
+      expect(inventoryAfterDelete.revocation_requested_at).toBeNull();
     });
 
     it('should delete device sessions and refresh tokens', async () => {

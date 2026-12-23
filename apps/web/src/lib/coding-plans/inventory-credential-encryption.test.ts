@@ -80,8 +80,14 @@ async function selectInventory(id: string) {
   return row;
 }
 
-function expectClearedCredential(row: { encrypted_api_key_envelope: unknown }) {
+function expectClearedCredential(row: {
+  encrypted_api_key_envelope: unknown;
+  assigned_to_user_id: unknown;
+  assigned_at: unknown;
+}) {
   expect(row.encrypted_api_key_envelope).toBeNull();
+  expect(row.assigned_to_user_id).toBeNull();
+  expect(row.assigned_at).toBeNull();
 }
 
 function expectSealedForRow(row: Awaited<ReturnType<typeof selectInventory>>, plaintext: string) {
@@ -845,9 +851,12 @@ describe('replacing an inventory credential', () => {
 });
 
 describe('clearing an inventory credential', () => {
-  it('markCredentialManuallyRevoked clears the envelope', async () => {
+  it('markCredentialManuallyRevoked clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_pending',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('revoke-me'),
     });
 
@@ -858,9 +867,12 @@ describe('clearing an inventory credential', () => {
     expectClearedCredential(after);
   });
 
-  it('markCredentialManualRevocationFailed clears the envelope', async () => {
+  it('markCredentialManualRevocationFailed clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_pending',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('fail-me'),
     });
 
@@ -871,9 +883,12 @@ describe('clearing an inventory credential', () => {
     expectClearedCredential(after);
   });
 
-  it('requeueManualCredentialRevocation clears the envelope', async () => {
+  it('requeueManualCredentialRevocation clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_failed',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('requeue-me'),
     });
 

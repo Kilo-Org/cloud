@@ -16,6 +16,7 @@ import {
   IMPACT_ADVOCATE_TOKEN_REFRESH_BUFFER_MS,
   IMPACT_ADVOCATE_TOKEN_URL,
   getImpactAdvocateTokenStaleTimeMs,
+  isImpactAdvocateTokenExpired,
 } from './ImpactAdvocateReferralCard.utils';
 
 type MockUser = { id: string; google_user_email: string } | null | undefined;
@@ -150,6 +151,37 @@ describe('Impact Advocate token cache expiry', () => {
         now
       )
     ).toBe(0);
+  });
+
+  it('detects expired tokens and anchors relative expiry to when the token was cached', () => {
+    const now = START.getTime();
+    const expiresAt = new Date(now + TOKEN_TTL_SECONDS * 1000).toISOString();
+
+    expect(
+      isImpactAdvocateTokenExpired(
+        { token: 'opaque', widgetId: 'w', expiresAt },
+        now + TOKEN_TTL_SECONDS * 1000 + 1
+      )
+    ).toBe(true);
+    expect(isImpactAdvocateTokenExpired({ token: 'opaque', widgetId: 'w', expiresAt }, now)).toBe(
+      false
+    );
+
+    expect(
+      isImpactAdvocateTokenExpired(
+        { token: 'opaque', widgetId: 'w', expiresIn: TOKEN_TTL_SECONDS },
+        now + 1800 * 1000,
+        now
+      )
+    ).toBe(false);
+    expect(
+      isImpactAdvocateTokenExpired(
+        { token: 'opaque', widgetId: 'w', expiresIn: TOKEN_TTL_SECONDS },
+        now + TOKEN_TTL_SECONDS * 1000 + 1,
+        now
+      )
+    ).toBe(true);
+    expect(isImpactAdvocateTokenExpired({ token: 'not-a-jwt', widgetId: 'w' }, now)).toBe(false);
   });
 });
 
@@ -305,6 +337,60 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     });
     await toggleFocus();
     await settle(() => fetchCount === 2, 'the refreshed token fetch');
+  });
+
+  it('does not serve a cached token that expired while unmounted and refetches first', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch({ expiresIn: 60 });
+
+    await renderWidget();
+    await settle(() => fetchCount === 1, 'the first token fetch');
+    await settle(() => window.impactToken !== undefined, 'the first widget token');
+    const firstToken = window.impactToken;
+
+    await unmountWidget();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(61 * 1000);
+    });
+
+    let resolveFetch: ((response: Response) => void) | undefined;
+    fetchMock!.mockImplementation(
+      () =>
+        new Promise<Response>(resolve => {
+          fetchCount += 1;
+          resolveFetch = resolve;
+        })
+    );
+
+    await renderWidget();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10);
+    });
+
+    expect(fetchCount).toBe(2);
+    expect(window.impactToken).toBeUndefined();
+    expect(dom.container.textContent).toContain('Loading referral sharing');
+    expect(dom.container.querySelector('impact-embed')).toBeNull();
+
+    const refreshedAt = Date.now();
+    await act(async () => {
+      resolveFetch!(
+        Response.json({
+          token: makeJwt(Math.floor((refreshedAt + TOKEN_TTL_SECONDS * 1000) / 1000)),
+          widgetId: 'widget-1',
+          expiresIn: TOKEN_TTL_SECONDS,
+          expiresAt: new Date(refreshedAt + TOKEN_TTL_SECONDS * 1000).toISOString(),
+        })
+      );
+      await Promise.resolve();
+    });
+    await settle(() => window.impactToken !== undefined, 'the refreshed widget token');
+
+    expect(window.impactToken).not.toBe(firstToken);
+    expect(dom.container.querySelector('impact-embed')).not.toBeNull();
   });
 
   it('never fetches without an authenticated user identity', async () => {

@@ -70,6 +70,20 @@ export function getImpactAdvocateTokenExpiryMs(
 }
 
 /**
+ * Reports whether a token is past its server-issued expiry. `referenceMs` anchors relative
+ * `expiresIn` metadata to when the token was cached, so an old cached token cannot appear
+ * unexpired just because it is being read later. Unknown expiry is not treated as expired.
+ */
+export function isImpactAdvocateTokenExpired(
+  token: ImpactAdvocateWidgetToken | null | undefined,
+  nowMs: number = Date.now(),
+  referenceMs: number = nowMs
+): boolean {
+  const expiryMs = getImpactAdvocateTokenExpiryMs(token, referenceMs);
+  return expiryMs !== null && expiryMs <= nowMs;
+}
+
+/**
  * Derives the query `staleTime` from the server-issued token expiry minus the refresh buffer,
  * capped at the maximum token lifetime. Unknown or already-expired tokens fail closed to `0`.
  */

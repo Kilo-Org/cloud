@@ -12,6 +12,7 @@ import {
   IMPACT_ADVOCATE_TOKEN_URL,
   getImpactAdvocateTokenQueryKey,
   getImpactAdvocateTokenStaleTimeMs,
+  isImpactAdvocateTokenExpired,
   type ImpactAdvocateWidgetToken,
 } from './ImpactAdvocateReferralCard.utils';
 
@@ -147,8 +148,15 @@ function AuthenticatedImpactAdvocateWidget({
     retry: false,
   });
 
+  // A token can expire while the widget is unmounted yet still sit in the query cache until
+  // `gcTime` elapses. Anchor expiry to when the token was cached and never serve expired data.
+  const cachedAtMs = tokenQuery.dataUpdatedAt > 0 ? tokenQuery.dataUpdatedAt : Date.now();
+  const tokenExpired = tokenQuery.data
+    ? isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
+    : false;
+
   useEffect(() => {
-    if (tokenQuery.data) {
+    if (tokenQuery.data && !tokenExpired) {
       window.impactToken = tokenQuery.data.token;
     } else {
       delete window.impactToken;
@@ -157,7 +165,7 @@ function AuthenticatedImpactAdvocateWidget({
     return () => {
       delete window.impactToken;
     };
-  }, [tokenQuery.data]);
+  }, [tokenQuery.data, tokenExpired]);
 
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
@@ -169,7 +177,9 @@ function AuthenticatedImpactAdvocateWidget({
               ? tokenQuery.error.message
               : 'Failed to load referral sharing.',
         }
-      : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
+      : !tokenQuery.data || tokenExpired
+        ? { status: 'loading' }
+        : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
 
   return (
     <div className="w-full">

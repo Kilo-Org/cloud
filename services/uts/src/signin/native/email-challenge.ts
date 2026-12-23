@@ -1,9 +1,11 @@
+import { UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { signInFlows } from '../../db/schema';
 import { bytes, col, requireInputs } from '../identity-settlement';
 
 const flow = signInFlows;
+const emailChallengeInterval = sql`make_interval(secs => ${UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS})`;
 
 /**
  * The single-use challenge of one native email start: an issued `sign_in` flow row of provider
@@ -20,7 +22,7 @@ export async function createEmailChallenge(
     insert into ${flow} (${col(flow.stateHash)}, ${col(flow.provider)}, ${col(flow.binderHash)},
       ${col(flow.intent)}, ${col(flow.returnTo)}, ${col(flow.expiresAt)})
     values (${bytes(input.stateHash)}, 'email', ${bytes(input.binderHash)}, 'sign_in',
-      ${input.returnTo}, now() + interval '5 minutes')
+      ${input.returnTo}, now() + ${emailChallengeInterval})
   `);
 }
 

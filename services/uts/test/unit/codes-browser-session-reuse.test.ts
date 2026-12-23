@@ -1,4 +1,7 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
+} from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -339,6 +342,13 @@ describe('codes browser session query reuse', () => {
 
     expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
     expect(state.browserQueries).toBe(1);
+  });
+
+  it('issueCode stores the authorization-code expiry from the contract lifetime', async () => {
+    await issueCode(fakeTx(), issueInput(), requiredAuthority(), null);
+
+    expect(state.authCodeInsert).not.toBeNull();
+    expect(state.authCodeInsert!.params).toContain(UTS_NATIVE_CODE_LIFETIME_SECONDS);
   });
 
   it('exchangeCode reuses the liveness-locked browser session for grant origin', async () => {

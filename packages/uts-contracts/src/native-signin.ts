@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
+import { UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS } from './signin';
 import { UtsScopeSchema } from './token';
 
 /**
@@ -27,7 +28,7 @@ export const UTS_NATIVE_EMAIL_START_PATH = '/signin/native/email/start';
 /** An OpenID Connect challenge lives as long as the sign-in flow row the pages store. */
 export const UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS = 600;
 /** The passkey challenge lives as long as the sign-in pages' own passkey challenge. */
-export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
+export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS;
 /**
  * The email start's attestation challenge: a single-use row the start consumes before it verifies
  * the app's proof or sends mail, so it never outlives the start it was issued for.

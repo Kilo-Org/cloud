@@ -9591,7 +9591,9 @@ describe('auto routing with organization gateway settings', () => {
 
       await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
-      expect(mockedGatewaySettingsIneligibleCandidates.mock.calls.at(-1)?.[1]).toEqual([alias]);
+      expect(mockedGatewaySettingsIneligibleCandidates).toHaveBeenCalledWith(expect.anything(), [
+        alias,
+      ]);
     });
   });
 
@@ -9816,6 +9818,10 @@ describe('auto routing with organization gateway settings', () => {
     it('discards a classifier pick Kilo’s route cannot serve', async () => {
       useActualResolution();
       mockedGetCachedRoutingTable.mockResolvedValue(null);
+      const allowed = new Set([inRegionModel, fallbackTargets.efficient]);
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
+      );
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: {
           model: outOfRegionModel,

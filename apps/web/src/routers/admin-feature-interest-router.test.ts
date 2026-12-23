@@ -21,6 +21,7 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
 const {
   adminFeatureInterestRouter,
   FEATURE_INTEREST_CACHE_MAX_ENTRIES,
+  FEATURE_INTEREST_CACHE_MAX_WEIGHT,
   FEATURE_INTEREST_CACHE_TTL_MS,
   FEATURE_INTEREST_LOOKBACK_DAYS,
   invalidateFeatureInterestCache,
@@ -173,6 +174,85 @@ describe('adminFeatureInterestRouter', () => {
 
     await caller.detail({ slug: `slug-${FEATURE_INTEREST_CACHE_MAX_ENTRIES - 1}` });
     expect(mockPosthogQuery).toHaveBeenCalledTimes((FEATURE_INTEREST_CACHE_MAX_ENTRIES + 2) * 2);
+  });
+
+  it('evicts entries when the total cached payload exceeds the weight cap', async () => {
+    const largeName = 'x'.repeat(Math.ceil(FEATURE_INTEREST_CACHE_MAX_WEIGHT * 0.4));
+    mockPosthogQuery.mockImplementation((name: string) =>
+      Promise.resolve(
+        name === 'feature_interest_count'
+          ? ok([[1]])
+          : ok([['user@example.test', largeName, null, null, '2026-01-01']])
+      )
+    );
+
+    for (const slug of ['slug-a', 'slug-b', 'slug-c']) {
+      await caller.detail({ slug });
+    }
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(6);
+
+    // Three ~40% entries cannot fit under the weight cap, so loading the oldest
+    // evicts it and leaves the two newest entries cached.
+    await caller.detail({ slug: 'slug-a' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(8);
+
+    // Reloading slug-a evicts slug-b (now least recently used), keeping slug-c cached.
+    await caller.detail({ slug: 'slug-c' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(8);
+
+    await caller.detail({ slug: 'slug-b' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(10);
+  });
+
+  it('skips caching oversized entries without evicting existing entries', async () => {
+    const oversizedName = 'x'.repeat(FEATURE_INTEREST_CACHE_MAX_WEIGHT);
+    mockPosthogQuery.mockImplementation((name: string, query: string) =>
+      Promise.resolve(
+        name === 'feature_interest_count'
+          ? ok([[1]])
+          : ok([
+              [
+                'user@example.test',
+                query.includes('oversized') ? oversizedName : 'small',
+                null,
+                null,
+                '2026-01-01',
+              ],
+            ])
+      )
+    );
+
+    await caller.detail({ slug: 'small' });
+    await caller.detail({ slug: 'small' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(2);
+
+    await caller.detail({ slug: 'oversized' });
+    await caller.detail({ slug: 'oversized' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(6);
+
+    await caller.detail({ slug: 'small' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(6);
+  });
+
+  it('prunes expired entries before evicting live entries', async () => {
+    mockPosthogQuery.mockResolvedValue(ok());
+
+    await caller.detail({ slug: 'expired' });
+    now += Math.floor(FEATURE_INTEREST_CACHE_TTL_MS / 2) + 1;
+    for (let i = 0; i < FEATURE_INTEREST_CACHE_MAX_ENTRIES - 1; i += 1) {
+      await caller.detail({ slug: `live-${i}` });
+    }
+    expect(mockPosthogQuery).toHaveBeenCalledTimes(FEATURE_INTEREST_CACHE_MAX_ENTRIES * 2);
+
+    // Refresh the older entry so it is most-recently-used while still holding the earlier expiry.
+    await caller.detail({ slug: 'expired' });
+    now += Math.floor(FEATURE_INTEREST_CACHE_TTL_MS / 2) + 1;
+
+    await caller.detail({ slug: 'new-entry' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes((FEATURE_INTEREST_CACHE_MAX_ENTRIES + 1) * 2);
+
+    await caller.detail({ slug: 'live-0' });
+    expect(mockPosthogQuery).toHaveBeenCalledTimes((FEATURE_INTEREST_CACHE_MAX_ENTRIES + 1) * 2);
   });
 
   it('clears cached results on explicit invalidation', async () => {

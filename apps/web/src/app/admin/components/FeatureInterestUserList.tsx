@@ -49,7 +49,7 @@ export function FeatureInterestUserList({
           <div>
             <CardTitle className="text-lg">Users Interested in {feature}</CardTitle>
             <p className="text-muted-foreground text-sm">
-              {totalCount} unique {totalCount === 1 ? 'signup' : 'signups'} in the last 90 days
+              {totalCount} unique {totalCount === 1 ? 'signup' : 'signups'} in the last 365 days
             </p>
           </div>
           <div className="flex items-center gap-2">

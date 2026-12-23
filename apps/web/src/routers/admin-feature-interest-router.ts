@@ -44,31 +44,53 @@ const DetailInputSchema = z.object({
 export const FEATURE_INTEREST_LOOKBACK_DAYS = 365;
 export const FEATURE_INTEREST_CACHE_TTL_MS = 5 * 60 * 1000;
 export const FEATURE_INTEREST_CACHE_MAX_ENTRIES = 100;
+// Approximate serialized size cap so cached user lists cannot retain unbounded PII.
+export const FEATURE_INTEREST_CACHE_MAX_WEIGHT = 2 * 1024 * 1024;
 
-type FeatureInterestCacheEntry = { value: unknown; expiresAt: number };
+type FeatureInterestCacheEntry = { value: unknown; expiresAt: number; weight: number };
 
 const featureInterestCache = new Map<string, FeatureInterestCacheEntry>();
 const featureInterestInFlight = new Map<string, Promise<unknown>>();
+let featureInterestCacheWeight = 0;
 let featureInterestCacheGeneration = 0;
+
+function measureFeatureInterestCacheWeight(value: unknown): number {
+  return JSON.stringify(value)?.length ?? 0;
+}
+
+function pruneExpiredFeatureInterestCache(now: number) {
+  for (const [key, entry] of featureInterestCache) {
+    if (entry.expiresAt <= now) {
+      featureInterestCache.delete(key);
+      featureInterestCacheWeight -= entry.weight;
+    }
+  }
+}
+
+function deleteFeatureInterestCacheEntry(key: string) {
+  const entry = featureInterestCache.get(key);
+  if (!entry) return;
+  featureInterestCache.delete(key);
+  featureInterestCacheWeight -= entry.weight;
+}
 
 /** Clear cached and in-flight feature-interest results. */
 export function invalidateFeatureInterestCache() {
   featureInterestCacheGeneration += 1;
   featureInterestCache.clear();
+  featureInterestCacheWeight = 0;
   featureInterestInFlight.clear();
 }
 
 function cachedFeatureInterest<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const now = Date.now();
+  pruneExpiredFeatureInterestCache(now);
   const cached = featureInterestCache.get(key);
   if (cached) {
-    if (cached.expiresAt > now) {
-      // Refresh LRU position on a hit.
-      featureInterestCache.delete(key);
-      featureInterestCache.set(key, cached);
-      return Promise.resolve(cached.value as T);
-    }
+    // Refresh LRU position on a hit.
     featureInterestCache.delete(key);
+    featureInterestCache.set(key, cached);
+    return Promise.resolve(cached.value as T);
   }
 
   const inFlight = featureInterestInFlight.get(key);
@@ -84,17 +106,26 @@ function cachedFeatureInterest<T>(key: string, fn: () => Promise<T>): Promise<T>
   const promise: Promise<T> = started
     .then(value => {
       if (startGeneration === featureInterestCacheGeneration) {
-        if (
-          featureInterestCache.size >= FEATURE_INTEREST_CACHE_MAX_ENTRIES &&
-          !featureInterestCache.has(key)
-        ) {
-          const oldestKey = featureInterestCache.keys().next().value;
-          if (oldestKey !== undefined) featureInterestCache.delete(oldestKey);
+        const insertedAt = Date.now();
+        pruneExpiredFeatureInterestCache(insertedAt);
+        deleteFeatureInterestCacheEntry(key);
+        const weight = measureFeatureInterestCacheWeight(value);
+        if (weight <= FEATURE_INTEREST_CACHE_MAX_WEIGHT) {
+          while (
+            featureInterestCache.size >= FEATURE_INTEREST_CACHE_MAX_ENTRIES ||
+            featureInterestCacheWeight + weight > FEATURE_INTEREST_CACHE_MAX_WEIGHT
+          ) {
+            const oldestKey = featureInterestCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            deleteFeatureInterestCacheEntry(oldestKey);
+          }
+          featureInterestCache.set(key, {
+            value,
+            expiresAt: insertedAt + FEATURE_INTEREST_CACHE_TTL_MS,
+            weight,
+          });
+          featureInterestCacheWeight += weight;
         }
-        featureInterestCache.set(key, {
-          value,
-          expiresAt: Date.now() + FEATURE_INTEREST_CACHE_TTL_MS,
-        });
       }
       return value;
     })

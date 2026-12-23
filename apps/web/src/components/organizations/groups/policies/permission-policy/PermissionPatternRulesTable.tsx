@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -97,6 +98,12 @@ type RuleDrag<RuleType extends PatternRule = Rule> = {
   pointerId: number;
   row: PermissionPatternRow<RuleType>;
   startY: number;
+  grabOffsetY: number;
+  clientX: number;
+  clientY: number;
+  table: HTMLTableElement;
+  tableRow: HTMLTableRowElement;
+  handle: HTMLButtonElement;
   bounds: DOMRect;
   columns: string;
   portal: HTMLElement;
@@ -123,6 +130,33 @@ type PatternRuleRowActions<RuleType extends PatternRule> = {
   keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => void;
   setInputRef: (rule: RuleType, element: HTMLInputElement | null) => void;
 };
+function measureDragBounds<RuleType extends PatternRule>(
+  table: HTMLTableElement,
+  tableRow: HTMLTableRowElement,
+  handle: HTMLButtonElement,
+  rows: PermissionPatternRow<RuleType>[]
+) {
+  const tableRect = table.getBoundingClientRect();
+  const handleRect = handle.getBoundingClientRect();
+  const rowBounds: CachedRowBounds<RuleType>[] = Array.from(
+    table.querySelectorAll<HTMLTableRowElement>('tr[data-rule-position]')
+  ).map(target => {
+    const rect = target.getBoundingClientRect();
+    const position = Number(target.getAttribute('data-rule-position'));
+    return { top: rect.top, bottom: rect.bottom, row: rows[position] };
+  });
+  return {
+    bounds: tableRow.getBoundingClientRect(),
+    handleLeft: handleRect.left,
+    tableBounds: {
+      left: tableRect.left,
+      top: tableRect.top,
+      right: tableRect.right,
+      bottom: tableRect.bottom,
+    },
+    rowBounds,
+  };
+}
 function destinationAtPoint<RuleType extends PatternRule>(
   active: RuleDrag<RuleType>,
   clientX: number,
@@ -890,6 +924,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     offsetY: number;
     destination: PermissionPatternRow<RuleType> | null;
   } | null>(null);
+  const detachDragListeners = useRef<(() => void) | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreviewState<RuleType> | null>(null);
   const [reorderStatus, setReorderStatus] = useState('');
 
@@ -1022,7 +1057,57 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     return previewOrder(dragPreview.drag.row, dragPreview.destination);
   }, [dragPreview, previewOrder]);
 
+  const stopDragListeners = useCallback(() => {
+    detachDragListeners.current?.();
+    detachDragListeners.current = null;
+  }, []);
+
+  const refreshDragBounds = useCallback(() => {
+    const active = drag.current;
+    if (!active) return;
+    const measured = measureDragBounds(
+      active.table,
+      active.tableRow,
+      active.handle,
+      latest.current.rows
+    );
+    active.bounds = measured.bounds;
+    active.handleLeft = measured.handleLeft;
+    active.tableBounds = measured.tableBounds;
+    active.rowBounds = measured.rowBounds;
+    const offsetY = active.clientY - active.grabOffsetY - active.bounds.top;
+    const destination = destinationAtPoint(active, active.clientX, active.clientY);
+    const pending = pendingMove.current;
+    if (pending) {
+      pending.offsetY = offsetY;
+      pending.destination = destination;
+    }
+    if (overlayRef.current) {
+      overlayRef.current.style.transform = dragTransform(active, offsetY);
+    }
+    const previous = dragPreviewRef.current;
+    if (previous && destination !== previous.destination) {
+      const next = { drag: active, destination, offsetY };
+      dragPreviewRef.current = next;
+      setDragPreview(next);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopDragListeners();
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+      pendingMove.current = null;
+      drag.current = null;
+      dragPreviewRef.current = null;
+    };
+  }, [stopDragListeners]);
+
   const clearDrag = useCallback(() => {
+    stopDragListeners();
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
@@ -1031,7 +1116,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     drag.current = null;
     dragPreviewRef.current = null;
     setDragPreview(null);
-  }, []);
+  }, [stopDragListeners]);
 
   const move = useCallback(
     (
@@ -1082,50 +1167,53 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     (event: PointerEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => {
       if (!event.isPrimary || event.button !== 0) return;
       const handle = event.currentTarget;
-      const tableRow = handle.closest('tr');
-      const table = handle.closest('table');
+      const tableRow = handle.closest<HTMLTableRowElement>('tr');
+      const table = handle.closest<HTMLTableElement>('table');
       if (!tableRow || !table) return;
       handle.focus({ preventScroll: true });
       handle.setPointerCapture(event.pointerId);
-      const tableRect = table.getBoundingClientRect();
-      const handleRect = handle.getBoundingClientRect();
       const columns: string[] = [];
       for (const cell of Array.from(tableRow.children)) {
         if (cell.tagName === 'TD' || cell.tagName === 'TH') {
           columns.push(`${cell.getBoundingClientRect().width}px`);
         }
       }
-      const rowBounds = Array.from(
-        table.querySelectorAll<HTMLTableRowElement>('tr[data-rule-position]')
-      ).map(target => {
-        const rect = target.getBoundingClientRect();
-        const position = Number(target.getAttribute('data-rule-position'));
-        return { top: rect.top, bottom: rect.bottom, row: latest.current.rows[position] };
-      });
+      const measured = measureDragBounds(table, tableRow, handle, latest.current.rows);
       drag.current = {
         pointerId: event.pointerId,
         row,
         startY: event.clientY,
-        bounds: tableRow.getBoundingClientRect(),
+        grabOffsetY: event.clientY - measured.bounds.top,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        table,
+        tableRow,
+        handle,
+        ...measured,
         columns: columns.join(' '),
         portal: handle.ownerDocument.body,
-        handleLeft: handleRect.left,
-        tableBounds: {
-          left: tableRect.left,
-          top: tableRect.top,
-          right: tableRect.right,
-          bottom: tableRect.bottom,
-        },
-        rowBounds,
       };
+      stopDragListeners();
+      const view = handle.ownerDocument.defaultView;
+      if (view) {
+        const refresh = () => refreshDragBounds();
+        view.addEventListener('scroll', refresh, true);
+        view.addEventListener('resize', refresh);
+        detachDragListeners.current = () => {
+          view.removeEventListener('scroll', refresh, true);
+          view.removeEventListener('resize', refresh);
+        };
+      }
     },
-    []
+    [refreshDragBounds, stopDragListeners]
   );
 
   const dragMove = useCallback((event: PointerEvent<HTMLButtonElement>) => {
     const active = drag.current;
     if (active?.pointerId !== event.pointerId) return;
-    const offsetY = event.clientY - active.startY;
+    active.clientX = event.clientX;
+    active.clientY = event.clientY;
+    const offsetY = event.clientY - active.grabOffsetY - active.bounds.top;
     const destination = destinationAtPoint(active, event.clientX, event.clientY);
     pendingMove.current = { offsetY, destination };
     if (frameRef.current !== null) return;

@@ -126,21 +126,22 @@ function installDom() {
   const frameIds = new Map<number, FrameRequestCallback>();
   let layoutReads = 0;
   let elementFromPointCalls = 0;
+  let layoutOffsetY = 0;
   const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect;
   window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect(
     this: HTMLElement
   ) {
     layoutReads += 1;
     const tag = this.tagName;
-    if (tag === 'TABLE') return makeRect(100, 50, 400, 150);
+    if (tag === 'TABLE') return makeRect(100, 50 + layoutOffsetY, 400, 150);
     const position = this.getAttribute?.('data-rule-position');
     if (tag === 'TR' && position !== null) {
-      return makeRect(100, 50 + Number(position) * 40, 400, 40);
+      return makeRect(100, 50 + layoutOffsetY + Number(position) * 40, 400, 40);
     }
     if (this.hasAttribute?.('data-reorder-handle')) {
       const row = this.closest?.('tr');
       const rowPosition = Number(row?.getAttribute('data-rule-position') ?? 0);
-      return makeRect(80, 50 + rowPosition * 40 + 10, 20, 20);
+      return makeRect(80, 50 + layoutOffsetY + rowPosition * 40 + 10, 20, 20);
     }
     if (tag === 'TD') return makeRect(100, 0, 100, 40);
     return makeRect(0, 0, 0, 0);
@@ -204,6 +205,9 @@ function installDom() {
     layoutReads: () => layoutReads,
     resetLayoutReads: () => {
       layoutReads = 0;
+    },
+    setLayoutOffsetY: (offsetY: number) => {
+      layoutOffsetY = offsetY;
     },
     elementFromPointCalls: () => elementFromPointCalls,
     flushFrames: () => {
@@ -375,6 +379,154 @@ describe('PermissionPatternRulesTable', () => {
     });
     expect(orderChanges.at(-1)?.map(rule => rule.pattern)).toEqual(['second', 'first', 'third']);
     expect(dom.document.body.querySelector('[data-rule-drag-overlay]')).toBeNull();
+  });
+
+  it('cancels a pending drag frame and clears drag state on unmount', () => {
+    const dom = mountTable();
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    expect(dom.frames).toHaveLength(1);
+
+    act(() => {
+      mounted?.root?.unmount();
+      if (mounted) mounted.root = undefined;
+    });
+    expect(dom.frames).toHaveLength(0);
+    expect(() => dom.flushFrames()).not.toThrow();
+    expect(dom.document.body.querySelector('[data-rule-drag-overlay]')).toBeNull();
+  });
+
+  it('refreshes cached row bounds when the viewport scrolls during a drag', () => {
+    const orderChanges: TestRule[][] = [];
+    const dom = mountTable(undefined, order => orderChanges.push(order));
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+      onPointerUp: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    dom.setLayoutOffsetY(-40);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+    });
+    act(() => {
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+      handleProps.onPointerUp({ pointerId: 1, clientX: 300, clientY: 110, currentTarget: handle });
+    });
+    dom.flushFrames();
+    expect(orderChanges.at(-1)?.map(rule => rule.pattern)).toEqual(['second', 'third', 'first']);
+  });
+
+  it('keeps the drag overlay anchored to the pointer when the viewport scrolls mid-drag', () => {
+    const dom = mountTable();
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    dom.flushFrames();
+    const overlay = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
+    if (!overlay) throw new Error('Drag overlay missing');
+    expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
+
+    dom.setLayoutOffsetY(-10);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+    });
+    expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
+  });
+
+  it('refreshes a queued drag frame destination when the viewport scrolls before it flushes', () => {
+    const renderSecondary = jest.fn(({ rule }: { rule: TestRule }) =>
+      createElement('span', null, rule.pattern)
+    );
+    const secondaryField: PermissionRuleSecondaryField<TestRule> = {
+      label: 'Note',
+      placeholder: '',
+      value: () => '',
+      update: rule => rule,
+      render: renderSecondary,
+    };
+    const dom = mountTable(secondaryField);
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+    renderSecondary.mockClear();
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    expect(dom.frames).toHaveLength(1);
+
+    dom.setLayoutOffsetY(-40);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+    });
+    dom.flushFrames();
+
+    const overlay = dom.document.body.querySelector<HTMLElement>('[data-rule-drag-overlay]');
+    if (!overlay) throw new Error('Drag overlay missing');
+    expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
+    expect(renderSecondary.mock.calls.map(([options]) => options.rule.pattern)).toEqual([
+      'second',
+      'third',
+      'first',
+    ]);
   });
 
   it('preserves keyboard reordering and Escape drag cancellation', () => {

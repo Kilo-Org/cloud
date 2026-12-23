@@ -21,11 +21,12 @@ import {
   toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils';
 import {
-  getSecuritySeverityRankSql,
   getSecuritySeverityThresholdRank,
   LOWEST_SECURITY_SEVERITY_RANK,
 } from '@kilocode/worker-utils/security-severity';
+
 import { eq, and, sql, count, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';

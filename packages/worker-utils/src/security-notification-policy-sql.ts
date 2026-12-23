@@ -1,5 +1,7 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { SECURITY_SEVERITY_RANKS, getSecuritySeverityRankSql } from './security-severity';
+import { SECURITY_SEVERITY_RANKS } from './security-severity';
+import { getSecuritySeverityRankSql } from './security-severity-sql';
+
 import type {
   SecurityNotificationSeverity,
   SlaNotificationKind,

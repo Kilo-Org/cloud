@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionTicketDO, TicketMintRequest } from '../do/connection-ticket-do';
 import {
   CONNECTION_TICKET_SHARD_COUNT,
@@ -193,6 +193,43 @@ describe('event-service shard connection ticket Durable Object', () => {
     expect(snapshot.legacy).toBeUndefined();
     expect(snapshot.keys).toEqual(['_shard']);
     expect(snapshot.alarm).not.toBeNull();
+  });
+
+  it('persists the shard marker on the next mint after the first put rejects', async () => {
+    const stub = freshShard();
+    const first: TicketMintRequest = {
+      userId: 'shard-put-fails-first',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const second: TicketMintRequest = {
+      userId: 'shard-put-succeeds-second',
+      secret: crypto.randomUUID(),
+      expiresAt: Date.now() + 60_000,
+    };
+    await runInDurableObject(stub, async (instance, state) => {
+      const put = vi.spyOn(state.storage, 'put');
+      put.mockRejectedValueOnce(new Error('first shard write failed'));
+      try {
+        await expect(instance.mint(first, { sharded: true })).rejects.toThrow(
+          'first shard write failed'
+        );
+      } finally {
+        put.mockRestore();
+      }
+      expect(await state.storage.get('_shard')).toBeUndefined();
+      expect(await state.storage.get(await ticketStorageKey(first.secret))).toBeUndefined();
+
+      await instance.mint(second, { sharded: true });
+      expect(await state.storage.get('_shard')).toBe(true);
+      expect(await state.storage.get(await ticketStorageKey(second.secret))).toEqual(second);
+      expect(await state.storage.get('ticket')).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeTypeOf('number');
+    });
+    expect(await storageSnapshot(stub)).toMatchObject({ marker: true, legacy: undefined });
+    await expect(stub.consume(second.secret)).resolves.toEqual({
+      userId: 'shard-put-succeeds-second',
+    });
   });
 
   it('deletes invalid UTS tickets on a shard without touching siblings', async () => {

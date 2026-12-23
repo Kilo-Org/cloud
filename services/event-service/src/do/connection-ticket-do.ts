@@ -118,11 +118,11 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     if (options?.sharded === true) {
       const key = await ticketStorageKey(input.secret);
       const firstWrite = !this.isShardCached;
-      this.isShardCached = true;
-      this.mintGeneration += 1;
       await this.ctx.storage.put<TicketState | boolean>(
         firstWrite ? { [shardMarkerKey]: true, [key]: input } : { [key]: input }
       );
+      this.isShardCached = true;
+      this.mintGeneration += 1;
       await this.scheduleAlarmAt(bucketSweepAt(input.expiresAt));
       return;
     }

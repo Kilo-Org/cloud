@@ -1,4 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   canViewSecurityAgentAuditReport,
   getSecurityAgentActiveCommandState,
@@ -7,11 +9,53 @@ import {
   getUnprocessedTerminalSecurityAgentCommands,
   mergeSecurityAgentActiveCommands,
   refetchConfigOnConflictError,
+  SecurityAgentProvider,
   shouldPollSecurityAgentCommandStatuses,
   shouldRunSecurityAgentCommandSuccessCallback,
   type SecurityAgentCommand,
 } from './SecurityAgentContext';
 import { getSecurityAgentHelpContent, getSecurityAgentNavItems } from './SecurityAgentLayout';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+function createTrpcProcedure(path: string[]): unknown {
+  return new Proxy(
+    {},
+    {
+      get(_target, property) {
+        if (property === 'queryKey') return (input?: unknown) => [...path, input];
+        if (property === 'queryOptions') {
+          return (input?: unknown) => ({ queryKey: [...path, input] });
+        }
+        if (property === 'mutationOptions') {
+          return (options?: Record<string, unknown>) => ({ ...options, mutationKey: path });
+        }
+        return createTrpcProcedure([...path, String(property)]);
+      },
+    }
+  );
+}
+
+const mockTrpc = createTrpcProcedure([]);
+const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => ({
+  data: undefined,
+  error: null,
+  isLoading: false,
+  isFetching: false,
+  refetch: jest.fn(async () => undefined),
+  options,
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { queryKey?: unknown[] }) => mockUseQuery(options),
+  useMutation: () => ({ mutate: jest.fn(), isPending: false }),
+  useQueries: () => [],
+  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+}));
 
 function command(overrides: Partial<SecurityAgentCommand>): SecurityAgentCommand {
   return {
@@ -355,5 +399,25 @@ describe('refetchConfigOnConflictError', () => {
     expect(refetchConfigOnConflictError({ data: { code: 'BAD_REQUEST' } }, refetch)).toBe(false);
     expect(refetchConfigOnConflictError(undefined, refetch)).toBe(false);
     expect(refetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('SecurityAgentProvider queries', () => {
+  it('does not query orphaned repositories when mounted without the config page', () => {
+    mockUseQuery.mockClear();
+
+    renderToStaticMarkup(
+      React.createElement(SecurityAgentProvider, {
+        organizationId: 'org-1',
+        organizationRole: 'owner',
+        children: null,
+      })
+    );
+
+    const queryKeys = mockUseQuery.mock.calls.map(
+      ([options]) => (options as { queryKey?: unknown[] }).queryKey ?? []
+    );
+    expect(queryKeys.some(queryKey => queryKey.includes('getOrphanedRepositories'))).toBe(false);
+    expect(queryKeys.some(queryKey => queryKey.includes('getPermissionStatus'))).toBe(true);
   });
 });

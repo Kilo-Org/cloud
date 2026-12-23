@@ -16,6 +16,33 @@ import {
 
 globalThis.React = React;
 
+const mockQueryOptions = jest.fn((input?: unknown) => ({
+  queryKey: input === undefined ? ['query'] : ['query', input],
+}));
+const mockOrgQueryOptions = jest.fn((input?: unknown) => ({
+  queryKey: ['organizations', input],
+}));
+const mockUseQuery = jest.fn((_options: Record<string, unknown>): { data?: unknown } => ({
+  data: undefined,
+}));
+const mockTrpc = {
+  securityAgent: {
+    getOrphanedRepositories: { queryOptions: mockQueryOptions },
+  },
+  organizations: {
+    securityAgent: {
+      getOrphanedRepositories: { queryOptions: mockOrgQueryOptions },
+    },
+  },
+};
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: Record<string, unknown>) => mockUseQuery(options),
+}));
+
 jest.mock('next/link', () => {
   const ReactModule = jest.requireActual('react') as typeof React;
   return {
@@ -78,6 +105,9 @@ function contextValue(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   mockUseSecurityAgent.mockReturnValue(contextValue());
+  mockUseQuery.mockClear();
+  mockQueryOptions.mockClear();
+  mockOrgQueryOptions.mockClear();
 });
 
 describe('SecurityAgentGitHubInstallCta', () => {
@@ -245,6 +275,77 @@ describe('Security Agent query error handling', () => {
 });
 
 describe('SecurityConfigPage states', () => {
+  it('enables the orphaned repositories query only after personal config loads with GitHub connected', () => {
+    mockUseQuery.mockReturnValue({ data: [{ repoFullName: 'acme/repo', findingCount: 2 }] });
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ hasIntegration: true, configData: { isEnabled: true } })
+    );
+
+    const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(html).toContain('Security settings form');
+    expect(mockUseQuery).toHaveBeenCalledTimes(1);
+    expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({
+      queryKey: ['query'],
+      enabled: true,
+    });
+  });
+
+  it('uses the organization orphaned repositories query key when an organization id is present', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        isOrg: true,
+        organizationId: 'org-1',
+        hasIntegration: true,
+        configData: { isEnabled: true },
+      })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(mockOrgQueryOptions).toHaveBeenCalledWith({ organizationId: 'org-1' });
+    expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({
+      queryKey: ['organizations', { organizationId: 'org-1' }],
+      enabled: true,
+    });
+  });
+
+  const disabledStates: Array<[string, Record<string, unknown>]> = [
+    ['loading permission', { isLoadingPermission: true, hasIntegration: true, configData: {} }],
+    [
+      'permission error',
+      {
+        permissionError: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        hasIntegration: true,
+        configData: {},
+      },
+    ],
+    ['missing GitHub integration', { hasIntegration: false, configData: {} }],
+    ['loading config', { hasIntegration: true, isLoadingConfig: true, configData: {} }],
+    [
+      'config error',
+      {
+        hasIntegration: true,
+        configError: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        configData: {},
+      },
+    ],
+    ['missing config data', { hasIntegration: true, configData: undefined }],
+    ['organization without an id', { isOrg: true, hasIntegration: true, configData: {} }],
+  ];
+
+  it.each(disabledStates)(
+    'keeps the orphaned repositories query disabled for %s',
+    (_label, overrides) => {
+      mockUseSecurityAgent.mockReturnValue(contextValue(overrides));
+
+      renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+      expect(mockUseQuery).toHaveBeenCalledTimes(1);
+      expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({ enabled: false });
+    }
+  );
+
   it('renders a structured loading card while permission loads', () => {
     mockUseSecurityAgent.mockReturnValue(contextValue({ isLoadingPermission: true }));
 

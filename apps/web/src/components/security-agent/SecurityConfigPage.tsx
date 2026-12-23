@@ -1,5 +1,7 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import { useTRPC } from '@/lib/trpc/utils';
 import { ClearFindingsCard } from './ClearFindingsCard';
 import { SecurityConfigForm } from './SecurityConfigForm';
 import { useSecurityAgent } from './SecurityAgentContext';
@@ -31,7 +33,6 @@ export function SecurityConfigPage() {
     isSavingConfig,
     isTogglingEnabled,
     isDeletingFindings,
-    orphanedRepositories,
     permissionError,
     configError,
     refetchPermission,
@@ -39,6 +40,24 @@ export function SecurityConfigPage() {
     isFetchingPermission,
     isFetchingConfig,
   } = useSecurityAgent();
+  const trpc = useTRPC();
+  const orphanedRepositoriesEnabled =
+    !isLoadingPermission &&
+    !permissionError &&
+    hasIntegration &&
+    !isLoadingConfig &&
+    !configError &&
+    configData !== undefined &&
+    (!isOrg || organizationId !== undefined);
+  const orphanedRepositoriesQueryOptions =
+    isOrg && organizationId
+      ? trpc.organizations.securityAgent.getOrphanedRepositories.queryOptions({ organizationId })
+      : trpc.securityAgent.getOrphanedRepositories.queryOptions();
+  const { data: orphanedRepositoriesData } = useQuery({
+    ...orphanedRepositoriesQueryOptions,
+    enabled: orphanedRepositoriesEnabled,
+  });
+  const orphanedRepositories = orphanedRepositoriesData ?? [];
 
   if (isLoadingPermission) {
     return <SecurityAgentQueryLoadingState operation="permission" />;

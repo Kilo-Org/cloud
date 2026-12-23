@@ -426,6 +426,22 @@ export async function handleTokenExchange(
     | { outcome: 'invalid_scope' | 'invalid_grant' | 'pepper_unavailable' };
   let delegationId: string | undefined;
   let createdLeaseId: string | undefined;
+  // Deletes a renewable lease created in step 6 that nothing returns, best-effort: no
+  // `delegation_id` escaped, so a retry creates a fresh id and cleanup may fail without changing
+  // the refusal.
+  const discardLease = async (leaseId: string | undefined): Promise<void> => {
+    const runtime = exchange.runtime;
+    if (leaseId === undefined || runtime === undefined) return;
+    try {
+      await runtime.store.discard({
+        environment: config.environment,
+        actor,
+        id: leaseId,
+      });
+    } catch (error) {
+      classifyFailure(error, 'token_exchange');
+    }
+  };
   if (
     isWorkloadOidcMcpSubject &&
     deps.workloadOidcExchange !== undefined &&
@@ -486,13 +502,20 @@ export async function handleTokenExchange(
         const leaseId = crypto.randomUUID();
         const pepper = await runtime.pepper(leaseId);
         if (pepper === null) return temporarilyUnavailable();
-        stored = await runtime.store.create({
-          ...input,
-          id: leaseId,
-          deadline: new Date(deadline * 1000),
-          pepper,
-          tokenExpiresAt: new Date(expiresAt * 1000),
-        });
+        try {
+          stored = await runtime.store.create({
+            ...input,
+            id: leaseId,
+            deadline: new Date(deadline * 1000),
+            pepper,
+            tokenExpiresAt: new Date(expiresAt * 1000),
+          });
+        } catch (error) {
+          // A throw from create() can follow a committed transaction (a disconnect or deadline
+          // during COMMIT has an unknown outcome), so delete the generated id best-effort.
+          await discardLease(leaseId);
+          throw error;
+        }
         // Only a lease the store actually committed can be orphaned by a later failure.
         if (stored.outcome === 'issued') createdLeaseId = leaseId;
       }
@@ -508,21 +531,6 @@ export async function handleTokenExchange(
   }
 
   // 7. The signer call.
-  // A renewable lease created in step 6 is only exposed through the response below. If nothing is
-  // returned, delete that row best-effort so retries do not accumulate unrevocable leases.
-  const discardLease = async () => {
-    const runtime = exchange.runtime;
-    if (createdLeaseId === undefined || runtime === undefined) return;
-    try {
-      await runtime.store.discard({
-        environment: config.environment,
-        actor,
-        id: createdLeaseId,
-      });
-    } catch (error) {
-      classifyFailure(error, 'token_exchange');
-    }
-  };
   let signed: Awaited<ReturnType<SignerAccess>>;
   try {
     const issued = UtsAccessTokenClaimsSchema.parse({
@@ -546,21 +554,21 @@ export async function handleTokenExchange(
     });
     signed = await deps.sign(claims.sid, [issued]);
   } catch (error) {
-    await discardLease();
+    await discardLease(createdLeaseId);
     return failureResponse(error, 'token_exchange');
   }
   if (signed.status === 'signed') delegationId = createdLeaseId;
   if (signed.status === 'unavailable') {
-    await discardLease();
+    await discardLease(createdLeaseId);
     return temporarilyUnavailable();
   }
   if (signed.status === 'misconfigured') {
-    await discardLease();
+    await discardLease(createdLeaseId);
     return oauthError('server_error', 500);
   }
   const expiresIn = Math.floor((expiresAt * 1000 - exchange.now()) / 1000);
   if (expiresIn <= 0) {
-    await discardLease();
+    await discardLease(createdLeaseId);
     return temporarilyUnavailable();
   }
   const body: TokenExchangeResponse = {

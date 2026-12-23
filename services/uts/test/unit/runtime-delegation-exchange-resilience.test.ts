@@ -11,7 +11,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { IdentityStore } from '../../src/db/client';
+import { IdentityStoreError, type IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import type { RuntimeDelegations } from '../../src/exchange/delegations';
 import { runtimeDelegations } from '../../src/exchange/delegations';
@@ -83,6 +83,7 @@ function harness(
   sign: SignerAccess,
   options: {
     discardError?: Error;
+    createError?: { error: Error; committed: boolean };
     createOutcome?: 'issued' | 'invalid_grant';
     initialClockMs?: number;
   } = {}
@@ -90,6 +91,12 @@ function harness(
   const leases = new Map<string, StoredLease>();
   const discardCalls: StoredLease[] = [];
   const create = vi.fn<RuntimeDelegations['create']>(async input => {
+    if (options.createError !== undefined) {
+      if (options.createError.committed) {
+        leases.set(input.id, { id: input.id, environment: input.environment, actor: input.actor });
+      }
+      throw options.createError.error;
+    }
     if (options.createOutcome === 'invalid_grant') return { outcome: 'invalid_grant' };
     leases.set(input.id, { id: input.id, environment: input.environment, actor: input.actor });
     return { outcome: 'issued', tokenId: TOKEN_ID };
@@ -223,6 +230,60 @@ describe('renewable runtime delegation exchange failure cleanup', () => {
     expect(logged).toContain('uts.oauth.failed');
     expect(logged).not.toContain(cleanupMessage);
     expect(logged).not.toContain('private fixture detail');
+  });
+
+  it('discards the lease when create throws after an uncertain commit', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const h = harness(async () => signed(), {
+      createError: {
+        committed: true,
+        error: new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        }),
+      },
+    });
+
+    const response = await h.exchange();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(h.create).toHaveBeenCalledTimes(1);
+    const created = h.create.mock.calls[0]?.[0];
+    expect(created).toBeDefined();
+    expect(h.discardCalls).toEqual([{ environment, actor, id: created!.id }]);
+    expect(h.leases.size).toBe(0);
+    const logged = errorSpy.mock.calls.flat().join(' ');
+    expect(logged).toContain('uts.oauth.store_failed');
+  });
+
+  it('preserves the create failure when cleanup after an uncertain commit also fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cleanupMessage = 'cleanup failed with private fixture detail';
+    const h = harness(async () => signed(), {
+      createError: {
+        committed: true,
+        error: new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        }),
+      },
+      discardError: new Error(cleanupMessage),
+    });
+
+    const response = await h.exchange();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(h.discard).toHaveBeenCalledTimes(1);
+    expect(h.leases.size).toBe(1);
+    const logged = errorSpy.mock.calls.flat().join(' ');
+    expect(logged).toContain('uts.oauth.store_failed');
+    expect(logged).not.toContain(cleanupMessage);
   });
 
   it('leaves only the returned lease live after a transient signer failure and retry', async () => {

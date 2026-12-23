@@ -17,19 +17,9 @@ export const ACCOUNT_STORE_KEYS = {
   workflowSettings: 'local:kiloWorkflowSettings',
 } as const;
 export type AccountScopedStoreKey = (typeof ACCOUNT_STORE_KEYS)[keyof typeof ACCOUNT_STORE_KEYS];
-export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze([
-  ACCOUNT_STORE_KEYS.agentConversation,
-  ACCOUNT_STORE_KEYS.agentConversations,
-  ACCOUNT_STORE_KEYS.agentConversationItem,
-  ACCOUNT_STORE_KEYS.agentDrafts,
-  ACCOUNT_STORE_KEYS.agentWorkflows,
-  ACCOUNT_STORE_KEYS.agentWorkflowsIndex,
-  ACCOUNT_STORE_KEYS.agentWorkflowsIndexRevision,
-  ACCOUNT_STORE_KEYS.pendingWorkflowSave,
-  ACCOUNT_STORE_KEYS.remoteMcpServers,
-  ACCOUNT_STORE_KEYS.remoteMcpTools,
-  ACCOUNT_STORE_KEYS.workflowSettings,
-] as const);
+export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
+  Object.values(ACCOUNT_STORE_KEYS) as readonly AccountScopedStoreKey[]
+);
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 
 /** One account's per-conversation events key; unscoped keys use an empty account slot. */

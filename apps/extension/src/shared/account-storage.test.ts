@@ -1,6 +1,12 @@
 /* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  ACCOUNT_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  scopedKeyAccount,
+} from './account-scope';
+import {
   clearAccountStorage,
   migrateAccountStorage,
   quarantineAccountStorage,
@@ -120,6 +126,19 @@ describe('account storage on sign-out', () => {
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
       'kiloWorkflowSettings:user-2': { autoApproveWorkflowRuns: false },
     });
+  });
+
+  it('attributes every registered scoped store key to its subject', () => {
+    expect(ACCOUNT_SCOPED_STORE_KEYS).toStrictEqual(Object.values(ACCOUNT_STORE_KEYS));
+
+    for (const storeKey of ACCOUNT_SCOPED_STORE_KEYS) {
+      expect(scopedKeyAccount(`${storeKey}:user-1`)).toBe('user-1');
+      expect(scopedKeyAccount(`${storeKey}:user-2`)).toBe('user-2');
+      expect(scopedKeyAccount(storeKey)).toBeNull();
+    }
+
+    const itemKey = AGENT_CONVERSATION_ITEM_STORE_KEY;
+    expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
   });
 
   it('attributes encoded per-conversation item keys to their exact subject', async () => {

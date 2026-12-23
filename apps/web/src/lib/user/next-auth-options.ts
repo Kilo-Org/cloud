@@ -56,6 +56,7 @@ import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { User as DbUser } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
@@ -1742,21 +1743,24 @@ const baseAuthOptions = {
           let verifiedEmail =
             isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
           let githubMailboxProof: boolean | null = null;
+          let emailCollisionChecked = false;
+          let emailCollision: DbUser | undefined;
           if (
             !existingId &&
             !verifiedEmail &&
             account.provider === 'github' &&
             account.access_token
           ) {
-            const collision = await findUserByEmail(accountInfo.google_user_email);
-            if (!collision) {
+            emailCollisionChecked = true;
+            emailCollision = await findUserByEmail(accountInfo.google_user_email);
+            if (!emailCollision) {
               verifiedEmail = await githubCallbackProvesEmail(
                 account,
                 accountInfo.google_user_email
               );
             } else {
-              const providers = await getUserAuthProviders(collision.id);
-              const collisionStanding = await userMailboxProofStanding(collision, providers);
+              const providers = await getUserAuthProviders(emailCollision.id);
+              const collisionStanding = await userMailboxProofStanding(emailCollision, providers);
               if (
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
@@ -1770,6 +1774,26 @@ const baseAuthOptions = {
               }
             }
           }
+          // Bind existing email auto-link targets (including unlinked email
+          // magic links and verified OAuth auto-links) at park time so
+          // `resetAccountToMagicLink` deletes the parked continuation and the
+          // sibling receipt carries the pre-recovery pepper across park->claim.
+          const autoLinkTarget =
+            !existingId &&
+            accountInfo.provider !== 'workos' &&
+            (verifiedEmail || githubMailboxProof === true)
+              ? emailCollisionChecked
+                ? emailCollision
+                : await findUserByEmail(accountInfo.google_user_email)
+              : undefined;
+          const parkedUserId = existingId ?? autoLinkTarget?.id ?? null;
+          const stampedPepper = pepperStampedAtConsume(user);
+          const pepperAtPark =
+            stampedPepper !== undefined
+              ? stampedPepper
+              : autoLinkTarget !== undefined
+                ? (autoLinkTarget.web_session_pepper ?? null)
+                : undefined;
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
             account: accountInfo,
@@ -1785,7 +1809,8 @@ const baseAuthOptions = {
             ? await parkLegacyBrowserVerification(
                 facts.data,
                 captchaGuid,
-                existingId ?? null
+                parkedUserId,
+                pepperAtPark !== undefined ? { pepperAtPark } : undefined
               ).catch(() => null)
             : null;
           if (continuation === null) {

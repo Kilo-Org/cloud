@@ -14,6 +14,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   kilocode_users,
   passkey_credentials,
+  passkey_sign_in_tickets,
   session_step_up_proofs,
   uts_web_authority_versions,
   web_session_revoked_sessions,
@@ -30,6 +31,9 @@ describe('web session revocation', () => {
     await db
       .delete(web_session_revoked_sessions)
       .where(sql`${web_session_revoked_sessions.kilo_user_id} LIKE 'test-user-%'`);
+    await db
+      .delete(passkey_sign_in_tickets)
+      .where(sql`${passkey_sign_in_tickets.kilo_user_id} LIKE 'test-user-%'`);
     await db.delete(kilocode_users).where(sql`${kilocode_users.id} LIKE 'test-user-%'`);
   });
 
@@ -411,4 +415,52 @@ describe('web session revocation', () => {
     expect(await readWebSessionPepper(blocked.id)).not.toBe('blocked-pepper');
     await expect(hasWebSessionSignOutAttempt(blocked.id, blockedAttempt)).resolves.toBe(true);
   });
+
+  it.each([
+    { label: 'default path', attemptKey: undefined },
+    { label: 'transactional attemptKey path', attemptKey: 'web:signout:passkey-ticket-cleanup' },
+  ])(
+    'deletes unconsumed passkey_sign_in_tickets on $label while keeping consumed and bystander tickets',
+    async ({ attemptKey }) => {
+      const user = await insertTestUser({ web_session_pepper: 'pre-signout-pepper' });
+      const bystander = await insertTestUser({ web_session_pepper: 'bystander-pepper' });
+      const expiresAt = new Date(Date.now() + 120_000).toISOString();
+      const unconsumedHash = `unconsumed-${user.id}`;
+      const consumedHash = `consumed-${user.id}`;
+      const bystanderHash = `bystander-${bystander.id}`;
+
+      await db.insert(passkey_sign_in_tickets).values([
+        {
+          ticket_hash: unconsumedHash,
+          kilo_user_id: user.id,
+          expires_at: expiresAt,
+          consumed_at: null,
+        },
+        {
+          ticket_hash: consumedHash,
+          kilo_user_id: user.id,
+          expires_at: expiresAt,
+          consumed_at: new Date().toISOString(),
+        },
+        {
+          ticket_hash: bystanderHash,
+          kilo_user_id: bystander.id,
+          expires_at: expiresAt,
+          consumed_at: null,
+        },
+      ]);
+
+      await expect(
+        revokeWebSessions(user.id, undefined, attemptKey ? { attemptKey } : undefined)
+      ).resolves.not.toBeNull();
+
+      const remaining = await db
+        .select({ ticket_hash: passkey_sign_in_tickets.ticket_hash })
+        .from(passkey_sign_in_tickets)
+        .where(
+          sql`${passkey_sign_in_tickets.ticket_hash} IN (${unconsumedHash}, ${consumedHash}, ${bystanderHash})`
+        );
+      expect(remaining.map(r => r.ticket_hash).sort()).toEqual([bystanderHash, consumedHash].sort());
+    }
+  );
 });

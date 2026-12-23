@@ -1,5 +1,4 @@
 import { isCredentialKeyName } from '@kilocode/app-shared/credential-keys';
-import * as z from 'zod';
 import type { JsonValue, NormalizedClassifierInput } from './input';
 
 // Reduces a full gateway request body to the compact classifier input. Lives
@@ -66,55 +65,19 @@ function isOutputKeyedResultType(type: string): boolean {
 
 export type ClassifierApiKind = NormalizedClassifierInput['apiKind'];
 
-const modelSchema = z.string().trim().min(1);
-const messageSchema = z.looseObject({
-  role: z.string(),
-  content: z.unknown().optional(),
-});
-
-const commonBodySchema = {
-  model: modelSchema,
-  stream: z.boolean().optional(),
-  provider: z.unknown().optional(),
-  providerOptions: z.unknown().optional(),
-  tools: z.array(z.unknown()).optional(),
-};
-
-const chatCompletionBodySchema = z.looseObject({
-  ...commonBodySchema,
-  messages: z.array(messageSchema),
-});
-
-const responsesBodySchema = z.looseObject({
-  ...commonBodySchema,
-  input: z.unknown().optional(),
-  instructions: z.unknown().optional(),
-});
-
-const messagesBodySchema = z.looseObject({
-  ...commonBodySchema,
-  system: z.unknown().optional(),
-  messages: z.array(messageSchema),
-});
-
-const generateContentBodySchema = z.looseObject({
-  ...commonBodySchema,
-  tools: z.array(z.unknown()).optional(),
-  systemInstruction: z.looseObject({ parts: z.unknown().optional() }).optional(),
-  contents: z.array(z.looseObject({ role: z.string().optional(), parts: z.unknown().optional() })),
-});
-
-type Message = z.infer<typeof messageSchema>;
+type Message = { role: string; content?: unknown };
+type GenerateContentItem = { role?: string; parts?: unknown };
 type ProviderHintSource = {
   provider?: unknown;
   providerOptions?: unknown;
 };
-type CommonBody = {
+type ValidatedCommon = {
+  record: Record<string, unknown>;
   model: string;
-  stream?: boolean | undefined;
-  provider?: unknown;
-  providerOptions?: unknown;
-  tools?: unknown[] | undefined;
+  stream: boolean;
+  provider: unknown;
+  providerOptions: unknown;
+  tools: unknown[] | undefined;
 };
 
 // Values the caller captured before the body was mutated (the gateway
@@ -125,76 +88,128 @@ export type NormalizeOverrides = {
   providerHints: NormalizedClassifierInput['providerHints'];
 };
 
+function validateCommon(body: unknown): ValidatedCommon | null {
+  if (!isRecord(body)) return null;
+
+  const rawModel = body['model'];
+  if (typeof rawModel !== 'string') return null;
+  // Matches `z.string().trim().min(1)`: trim first, then require non-empty.
+  const model = rawModel.trim();
+  if (model.length === 0) return null;
+
+  const stream = body['stream'];
+  if (stream !== undefined && typeof stream !== 'boolean') return null;
+
+  const tools = body['tools'];
+  if (tools !== undefined && !Array.isArray(tools)) return null;
+
+  return {
+    record: body,
+    model,
+    stream: stream === true,
+    provider: body['provider'],
+    providerOptions: body['providerOptions'],
+    tools,
+  };
+}
+
+function isMessageArray(value: unknown): value is Message[] {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index++) {
+    const item: unknown = value[index];
+    if (!isRecord(item) || typeof item['role'] !== 'string') return false;
+  }
+  return true;
+}
+
+function isGenerateContentArray(value: unknown): value is GenerateContentItem[] {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index++) {
+    const item: unknown = value[index];
+    if (!isRecord(item)) return false;
+    const role = item['role'];
+    if (role !== undefined && typeof role !== 'string') return false;
+  }
+  return true;
+}
+
 export function normalizeClassifierInput(
   apiKind: ClassifierApiKind,
   body: unknown,
   overrides?: NormalizeOverrides
 ): NormalizedClassifierInput | null {
   if (apiKind === 'chat_completions') {
-    const parsed = chatCompletionBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const common = validateCommon(body);
+    if (!common) return null;
+    const messages = common.record['messages'];
+    if (!isMessageArray(messages)) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
     return {
       apiKind,
-      systemPromptPrefix: firstPromptPrefix(parsed.data.messages, 'system'),
+      systemPromptPrefix: firstPromptPrefix(messages, 'system'),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: parsed.data.messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: messages.length,
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'responses') {
-    const parsed = responsesBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const common = validateCommon(body);
+    if (!common) return null;
+    const input = common.record['input'];
 
-    const inputMessages = inputToMessages(parsed.data.input);
-    const userPrompts = firstAndLatestPromptPrefix(inputMessages, 'user');
+    const userPrompts = firstAndLatestResponsesPromptPrefix(input, 'user');
     return {
       apiKind,
       systemPromptPrefix:
-        textPrefix(parsed.data.instructions) ?? firstPromptPrefix(inputMessages, 'system'),
-      userPromptPrefix: userPrompts.first ?? textPrefix(parsed.data.input),
+        textPrefix(common.record['instructions']) ?? firstResponsesPromptPrefix(input, 'system'),
+      userPromptPrefix: userPrompts.first ?? textPrefix(input),
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: messageCount(parsed.data.input),
-      ...commonFields(parsed.data, overrides),
+      messageCount: messageCount(input),
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'messages') {
-    const parsed = messagesBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const common = validateCommon(body);
+    if (!common) return null;
+    const messages = common.record['messages'];
+    if (!isMessageArray(messages)) return null;
 
-    const userPrompts = firstAndLatestPromptPrefix(parsed.data.messages, 'user');
+    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
     return {
       apiKind,
       systemPromptPrefix:
-        textPrefix(parsed.data.system) ?? firstPromptPrefix(parsed.data.messages, 'system'),
+        textPrefix(common.record['system']) ?? firstPromptPrefix(messages, 'system'),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: parsed.data.messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: messages.length,
+      ...commonFields(common, overrides),
     };
   }
 
   if (apiKind === 'generate_content') {
-    const parsed = generateContentBodySchema.safeParse(body);
-    if (!parsed.success) return null;
+    const common = validateCommon(body);
+    if (!common) return null;
+    const record = common.record;
+    const systemInstruction = record['systemInstruction'];
+    if (systemInstruction !== undefined && !isRecord(systemInstruction)) return null;
+    const contents = record['contents'];
+    if (!isGenerateContentArray(contents)) return null;
 
     // Gemini names the assistant `model` and holds a turn's content in `parts`.
-    const messages = parsed.data.contents.map(content => ({
-      role: content.role === 'model' ? 'assistant' : (content.role ?? 'user'),
-      content: content.parts,
-    }));
-    const userPrompts = firstAndLatestPromptPrefix(messages, 'user');
+    const userPrompts = firstAndLatestGeneratedPromptPrefix(contents, 'user');
     return {
       apiKind,
-      systemPromptPrefix: textPrefix(parsed.data.systemInstruction?.parts),
+      systemPromptPrefix: textPrefix(
+        isRecord(systemInstruction) ? systemInstruction['parts'] : undefined
+      ),
       userPromptPrefix: userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
-      messageCount: messages.length,
-      ...commonFields(parsed.data, overrides),
+      messageCount: contents.length,
+      ...commonFields(common, overrides),
     };
   }
 
@@ -208,13 +223,40 @@ function unhandledApiKind(_apiKind: never): null {
   return null;
 }
 
-function commonFields(data: CommonBody, overrides: NormalizeOverrides | undefined) {
+function commonFields(data: ValidatedCommon, overrides: NormalizeOverrides | undefined) {
   return {
     requestedModel: overrides?.requestedModel ?? data.model,
     hasTools: hasTools(data.tools),
-    stream: data.stream === true,
+    stream: data.stream,
     providerHints: overrides?.providerHints ?? redactProviderHints(data),
   };
+}
+
+export type NormalizedRoutingRequest = {
+  input: NormalizedClassifierInput;
+  requiredInputModalities: MediaPartModality[];
+  promptTokensEstimate: number;
+};
+
+export function normalizeRoutingRequest(
+  apiKind: ClassifierApiKind,
+  body: unknown,
+  overrides?: NormalizeOverrides
+): NormalizedRoutingRequest | null {
+  const input = normalizeClassifierInput(apiKind, body, overrides);
+  if (!input || !isRecord(body)) return null;
+
+  const metrics = { modalities: new Set<MediaPartModality>(), textChars: 0 };
+  walkBodyMetrics(body, 0, 0, metrics);
+
+  const requiredInputModalities =
+    metrics.modalities.size === 0 ? [] : [...metrics.modalities].sort();
+  const reservation = readOutputReservation(body);
+  const raw = metrics.textChars / 4 + reservation;
+  const rounded = Math.round(raw);
+  const promptTokensEstimate = rounded <= 0 && raw > 0 ? 1 : rounded;
+
+  return { input, requiredInputModalities, promptTokensEstimate };
 }
 
 // Snapshots provider hints into a redacted JSON value. Exported so the
@@ -230,18 +272,68 @@ export function redactProviderHints(source: ProviderHintSource): {
   };
 }
 
-function inputToMessages(input: unknown): Message[] {
-  if (!Array.isArray(input)) {
-    return [];
+function firstResponsesPromptPrefix(input: unknown, role: string): string | null {
+  if (!Array.isArray(input)) return null;
+  for (let index = 0; index < input.length; index++) {
+    const item: unknown = input[index];
+    if (!isRecord(item) || item['role'] !== role) continue;
+    const prefix = textPrefix(item['content']);
+    if (prefix) return prefix;
   }
+  return null;
+}
 
-  return input.flatMap(item => {
-    if (!isRecord(item) || typeof item['role'] !== 'string') {
-      return [];
-    }
+function lastResponsesPromptPrefix(input: unknown, role: string): string | null {
+  if (!Array.isArray(input)) return null;
+  for (let index = input.length - 1; index >= 0; index--) {
+    const item: unknown = input[index];
+    if (!isRecord(item) || item['role'] !== role) continue;
+    const prefix = textPrefix(item['content']);
+    if (prefix) return prefix;
+  }
+  return null;
+}
 
-    return [{ role: item['role'], content: item['content'] }];
-  });
+function firstAndLatestResponsesPromptPrefix(
+  input: unknown,
+  role: string
+): { first: string | null; latest: string | null } {
+  const first = firstResponsesPromptPrefix(input, role);
+  const latest = lastResponsesPromptPrefix(input, role);
+  return { first, latest: latest && latest !== first ? latest : null };
+}
+
+function generatedContentRole(content: GenerateContentItem): string {
+  return content.role === 'model' ? 'assistant' : (content.role ?? 'user');
+}
+
+function firstGeneratedPromptPrefix(contents: GenerateContentItem[], role: string): string | null {
+  for (let index = 0; index < contents.length; index++) {
+    const content = contents[index];
+    if (content === undefined || generatedContentRole(content) !== role) continue;
+    const prefix = textPrefix(content.parts);
+    if (prefix) return prefix;
+  }
+  return null;
+}
+
+function lastGeneratedPromptPrefix(contents: GenerateContentItem[], role: string): string | null {
+  for (let index = contents.length - 1; index >= 0; index--) {
+    const content = contents[index];
+    if (content === undefined || generatedContentRole(content) !== role) continue;
+    const prefix = textPrefix(content.parts);
+    if (prefix) return prefix;
+  }
+  return null;
+}
+
+function firstAndLatestGeneratedPromptPrefix(
+  contents: GenerateContentItem[],
+  role: string
+): { first: string | null; latest: string | null } {
+  const first = firstGeneratedPromptPrefix(contents, role);
+  const latest = lastGeneratedPromptPrefix(contents, role);
+  return { first, latest: latest && latest !== first ? latest : null };
 }
 
 function messageCount(input: unknown) {
@@ -310,15 +402,53 @@ type BlockPass = {
   open: RegExp;
   close: RegExp;
   attributes: boolean;
+  openLiteral: string;
+  closeLiteral: string;
 };
 
 const BLOCK_PASSES: BlockPass[] = [
-  { open: /<thinking>/gi, close: /<\/thinking>/gi, attributes: false },
-  { open: /<environment_details>/gi, close: /<\/environment_details>/gi, attributes: false },
-  { open: /<file/gi, close: /<\/file>/gi, attributes: true },
-  { open: /<file_content/gi, close: /<\/file_content>/gi, attributes: true },
-  { open: /<read_file>/gi, close: /<\/read_file>/gi, attributes: false },
-  { open: /<search_files>/gi, close: /<\/search_files>/gi, attributes: false },
+  {
+    open: /<thinking>/gi,
+    close: /<\/thinking>/gi,
+    attributes: false,
+    openLiteral: '<thinking>',
+    closeLiteral: '</thinking>',
+  },
+  {
+    open: /<environment_details>/gi,
+    close: /<\/environment_details>/gi,
+    attributes: false,
+    openLiteral: '<environment_details>',
+    closeLiteral: '</environment_details>',
+  },
+  {
+    open: /<file/gi,
+    close: /<\/file>/gi,
+    attributes: true,
+    openLiteral: '<file',
+    closeLiteral: '</file>',
+  },
+  {
+    open: /<file_content/gi,
+    close: /<\/file_content>/gi,
+    attributes: true,
+    openLiteral: '<file_content',
+    closeLiteral: '</file_content>',
+  },
+  {
+    open: /<read_file>/gi,
+    close: /<\/read_file>/gi,
+    attributes: false,
+    openLiteral: '<read_file>',
+    closeLiteral: '</read_file>',
+  },
+  {
+    open: /<search_files>/gi,
+    close: /<\/search_files>/gi,
+    attributes: false,
+    openLiteral: '<search_files>',
+    closeLiteral: '</search_files>',
+  },
 ];
 
 const TASK_OPEN = /<task>/i;
@@ -352,25 +482,164 @@ function nextOpener(pass: BlockPass, text: string, from: number): OpenerMatch | 
   }
 }
 
-// Replaces every `open ... close` block with a single space: left to right,
-// non-overlapping, nearest closer. A block whose closer is missing, and the
-// text before the first opener, are kept as they are.
-function stripBlocks(text: string, pass: BlockPass): string {
-  let stripped = '';
-  let cursor = 0;
-  for (;;) {
-    const open = nextOpener(pass, text, cursor);
-    if (!open) break;
+// The source is consumed in bounded chunks so the pipeline can stop as soon as
+// the normalized prefix is fixed, without scanning the rest of a long message.
+const PROMPT_SCAN_CHUNK_SIZE = 16_384;
 
-    pass.close.lastIndex = open.end;
-    const close = pass.close.exec(text);
-    if (!close) break;
+function* chunkedText(text: string): Generator<string, void, void> {
+  for (let offset = 0; offset < text.length; offset += PROMPT_SCAN_CHUNK_SIZE) {
+    yield text.slice(offset, offset + PROMPT_SCAN_CHUNK_SIZE);
+  }
+}
 
-    stripped += text.slice(cursor, open.start) + ' ';
-    cursor = close.index + close[0].length;
+function asciiLowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+// Earliest index in `text` from which an incomplete opener could still grow
+// into a complete opener once more input arrives. `text.length` when none.
+function incompleteOpenerStart(pass: BlockPass, text: string): number {
+  const literal = pass.openLiteral;
+  const length = text.length;
+  let best = length;
+
+  // A suffix shorter than the literal that matches its prefix.
+  const maxSuffix = Math.min(length, literal.length - 1);
+  for (let suffixLength = maxSuffix; suffixLength >= 1; suffixLength--) {
+    const start = length - suffixLength;
+    let matches = true;
+    for (let index = 0; index < suffixLength; index++) {
+      const textCode = asciiLowerCode(text.charCodeAt(start + index));
+      const literalCode = asciiLowerCode(literal.charCodeAt(index));
+      if (textCode !== literalCode) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      best = start;
+      break;
+    }
   }
 
-  return stripped + text.slice(cursor);
+  if (!pass.attributes) return best;
+
+  // An attribute opener whose tag name is present but whose `>` (or following
+  // character) has not arrived yet.
+  pass.open.lastIndex = 0;
+  for (;;) {
+    const open = pass.open.exec(text);
+    if (!open) break;
+    const start = open.index;
+    const end = start + open[0].length;
+    if (end === length) {
+      if (start < best) best = start;
+      break;
+    }
+    const following = text.charAt(end);
+    if (following === '>') {
+      pass.open.lastIndex = end;
+      continue;
+    }
+    if (WHITESPACE.test(following)) {
+      const bracket = text.indexOf('>', end + 1);
+      if (bracket < 0) {
+        if (start < best) best = start;
+        break;
+      }
+      pass.open.lastIndex = bracket + 1;
+      continue;
+    }
+    pass.open.lastIndex = end;
+  }
+
+  return best;
+}
+
+// Lazy equivalent of stripBlocks: replaces every `open ... close` block with a
+// single space, left to right, nearest closer, but only pulls as much input as
+// its consumer needs. A block whose closer never arrives, and the text before
+// the first opener, are kept as they are.
+function* stripBlocksLazy(
+  source: Iterator<string>,
+  pass: BlockPass
+): Generator<string, void, void> {
+  let buffer = '';
+  let eof = false;
+  let awaitingClose = false;
+  let closeSearchFrom = 0;
+
+  const pull = (): void => {
+    while (!eof) {
+      const next = source.next();
+      if (next.done) {
+        eof = true;
+        return;
+      }
+      if (next.value.length > 0) {
+        buffer += next.value;
+        return;
+      }
+    }
+  };
+
+  for (;;) {
+    if (awaitingClose) {
+      pass.close.lastIndex = closeSearchFrom;
+      const close = pass.close.exec(buffer);
+      if (close) {
+        buffer = buffer.slice(close.index + close[0].length);
+        awaitingClose = false;
+        closeSearchFrom = 0;
+        yield ' ';
+        continue;
+      }
+      if (eof) {
+        if (buffer.length > 0) {
+          const kept = buffer;
+          buffer = '';
+          yield kept;
+        }
+        return;
+      }
+      const overlap = pass.closeLiteral.length - 1;
+      closeSearchFrom = Math.max(closeSearchFrom, buffer.length - overlap);
+      pull();
+      continue;
+    }
+
+    const open = nextOpener(pass, buffer, 0);
+    if (open) {
+      const start = open.start;
+      const end = open.end - start;
+      if (start > 0) {
+        const before = buffer.slice(0, start);
+        buffer = buffer.slice(start);
+        yield before;
+      }
+      awaitingClose = true;
+      closeSearchFrom = end;
+      continue;
+    }
+
+    if (eof) {
+      if (buffer.length > 0) {
+        const remaining = buffer;
+        buffer = '';
+        yield remaining;
+      }
+      return;
+    }
+
+    const keepFrom = incompleteOpenerStart(pass, buffer);
+    if (keepFrom > 0) {
+      const safe = buffer.slice(0, keepFrom);
+      buffer = buffer.slice(keepFrom);
+      yield safe;
+      continue;
+    }
+    pull();
+  }
 }
 
 function extractTaskText(text: string): string {
@@ -384,17 +653,184 @@ function extractTaskText(text: string): string {
   return text.slice(open.index + open[0].length, close.index).trim();
 }
 
-function cleanPromptText(text: string): string {
-  let cleaned = extractTaskText(text);
-  for (const pass of BLOCK_PASSES) {
-    cleaned = stripBlocks(cleaned, pass);
+const LEADING_RESULT_NEED = -2;
+const LEADING_RESULT_FAIL = -1;
+
+// Matches the `[label] Result:` prefix at the start of the stream. Returns the
+// index just past the prefix, or NEED/FAIL until enough input is available.
+function leadingResultMatchEnd(text: string, eof: boolean): number {
+  let index = 1;
+  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
+  if (text[index] === ']') return LEADING_RESULT_FAIL;
+  const bracket = text.indexOf(']', 1);
+  if (bracket < 0) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
+  index = bracket + 1;
+  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
+  if (!WHITESPACE.test(text.charAt(index))) return LEADING_RESULT_FAIL;
+  index += 1;
+  while (index < text.length && WHITESPACE.test(text.charAt(index))) index++;
+  if (index >= text.length) return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
+  const literal = 'result:';
+  for (let offset = 0; offset < literal.length; offset++) {
+    if (index + offset >= text.length) {
+      return eof ? LEADING_RESULT_FAIL : LEADING_RESULT_NEED;
+    }
+    if (asciiLowerCode(text.charCodeAt(index + offset)) !== literal.charCodeAt(offset)) {
+      return LEADING_RESULT_FAIL;
+    }
+  }
+  return index + literal.length;
+}
+
+function* stripLeadingResultLazy(source: Iterator<string>): Generator<string, void, void> {
+  let buffer = '';
+  let eof = false;
+
+  const pull = (): boolean => {
+    while (!eof) {
+      const next = source.next();
+      if (next.done) {
+        eof = true;
+        return false;
+      }
+      if (next.value.length > 0) {
+        buffer += next.value;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  while (buffer.length === 0 && pull()) {
+    // Fill the initial buffer.
+  }
+  if (buffer.length === 0) return;
+
+  const drain = function* (initial: string): Generator<string, void, void> {
+    if (initial.length > 0) yield initial;
+    for (;;) {
+      if (!pull()) return;
+      const next = buffer;
+      buffer = '';
+      if (next.length > 0) yield next;
+    }
+  };
+
+  if (buffer.charCodeAt(0) !== 91) {
+    const initial = buffer;
+    buffer = '';
+    yield* drain(initial);
+    return;
   }
 
-  return cleaned
-    .replace(/^\[[^\]]+\]\s+Result:\s*/i, ' ')
-    .replace(/\[ERROR\][\s\S]*/i, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  for (;;) {
+    const matchEnd = leadingResultMatchEnd(buffer, eof);
+    if (matchEnd === LEADING_RESULT_NEED) {
+      if (!pull()) continue;
+      continue;
+    }
+    if (matchEnd === LEADING_RESULT_FAIL) {
+      const initial = buffer;
+      buffer = '';
+      yield* drain(initial);
+      return;
+    }
+    const initial = buffer.slice(matchEnd);
+    buffer = '';
+    yield* drain(initial);
+    return;
+  }
+}
+
+const ERROR_MARKER = /\[ERROR\]/i;
+
+// Applies [ERROR] truncation, whitespace collapsing, trimming, and the final
+// prefix cap in one streaming pass. Stops reading upstream once the prefix is
+// complete.
+function* finalizePromptLazy(source: Iterator<string>): Generator<string, void, void> {
+  let pending = '';
+  let eof = false;
+  let errorFound = false;
+  let started = false;
+  let pendingSpace = false;
+  let emitted = 0;
+
+  for (;;) {
+    while (!eof && !errorFound && pending.length <= 6) {
+      const next = source.next();
+      if (next.done) {
+        eof = true;
+        break;
+      }
+      if (next.value.length > 0) pending += next.value;
+    }
+
+    if (pending.length === 0 && eof) return;
+
+    if (!errorFound) {
+      const errorIndex = pending.search(ERROR_MARKER);
+      if (errorIndex >= 0) {
+        errorFound = true;
+        pending = pending.slice(0, errorIndex);
+        eof = true;
+      }
+    }
+
+    const safeCount = errorFound || eof ? pending.length : Math.max(0, pending.length - 6);
+    const slice = pending.slice(0, safeCount);
+    pending = pending.slice(safeCount);
+
+    let output = '';
+    for (let index = 0; index < slice.length; index++) {
+      const char = slice.charAt(index);
+      if (WHITESPACE.test(char)) {
+        if (started) pendingSpace = true;
+        continue;
+      }
+      if (!started) {
+        started = true;
+        output += char;
+      } else {
+        if (pendingSpace) {
+          output += ' ';
+          pendingSpace = false;
+        }
+        output += char;
+      }
+      if (emitted + output.length >= TEXT_PREFIX_MAX_LENGTH) {
+        const remaining = TEXT_PREFIX_MAX_LENGTH - emitted;
+        const capped = output.slice(0, remaining);
+        if (capped.length > 0) yield capped;
+        return;
+      }
+    }
+
+    if (output.length > 0) {
+      emitted += output.length;
+      yield output;
+    }
+
+    if (errorFound || eof) return;
+  }
+}
+
+function cleanPromptText(text: string): string {
+  const taskText = extractTaskText(text);
+  let stream: Iterator<string> = chunkedText(taskText);
+  for (const pass of BLOCK_PASSES) {
+    stream = stripBlocksLazy(stream, pass);
+  }
+  stream = stripLeadingResultLazy(stream);
+  stream = finalizePromptLazy(stream);
+
+  let result = '';
+  for (let next = stream.next(); !next.done; next = stream.next()) {
+    result += next.value;
+    if (result.length >= TEXT_PREFIX_MAX_LENGTH) {
+      return result.slice(0, TEXT_PREFIX_MAX_LENGTH);
+    }
+  }
+  return result;
 }
 
 // Explicit-stack walk over a client-supplied content value: an array
@@ -575,6 +1011,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 // ---------- Capability-aware routing helpers ----------
 
 export type MediaPartModality = 'image' | 'file';
@@ -595,7 +1035,7 @@ export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<MediaPartModality> = ['ima
 // are silently ignored; the caller treats an empty result as "text only".
 export function detectRequiredInputModalities(body: unknown): MediaPartModality[] {
   const found = new Set<MediaPartModality>();
-  collectModalities(body, found, 0, 'body');
+  walkModalityOnly(body, 0, 'body', found);
 
   if (found.size === 0) {
     return [];
@@ -608,17 +1048,23 @@ export function detectRequiredInputModalities(body: unknown): MediaPartModality[
 // different levels, and the role picks the meaning.
 type ModalityRole = 'body' | 'message' | 'part';
 
-// Child keys per role, with the role of the records each key holds.
-const MODALITY_CHILD_ROLES: Record<ModalityRole, Record<string, ModalityRole>> = {
-  body: {
-    messages: 'message',
-    input: 'message',
-    system: 'part',
-    contents: 'message',
-    systemInstruction: 'message',
-  },
-  message: { content: 'part', parts: 'part' },
-  part: { parts: 'part' },
+type ModalityChildEntry = readonly [key: string, role: ModalityRole];
+
+// Child keys per role, with the role of the records each key holds. Stored as
+// fixed entries so each visited node does not allocate an Object.keys array.
+const MODALITY_CHILDREN: Record<ModalityRole, ReadonlyArray<ModalityChildEntry>> = {
+  body: [
+    ['messages', 'message'],
+    ['input', 'message'],
+    ['system', 'part'],
+    ['contents', 'message'],
+    ['systemInstruction', 'message'],
+  ],
+  message: [
+    ['content', 'part'],
+    ['parts', 'part'],
+  ],
+  part: [['parts', 'part']],
 };
 
 // Content-part `type` values that carry media rather than text, and the input
@@ -634,6 +1080,51 @@ const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
   document: 'file',
 };
 
+function collectPartModalities(part: Record<string, unknown>, out: Set<MediaPartModality>): void {
+  // Typed content parts: OpenAI Responses `input_image` / `input_file`,
+  // OpenAI chat `image_url`, Anthropic `image` / `document`. `type` is
+  // client-supplied, so the lookup takes an own key only: an index read would
+  // also answer for inherited keys such as `constructor` or `toString`.
+  const type = part['type'];
+  if (typeof type === 'string' && Object.hasOwn(MEDIA_PART_MODALITY, type)) {
+    const modality = MEDIA_PART_MODALITY[type];
+    if (modality !== undefined) out.add(modality);
+  }
+
+  // Guards against callers that omit the `type` discriminator on a part. The
+  // presence of a known media field on that part is itself sufficient signal.
+  // A bare `image_url` / `input_image` / `input_file` key counts only on a
+  // part, because tool arguments and tool output use those names for ordinary
+  // payloads. We do NOT treat a bare `file` key as a signal: it collides with
+  // ordinary tool output (e.g. a `read_file` result whose `content` is
+  // `{ file: ... }`), and the typed `file`/`input_file`/`document` cases above
+  // already cover the real Responses/Anthropic file shapes.
+  if ('image_url' in part || 'input_image' in part) {
+    out.add('image');
+  }
+  if ('input_file' in part) {
+    out.add('file');
+  }
+
+  // Gemini parts carry media as `inlineData` or `fileData`, typed by their MIME type.
+  const inlineData = part['inlineData'];
+  if (isRecord(inlineData)) {
+    out.add(
+      typeof inlineData['mimeType'] === 'string' && inlineData['mimeType'].startsWith('image/')
+        ? 'image'
+        : 'file'
+    );
+  }
+  const fileData = part['fileData'];
+  if (isRecord(fileData)) {
+    out.add(
+      typeof fileData['mimeType'] === 'string' && fileData['mimeType'].startsWith('image/')
+        ? 'image'
+        : 'file'
+    );
+  }
+}
+
 // The same body reaches this walk as reaches the text walk, with the same
 // unbounded nesting. Its work is already linear in the parsed body, which the
 // request size bounds, and every level costs one node per message, so the
@@ -641,18 +1132,18 @@ const MEDIA_PART_MODALITY: Record<string, MediaPartModality | undefined> = {
 // conversation and silently drop a modality from the newest turn. A value
 // nested past the depth limit keeps what was found before it, which is the
 // documented "malformed shapes are ignored" result.
-function collectModalities(
+function walkModalityOnly(
   value: unknown,
-  out: Set<MediaPartModality>,
   depth: number,
-  role: ModalityRole
+  role: ModalityRole,
+  out: Set<MediaPartModality>
 ): void {
   if (value === null || value === undefined) return;
   if (depth > PROMPT_WALK_MAX_DEPTH) return;
 
   if (Array.isArray(value)) {
-    for (const item of value) {
-      collectModalities(item, out, depth + 1, role);
+    for (let index = 0; index < value.length; index++) {
+      walkModalityOnly(value[index], depth + 1, role, out);
     }
     return;
   }
@@ -667,11 +1158,11 @@ function collectModalities(
   // it holds tool arguments. `content` is a part list only on a message. On a
   // `tool_result` record it usually holds tool output. Keying the walk by role
   // keeps it out of tool payloads, which reuse these names.
-  const childRoles = MODALITY_CHILD_ROLES[role];
-  for (const key of Object.keys(childRoles)) {
-    const childRole = childRoles[key];
-    if (childRole === undefined) continue;
-    collectModalities(value[key], out, depth + 1, childRole);
+  const children = MODALITY_CHILDREN[role];
+  for (let index = 0; index < children.length; index++) {
+    const entry = children[index];
+    if (entry === undefined) continue;
+    walkModalityOnly(value[entry[0]], depth + 1, entry[1], out);
   }
 
   // A tool record can list content blocks that the model receives, and those
@@ -680,54 +1171,112 @@ function collectModalities(
   // under `output`. Only an array is such a list. A string or an object is
   // tool payload, so the walk leaves it alone.
   if (role === 'part' && Array.isArray(value['content'])) {
-    collectModalities(value['content'], out, depth + 1, 'part');
+    walkModalityOnly(value['content'], depth + 1, 'part', out);
   }
   if (role === 'message' && Array.isArray(value['output'])) {
-    collectModalities(value['output'], out, depth + 1, 'part');
+    walkModalityOnly(value['output'], depth + 1, 'part', out);
   }
 
   // Media detection runs only on a content part. Nothing else in the body
   // describes what the model must accept.
-  if (role !== 'part') return;
+  if (role === 'part') collectPartModalities(value, out);
+}
 
-  // Typed content parts: OpenAI Responses `input_image` / `input_file`,
-  // OpenAI chat `image_url`, Anthropic `image` / `document`. `type` is
-  // client-supplied, so the lookup takes an own key only: an index read would
-  // also answer for inherited keys such as `constructor` or `toString`.
-  const type = value['type'];
-  if (typeof type === 'string') {
-    const modality = Object.hasOwn(MEDIA_PART_MODALITY, type)
-      ? MEDIA_PART_MODALITY[type]
-      : undefined;
-    if (modality !== undefined) {
-      out.add(modality);
+// Exact JSON.stringify(value).length without allocating the serialized string.
+// Strings count JSON escapes (control characters, quotes, backslashes, and
+// lone surrogates), non-finite numbers serialize as `null`, array holes and
+// undefined elements serialize as `null`, and object properties whose value is
+// undefined are skipped. Bounded by PROMPT_WALK_MAX_DEPTH so pathological
+// payloads cannot drive unbounded recursion.
+export function estimateJsonLength(value: unknown, depth = 0): number {
+  if (depth > PROMPT_WALK_MAX_DEPTH) return 0;
+
+  if (value === null) return 4;
+  if (typeof value === 'string') return jsonStringLength(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value).length : 4;
+  if (typeof value === 'boolean') return value ? 4 : 5;
+  if (typeof value !== 'object') return 0;
+
+  if (Array.isArray(value)) {
+    let total = 2;
+    for (let index = 0; index < value.length; index++) {
+      if (index > 0) total += 1;
+      const item: unknown = value[index];
+      total += estimateJsonArrayItemLength(item, depth + 1);
+    }
+    return total;
+  }
+
+  if (!isRecord(value)) return 0;
+  const record = value;
+  let total = 2;
+  let entries = 0;
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue;
+    const entry = record[key];
+    if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') {
+      continue;
+    }
+    if (entries > 0) total += 1;
+    entries += 1;
+    total += jsonStringLength(key) + 1 + estimateJsonLength(entry, depth + 1);
+  }
+  return total;
+}
+
+function estimateJsonArrayItemLength(value: unknown, depth: number): number {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return 4;
+  }
+  return estimateJsonLength(value, depth);
+}
+
+// oxlint-disable-next-line no-control-regex -- JSON must escape control characters and lone surrogates
+const JSON_SPECIAL_CHAR = /["\\\u0000-\u001f\ud800-\udfff]/g;
+
+function jsonStringLength(value: string): number {
+  let length = 2;
+  let copiedUntil = 0;
+  JSON_SPECIAL_CHAR.lastIndex = 0;
+  for (;;) {
+    const match = JSON_SPECIAL_CHAR.exec(value);
+    if (match === null) {
+      length += value.length - copiedUntil;
+      break;
+    }
+    const index = match.index;
+    length += index - copiedUntil;
+    const code = value.charCodeAt(index);
+    if (
+      code === 34 ||
+      code === 92 ||
+      code === 8 ||
+      code === 9 ||
+      code === 10 ||
+      code === 12 ||
+      code === 13
+    ) {
+      length += 2;
+      copiedUntil = index + 1;
+    } else if (code < 0x20) {
+      length += 6;
+      copiedUntil = index + 1;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 2;
+        copiedUntil = index + 2;
+        JSON_SPECIAL_CHAR.lastIndex = index + 2;
+      } else {
+        length += 6;
+        copiedUntil = index + 1;
+      }
+    } else {
+      length += 6;
+      copiedUntil = index + 1;
     }
   }
-
-  // Guards against callers that omit the `type` discriminator on a part. The
-  // presence of a known media field on that part is itself sufficient signal.
-  // A bare `image_url` / `input_image` / `input_file` key counts only on a
-  // part, because tool arguments and tool output use those names for ordinary
-  // payloads. We do NOT treat a bare `file` key as a signal: it collides with
-  // ordinary tool output (e.g. a `read_file` result whose `content` is
-  // `{ file: ... }`), and the typed `file`/`input_file`/`document` cases above
-  // already cover the real Responses/Anthropic file shapes.
-  if ('image_url' in value || 'input_image' in value) {
-    out.add('image');
-  }
-  if ('input_file' in value) {
-    out.add('file');
-  }
-
-  // Gemini parts carry media as `inlineData` or `fileData`, typed by their MIME type.
-  for (const media of [value['inlineData'], value['fileData']]) {
-    if (!isRecord(media)) continue;
-    out.add(
-      typeof media['mimeType'] === 'string' && media['mimeType'].startsWith('image/')
-        ? 'image'
-        : 'file'
-    );
-  }
+  return length;
 }
 
 // Routing-only token estimator. Deliberately distinct from the gateway's
@@ -768,8 +1317,8 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
 
   // OpenAI chat completions / Anthropic messages: messages[]
   if (Array.isArray(body['messages'])) {
-    for (const msg of body['messages']) {
-      total += sumMessageTextChars(msg, depth + 1);
+    for (let index = 0; index < body['messages'].length; index++) {
+      total += sumMessageTextChars(body['messages'][index], depth + 1);
     }
   }
 
@@ -778,15 +1327,15 @@ function sumBodyTextChars(body: Record<string, unknown>, depth: number): number 
   if (typeof system === 'string') {
     total += system.length;
   } else if (Array.isArray(system)) {
-    for (const part of system) {
-      total += sumContentPartTextChars(part, depth + 1);
+    for (let index = 0; index < system.length; index++) {
+      total += sumContentPartTextChars(system[index], depth + 1);
     }
   }
 
   // Gemini generateContent: contents[] and systemInstruction, whose content is in `parts`
   if (Array.isArray(body['contents'])) {
-    for (const content of body['contents']) {
-      total += sumMessageTextChars(content, depth + 1);
+    for (let index = 0; index < body['contents'].length; index++) {
+      total += sumMessageTextChars(body['contents'][index], depth + 1);
     }
   }
   if (isRecord(body['systemInstruction'])) {
@@ -815,30 +1364,34 @@ function sumMessageTextChars(msg: unknown, depth: number): number {
   if (typeof content === 'string') {
     total += content.length;
   } else if (Array.isArray(content)) {
-    for (const part of content) {
-      total += sumContentPartTextChars(part, depth + 1);
+    for (let index = 0; index < content.length; index++) {
+      total += sumContentPartTextChars(content[index], depth + 1);
     }
   } else if (isRecord(content)) {
     total += sumContentPartTextChars(content, depth + 1);
   }
 
   // Gemini parts: text, and function call arguments and results as JSON
-  if (Array.isArray(msg['parts'])) {
-    for (const part of msg['parts']) {
+  const parts = msg['parts'];
+  if (Array.isArray(parts)) {
+    for (let index = 0; index < parts.length; index++) {
+      const part: unknown = parts[index];
       if (!isRecord(part)) continue;
       if (typeof part['text'] === 'string') total += part['text'].length;
       if (isRecord(part['functionCall'])) {
-        total += JSON.stringify(part['functionCall']['args'] ?? {}).length;
+        total += estimateJsonLength(part['functionCall']['args'] ?? {});
       }
       if (isRecord(part['functionResponse'])) {
-        total += JSON.stringify(part['functionResponse']['response'] ?? {}).length;
+        total += estimateJsonLength(part['functionResponse']['response'] ?? {});
       }
     }
   }
 
   // OpenAI assistant tool_calls: count function.arguments strings
-  if (Array.isArray(msg['tool_calls'])) {
-    for (const tc of msg['tool_calls']) {
+  const toolCalls = msg['tool_calls'];
+  if (Array.isArray(toolCalls)) {
+    for (let index = 0; index < toolCalls.length; index++) {
+      const tc: unknown = toolCalls[index];
       if (
         isRecord(tc) &&
         isRecord(tc['function']) &&
@@ -874,7 +1427,7 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
     // Anthropic tool_use: count serialized input (can dominate agentic traffic)
     if (type === 'tool_use') {
       if (part['input'] !== undefined && part['input'] !== null) {
-        return JSON.stringify(part['input']).length;
+        return estimateJsonLength(part['input']);
       }
       return 0;
     }
@@ -888,10 +1441,11 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
         : part['content'];
       if (typeof text === 'string') return text.length;
       if (Array.isArray(text)) {
-        return text.reduce(
-          (sum: number, p: unknown) => sum + sumContentPartTextChars(p, depth + 1),
-          0
-        );
+        let total = 0;
+        for (let index = 0; index < text.length; index++) {
+          total += sumContentPartTextChars(text[index], depth + 1);
+        }
+        return total;
       }
       return 0;
     }
@@ -901,10 +1455,11 @@ function sumContentPartTextChars(part: unknown, depth: number): number {
   if (typeof part['text'] === 'string') return part['text'].length;
   if (typeof part['content'] === 'string') return part['content'].length;
   if (Array.isArray(part['content'])) {
-    return part['content'].reduce(
-      (sum: number, p: unknown) => sum + sumContentPartTextChars(p, depth + 1),
-      0
-    );
+    let total = 0;
+    for (let index = 0; index < part['content'].length; index++) {
+      total += sumContentPartTextChars(part['content'][index], depth + 1);
+    }
+    return total;
   }
 
   return 0;
@@ -917,7 +1472,8 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
 
   if (Array.isArray(input)) {
     let total = 0;
-    for (const item of input) {
+    for (let index = 0; index < input.length; index++) {
+      const item: unknown = input[index];
       if (typeof item === 'string') {
         total += item.length;
       } else if (isRecord(item)) {
@@ -945,20 +1501,438 @@ function sumResponsesInputChars(input: unknown, depth: number): number {
   return 0;
 }
 
+type MetricsCollector = {
+  modalities: Set<MediaPartModality>;
+  textChars: number;
+};
+
+const MODALITY_DISABLED_DEPTH = PROMPT_WALK_MAX_DEPTH + 1;
+
+// Single traversal that collects required input modalities and text character
+// counts together. The depth arithmetic mirrors walkModalityOnly and the
+// sum*TextChars helpers so the consolidated result is identical to calling
+// detectRequiredInputModalities and estimateRoutingTokens separately.
+function walkBodyMetrics(
+  body: Record<string, unknown>,
+  modalDepth: number,
+  textDepth: number | null,
+  out: MetricsCollector
+): void {
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const textEnabled = textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+  const childTextDepth =
+    textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH ? textDepth + 1 : null;
+
+  const messages = body['messages'];
+  if (Array.isArray(messages)) {
+    if (modalEnabled || textEnabled) {
+      for (let index = 0; index < messages.length; index++) {
+        walkMessageMetrics(
+          messages[index],
+          modalEnabled ? modalDepth + 2 : MODALITY_DISABLED_DEPTH,
+          childTextDepth,
+          out
+        );
+      }
+    }
+  } else if (modalEnabled && messages !== undefined && messages !== null) {
+    walkModalityOnly(messages, modalDepth + 1, 'message', out.modalities);
+  }
+
+  const system = body['system'];
+  if (typeof system === 'string') {
+    if (textEnabled) out.textChars += system.length;
+  } else if (Array.isArray(system)) {
+    if (modalEnabled || textEnabled) {
+      for (let index = 0; index < system.length; index++) {
+        walkPartMetrics(
+          system[index],
+          modalEnabled ? modalDepth + 2 : MODALITY_DISABLED_DEPTH,
+          childTextDepth,
+          out
+        );
+      }
+    }
+  } else if (isRecord(system) && modalEnabled) {
+    walkPartMetrics(system, modalDepth + 1, null, out);
+  }
+
+  const contents = body['contents'];
+  if (Array.isArray(contents)) {
+    if (modalEnabled || textEnabled) {
+      for (let index = 0; index < contents.length; index++) {
+        walkMessageMetrics(
+          contents[index],
+          modalEnabled ? modalDepth + 2 : MODALITY_DISABLED_DEPTH,
+          childTextDepth,
+          out
+        );
+      }
+    }
+  } else if (isRecord(contents) && modalEnabled) {
+    walkModalityOnly(contents, modalDepth + 1, 'message', out.modalities);
+  }
+
+  const systemInstruction = body['systemInstruction'];
+  if (Array.isArray(systemInstruction)) {
+    if (modalEnabled) {
+      for (let index = 0; index < systemInstruction.length; index++) {
+        walkModalityOnly(systemInstruction[index], modalDepth + 2, 'message', out.modalities);
+      }
+    }
+  } else if (isRecord(systemInstruction)) {
+    if (modalEnabled || textEnabled) {
+      walkMessageMetrics(
+        systemInstruction,
+        modalEnabled ? modalDepth + 1 : MODALITY_DISABLED_DEPTH,
+        childTextDepth,
+        out
+      );
+    }
+  }
+
+  const instructions = body['instructions'];
+  if (typeof instructions === 'string' && textEnabled) {
+    out.textChars += instructions.length;
+  }
+
+  const input = body['input'];
+  if (input !== undefined && input !== null) {
+    walkInputMetrics(
+      input,
+      modalEnabled ? modalDepth + 1 : MODALITY_DISABLED_DEPTH,
+      childTextDepth,
+      textEnabled,
+      out
+    );
+  }
+}
+
+function walkMessageMetrics(
+  msg: unknown,
+  modalDepth: number,
+  textDepth: number | null,
+  out: MetricsCollector
+): void {
+  if (Array.isArray(msg)) {
+    if (modalDepth <= PROMPT_WALK_MAX_DEPTH) {
+      for (let index = 0; index < msg.length; index++) {
+        walkModalityOnly(msg[index], modalDepth + 1, 'message', out.modalities);
+      }
+    }
+    return;
+  }
+  if (!isRecord(msg)) return;
+
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const textEnabled = textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+  const childTextDepth =
+    textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH ? textDepth + 1 : null;
+
+  const content = msg['content'];
+  if (Array.isArray(content)) {
+    if (modalEnabled || textEnabled) {
+      const childModal = modalEnabled ? modalDepth + 2 : MODALITY_DISABLED_DEPTH;
+      for (let index = 0; index < content.length; index++) {
+        walkPartMetrics(content[index], childModal, childTextDepth, out);
+      }
+    }
+  } else if (isRecord(content)) {
+    if (modalEnabled || textEnabled) {
+      walkPartMetrics(
+        content,
+        modalEnabled ? modalDepth + 1 : MODALITY_DISABLED_DEPTH,
+        childTextDepth,
+        out
+      );
+    }
+  } else if (typeof content === 'string' && textEnabled) {
+    out.textChars += content.length;
+  }
+
+  const parts = msg['parts'];
+  if (Array.isArray(parts)) {
+    if (modalEnabled || textEnabled) {
+      for (let index = 0; index < parts.length; index++) {
+        const part: unknown = parts[index];
+        if (textEnabled && isRecord(part)) {
+          if (typeof part['text'] === 'string') out.textChars += part['text'].length;
+          if (isRecord(part['functionCall'])) {
+            out.textChars += estimateJsonLength(part['functionCall']['args'] ?? {});
+          }
+          if (isRecord(part['functionResponse'])) {
+            out.textChars += estimateJsonLength(part['functionResponse']['response'] ?? {});
+          }
+        }
+        if (modalEnabled) {
+          walkPartMetrics(part, modalDepth + 2, null, out);
+        }
+      }
+    }
+  } else if (modalEnabled) {
+    walkModalityOnly(parts, modalDepth + 1, 'part', out.modalities);
+  }
+
+  if (modalEnabled && Array.isArray(msg['output'])) {
+    walkModalityOnly(msg['output'], modalDepth + 1, 'part', out.modalities);
+  }
+
+  const toolCalls = msg['tool_calls'];
+  if (textEnabled && Array.isArray(toolCalls)) {
+    for (let index = 0; index < toolCalls.length; index++) {
+      const toolCall: unknown = toolCalls[index];
+      if (
+        isRecord(toolCall) &&
+        isRecord(toolCall['function']) &&
+        typeof toolCall['function']['arguments'] === 'string'
+      ) {
+        out.textChars += toolCall['function']['arguments'].length;
+      }
+    }
+  }
+}
+
+function walkPartMetrics(
+  part: unknown,
+  modalDepth: number,
+  textDepth: number | null,
+  out: MetricsCollector
+): void {
+  if (typeof part === 'string') {
+    if (textDepth !== null) out.textChars += part.length;
+    return;
+  }
+  if (Array.isArray(part)) {
+    if (modalDepth <= PROMPT_WALK_MAX_DEPTH) {
+      for (let index = 0; index < part.length; index++) {
+        walkModalityOnly(part[index], modalDepth + 1, 'part', out.modalities);
+      }
+    }
+    return;
+  }
+  if (!isRecord(part)) return;
+
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const textAtDepth = textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+  const childTextDepth =
+    textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH ? textDepth + 1 : null;
+
+  if (modalEnabled) {
+    walkModalityOnly(part['parts'], modalDepth + 1, 'part', out.modalities);
+    collectPartModalities(part, out.modalities);
+  }
+
+  let textArray: unknown[] | undefined;
+  if (textAtDepth) {
+    const type = part['type'];
+    if (typeof type === 'string' && Object.hasOwn(MEDIA_PART_MODALITY, type)) {
+      // Media parts contribute no text.
+    } else if (typeof type === 'string' && (type === 'text' || type === 'input_text')) {
+      if (typeof part['text'] === 'string') out.textChars += part['text'].length;
+    } else if (typeof type === 'string' && type === 'tool_use') {
+      if (part['input'] !== undefined && part['input'] !== null) {
+        out.textChars += estimateJsonLength(part['input']);
+      }
+    } else if (typeof type === 'string' && isToolResultContentType(type)) {
+      const value = isOutputKeyedResultType(type)
+        ? (part['output'] ?? part['content'])
+        : part['content'];
+      if (typeof value === 'string') out.textChars += value.length;
+      else if (isUnknownArray(value)) textArray = value;
+    } else if (typeof part['text'] === 'string') {
+      out.textChars += part['text'].length;
+    } else if (typeof part['content'] === 'string') {
+      out.textChars += part['content'].length;
+    } else if (isUnknownArray(part['content'])) {
+      textArray = part['content'];
+    }
+  }
+
+  const partContent = part['content'];
+  const modalContent = modalEnabled && isUnknownArray(partContent) ? partContent : undefined;
+  if (textArray !== undefined && modalContent !== undefined && textArray === modalContent) {
+    for (let index = 0; index < textArray.length; index++) {
+      walkPartMetrics(textArray[index], modalDepth + 2, childTextDepth, out);
+    }
+    return;
+  }
+
+  if (modalContent !== undefined) {
+    walkModalityOnly(modalContent, modalDepth + 1, 'part', out.modalities);
+  }
+  if (textArray !== undefined) {
+    for (let index = 0; index < textArray.length; index++) {
+      walkPartMetrics(textArray[index], MODALITY_DISABLED_DEPTH, childTextDepth, out);
+    }
+  }
+}
+
+function walkInputMetrics(
+  input: unknown,
+  modalDepth: number,
+  textDepth: number | null,
+  textEnabled: boolean,
+  out: MetricsCollector
+): void {
+  if (typeof input === 'string') {
+    if (textEnabled) out.textChars += input.length;
+    return;
+  }
+  if (input === null || input === undefined) return;
+
+  if (Array.isArray(input)) {
+    const arrayModal = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+    const arrayTextEnabled =
+      textEnabled && textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+    if (!arrayModal && !arrayTextEnabled) return;
+    for (let index = 0; index < input.length; index++) {
+      walkInputArrayItemMetrics(
+        input[index],
+        arrayModal ? modalDepth + 1 : MODALITY_DISABLED_DEPTH,
+        textDepth,
+        arrayTextEnabled,
+        out
+      );
+    }
+    return;
+  }
+
+  if (!isRecord(input)) return;
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const recordTextEnabled = textEnabled && textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+  if (recordTextEnabled && textDepth !== null) {
+    walkMessageMetrics(
+      input,
+      modalEnabled ? modalDepth : MODALITY_DISABLED_DEPTH,
+      textDepth + 1,
+      out
+    );
+  } else if (modalEnabled) {
+    walkModalityOnly(input, modalDepth, 'message', out.modalities);
+  }
+}
+
+function walkInputArrayItemMetrics(
+  item: unknown,
+  modalDepth: number,
+  textDepth: number | null,
+  textEnabled: boolean,
+  out: MetricsCollector
+): void {
+  if (typeof item === 'string') {
+    if (textEnabled) out.textChars += item.length;
+    return;
+  }
+  if (Array.isArray(item)) {
+    if (modalDepth <= PROMPT_WALK_MAX_DEPTH) {
+      for (let index = 0; index < item.length; index++) {
+        walkModalityOnly(item[index], modalDepth + 1, 'message', out.modalities);
+      }
+    }
+    return;
+  }
+  if (!isRecord(item)) return;
+
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const type = item['type'];
+  if (typeof type === 'string' && isOutputKeyedResultType(type)) {
+    const partTextDepth = textEnabled && textDepth !== null ? textDepth + 1 : null;
+    walkOutputKeyedInputItemMetrics(
+      item,
+      modalEnabled ? modalDepth : MODALITY_DISABLED_DEPTH,
+      partTextDepth,
+      out
+    );
+    return;
+  }
+  if (typeof type === 'string' && type === 'function_call') {
+    if (textEnabled && typeof item['arguments'] === 'string') {
+      out.textChars += item['arguments'].length;
+    }
+    if (modalEnabled) walkModalityOnly(item, modalDepth, 'message', out.modalities);
+    return;
+  }
+
+  walkMessageMetrics(
+    item,
+    modalEnabled ? modalDepth : MODALITY_DISABLED_DEPTH,
+    textEnabled && textDepth !== null ? textDepth + 1 : null,
+    out
+  );
+}
+
+function walkOutputKeyedInputItemMetrics(
+  item: Record<string, unknown>,
+  modalDepth: number,
+  textDepth: number | null,
+  out: MetricsCollector
+): void {
+  const modalEnabled = modalDepth <= PROMPT_WALK_MAX_DEPTH;
+  const textActive = textDepth !== null && textDepth <= PROMPT_WALK_MAX_DEPTH;
+
+  let textArray: unknown[] | undefined;
+  if (textActive) {
+    const value = item['output'] ?? item['content'];
+    if (typeof value === 'string') out.textChars += value.length;
+    else if (isUnknownArray(value)) textArray = value;
+  }
+
+  const content = item['content'];
+  const output = item['output'];
+  const outputIsArray = Array.isArray(output);
+  const fusedContent = textArray !== undefined && textArray === content;
+  const fusedOutput = textArray !== undefined && outputIsArray && textArray === output;
+
+  if (textArray !== undefined) {
+    const childModal = modalEnabled ? modalDepth + 2 : MODALITY_DISABLED_DEPTH;
+    const childText = textDepth !== null ? textDepth + 1 : null;
+    for (let index = 0; index < textArray.length; index++) {
+      walkPartMetrics(textArray[index], childModal, childText, out);
+    }
+  }
+
+  if (!modalEnabled) return;
+  if (!fusedContent) {
+    walkPartMetrics(content, modalDepth + 1, null, out);
+  }
+  walkPartMetrics(item['parts'], modalDepth + 1, null, out);
+  if (outputIsArray && !fusedOutput) {
+    walkPartMetrics(output, modalDepth + 1, null, out);
+  }
+}
+
 function readOutputReservation(body: Record<string, unknown>): number {
   const generationConfig = isRecord(body['generationConfig'])
     ? body['generationConfig']
     : undefined;
-  const candidates = [
-    body['max_tokens'],
-    body['max_completion_tokens'],
-    body['max_output_tokens'],
-    generationConfig?.['maxOutputTokens'],
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
-      return candidate;
-    }
+
+  const maxTokens = body['max_tokens'];
+  if (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0) {
+    return maxTokens;
+  }
+  const maxCompletionTokens = body['max_completion_tokens'];
+  if (
+    typeof maxCompletionTokens === 'number' &&
+    Number.isFinite(maxCompletionTokens) &&
+    maxCompletionTokens > 0
+  ) {
+    return maxCompletionTokens;
+  }
+  const maxOutputTokens = body['max_output_tokens'];
+  if (
+    typeof maxOutputTokens === 'number' &&
+    Number.isFinite(maxOutputTokens) &&
+    maxOutputTokens > 0
+  ) {
+    return maxOutputTokens;
+  }
+  const maxGeminiOutputTokens = generationConfig?.['maxOutputTokens'];
+  if (
+    typeof maxGeminiOutputTokens === 'number' &&
+    Number.isFinite(maxGeminiOutputTokens) &&
+    maxGeminiOutputTokens > 0
+  ) {
+    return maxGeminiOutputTokens;
   }
   return 0;
 }

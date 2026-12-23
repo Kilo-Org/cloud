@@ -389,14 +389,17 @@ export type AutoRoutingClassifierAnalyticsResponse = z.infer<
 
 export {
   normalizeClassifierInput,
+  normalizeRoutingRequest,
   redactProviderHints,
   detectRequiredInputModalities,
-  ENFORCED_INPUT_MODALITIES,
   estimateRoutingTokens,
+  estimateJsonLength,
+  ENFORCED_INPUT_MODALITIES,
   PROMPT_WALK_MAX_DEPTH,
   type ClassifierApiKind,
   type MediaPartModality,
   type NormalizeOverrides,
+  type NormalizedRoutingRequest,
 } from './normalize';
 
 export * from './reasoning';

@@ -11,10 +11,8 @@ import {
   InternalClientEvalCaseRequestSchema,
   InternalClientEvalPlanRequestSchema,
   InternalClientEvalResultRequestSchema,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
   isVirtualAutoModelId,
-  normalizeClassifierInput,
+  normalizeRoutingRequest,
   parseCustomRouterModelId,
   poolAliasTargets,
   signAutoDecision,
@@ -248,10 +246,11 @@ export const publicDecideHandler = publicHandler(async c => {
   const deniedModelIds = policyDeniedModelIds ?? gatewayModelIds;
 
   const body = { model: request.model, messages: request.messages, tools: request.tools };
-  const input = normalizeClassifierInput('chat_completions', body);
-  if (!input) throw new CustomRouterError('invalid_request', 'Messages cannot be classified');
-  const requiredInputModalities = detectRequiredInputModalities(body);
-  const promptTokensEstimate = estimateRoutingTokens(body);
+  const normalized = normalizeRoutingRequest('chat_completions', body);
+  if (!normalized) {
+    throw new CustomRouterError('invalid_request', 'Messages cannot be classified');
+  }
+  const { input, requiredInputModalities, promptTokensEstimate } = normalized;
   const payload: MirrorPayload = {
     input,
     router: router.baseRouter,

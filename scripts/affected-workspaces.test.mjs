@@ -396,7 +396,7 @@ test('a full check keeps every group, including both trpc rows', () => {
       packages: ['kilo-app', 'kilo-extension', 'web'],
     }),
     {
-      typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+      typecheck_groups: ['web', 'storybook', 'trpc', 'packages-1', 'packages-2'],
       lint_groups: ['trpc', 'web', 'packages', 'services'],
     }
   );
@@ -404,7 +404,7 @@ test('a full check keeps every group, including both trpc rows', () => {
 
 test('a check-script change keeps that check full and leaves the other quiet', () => {
   assert.deepEqual(groups({ full_checks: ['typecheck'] }), {
-    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+    typecheck_groups: ['web', 'storybook', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: [],
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
@@ -419,7 +419,7 @@ test('a partial selection keeps only the groups its workspaces need', () => {
     lint_groups: ['web'],
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
-    typecheck_groups: ['web'],
+    typecheck_groups: ['storybook'],
     lint_groups: ['packages'],
   });
   const dbGroup = packageTypecheckGroupsForRepository()['packages-1'].includes('@kilocode/db')
@@ -488,7 +488,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
     encoding: 'utf8',
   });
   assert.deepEqual(JSON.parse(full), {
-    typecheck_groups: ['web', 'trpc', 'packages-1', 'packages-2'],
+    typecheck_groups: ['web', 'storybook', 'trpc', 'packages-1', 'packages-2'],
     lint_groups: ['trpc', 'web', 'packages', 'services'],
   });
 });

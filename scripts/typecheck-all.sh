@@ -9,7 +9,8 @@ set -euo pipefail
 #   scripts/typecheck-all.sh --group <name>   # CI: one group of KILO_AFFECTED
 #
 # Groups split the work across parallel CI jobs:
-#   web         apps/web, dev and storybook
+#   web         apps/web and dev
+#   storybook   apps/storybook (runs in parallel with web at full CPU concurrency)
 #   trpc        the tRPC build and the apps that compile against it
 #   packages-1  one half of the other workspace packages
 #   packages-2  the other half
@@ -42,7 +43,7 @@ changes_only=false
 group=""
 case "${1:-}" in
   --changes-only) changes_only=true ;;
-  --group) group="${2:?--group needs web, trpc, packages-1, packages-2 or packages}" ;;
+  --group) group="${2:?--group needs web, storybook, trpc, packages-1, packages-2 or packages}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -149,7 +150,7 @@ if [ -n "$group" ]; then
       if affects web; then
         # A full check: from main's build info, an edit to a shared module
         # rechecks more than a full check costs.
-        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-6}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-6}" -p apps/web/tsconfig.json --incremental false &
+        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-8}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-8}" -p apps/web/tsconfig.json --incremental false &
         pid1=$!
         tsgo --noEmit -p dev/tsconfig.json &
         pid2=$!
@@ -161,8 +162,10 @@ if [ -n "$group" ]; then
           exit 1
         fi
       fi
+      ;;
+    storybook)
       if affects @kilocode/storybook; then
-        pnpm --filter @kilocode/storybook run typecheck
+        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-8}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-8}" -p apps/storybook/tsconfig.json --incremental false
       fi
       ;;
     trpc)

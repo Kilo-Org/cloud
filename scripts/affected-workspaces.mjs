@@ -1312,7 +1312,7 @@ export function selectAffected({
 }
 
 // Workspaces whose typecheck runs beside apps/web.
-const TYPECHECK_WEB_PACKAGES = ['web', '@kilocode/storybook'];
+const TYPECHECK_WEB_PACKAGES = ['web'];
 
 // Workspaces that another check owns: the web and trpc groups, kilo-app CI and
 // extension CI. The packages groups cover everything else.
@@ -1390,6 +1390,9 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   const typecheck_groups = [];
   if (everyTypecheck || TYPECHECK_WEB_PACKAGES.some(name => packages.includes(name))) {
     typecheck_groups.push('web');
+  }
+  if (everyTypecheck || packages.includes('@kilocode/storybook')) {
+    typecheck_groups.push('storybook');
   }
   if (everyTypecheck) typecheck_groups.push('trpc');
   const packageGroups = packageTypecheckGroupsForRepository();

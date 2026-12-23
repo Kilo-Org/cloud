@@ -3139,11 +3139,22 @@ test('the web group checks its programs when the selection names them', t => {
     affected: selection({ packages: ['@kilocode/storybook', 'web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands.slice(0, 2).sort(), [
-    'tsgo --noEmit --checkers 6 -p apps/web/tsconfig.json --incremental false',
+  assert.deepEqual(result.commands.sort(), [
+    'tsgo --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
   ]);
-  assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);
+});
+
+test('the storybook group checks storybook in parallel when the selection names it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    group: 'storybook',
+    affected: selection({ packages: ['@kilocode/storybook'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.commands, [
+    'tsgo --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
+  ]);
 });
 
 test('the web group stays out of a selection that names neither program', t => {

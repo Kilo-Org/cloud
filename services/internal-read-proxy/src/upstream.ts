@@ -317,10 +317,13 @@ const ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\"([A-Za-z0-9_.-]+)\\"\s*:\s
 const DOUBLE_ESCAPED_DOUBLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\{3}"([A-Za-z0-9_.-]+)\\{3}"\s*:\s*/g;
 const SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)'([A-Za-z0-9_.-]+)'\s*:\s*/g;
 const ESCAPED_SINGLE_QUOTED_FIELD_KEY_RE = /(?<!\\)\\'([A-Za-z0-9_.-]+)\\'\s*:\s*/g;
-const BARE_FIELD_KEY_RE = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)[ \t]*:[ \t]*/g;
+const BARE_FIELD_KEY_RE = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\s*:\s*/g;
 const KEY_VALUE_EQUALS_RE = /(?:([?&#])([A-Za-z0-9_.-]+)=|(^|[;\s"'({[])([A-Za-z0-9_.-]+)=)/g;
 const EQUALS_EXTRA_KEY_RE = /(?:key|signature|code)$/i;
 const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
+const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;
+const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){\[(]+$/;
+const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\])])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
 const STANDALONE_AUTH_SCHEME_RE =
   /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
 const AUTH_SCHEME_PREFIX_RE = /(Bearer|Basic)(?:[^\S\r\n]*\r?\n[^\S\r\n]*|[^\S\r\n]+)/iy;
@@ -381,18 +384,65 @@ function advanceQuoteParity(text: string, tracker: QuoteParityTracker, target: n
     }
     if (ch === '"') tracker.doubleQuoteOdd = !tracker.doubleQuoteOdd;
     else if (ch === "'") {
-      // Ignore word-internal apostrophes (`Can't`, `don't`, `user's`) so prose contractions do not
+      // Ignore word-internal apostrophes (`Can't`, `don't`, `user's`) and plural possessives
+      // (`users' `) when no single-quoted string is currently open, so prose apostrophes do not
       // invert single-quote parity for subsequent single-quoted secrets on the same line.
       const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
       const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
       const prevAlnum =
         (prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122);
       const nextAlpha = (next >= 65 && next <= 90) || (next >= 97 && next <= 122);
-      if (!(prevAlnum && nextAlpha)) tracker.singleQuoteOdd = !tracker.singleQuoteOdd;
+      const prevPrev = i > 1 ? text.charCodeAt(i - 2) : 0;
+      const prevPrevAlpha = (prevPrev >= 65 && prevPrev <= 90) || (prevPrev >= 97 && prevPrev <= 122);
+      const nextWordChar =
+        (next >= 48 && next <= 57) ||
+        (next >= 65 && next <= 90) ||
+        (next >= 97 && next <= 122) ||
+        next === 95;
+      const isPluralPossessive =
+        !tracker.singleQuoteOdd &&
+        (prev === 115 || prev === 83) &&
+        prevPrevAlpha &&
+        !nextWordChar;
+      if (!(prevAlnum && nextAlpha) && !isPluralPossessive) {
+        tracker.singleQuoteOdd = !tracker.singleQuoteOdd;
+      }
     }
     i += 1;
   }
   tracker.cursor = target;
+}
+
+function findMatchingQuoteOnLine(
+  text: string,
+  from: number,
+  quote: '"' | "'",
+  escapeDepth: 0 | 1 | 3
+): { kind: 'found'; index: number } | { kind: 'eol' } | { kind: 'capped' } {
+  const limit = Math.min(text.length, from + CLOSING_QUOTE_LOOKAHEAD_MAX);
+  let i = from;
+  while (i < limit) {
+    const ch = text[i];
+    if (ch === '\r' || ch === '\n') return { kind: 'eol' };
+    if (ch === '\\') {
+      let bs = 1;
+      while (i + bs < limit && text[i + bs] === '\\') bs += 1;
+      if (i + bs < limit && text[i + bs] === quote) {
+        if (escapeDepth === 0 && bs % 2 === 0) return { kind: 'found', index: i + bs };
+        if (escapeDepth === 1 && bs % 4 === 1) return { kind: 'found', index: i };
+        if (escapeDepth === 3 && bs % 8 === 3) return { kind: 'found', index: i };
+        i += bs + 1;
+        continue;
+      }
+      i += bs;
+      continue;
+    }
+    if (escapeDepth === 0 && ch === quote) {
+      return { kind: 'found', index: i };
+    }
+    i += 1;
+  }
+  return limit < text.length ? { kind: 'capped' } : { kind: 'eol' };
 }
 
 /**
@@ -448,13 +498,32 @@ export function isClosingDelimiterQuote(
   if (!followedByBoundary) return false;
 
   advanceQuoteParity(text, tracker, matchIndex);
-  if (escapeDepth === 3) {
-    return tracker.doubleEscapedDoubleQuoteOdd;
+  const oddParity =
+    escapeDepth === 3
+      ? tracker.doubleEscapedDoubleQuoteOdd
+      : escapeDepth === 1
+        ? quote === '"'
+          ? tracker.escapedDoubleQuoteOdd
+          : tracker.escapedSingleQuoteOdd
+        : quote === '"'
+          ? tracker.doubleQuoteOdd
+          : tracker.singleQuoteOdd;
+  if (!oddParity) return false;
+
+  if (afterWs === undefined || afterWs === '\r' || afterWs === '\n') return true;
+
+  // If another matching quote closes on the same line, treat `valueStart` as a closing delimiter
+  // only when the gap between the two quotes is structural punctuation or a trailing `key=`/`key:`
+  // assignment (not an ordinary quoted secret like `password: " hunter2"` after an unmatched quote).
+  const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
+  if (nextQuote.kind === 'eol') return true;
+  if (nextQuote.kind === 'capped') {
+    return /^[ \t]*[,;}\])]*[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*[=:]|[\[{])/.test(
+      text.slice(afterQuote, afterQuote + 64)
+    );
   }
-  if (escapeDepth === 1) {
-    return quote === '"' ? tracker.escapedDoubleQuoteOdd : tracker.escapedSingleQuoteOdd;
-  }
-  return quote === '"' ? tracker.doubleQuoteOdd : tracker.singleQuoteOdd;
+  const between = text.slice(afterQuote, nextQuote.index);
+  return INTER_FIELD_DELIMITERS_RE.test(between) || TRAILING_KEY_ASSIGN_RE.test(between);
 }
 
 export function skipConsumedSpanParity(

@@ -1424,6 +1424,11 @@ describe('Sentry internal read proxy', () => {
       ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
       ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
       ["\\'password\\':\\'hunter2\\'", 'hunter2'],
+      ['password:\nvalue', 'value'],
+      ['password\n: value', 'value'],
+      ["users' password: ';s3cr3t!'", 's3cr3t'],
+      ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
     ] as const) {
       const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
       expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);

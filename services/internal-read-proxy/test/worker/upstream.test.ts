@@ -378,9 +378,23 @@ describe('redactSensitive', () => {
       ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
       ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
       ["\\'password\\':\\'hunter2\\'", 'hunter2'],
+      ['password:\nvalue', 'value'],
+      ['password\n: value', 'value'],
+      ["users' password: ';s3cr3t!'", 's3cr3t'],
+      ["users' password=';s3cr3t!'", 's3cr3t'],
+      ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
+      ['He said "unterminated password=";s3cr3t!"', 's3cr3t'],
+      ["msg='pass', note='bad token:' password='hunter2'", 'hunter2'],
     ] as const) {
       expect(redactSensitive(raw), `${raw} leaked ${secret}`).not.toContain(secret);
     }
+    expect(redactSensitive('password:\nvalue')).toBe('password:[secret]');
+    expect(redactSensitive('password\n: value')).toBe('password:[secret]');
+    expect(redactSensitive("users' password: ';s3cr3t!'")).toBe("users' password:[secret]");
+    expect(redactSensitive('He said "unterminated password: " hunter2"')).toBe(
+      'He said "unterminated password:[secret]'
+    );
     expect(redactSensitive('{"error":"invalid \\"token\\":","password":"hunter2"}')).toBe(
       '{"error":"invalid \\"token\\":","password":"[secret]"}'
     );

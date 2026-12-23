@@ -1,5 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
 import { computeProviderSelectionsForSummaryCard } from './OrganizationProvidersAndModelsConfigurationCard';
+import { computeProvidersAndModelsSummary } from '@/lib/organizations/providers-and-models-summary';
 
 describe('computeProviderSelectionsForSummaryCard', () => {
   test('shows available models even when no provider allowlist has been saved', () => {
@@ -214,5 +215,63 @@ describe('computeProviderSelectionsForSummaryCard', () => {
         models: ['anthropic/claude-3-opus'],
       },
     ]);
+  });
+});
+
+describe('computeProvidersAndModelsSummary', () => {
+  test('preserves modelCount and reports unavailable providers when the snapshot is absent', () => {
+    const summary = computeProvidersAndModelsSummary({
+      snapshot: null,
+      availableModels: [
+        { id: 'openai/gpt-4', inference_provider_ids: ['openai'] },
+        { id: 'anthropic/claude', inference_provider_ids: ['anthropic'] },
+      ],
+    });
+
+    expect(summary).toEqual({
+      modelCount: 2,
+      providersUnavailable: true,
+      providers: [],
+    });
+  });
+
+  test('returns compact provider summaries with endpoint filtering, normalization, and alphabetical display names', () => {
+    const summary = computeProvidersAndModelsSummary({
+      snapshot: {
+        providers: [
+          {
+            slug: 'OpenAI',
+            displayName: 'OpenAI',
+            models: [
+              { slug: 'openai/gpt-4', endpoint: 'chat' },
+              { slug: 'openai/disabled', endpoint: null },
+            ],
+          },
+          {
+            slug: 'anthropic',
+            displayName: 'Anthropic',
+            models: [
+              { slug: 'anthropic/claude', endpoint: 'chat' },
+              { slug: 'anthropic/claude-3-haiku', endpoint: 'chat' },
+            ],
+          },
+        ],
+      },
+      availableModels: [
+        { id: 'openai/gpt-4:free', inference_provider_ids: ['OpenAI'] },
+        { id: 'openai/disabled', inference_provider_ids: ['openai'] },
+        { id: 'anthropic/claude', inference_provider_ids: ['anthropic'] },
+        { id: 'private/model', inference_provider_ids: [] },
+      ],
+    });
+
+    expect(summary).toEqual({
+      modelCount: 4,
+      providersUnavailable: false,
+      providers: [
+        { slug: 'anthropic', displayName: 'Anthropic', modelCount: 1 },
+        { slug: 'openai', displayName: 'OpenAI', modelCount: 1 },
+      ],
+    });
   });
 });

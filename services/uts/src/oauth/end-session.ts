@@ -1,8 +1,4 @@
-import {
-  UTS_END_SESSION_PATH,
-  firstPartyClient,
-  isPreregisteredThirdPartyClientId,
-} from '@kilocode/uts-contracts';
+import { UTS_END_SESSION_PATH, isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
 import type { FeedEntry } from '../revocation/entries';
@@ -13,10 +9,6 @@ import { isSameOriginPost } from '../signin/requests';
 import { endSessionCookie, sessionCookieValue } from '../signin/session';
 import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
-import {
-  isAllowedThirdPartyRedirect,
-  matchesRegisteredThirdPartyRedirect,
-} from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
 import type { LogoutTokenSignerAccess } from '../token/mint';
 import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
@@ -24,12 +16,7 @@ import {
   type BackchannelLogoutOutboxAccess,
   sweepBackchannelLogouts,
 } from './backchannel-logout-outbox';
-import {
-  identifyClient,
-  isPreregisteredThirdPartyRedirect,
-  isRegisteredRedirect,
-  isRegisteredWebRedirect,
-} from './clients';
+import { identifyClient, resolveClientRedirect } from './clients';
 import { classifyFailure } from './errors';
 import { verifyIdTokenHint } from './id-token-hint';
 import { type Params, paramsOf, readForm } from './params';
@@ -122,33 +109,27 @@ async function registeredReturn(
   uri: string,
   deps: EndSessionDeps
 ): Promise<boolean | Response> {
-  const web = firstPartyClient(clientId);
-  if (web?.kind === 'confidential_web') {
-    return isRegisteredWebRedirect(web, deps.config.environment, uri);
-  }
-  const identity = identifyClient(clientId);
-  if (identity.kind === 'unknown') return false;
-  if (identity.kind === 'first_party') {
-    return isRegisteredRedirect(identity.client, uri, deps.config);
-  }
-  const resolved = await deps.clients(clientId, requestNetwork(request).clientIp);
-  switch (resolved.kind) {
+  const resolved = await resolveClientRedirect({
+    clientId,
+    redirectParam: { status: 'present', value: uri },
+    config: deps.config,
+    clients: deps.clients,
+    address: requestNetwork(request).clientIp,
+    endSession: true,
+  });
+  switch (resolved.status) {
     case 'unavailable':
       return retryLater(503, resolved.retryAfterSeconds);
     case 'rate_limited':
       return retryLater(429, resolved.retryAfterSeconds);
+    case 'resolved':
+      return true;
+    case 'unknown':
     case 'refused':
+    case 'required':
+    case 'unregistered':
+    case 'unauthorized_client':
       return false;
-    case 'client':
-      if (isPreregisteredThirdPartyClientId(clientId)) {
-        return isPreregisteredThirdPartyRedirect(uri);
-      }
-      // OIDC RP-Initiated Logout 1.0 §2: declared `post_logout_redirect_uris` require an exact
-      // registered match (including port on loopback URIs). When omitted, fall back to the
-      // client's `redirect_uris` matcher for backwards compatibility.
-      return resolved.client.postLogoutRedirectUris !== undefined
-        ? isAllowedThirdPartyRedirect(uri) && resolved.client.postLogoutRedirectUris.includes(uri)
-        : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
   }
 }
 

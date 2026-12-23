@@ -20,7 +20,6 @@ import {
   acrOfAmr,
   acrSatisfies,
   audienceOfScope,
-  firstPartyClient,
   isOidcScope,
   isPreregisteredThirdPartyClientId,
   parseAuthorizationDetails,
@@ -54,21 +53,13 @@ import {
   publicClientRefusalDescription,
   publicUnknownClientDescription,
 } from '../third-party/clients';
-import {
-  type ThirdPartyRedirectKind,
-  isAllowedThirdPartyRedirect,
-  matchesRegisteredThirdPartyRedirect,
-  thirdPartyRedirectKind,
-} from '../third-party/metadata';
+import { type ThirdPartyRedirectKind, thirdPartyRedirectKind } from '../third-party/metadata';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import {
   type FirstPartyClient,
   type RedirectRule,
-  identifyClient,
   clientServedIn,
-  isPreregisteredThirdPartyRedirect,
-  isRegisteredRedirect,
-  resolveWebRedirect,
+  resolveClientRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { RETRY_AFTER_SECONDS, classifyFailure, oauthError, temporarilyUnavailable } from './errors';
@@ -756,165 +747,121 @@ async function authorize(
       'redirect_uri is required once'
     );
   }
-  const identity = identifyClient(clientIdParam.value);
-  const webClient = firstPartyClient(clientIdParam.value);
   let redirectUri: string;
   let client: AuthorizingClient;
   let webKeys: ClientKeys | undefined;
   let idTokenAlgUnserved = false;
   /** A refusal once the redirect URI is trusted: it goes back there (OAuth 2.1 section 4.1.2.1). */
   let unserved: { error: OAuthErrorCode; description: string } | null = null;
-  if (identity.kind === 'first_party') {
-    if (redirectParam.status === 'present') {
-      redirectUri = redirectParam.value;
-    } else if (identity.client.redirect.kind === 'private_use_scheme') {
-      // OAuth 2.1 section 4.1.1: a client with exactly one registered redirect URI may omit it.
-      redirectUri = identity.client.redirect.uri;
-    } else {
-      return directError(
-        effectiveRequest,
-        appOriginOf(deps.config.environment),
-        'invalid_request',
-        'redirect_uri is required once'
-      );
-    }
-    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
-      return directError(
-        effectiveRequest,
-        appOriginOf(deps.config.environment),
-        'invalid_request',
-        'redirect_uri is not registered for this client'
-      );
-    }
-    if (!clientServedIn(identity.client, deps.attestation.kind)) {
-      if (deps.attestation.kind === 'refused' && deps.attestation.problems.length > 0) {
-        console.error(
-          JSON.stringify({
-            event: 'uts.attestation.misconfigured',
-            problems: deps.attestation.problems,
-          })
-        );
-      }
-      unserved = {
-        error: 'unauthorized_client',
-        description:
-          'this client needs device attestation, which this environment is not configured to verify',
-      };
-    }
-    client = {
-      kind: 'first_party',
-      clientId: identity.client.clientId,
-      name: identity.client.name,
-      clientClass: identity.client.clientClass,
-      redirectKind: identity.client.redirect.kind,
-    };
-  } else if (identity.kind === 'third_party') {
-    const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
-    if (resolved.kind === 'unavailable') {
+  const redirectResult = await resolveClientRedirect({
+    clientId: clientIdParam.value,
+    redirectParam,
+    config: deps.config,
+    clients: deps.clients,
+    address: requestNetwork(request).clientIp,
+    requireAuthorizationCode: true,
+  });
+  switch (redirectResult.status) {
+    case 'unavailable':
       return prefersHtml(effectiveRequest)
         ? retryPage(
             effectiveRequest,
             503,
-            resolved.retryAfterSeconds,
+            redirectResult.retryAfterSeconds,
             'Sign-in is not available right now.'
           )
-        : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
-    }
-    if (resolved.kind === 'rate_limited') {
+        : withVary(temporarilyUnavailable(redirectResult.retryAfterSeconds));
+    case 'rate_limited':
       return prefersHtml(effectiveRequest)
-        ? retryPage(effectiveRequest, 429, resolved.retryAfterSeconds, 'Too many requests.')
+        ? retryPage(effectiveRequest, 429, redirectResult.retryAfterSeconds, 'Too many requests.')
         : withVary(
             oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
-              'Retry-After': String(resolved.retryAfterSeconds),
+              'Retry-After': String(redirectResult.retryAfterSeconds),
             })
           );
-    }
-    if (resolved.kind === 'refused')
+    case 'refused':
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_client',
-        publicClientRefusalDescription(resolved.reason),
+        publicClientRefusalDescription(redirectResult.reason),
         400
       );
-    const record = resolved.client;
-    if (!record.authorizationCode) {
+    case 'unauthorized_client':
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
         'unauthorized_client',
         'this client does not use authorization_code'
       );
-    }
-    const preregistered = isPreregisteredThirdPartyClientId(identity.clientId);
-    if (redirectParam.status === 'absent') {
-      // OAuth 2.1 section 4.1.1: a CIMD client with exactly one registered redirect URI may omit
-      // `redirect_uri` at the authorization endpoint.
-      if (
-        preregistered ||
-        record.redirectUris.length !== 1 ||
-        !isAllowedThirdPartyRedirect(record.redirectUris[0])
-      ) {
-        return directError(
-          effectiveRequest,
-          appOriginOf(deps.config.environment),
-          'invalid_request',
-          'redirect_uri is required once'
-        );
-      }
-      redirectUri = record.redirectUris[0];
-    } else {
-      redirectUri = redirectParam.value;
-      const validRedirect = preregistered
-        ? isPreregisteredThirdPartyRedirect(redirectUri)
-        : matchesRegisteredThirdPartyRedirect(record.redirectUris, redirectUri);
-      if (!validRedirect) {
-        return directError(
-          effectiveRequest,
-          appOriginOf(deps.config.environment),
-          'invalid_request',
-          'redirect_uri is not registered for this client'
-        );
-      }
-    }
-    client = {
-      kind: 'third_party',
-      clientId: record.clientId,
-      name: record.name,
-      redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
-    };
-    idTokenAlgUnserved = record.idTokenAlgUnserved === true;
-  } else if (webClient?.kind === 'confidential_web') {
-    const resolution = resolveWebRedirect(webClient, deps.config.environment, redirectParam);
-    if (resolution.status === 'required') {
+    case 'required':
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is required once'
       );
-    }
-    if (resolution.status === 'unregistered') {
+    case 'unregistered':
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
         'invalid_request',
         'redirect_uri is not registered for this client'
       );
+    case 'unknown':
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_client',
+        publicUnknownClientDescription(clientIdParam.value),
+        400
+      );
+    case 'resolved': {
+      redirectUri = redirectResult.redirectUri;
+      const validated = redirectResult.client;
+      if (validated.kind === 'first_party') {
+        const firstParty = validated.client;
+        if (!clientServedIn(firstParty, deps.attestation.kind)) {
+          if (deps.attestation.kind === 'refused' && deps.attestation.problems.length > 0) {
+            console.error(
+              JSON.stringify({
+                event: 'uts.attestation.misconfigured',
+                problems: deps.attestation.problems,
+              })
+            );
+          }
+          unserved = {
+            error: 'unauthorized_client',
+            description:
+              'this client needs device attestation, which this environment is not configured to verify',
+          };
+        }
+        client = {
+          kind: 'first_party',
+          clientId: firstParty.clientId,
+          name: firstParty.name,
+          clientClass: firstParty.clientClass,
+          redirectKind: firstParty.redirect.kind,
+        };
+      } else if (validated.kind === 'third_party') {
+        const record = validated.client;
+        client = {
+          kind: 'third_party',
+          clientId: record.clientId,
+          name: record.name,
+          redirectKind: validated.preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
+        };
+        idTokenAlgUnserved = record.idTokenAlgUnserved === true;
+      } else {
+        const webClient = validated.client;
+        const keySet = await deps.web.keys();
+        if (keySet.status === 'ready') webKeys = keySet.keys;
+        else
+          unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };
+        client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
+      }
+      break;
     }
-    redirectUri = resolution.redirectUri;
-    const keySet = await deps.web.keys();
-    if (keySet.status === 'ready') webKeys = keySet.keys;
-    else unserved = { error: 'temporarily_unavailable', description: 'sign-in is not available' };
-    client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
-  } else {
-    return directError(
-      effectiveRequest,
-      appOriginOf(deps.config.environment),
-      'invalid_client',
-      publicUnknownClientDescription(clientIdParam.value),
-      400
-    );
   }
 
   // The redirect URI is registered from here on; it is trusted before the hand-off only for a

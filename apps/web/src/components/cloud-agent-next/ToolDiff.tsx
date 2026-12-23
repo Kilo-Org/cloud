@@ -1,10 +1,9 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
-import { cn } from '@/lib/utils';
 import { getFilename } from './toolCardUtils';
 import {
   countLines,
@@ -53,19 +52,66 @@ type ToolDiffProps = {
   textLabel?: string;
 };
 
-export function ToolDiff({ patch, original, modified, filePath, textLabel }: ToolDiffProps) {
+const LINE_BASE_CLASS = 'block min-w-max px-2';
+const LINE_HEADER_CLASS = `${LINE_BASE_CLASS} text-muted-foreground`;
+const LINE_HUNK_CLASS = `${LINE_BASE_CLASS} bg-muted text-muted-foreground`;
+const LINE_ADDITION_CLASS = `${LINE_BASE_CLASS} bg-diff-add-surface text-diff-add-text`;
+const LINE_DELETION_CLASS = `${LINE_BASE_CLASS} bg-diff-delete-surface text-diff-delete-text`;
+
+type UnifiedPatchView =
+  | { status: 'none' }
+  | { status: 'too-large' }
+  | { status: 'ready'; lines: ReactNode[] };
+
+function parseUnifiedPatchView(patch: string | undefined): UnifiedPatchView {
   const unifiedPatch = getUnifiedPatch(patch);
+  if (unifiedPatch === undefined) return { status: 'none' };
+  if (unifiedPatch.length > MAX_TOOL_DIFF_CHARACTERS) return { status: 'too-large' };
+  const lines = unifiedPatch.split(/\r?\n/, MAX_TOOL_DIFF_LINES + 1);
+  if (lines.length > MAX_TOOL_DIFF_LINES) return { status: 'too-large' };
+
+  let inHunk = false;
+  const elements = lines.map((line, index) => {
+    const isHunkHeader = line.startsWith('@@');
+    const isFileBoundary = line.startsWith('diff ') || line.startsWith('Index:');
+    if (isFileBoundary) inHunk = false;
+    else if (isHunkHeader) inHunk = true;
+    const isHeader =
+      !inHunk &&
+      (line.startsWith('--- ') ||
+        line.startsWith('+++ ') ||
+        isFileBoundary ||
+        line.startsWith('==='));
+
+    let className = LINE_BASE_CLASS;
+    if (isHeader) className = LINE_HEADER_CLASS;
+    else if (isHunkHeader) className = LINE_HUNK_CLASS;
+    else if (inHunk && line.startsWith('+')) className = LINE_ADDITION_CLASS;
+    else if (inHunk && line.startsWith('-')) className = LINE_DELETION_CLASS;
+
+    return (
+      <span key={index} className={className}>
+        {line || ' '}
+      </span>
+    );
+  });
+  return { status: 'ready', lines: elements };
+}
+
+export const ToolDiff = memo(function ToolDiff({
+  patch,
+  original,
+  modified,
+  filePath,
+  textLabel,
+}: ToolDiffProps) {
+  const unifiedPatchView = useMemo(() => parseUnifiedPatchView(patch), [patch]);
   const tooLargeMessage = 'Diff preview unavailable: this change is too large to display inline.';
 
-  if (unifiedPatch !== undefined) {
-    if (unifiedPatch.length > MAX_TOOL_DIFF_CHARACTERS) {
-      return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
-    }
-    const lines = unifiedPatch.split(/\r?\n/, MAX_TOOL_DIFF_LINES + 1);
-    if (lines.length > MAX_TOOL_DIFF_LINES) {
-      return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
-    }
-    let inHunk = false;
+  if (unifiedPatchView.status === 'too-large') {
+    return <div className="text-muted-foreground text-xs">{tooLargeMessage}</div>;
+  }
+  if (unifiedPatchView.status === 'ready') {
     return (
       <pre
         className="bg-background focus-visible:ring-ring max-h-80 min-w-0 overflow-auto rounded-md py-2 text-xs focus-visible:ring-2 focus-visible:outline-none"
@@ -73,34 +119,7 @@ export function ToolDiff({ patch, original, modified, filePath, textLabel }: Too
         role="region"
         aria-label={filePath ? `Unified patch for ${filePath}` : 'Unified patch'}
       >
-        <code className="block w-max min-w-full">
-          {lines.map((line, index) => {
-            const isHunkHeader = line.startsWith('@@');
-            const isFileBoundary = line.startsWith('diff ') || line.startsWith('Index:');
-            if (isFileBoundary) inHunk = false;
-            else if (isHunkHeader) inHunk = true;
-            const isHeader =
-              !inHunk &&
-              (line.startsWith('--- ') ||
-                line.startsWith('+++ ') ||
-                isFileBoundary ||
-                line.startsWith('==='));
-            return (
-              <span
-                key={index}
-                className={cn(
-                  'block min-w-max px-2',
-                  isHeader && 'text-muted-foreground',
-                  isHunkHeader && 'bg-muted text-muted-foreground',
-                  inHunk && line.startsWith('+') && 'bg-diff-add-surface text-diff-add-text',
-                  inHunk && line.startsWith('-') && 'bg-diff-delete-surface text-diff-delete-text'
-                )}
-              >
-                {line || ' '}
-              </span>
-            );
-          })}
-        </code>
+        <code className="block w-max min-w-full">{unifiedPatchView.lines}</code>
       </pre>
     );
   }
@@ -168,7 +187,7 @@ export function ToolDiff({ patch, original, modified, filePath, textLabel }: Too
       </div>
     </div>
   );
-}
+});
 
 export function ToolDiffStats({ additions, deletions }: ToolFileChanges) {
   if (additions === undefined && deletions === undefined) return null;

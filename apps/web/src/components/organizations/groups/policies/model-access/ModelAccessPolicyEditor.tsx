@@ -10,6 +10,10 @@ import {
   buildModelProvidersIndex,
   sortUniqueStrings,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
+import {
+  kiloByokOnlyOfferings,
+  NO_KILO_BYOK_ONLY_OFFERINGS,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import {
   providerLocations,
@@ -19,6 +23,7 @@ import type { ProviderPolicyFilter } from '@/components/organizations/providers-
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { useTRPC } from '@/lib/trpc/utils';
 
 export function ModelAccessPolicyEditor({
@@ -38,6 +43,12 @@ export function ModelAccessPolicyEditor({
       organizationId,
       policyType: 'model_access',
     })
+  );
+  const { data: gateway } = useQuery(
+    trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
+  );
+  const { data: byokRules } = useQuery(
+    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
   const editorData =
     editorDataQuery.data?.policyType === 'model_access' ? editorDataQuery.data : undefined;
@@ -66,7 +77,10 @@ export function ModelAccessPolicyEditor({
   const [locations, setLocations] = useState<string[]>([]);
 
   const selectedModels = useMemo(() => new Set(modelIds.map(normalizeModelId)), [modelIds]);
-  const selectedProviders = useMemo(() => new Set(providerSlugs), [providerSlugs]);
+  const selectedProviders = useMemo(
+    () => new Set(providerSlugs.map(slug => normalizeInferenceProviderId(slug))),
+    [providerSlugs]
+  );
   const providerIndex = useMemo(() => buildModelProvidersIndex(providers), [providers]);
 
   const modelRows = useMemo((): ModelRow[] => {
@@ -96,7 +110,15 @@ export function ModelAccessPolicyEditor({
     });
   }, [modelRows, modelSearch, selectedModels, selectedModelsOnly]);
 
-  const providerRows = useMemo(() => buildProviderRows(providers), [providers]);
+  const providerRows = useMemo(
+    () =>
+      buildProviderRows(
+        providers,
+        normalizeInferenceProviderId,
+        byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS
+      ),
+    [byokRules, providers]
+  );
 
   const locationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),
@@ -130,15 +152,21 @@ export function ModelAccessPolicyEditor({
   const selectedModelCountByProvider = useMemo(() => {
     const counts = new Map<string, number>();
     providerRows.forEach(provider => {
-      const models = providers.find(item => item.slug === provider.providerSlug)?.models ?? [];
+      const models =
+        providers.find(item => normalizeInferenceProviderId(item.slug) === provider.providerSlug)
+          ?.models ?? [];
       counts.set(
         provider.providerSlug,
-        models.filter(model => model.endpoint && selectedModels.has(normalizeModelId(model.slug)))
-          .length
+        // Granting a provider grants every model it offers.
+        selectedProviders.has(provider.providerSlug)
+          ? provider.modelCount
+          : models.filter(
+              model => model.endpoint && selectedModels.has(normalizeModelId(model.slug))
+            ).length
       );
     });
     return counts;
-  }, [providerRows, providers, selectedModels]);
+  }, [providerRows, providers, selectedModels, selectedProviders]);
 
   function save() {
     onSave({
@@ -188,7 +216,7 @@ export function ModelAccessPolicyEditor({
                 setModelIds(current =>
                   selected
                     ? sortUniqueStrings([...current, modelId])
-                    : current.filter(value => value !== modelId)
+                    : current.filter(value => normalizeModelId(value) !== modelId)
                 )
               }
               onSetModelsAllowed={(modelIds, enabled) => {
@@ -196,7 +224,7 @@ export function ModelAccessPolicyEditor({
                 setModelIds(current =>
                   enabled
                     ? sortUniqueStrings([...current, ...affectedIds])
-                    : current.filter(value => !affectedIds.has(value))
+                    : current.filter(value => !affectedIds.has(normalizeModelId(value)))
                 );
               }}
               onOpenModelDetails={() => undefined}
@@ -204,6 +232,7 @@ export function ModelAccessPolicyEditor({
           </TabsContent>
           <TabsContent value="providers" className="mt-4">
             <ProvidersTab
+              showOpenRouterRequired={gateway?.available === true}
               scope="group"
               showDetails={false}
               isLoading={false}
@@ -226,7 +255,7 @@ export function ModelAccessPolicyEditor({
                 setProviderSlugs(current =>
                   selected
                     ? sortUniqueStrings([...current, providerSlug])
-                    : current.filter(value => value !== providerSlug)
+                    : current.filter(value => normalizeInferenceProviderId(value) !== providerSlug)
                 )
               }
               onSetProvidersEnabled={(providerSlugs, enabled) => {
@@ -234,7 +263,9 @@ export function ModelAccessPolicyEditor({
                 setProviderSlugs(current =>
                   enabled
                     ? sortUniqueStrings([...current, ...affectedSlugs])
-                    : current.filter(value => !affectedSlugs.has(value))
+                    : current.filter(
+                        value => !affectedSlugs.has(normalizeInferenceProviderId(value))
+                      )
                 );
               }}
               onOpenProviderDetails={() => undefined}

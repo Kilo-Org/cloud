@@ -26,3 +26,6 @@ export function kiloByokOnlyOfferings(
 
 export const KILO_BYOK_ONLY_OFFERING_DESCRIPTION =
   'Kilo does not route this model to this provider with Kilo credits. Only your organization’s own API key for this provider serves it.';
+
+export const KILO_BYOK_ONLY_PROVIDER_DESCRIPTION =
+  'Kilo does not route any model to this provider with Kilo credits. Only your organization’s own API key for this provider serves its models.';

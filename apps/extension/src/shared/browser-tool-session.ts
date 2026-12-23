@@ -2520,7 +2520,7 @@ export const createBrowserToolSession = ({
     }
 
     // A restored document keeps its loaders, frames, and committed frame loaders active again, so its own late requests stay visible and a later subframe navigation or detach retires them.
-    let restoredFrameLoaderIds: ReadonlyMap<string, string> | undefined;
+    let restoredFrameLoaderIds: ReadonlyMap<string, string> | undefined = undefined;
 
     if (nextMainFrameLoaderId !== undefined) {
       const restoredDocument = retiredDocumentIds.get(nextMainFrameLoaderId);

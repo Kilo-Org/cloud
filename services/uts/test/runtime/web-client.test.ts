@@ -2839,17 +2839,14 @@ describe('recovery-clear staff mint', () => {
         JSON.stringify({ subject: otherSubject, operation_id: otherOperationId }),
       ],
     ],
-  ] as const)(
-    'rejects invalid recovery_clear (%s) with invalid_request',
-    async (_label, value) => {
-      const { response, calls } = await mintRecoveryClear({
-        [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: typeof value === 'string' ? value : [...value],
-      });
-      expect(response.status).toBe(400);
-      expect(await errorOf(response)).toBe('invalid_request');
-      expect(calls).toEqual([]);
-    }
-  );
+  ] as const)('rejects invalid recovery_clear (%s) with invalid_request', async (_label, value) => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: typeof value === 'string' ? value : [...value],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
 
   it.each([UTS_KEYS_REVOKE_KID_SCOPE, 'uts:pats.manage'] as const)(
     'rejects recovery_clear on non-recovery scope %s with invalid_request',

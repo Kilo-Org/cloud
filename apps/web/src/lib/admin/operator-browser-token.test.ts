@@ -64,9 +64,7 @@ function unavailable(): TRPCError {
 }
 
 async function givenMintedStaffToken(
-  decisionBinding:
-    | { action: 'recovery_clear'; subject: string; operation_id: string }
-    | undefined,
+  decisionBinding: { action: 'recovery_clear'; subject: string; operation_id: string } | undefined,
   scope: string = UTS_RECOVERY_CLEAR_SCOPE
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);

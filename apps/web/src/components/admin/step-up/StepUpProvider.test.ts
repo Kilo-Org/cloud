@@ -71,12 +71,13 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  if (mounted) {
-    await act(async () => mounted!.root.unmount());
-    mounted.cleanup();
+  try {
+    if (mounted) await act(async () => mounted!.root.unmount());
+  } finally {
+    mounted?.cleanup();
+    mounted = undefined;
+    mockRegister.mockClear();
   }
-  mounted = undefined;
-  mockRegister.mockClear();
 });
 
 describe('StepUpProvider', () => {
@@ -108,9 +109,12 @@ describe('StepUpProvider', () => {
     expect(mounted!.container.textContent).toContain('dialog');
 
     const { root, cleanup } = mounted!;
-    await act(async () => root.unmount());
     mounted = undefined;
-    cleanup();
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      cleanup();
+    }
     expect(mockRegister).toHaveBeenLastCalledWith(null);
   });
 });

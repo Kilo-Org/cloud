@@ -6,6 +6,7 @@ import { wiringCommand } from '../ci-wiring-suites.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_QUARANTINE_DAYS = 7;
+const FUTURE_ADDED_AT_GRACE_MS = 5 * 60 * 1000;
 const REQUIRED_FIELDS = ['testFile', 'owner', 'issueOrWorkItemId', 'addedAt', 'expiresAt'];
 
 export function validateQuarantineConfig(config, { now = Date.now() } = {}) {
@@ -38,6 +39,9 @@ export function validateQuarantineConfig(config, { now = Date.now() } = {}) {
       errors.push(`${label}.expiresAt must be a valid ISO date`);
     }
     if (!Number.isNaN(addedAt) && !Number.isNaN(expiresAt)) {
+      if (addedAt > now + FUTURE_ADDED_AT_GRACE_MS) {
+        errors.push(`${label}.addedAt must not be in the future`);
+      }
       if (expiresAt < addedAt) {
         errors.push(`${label}.expiresAt must not be before addedAt`);
       }
@@ -97,6 +101,16 @@ test('quarantine entries require ownership, work item, and at most seven days', 
   const expired = structuredClone(valid);
   expired.entries[0].expiresAt = '2026-12-22T23:59:59.000Z';
   assert.ok(validateQuarantineConfig(expired, { now }).some(error => error.includes('expired')));
+
+  const futureAddedAt = structuredClone(valid);
+  futureAddedAt.entries[0].addedAt = '2026-12-24T00:00:00.000Z';
+  futureAddedAt.entries[0].expiresAt = '2026-12-26T00:00:00.000Z';
+  assert.ok(
+    validateQuarantineConfig(futureAddedAt, { now }).some(error =>
+      error.includes('must not be in the future')
+    ),
+    'future addedAt must not bypass the seven-day cap'
+  );
 
   assert.ok(
     validateQuarantineConfig({ version: 2, entries: [] }, { now }).some(error =>

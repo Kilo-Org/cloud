@@ -19,7 +19,9 @@ import {
   buildRerunInvocation,
   failedTestFilesFromReport,
   parseCliArgs,
+  postFlakeEvents,
   reporterArgsFor,
+  resolveAxiomBaseUrl,
   resolveAxiomDataset,
   runWithFlakeTelemetry,
 } from './run-with-flake-telemetry.mjs';
@@ -114,7 +116,7 @@ function jsonReport(testResults, failedFiles = 0) {
 
 function makeFakeRunner(t, { runner, root, report, exitCodes }) {
   const statePath = join(root, 'runner-state.json');
-  const state = { calls: [], exitCodes, report };
+  const state = { calls: [], envs: [], exitCodes, report };
   writeFileSync(statePath, JSON.stringify(state));
   const binDir = join(root, 'node_modules', '.bin');
   mkdirSync(binDir, { recursive: true });
@@ -127,6 +129,7 @@ const statePath = process.env.FAKE_RUNNER_STATE;
 const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
 const args = process.argv.slice(2);
 state.calls.push(args);
+state.envs.push(process.env.NODE_ENV ?? null);
 const flag = args.find(arg => arg.startsWith('--outputFile=')) ||
   args.find(arg => arg.startsWith('--outputFile.json='));
 if (flag) {
@@ -158,6 +161,7 @@ process.exit(state.exitCodes[index]);
     statePath,
     env,
     calls: () => JSON.parse(readFileSync(statePath, 'utf8')).calls,
+    envs: () => JSON.parse(readFileSync(statePath, 'utf8')).envs,
     jsonlPath: join(root, 'ci-flakes.jsonl'),
   };
 }
@@ -221,6 +225,28 @@ test('buildRerunInvocation targets only the failed files with the project runner
       command: '/repo/apps/mobile/node_modules/.bin/vitest',
       args: ['run', '/repo/apps/mobile/src/a.test.ts'],
       cwd: '/repo/apps/mobile',
+    }
+  );
+  assert.deepEqual(
+    buildRerunInvocation('vitest', '/repo/apps/mobile', ['/repo/apps/mobile/src/a.test.ts'], {
+      pnpmFilter: 'kilo-app',
+      cwd: '/repo',
+    }),
+    {
+      command: 'pnpm',
+      args: ['--filter', 'kilo-app', 'exec', 'vitest', 'run', '/repo/apps/mobile/src/a.test.ts'],
+      cwd: '/repo',
+    }
+  );
+  assert.deepEqual(
+    buildRerunInvocation('jest', '/repo/apps/web', ['/repo/apps/web/src/a.test.ts'], {
+      pnpmFilter: 'web',
+      cwd: '/repo',
+    }),
+    {
+      command: 'pnpm',
+      args: ['--filter', 'web', 'exec', 'jest', '--runTestsByPath', '/repo/apps/web/src/a.test.ts'],
+      cwd: '/repo',
     }
   );
   assert.throws(() => buildRerunInvocation('jest', '/repo', []), /at least one failed test file/);
@@ -324,6 +350,7 @@ test('flaked_and_recovered retries only failed files, writes JSONL, and posts ci
     return new Response(JSON.stringify({ ingested: 2 }), { status: 200 });
   };
   runner.env.AXIOM_API_TOKEN = 'test-axiom-token';
+  runner.env.NODE_ENV = 'development';
   const outcome = await runWithFlakeTelemetry({
     runner: 'jest',
     root,
@@ -341,6 +368,7 @@ test('flaked_and_recovered retries only failed files, writes JSONL, and posts ci
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1], ['--runTestsByPath', fileA, fileB]);
   assert.equal(calls[0].includes('--json'), true);
+  assert.deepEqual(runner.envs(), ['development', 'test']);
 
   const lines = readFileSync(runner.jsonlPath, 'utf8').trim().split('\n');
   assert.equal(lines.length, 2);
@@ -373,6 +401,8 @@ test('flaked_and_recovered retries only failed files, writes JSONL, and posts ci
   assert.equal(posts[0].init.method, 'POST');
   assert.equal(posts[0].init.headers.Authorization, 'Bearer test-axiom-token');
   assert.equal(posts[0].init.headers['Content-Type'], 'application/json');
+  assert.equal(posts[0].init.signal instanceof AbortSignal, true);
+  assert.equal(posts[0].init.signal.aborted, false);
   assert.deepEqual(JSON.parse(posts[0].init.body), written);
 });
 
@@ -393,6 +423,7 @@ test('vitest flake recovery reruns the failed file, keeps JSONL, and skips Axiom
     exitCodes: [1, 0],
   });
   let fetchCalls = 0;
+  runner.env.NODE_ENV = 'custom';
   const outcome = await runWithFlakeTelemetry({
     runner: 'vitest',
     root,
@@ -411,6 +442,7 @@ test('vitest flake recovery reruns the failed file, keeps JSONL, and skips Axiom
   assert.equal(calls[0].includes('--reporter=default'), true);
   assert.equal(calls[0].includes('--reporter=json'), true);
   assert.deepEqual(calls[1], ['run', file]);
+  assert.deepEqual(runner.envs(), ['custom', 'custom']);
   assert.equal(existsSync(runner.jsonlPath), true);
   const events = readFileSync(runner.jsonlPath, 'utf8')
     .trim()
@@ -573,6 +605,66 @@ test('an invalid dataset name skips Axiom ingest while still recording the local
   assert.equal(outcome.kind, 'flaked_and_recovered');
   assert.equal(fetchCalls, 0);
   assert.equal(existsSync(runner.jsonlPath), true);
+});
+
+test('Axiom posting rejects plaintext or non-Axiom URLs and sends a 5s AbortSignal', async () => {
+  assert.equal(resolveAxiomBaseUrl({}), 'https://api.axiom.co');
+  assert.equal(
+    resolveAxiomBaseUrl({ AXIOM_API_URL: 'https://us-east.axiom.co/' }),
+    'https://us-east.axiom.co'
+  );
+  assert.equal(resolveAxiomBaseUrl({ AXIOM_API_URL: 'http://api.axiom.co' }), null);
+  assert.equal(resolveAxiomBaseUrl({ AXIOM_API_URL: 'https://evil.example.com' }), null);
+  assert.equal(resolveAxiomBaseUrl({ AXIOM_API_URL: 'https://api.axiom.co.evil.com' }), null);
+  assert.equal(
+    resolveAxiomBaseUrl({ AXIOM_API_URL: 'http://127.0.0.1:4318' }, true),
+    'http://127.0.0.1:4318'
+  );
+
+  const event = { testFile: 'src/a.test.ts' };
+  const posts = [];
+  const fetchImpl = async (url, init) => {
+    posts.push({ url, init });
+    return new Response('{}', { status: 200 });
+  };
+  for (const badUrl of [
+    'http://api.axiom.co',
+    'https://evil.example.com',
+    'http://127.0.0.1:4318',
+  ]) {
+    const result = await postFlakeEvents([event], {
+      env: { AXIOM_API_TOKEN: 'tok', AXIOM_API_URL: badUrl },
+      fetchImpl,
+    });
+    assert.deepEqual(result, { posted: false, reason: 'invalid_url' });
+  }
+  // Environment cannot opt into the insecure-test escape hatch.
+  const envAttempt = await postFlakeEvents([event], {
+    env: {
+      AXIOM_API_TOKEN: 'tok',
+      AXIOM_API_URL: 'http://127.0.0.1:4318',
+      AXIOM_ALLOW_INSECURE_TEST_URL: '1',
+    },
+    fetchImpl,
+  });
+  assert.equal(envAttempt.posted, false);
+  assert.equal(posts.length, 0);
+
+  const posted = await postFlakeEvents([event], {
+    env: { AXIOM_API_TOKEN: 'tok' },
+    fetchImpl,
+  });
+  assert.equal(posted.posted, true);
+  assert.equal(posts[0].url, 'https://api.axiom.co/v1/datasets/ci-flakes/ingest');
+  assert.equal(posts[0].init.signal instanceof AbortSignal, true);
+
+  const local = await postFlakeEvents([event], {
+    env: { AXIOM_API_TOKEN: 'tok', AXIOM_API_URL: 'http://127.0.0.1:4318' },
+    fetchImpl,
+    allowInsecureTestUrl: true,
+  });
+  assert.equal(local.posted, true);
+  assert.equal(posts[1].url, 'http://127.0.0.1:4318/v1/datasets/ci-flakes/ingest');
 });
 
 test('buildFlakeEvents clamps long excerpts and test names to CiFlakeEventSchema limits', () => {

@@ -11,16 +11,18 @@ import {
   rmSync,
 } from 'node:fs';
 import { constants as osConstants, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_RERUN_FAILED_FILES = 3;
 export const DEFAULT_FLAKE_REPORT_PATH = '/tmp/ci-flakes.jsonl';
 export const DEFAULT_AXIOM_CI_FLAKES_DATASET = 'ci-flakes';
 export const DEFAULT_AXIOM_API_URL = 'https://api.axiom.co';
+export const AXIOM_TIMEOUT_MS = 5_000;
 
 const SUPPORTED_RUNNERS = new Set(['jest', 'vitest']);
 const DATASET_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AXIOM_HOST_PATTERN = /^(?:[a-z0-9-]+\.)*axiom\.co$/i;
 const MAX_EVENT_NAME_CHARS = 256;
 const MAX_FILE_CHARS = 512;
 const MAX_HASH_CHARS = 128;
@@ -81,16 +83,45 @@ export function runnerBinaryPath(runner, root) {
   return join(resolve(root), 'node_modules', '.bin', runner);
 }
 
-export function buildRerunInvocation(runner, root, failedFilePaths) {
+export function buildRerunInvocation(
+  runner,
+  root,
+  failedFilePaths,
+  { pnpmFilter = null, cwd = root } = {}
+) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
   }
   if (!Array.isArray(failedFilePaths) || failedFilePaths.length === 0) {
     throw new Error('a rerun needs at least one failed test file');
   }
-  const args =
+  const runnerArgs =
     runner === 'jest' ? ['--runTestsByPath', ...failedFilePaths] : ['run', ...failedFilePaths];
-  return { command: runnerBinaryPath(runner, root), args, cwd: resolve(root) };
+  if (typeof pnpmFilter === 'string' && pnpmFilter.length > 0) {
+    return {
+      command: 'pnpm',
+      args: ['--filter', pnpmFilter, 'exec', runner, ...runnerArgs],
+      cwd: resolve(cwd),
+    };
+  }
+  return { command: runnerBinaryPath(runner, root), args: runnerArgs, cwd: resolve(root) };
+}
+
+function pnpmFilterOf(command) {
+  if (basename(command[0]) !== 'pnpm') return null;
+  for (let index = 1; index < command.length; index += 1) {
+    const arg = command[index];
+    if (arg === '--') return null;
+    if (arg === '--filter' || arg === '-F') {
+      const value = command[index + 1];
+      return typeof value === 'string' && value.length > 0 ? value : null;
+    }
+    if (arg.startsWith('--filter=')) {
+      const value = arg.slice('--filter='.length);
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
 }
 
 export function parseRunnerReportFile(reportPath) {
@@ -244,6 +275,21 @@ export function resolveAxiomDataset(env = process.env) {
   return DATASET_PATTERN.test(trimmed) ? trimmed : null;
 }
 
+export function resolveAxiomBaseUrl(env = process.env, allowInsecureTestUrl = false) {
+  const raw = nonEmptyEnv(env, 'AXIOM_API_URL', DEFAULT_AXIOM_API_URL);
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (!allowInsecureTestUrl) {
+    if (parsed.protocol !== 'https:') return null;
+    if (!AXIOM_HOST_PATTERN.test(parsed.hostname)) return null;
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
 export function writeFlakeJsonl(events, reportPath) {
   if (events.length === 0) return;
   try {
@@ -260,7 +306,7 @@ export function writeFlakeJsonl(events, reportPath) {
 
 export async function postFlakeEvents(
   events,
-  { env = process.env, fetchImpl = globalThis.fetch } = {}
+  { env = process.env, fetchImpl = globalThis.fetch, allowInsecureTestUrl = false } = {}
 ) {
   const token = nonEmptyEnv(env, 'AXIOM_API_TOKEN', '');
   if (!token) return { posted: false, reason: 'token_unset' };
@@ -269,7 +315,11 @@ export async function postFlakeEvents(
     log('skipping Axiom ingest: AXIOM_CI_FLAKES_DATASET is not a valid dataset name');
     return { posted: false, reason: 'invalid_dataset' };
   }
-  const baseUrl = nonEmptyEnv(env, 'AXIOM_API_URL', DEFAULT_AXIOM_API_URL).replace(/\/+$/, '');
+  const baseUrl = resolveAxiomBaseUrl(env, allowInsecureTestUrl === true);
+  if (!baseUrl) {
+    log('skipping Axiom ingest: AXIOM_API_URL must be an https axiom.co URL');
+    return { posted: false, reason: 'invalid_url' };
+  }
   const url = `${baseUrl}/v1/datasets/${dataset}/ingest`;
   try {
     if (typeof fetchImpl !== 'function') throw new Error('fetch is unavailable');
@@ -280,6 +330,7 @@ export async function postFlakeEvents(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(events),
+      signal: AbortSignal.timeout(AXIOM_TIMEOUT_MS),
     });
     if (!response || response.ok !== true) {
       log(`Axiom ingest failed with status ${response?.status ?? 'unknown'}`);
@@ -372,12 +423,16 @@ export async function runWithFlakeTelemetry({
     const rerun = buildRerunInvocation(
       runner,
       runnerRoot,
-      failedFiles.map(file => file.name)
+      failedFiles.map(file => file.name),
+      { pnpmFilter: pnpmFilterOf(command), cwd }
     );
+    // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
+    // rerun must keep that environment or Jest runs under the wrong config.
+    const rerunEnv = runner === 'jest' ? { ...env, NODE_ENV: 'test' } : env;
     const startedAt = Date.now();
     const result2 = spawn(rerun.command, rerun.args, {
       cwd: rerun.cwd,
-      env,
+      env: rerunEnv,
       stdio: 'inherit',
     });
     const attempt2DurationMs = Math.max(0, Math.round(Date.now() - startedAt));

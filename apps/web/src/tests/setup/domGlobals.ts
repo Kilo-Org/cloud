@@ -78,14 +78,31 @@ export function isAllowedFetchHostname(hostname: string): boolean {
   return RESERVED_TEST_SUFFIXES.some(suffix => host.endsWith(suffix));
 }
 
-function fetchInputUrl(input: unknown): string | undefined {
-  if (typeof input === 'string') return input;
-  if (input instanceof URL) return input.href;
+type FetchInputTarget =
+  | { kind: 'relative'; path: string }
+  | { kind: 'url'; raw: string }
+  | { kind: 'unrecognized' };
+
+function fetchInputTarget(input: unknown): FetchInputTarget {
+  if (typeof input === 'string') {
+    if (input.startsWith('/') && !input.startsWith('//')) {
+      return { kind: 'relative', path: input };
+    }
+    return { kind: 'url', raw: input };
+  }
+  if (input instanceof URL) return { kind: 'url', raw: input.href };
   if (typeof input === 'object' && input !== null && 'url' in input) {
     const url = input.url;
-    if (typeof url === 'string') return url;
+    if (typeof url === 'string') return { kind: 'url', raw: url };
   }
-  return undefined;
+  return { kind: 'unrecognized' };
+}
+
+function blockedFetchError(url?: string): Error {
+  const detail = url ? ` to ${url}` : ' (unrecognized input)';
+  return new Error(
+    `Blocked external fetch${detail} during CI tests. Mock fetch or set KILO_ALLOW_EXTERNAL_EGRESS=1 to allow public network access.`
+  );
 }
 
 type FetchGuardTarget = { fetch?: typeof fetch };
@@ -101,18 +118,23 @@ export function installLoopbackFetchGuard(
   if (marked.__kilocodeLoopbackGuard === true) return;
 
   const guarded = function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const rawUrl = fetchInputUrl(input);
-    if (rawUrl !== undefined) {
-      let parsed: URL | undefined;
+    const targetInput = fetchInputTarget(input);
+    if (targetInput.kind === 'unrecognized') {
+      throw blockedFetchError();
+    }
+    if (targetInput.kind === 'url') {
+      let parsed: URL;
       try {
-        parsed = new URL(rawUrl, 'http://localhost');
+        // Scheme-relative inputs are remote URLs, not relative paths.
+        parsed = targetInput.raw.startsWith('//')
+          ? new URL(`https:${targetInput.raw}`)
+          : new URL(targetInput.raw);
       } catch {
-        parsed = undefined;
+        throw blockedFetchError();
       }
-      if (parsed !== undefined && !isAllowedFetchHostname(parsed.hostname)) {
-        throw new Error(
-          `Blocked external fetch to ${parsed.href} during CI tests. Mock fetch or set KILO_ALLOW_EXTERNAL_EGRESS=1 to allow public network access.`
-        );
+      if (!isAllowedFetchHostname(parsed.hostname)) {
+        // Never log userinfo, query strings, or fragments: they can carry tokens or passwords.
+        throw blockedFetchError(`${parsed.origin}${parsed.pathname}`);
       }
     }
     return nativeFetch.call(target, input, init);

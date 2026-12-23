@@ -57,6 +57,38 @@ describe('loopback-only fetch guard', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('rejects scheme-relative URLs, unrecognized objects, and redacts credentials and queries', () => {
+    const { target, calls } = makeTarget();
+    installLoopbackFetchGuard(target, { CI: 'true' });
+
+    let schemeRelativeMessage = '';
+    try {
+      void target.fetch!('//evil.com/path?token=secret');
+    } catch (error) {
+      schemeRelativeMessage = (error as Error).message;
+    }
+    expect(schemeRelativeMessage).toContain('Blocked external fetch to https://evil.com/path');
+    expect(schemeRelativeMessage).not.toContain('secret');
+
+    const unrecognized = { notAUrl: true } as unknown as RequestInfo;
+    expect(() => target.fetch!(unrecognized)).toThrow(/Blocked external fetch/);
+    const badUrlObject = { url: 123 } as unknown as RequestInfo;
+    expect(() => target.fetch!(badUrlObject)).toThrow(/Blocked external fetch/);
+
+    let redactedMessage = '';
+    try {
+      void target.fetch!('https://user:pass@api.example.com/v1?token=secret#fragment');
+    } catch (error) {
+      redactedMessage = (error as Error).message;
+    }
+    expect(redactedMessage).toContain('https://api.example.com/v1');
+    expect(redactedMessage).not.toContain('user');
+    expect(redactedMessage).not.toContain('pass');
+    expect(redactedMessage).not.toContain('secret');
+    expect(redactedMessage).not.toContain('fragment');
+    expect(calls).toHaveLength(0);
+  });
+
   it('delegates allowed loopback, reserved test, relative, and Request inputs', async () => {
     const { target, calls } = makeTarget();
     installLoopbackFetchGuard(target, { CI: 'true' });

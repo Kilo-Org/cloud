@@ -32,7 +32,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud'
     # The SBOM is a background artifact and never gates a PR or deploy, so it
     # runs on the cheaper ARM64 flex fleet.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm-flex
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm;scheduling=flex
     timeout-minutes: 10
     name: Source dependency SBOM
     steps:

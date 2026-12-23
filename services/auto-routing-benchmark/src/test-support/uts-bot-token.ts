@@ -1,8 +1,5 @@
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
-import {
+  BENCHMARK_BOT,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
   UTS_ENDPOINTS,
@@ -33,10 +30,10 @@ export const UTS_MINT_STS_REQUEST = {
 /** The JWT claims every benchmark bot token carries. */
 const BENCHMARK_BOT_CLAIMS = {
   iss: UTS_TEST_ISSUER,
-  sub: DEFAULT_BENCHMARK_USER_ID,
-  org: DEFAULT_BENCHMARK_ORG_ID,
-  client_id: 'auto-routing-benchmark',
-  req: 'auto-routing-benchmark',
+  sub: BENCHMARK_BOT.userId,
+  org: BENCHMARK_BOT.organizationId,
+  client_id: BENCHMARK_BOT.workload,
+  req: BENCHMARK_BOT.workload,
   bot_user: true,
 } as const;
 
@@ -72,7 +69,7 @@ export function utsBotToken(audience: string, scope: string): string {
  */
 export function mintingStsBinding(
   secrets: Record<string, string | undefined>,
-  workload = 'auto-routing-benchmark'
+  workload = BENCHMARK_BOT.workload
 ) {
   const binding = stsBinding(secrets, workload);
   return {

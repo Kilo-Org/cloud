@@ -778,7 +778,7 @@ const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
 const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
   '*>*--input -*<<*',
   'gh api *>* -X PATCH --input -',
-  ...['$', '`', '<(', '>('].flatMap(token => [
+  ...['$', '`', '<(', '>(', '<<'].flatMap(token => [
     `gh api *${token}*--input -*<<*`,
     `gh api *${token}* -X PATCH --input -`,
     `glab api *${token}*--input -*<<*`,

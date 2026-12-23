@@ -1527,6 +1527,41 @@ describe('glob coverage edge cases', () => {
     expect(narrowedAgentDeny).toEqual({
       bash: { '* --force*': 'allow', 'git *': 'ask', 'git push *': 'deny' },
     });
+
+    // Narrower allow exceptions under a broader agent deny must not be wiped out by covered asks.
+    const defaultDenyAgentSession: PermissionMap = {
+      bash: { 'find *': 'allow', 'find *-delete*': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(defaultDenyAgentSession, {
+        bash: { '*': 'deny', 'find *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'deny', 'find *': 'allow', 'find *-delete*': 'ask' },
+    });
+
+    // Earlier carried session denies must not be replayed after later session asks or narrower allows.
+    const sessionDenyThenAsk: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'allow', 'git push *': 'deny', 'git push origin *': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(sessionDenyThenAsk, {
+        bash: { '*': 'allow', 'git *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'allow', 'git *': 'allow', 'git push *': 'deny', 'git push origin *': 'ask' },
+    });
+
+    const sessionDenyThenNarrowAllow: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'deny', 'git status *': 'allow', '* --verbose': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(sessionDenyThenNarrowAllow, {
+        bash: { '*': 'allow', 'git status *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'allow', 'git *': 'deny', 'git status *': 'allow', '* --verbose': 'ask' },
+    });
   });
 });
 

@@ -671,13 +671,17 @@ function composeRuleMap(
   const entries = policy.entries;
   let activeDenies: ActiveDeny[] | undefined;
   const composed: Array<[string, PermissionAction]> = [];
+  const priorAgentDenies: string[] = [];
   for (const [pattern, action] of agentEntriesBroadestFirst(context, Object.entries(agent))) {
     // A refusal and an ask apply as written; an allowance needs the session to
     // write the same pattern, which is what the session permits.
     const index = policy.indexByPattern.get(pattern) ?? -1;
     if (action === 'allow' && entries[index]?.[1] !== 'allow') continue;
     composed.push([pattern, action]);
-    if (action === 'deny') continue;
+    if (action === 'deny') {
+      priorAgentDenies.push(pattern);
+      continue;
+    }
     // The profile rule sits after every session rule from this index on, so a
     // session refusal written earlier cannot follow it, unless it names the
     // same key.
@@ -717,18 +721,30 @@ function composeRuleMap(
       }
       // A carried session `ask` that extends beyond `pattern` must not lift any
       // later session `deny` overlapping that ask, nor any earlier agent `deny`.
+      // If an earlier agent `deny` covers `pattern` itself, downgrading `pattern`
+      // to `ask` avoids carrying the wider ask or replaying the covering deny over
+      // the narrower allow exception.
       const agentDeniesToReplay: string[] = [];
       for (const [askIndex, askPattern] of carriedAsks) {
-        if (context.coveredBy(askPattern, pattern) !== 'covered') {
-          for (const deny of activeDenies) {
-            if (deny.index > askIndex && context.mayCover(deny.pattern, askPattern)) {
-              restrictions.set(deny.index, [deny.pattern, 'deny']);
-            }
+        if (context.coveredBy(askPattern, pattern) === 'covered') continue;
+        const coveringAgentDeny = priorAgentDenies.some(
+          priorDeny =>
+            context.mayCover(priorDeny, askPattern) &&
+            context.coveredBy(pattern, priorDeny) === 'covered'
+        );
+        if (coveringAgentDeny) {
+          restrictions.delete(askIndex);
+          composed[composed.length - 1] = [pattern, 'ask'];
+          continue;
+        }
+        for (const deny of activeDenies) {
+          if (deny.index > askIndex && context.mayCover(deny.pattern, askPattern)) {
+            restrictions.set(deny.index, [deny.pattern, 'deny']);
           }
         }
-        for (const [priorPattern, priorAction] of composed) {
-          if (priorAction === 'deny' && context.mayCover(priorPattern, askPattern)) {
-            agentDeniesToReplay.push(priorPattern);
+        for (const priorDeny of priorAgentDenies) {
+          if (context.mayCover(priorDeny, askPattern)) {
+            agentDeniesToReplay.push(priorDeny);
           }
         }
       }

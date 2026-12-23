@@ -58,6 +58,7 @@ const savedDeployment = {
 
 beforeEach(() => {
   events = [];
+  mockAuth.mockClear();
   process.env.VERCEL = '1';
   process.env.VERCEL_ENV = 'preview';
   process.env.VERCEL_TARGET_ENV = 'preview';
@@ -273,5 +274,33 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(proofs).toContainEqual(
       expect.objectContaining({ id: liveProof.id, revokedReason: null })
     );
+  });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const response = await POST(revokeRequest({ expectedUserId: 'x'.repeat(17 * 1024) }));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockAuth).not.toHaveBeenCalled();
+  });
+
+  it('refuses an aborted body stream with 400 instead of treating it as an unbounded sign-out', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const request = new Request(`${APP_URL}/api/auth/revoke-web-session`, {
+      method: 'POST',
+      headers: {
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ expectedUserId: 'user-1' }),
+      signal: controller.signal,
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    expect(mockAuth).not.toHaveBeenCalled();
   });
 });

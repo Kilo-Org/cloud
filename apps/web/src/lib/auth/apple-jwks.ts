@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { createPublicKey } from 'node:crypto';
 import { captureException } from '@sentry/nextjs';
 import { UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import * as z from 'zod';
 
 const APPLE_JWKS_URL = `${UTS_APPLE_ISSUER}/auth/keys`;
@@ -58,6 +59,8 @@ const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 export const STALE_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REFRESH_COOLDOWN_MS = 30 * 1000;
 const JWKS_FETCH_TIMEOUT_MS = 10_000;
+const MAX_JWKS_RESPONSE_BYTES = 64 * 1024;
+const MAX_JWKS_KEYS = 64;
 
 /**
  * Throws the recorded refresh failure after marking the outage reported.
@@ -141,12 +144,45 @@ async function fetchApplePublicKeys(initial: boolean) {
     }
   }
   if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
     throw new Error(`Failed to fetch Apple JWKS: ${response.status}`);
   }
 
-  const parsed = appleJwksResponseSchema.safeParse(await response.json());
+  const contentLength = response.headers.get('content-length');
+  if (
+    contentLength !== null &&
+    /^\d+$/.test(contentLength) &&
+    Number(contentLength) > MAX_JWKS_RESPONSE_BYTES
+  ) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('Malformed Apple JWKS response: response too large');
+  }
+  if (!response.body) {
+    throw new Error('Malformed Apple JWKS response: empty body');
+  }
+  const read = await readBoundedBody(response.body, MAX_JWKS_RESPONSE_BYTES, {
+    deadlineMs: JWKS_FETCH_TIMEOUT_MS,
+  });
+  if (!read.ok) {
+    throw new Error(
+      read.reason === 'too_large'
+        ? 'Malformed Apple JWKS response: response too large'
+        : `Failed to read Apple JWKS response: ${read.reason}`
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch {
+    throw new Error('Malformed Apple JWKS response: invalid JSON');
+  }
+
+  const parsed = appleJwksResponseSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error('Malformed Apple JWKS response: expected an object with a keys array');
+  }
+  if (parsed.data.keys.length > MAX_JWKS_KEYS) {
+    throw new Error('Malformed Apple JWKS response: too many keys');
   }
 
   const keys: ApplePublicKey[] = [];

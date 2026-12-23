@@ -25,6 +25,7 @@ import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/orga
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { readAuthoritySourceVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 
 /**
@@ -35,6 +36,7 @@ import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_ORGS_LIST_BODY_BYTES = 16 * 1024;
 
 type Membership = Omit<UtsOrgsListItem, 'ssoEnforcement'>;
 
@@ -237,7 +239,16 @@ async function listOrganizations(
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
-  const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_ORGS_LIST_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsOrgsListRequestSchema.safeParse(rawBody);
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   const signinPurpose = request.headers.get(UTS_ORGS_PURPOSE_HEADER) === UTS_ORGS_PURPOSE_SIGNIN;
   // The explicit verdict rides the body only for a reader that negotiated it; a reader that did

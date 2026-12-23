@@ -513,4 +513,13 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     expect(await res.json()).toEqual({ outcome: 'retry' });
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
   });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const res = await POST(makeRequest({ pad: 'x'.repeat(33 * 1024) }));
+
+    expect(res.status).toBe(413);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ error: 'payload_too_large' });
+    expect(mockFindUserById).not.toHaveBeenCalled();
+  });
 });

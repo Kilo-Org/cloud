@@ -1,5 +1,6 @@
 import { captureException } from '@sentry/nextjs';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
@@ -22,6 +23,7 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SIGN_IN_LINK_BODY_BYTES = 32 * 1024;
 const MAX_OBSERVED_AT_FUTURE_SKEW_MS = 60_000;
 const MAX_OBSERVED_AT_PAST_SKEW_MS = 600_000;
 
@@ -56,7 +58,16 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
-  const parsed = UtsSignInLinkRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SIGN_IN_LINK_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSignInLinkRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   }

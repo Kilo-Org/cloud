@@ -26,6 +26,7 @@ import {
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -35,6 +36,7 @@ import {
 const bodySchema = z.object({
   code: z.string().regex(/^\d{6}$/),
 });
+const MAX_VERIFY_BODY_BYTES = 16 * 1024;
 
 async function attemptsLeft(challengeId: string | null): Promise<number | undefined> {
   if (!challengeId) return undefined;
@@ -65,7 +67,15 @@ async function verifyPendingLinkCode(
   if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_VERIFY_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

@@ -46,7 +46,8 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 import { LINKING_COOKIE_NAME, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { NextRequest, NextResponse } from 'next/server';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
+import { DEFAULT_BOUNDED_BODY_DEADLINE_MS } from '@/lib/auth/bounded-json';
 
 const MAX_POST_BODY_BYTES = 64 * 1024;
 
@@ -474,17 +475,23 @@ async function handleRequest(
       /^\d+$/.test(contentLength) &&
       Number(contentLength) > MAX_POST_BODY_BYTES
     ) {
+      void request.body?.cancel().catch(() => undefined);
       response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
     } else if (request.body !== null) {
       const clonedBody = request.clone().body;
       const read =
         clonedBody === null
           ? { ok: true as const, bytes: new Uint8Array(0) }
-          : await readBoundedStream(clonedBody, MAX_POST_BODY_BYTES).catch(() => null);
-      if (read === null) {
-        response = browserSessionResponse({ status: 400, json: { error: 'Invalid request body' } });
-      } else if (!read.ok) {
-        response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
+          : await readBoundedBody(clonedBody, MAX_POST_BODY_BYTES, {
+              signal: request.signal,
+              deadlineMs: DEFAULT_BOUNDED_BODY_DEADLINE_MS,
+            });
+      if (!read.ok) {
+        void request.body.cancel().catch(() => undefined);
+        response =
+          read.reason === 'too_large'
+            ? browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } })
+            : browserSessionResponse({ status: 400, json: { error: 'Invalid request body' } });
       } else {
         boundedPostBytes = read.bytes;
       }

@@ -3,12 +3,14 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { completeAccountVerification } from '@/lib/account-verification';
 
 const MAX_TELEMETRY_ID_LENGTH = 2048;
 const MAX_CALLBACK_PATH_LENGTH = 2048;
+const MAX_ACCOUNT_VERIFICATION_BODY_BYTES = 16 * 1024;
 
 const requestSchema = z.object({
   telemetryId: z.string().min(1).max(MAX_TELEMETRY_ID_LENGTH),
@@ -46,7 +48,15 @@ export async function POST(request: NextRequest) {
     return jsonNoStore({ error: 'ACCOUNT_BLOCKED' }, 403);
   }
 
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_ACCOUNT_VERIFICATION_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return jsonNoStore({ error: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+    throw error;
+  }
   const validation = requestSchema.safeParse(body);
   if (!validation.success) {
     return jsonNoStore({ error: 'Invalid request data' }, 400);

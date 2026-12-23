@@ -1,3 +1,4 @@
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall, type WebStsDeployment } from '@/lib/internal-api-auth';
 import { persistUtsSignInProof } from '@/lib/auth/uts-account-import';
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
@@ -108,6 +109,7 @@ import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SIGN_IN_RESOLVE_BODY_BYTES = 32 * 1024;
 const missing = { outcome: 'missing' } as const;
 const refused = { outcome: 'refused' } as const;
 const retry = { outcome: 'retry' } as const;
@@ -1390,7 +1392,16 @@ async function resolve(
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
-  const parsed = UtsSignInResolveRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SIGN_IN_RESOLVE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSignInResolveRequestSchema.safeParse(rawBody);
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   const capabilities = new Set(

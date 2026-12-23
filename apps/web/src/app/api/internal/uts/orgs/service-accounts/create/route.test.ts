@@ -225,4 +225,11 @@ describe('creating a service account for UTS consent', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.status).toBe('suspended');
   });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const response = await call({ appUserId: 'x'.repeat(17 * 1024) });
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
+  });
 });

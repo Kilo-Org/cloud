@@ -46,6 +46,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders } from '@/lib/auth/auth-audit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { revokeLocalWebSession } from '@/lib/auth/revoke-local-web-session';
 import {
   endUtsBrowserSessionsOf,
@@ -72,6 +73,7 @@ const requestSchema = z.discriminatedUnion('action', [
 const scopeSchema = z.enum(['end', 'end_all']);
 
 const RECEIPT_LIFETIME_SECONDS = 120;
+const MAX_UTS_END_BODY_BYTES = 16 * 1024;
 
 function newEndReceipt(): string {
   const bytes = randomBytes(32);
@@ -122,7 +124,16 @@ export async function POST(request: Request): Promise<Response> {
   if (request.headers.has('authorization') || !isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, json: { status: 'forbidden' } });
   }
-  const body = requestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_UTS_END_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return browserSessionResponse({ status: 413, json: { status: 'payload_too_large' } });
+    }
+    throw error;
+  }
+  const body = requestSchema.safeParse(rawBody);
   if (!body.success)
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 

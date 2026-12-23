@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
 import { getWebRelyingParty } from '@/lib/auth/passkey';
@@ -24,6 +25,7 @@ import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passk
  */
 const STEP_UP_OPTIONS_RATE_LIMIT_ID = 'admin-step-up-options';
 const STEP_UP_VERIFY_RATE_LIMIT_ID = 'admin-step-up-verify';
+const MAX_STEP_UP_BODY_BYTES = 64 * 1024;
 
 const requestSchema = z.discriminatedUnion('action', [
   z.object({
@@ -92,7 +94,15 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_STEP_UP_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });

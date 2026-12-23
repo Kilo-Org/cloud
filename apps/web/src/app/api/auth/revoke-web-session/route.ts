@@ -14,6 +14,7 @@ import {
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import { revokeLocalWebSession } from '@/lib/auth/revoke-local-web-session';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
@@ -31,6 +32,7 @@ const LegacyRevocationBodySchema = z.strictObject({
   expectedUserId: z.string().min(1).max(255).optional(),
   localOnly: z.boolean().optional(),
 });
+const MAX_REVOKE_BODY_BYTES = 16 * 1024;
 
 /**
  * The revocation's optional account binding, read once for both branches. An absent body keeps the
@@ -38,14 +40,25 @@ const LegacyRevocationBodySchema = z.strictObject({
  */
 async function readExpectedUserId(
   request: Request
-): Promise<{ ok: true; expectedUserId: string | undefined; localOnly: boolean } | { ok: false }> {
-  const raw = await request.text();
-  if (raw.length === 0) return { ok: true, expectedUserId: undefined, localOnly: false };
+): Promise<
+  | { ok: true; expectedUserId: string | undefined; localOnly: boolean }
+  | { ok: false; reason: 'invalid_request' | 'payload_too_large' }
+> {
+  const read = await readBoundedRequestBytes(request, MAX_REVOKE_BODY_BYTES);
+  if (!read.ok) {
+    return {
+      ok: false,
+      reason: read.reason === 'too_large' ? 'payload_too_large' : 'invalid_request',
+    };
+  }
+  if (read.bytes.byteLength === 0) {
+    return { ok: true, expectedUserId: undefined, localOnly: false };
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(new TextDecoder().decode(read.bytes));
   } catch {
-    return { ok: false };
+    return { ok: false, reason: 'invalid_request' };
   }
   const body = LegacyRevocationBodySchema.safeParse(parsed);
   return body.success
@@ -54,7 +67,7 @@ async function readExpectedUserId(
         expectedUserId: body.data.expectedUserId,
         localOnly: body.data.localOnly === true,
       }
-    : { ok: false };
+    : { ok: false, reason: 'invalid_request' };
 }
 
 /**
@@ -110,8 +123,10 @@ export async function POST(request: Request) {
       // account that is no longer the cookie's never rotates the newer account's session.
       const requested = await readExpectedUserId(request);
       if (!requested.ok) {
-        attempt.failureReason = 'invalid_request';
-        return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
+        attempt.failureReason = requested.reason;
+        return requested.reason === 'payload_too_large'
+          ? NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 })
+          : NextResponse.json({ error: 'invalid_request' }, { status: 400 });
       }
       const expectedUserId = requested.expectedUserId;
       const localOnly = requested.localOnly;

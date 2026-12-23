@@ -1,5 +1,11 @@
 import 'server-only';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  readBoundedBody,
+  type BoundedBodyReadResult,
+} from '@kilocode/worker-utils/bounded-stream-reader';
+
+/** Default total deadline for reading a bounded request body stream. */
+export const DEFAULT_BOUNDED_BODY_DEADLINE_MS = 10_000;
 
 /** Thrown when a request body exceeds the byte bound its route accepts. */
 export class BoundedJsonTooLargeError extends Error {
@@ -9,26 +15,55 @@ export class BoundedJsonTooLargeError extends Error {
   }
 }
 
+export type ReadBoundedJsonOptions = {
+  deadlineMs?: number;
+};
+
 /**
- * Reads and parses a JSON request body under a byte bound, so an unbounded
- * `request.json()` never lets an anonymous caller make the route buffer (and
- * parse) an arbitrarily large body — including a chunked body with no
- * Content-Length. An over-limit body throws {@link BoundedJsonTooLargeError}
- * (the route answers 413); a body that is absent, unreadable, or not JSON
- * resolves `undefined`, exactly like the `request.json().catch(() => undefined)`
- * idiom it replaces, so each route's existing validation refusal is unchanged.
+ * Reads a request body stream under both a byte bound and a total read
+ * deadline, bound to `request.signal`. An absent body (`request.body === null`)
+ * resolves `{ ok: true, bytes: new Uint8Array(0) }`. An over-limit body
+ * (declared via Content-Length or streamed) cancels the stream and answers
+ * `{ ok: false, reason: 'too_large' }`; a timed-out, aborted, or failing read
+ * cancels the stream and answers its failure reason.
  */
-export async function readBoundedJson(request: Request, maxBytes: number): Promise<unknown> {
+export async function readBoundedRequestBytes(
+  request: Request,
+  maxBytes: number,
+  options?: ReadBoundedJsonOptions
+): Promise<BoundedBodyReadResult> {
   const contentLength = request.headers.get('content-length');
   if (contentLength !== null && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    throw new BoundedJsonTooLargeError();
+    void request.body?.cancel().catch(() => undefined);
+    return { ok: false, reason: 'too_large' };
   }
-  if (!request.body) return undefined;
-  // A read failure throws from the bounded reader; it is an unreadable body,
-  // which the routes already refuse as invalid input, not a server fault.
-  const read = await readBoundedStream(request.body, maxBytes).catch(() => null);
-  if (read === null) return undefined;
-  if (!read.ok) throw new BoundedJsonTooLargeError();
+  if (!request.body) return { ok: true, bytes: new Uint8Array(0) };
+  return readBoundedBody(request.body, maxBytes, {
+    signal: request.signal,
+    deadlineMs: options?.deadlineMs ?? DEFAULT_BOUNDED_BODY_DEADLINE_MS,
+  });
+}
+
+/**
+ * Reads and parses a JSON request body under a byte bound and a total read
+ * deadline, so an unbounded `request.json()` never lets a caller make the
+ * route buffer (and parse) an arbitrarily large body or stall a slow body
+ * stream indefinitely — including a chunked body with no Content-Length. An
+ * over-limit body throws {@link BoundedJsonTooLargeError} (the route answers
+ * 413); a body that is absent, timed out, aborted, unreadable, or not JSON
+ * resolves `undefined`, so each route's existing validation refusal rejects it.
+ */
+export async function readBoundedJson(
+  request: Request,
+  maxBytes: number,
+  options?: ReadBoundedJsonOptions
+): Promise<unknown> {
+  const read = await readBoundedRequestBytes(request, maxBytes, options);
+  if (!read.ok) {
+    if (read.reason === 'too_large') throw new BoundedJsonTooLargeError();
+    return undefined;
+  }
+  if (read.bytes.byteLength === 0) return undefined;
   try {
     return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
   } catch {

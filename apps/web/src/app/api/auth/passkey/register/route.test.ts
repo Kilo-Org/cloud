@@ -1206,4 +1206,10 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(JSON.stringify(rows)).not.toContain(emailCode.emailCodeId);
     expect(JSON.stringify(rows)).not.toContain(user.google_user_email);
   });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const response = await POST(createRequest({ action: 'send_code', pad: 'x'.repeat(65 * 1024) }));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+  });
 });

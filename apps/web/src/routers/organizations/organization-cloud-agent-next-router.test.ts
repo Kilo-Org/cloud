@@ -429,16 +429,19 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   };
 });
 
-let createCaller: (ctx: {
-  user: User;
-  headersList?: Headers;
-  authViaToken?: boolean;
-  controlPlaneStartedAt?: number;
-  scopedUtsBrowserSession?: true;
-  utsVerifiedScope?: KiloApiUtsScope;
-  signedOrganizationId?: string;
-  cloudAgentAuthority?: CloudAgentAuthority;
-}) => {
+let createCaller: (
+  ctx: {
+    user: User;
+    headersList?: Headers;
+    authViaToken?: boolean;
+    controlPlaneStartedAt?: number;
+    scopedUtsBrowserSession?: true;
+    utsVerifiedScope?: KiloApiUtsScope;
+    signedOrganizationId?: string;
+    cloudAgentAuthority?: CloudAgentAuthority;
+  },
+  opts?: { signal?: AbortSignal }
+) => {
   getSession: (input: { organizationId: string; cloudAgentSessionId: string }) => Promise<unknown>;
   getWakeup: (input: { organizationId: string; sessionId: string }) => Promise<unknown>;
   getBackgroundActivity: (input: {
@@ -754,6 +757,23 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('answers a caller abort as CLIENT_CLOSED_REQUEST instead of leaking the raw abort', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    mockGetSessionMessagesPage.mockImplementationOnce(async () => {
+      controller.abort(abort);
+      throw abort;
+    });
+
+    const rejection = await createCaller({ user }, { signal: controller.signal })
+      .getSessionMessagesPage(input)
+      .catch(error => error);
+
+    expect(rejection).toBeInstanceOf(TRPCError);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as TRPCError).cause).toBe(abort);
   });
 });
 

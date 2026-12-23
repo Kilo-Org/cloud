@@ -567,6 +567,27 @@ describe('fetchWebSessionSnapshotPage', () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it('forwards the abort signal and stops loading continuation pages once aborted', async () => {
+    const controller = new AbortController();
+    const first = historyPage({ messages: [storedMessage({ id: 'user-1' })], nextCursor: 'older' });
+    const query = jest
+      .fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>()
+      .mockImplementationOnce(async (_input, options) => {
+        expect(options).toEqual({ ...unbatched, signal: controller.signal });
+        controller.abort();
+        return { kiloSessionId: 'ses_123', history: first };
+      });
+    mockCaptureException.mockClear();
+
+    await expect(
+      fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {
+        signal: controller.signal,
+      })
+    ).resolves.toEqual({ kind: 'success', info: { id: 'ses_123' }, ...first });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('maps a successful shared history page to SessionSnapshotPageOutcome success', async () => {
     const message = storedMessage();
     const page = historyPage({

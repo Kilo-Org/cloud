@@ -60,6 +60,7 @@ import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-inge
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
+  untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
@@ -203,6 +204,7 @@ import {
   isSessionNotFoundError,
   isTransientRuntimeError,
   sessionTrpcErrorCode,
+  throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
 function isSessionConflictError(err: unknown): boolean {
@@ -2302,7 +2304,9 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      throwIfCallerAborted(signal);
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2330,11 +2334,15 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const pagePromise = (async () => {
         try {
-          const credential = await withinBudget(
+          const credentialWork = withinBudget(
             sessionIngestUserCredential(ctx, session.organization_id, 'read'),
             fetchDeadlineAt - Date.now(),
             'credential'
           );
+          const credential =
+            signal === undefined
+              ? await credentialWork
+              : await untilAborted(credentialWork, signal);
           return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
@@ -2343,6 +2351,9 @@ export const cliSessionsV2Router = createTRPCRouter({
             ...(signal === undefined ? {} : { signal }),
           });
         } catch (error) {
+          // A caller that gave up is not an upstream failure: answer its abort
+          // as a filtered client error without logging a timeout or a defect.
+          throwIfCallerAborted(signal, error);
           // A refusal from the credential helper already carries its own
           // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
           if (error instanceof TRPCError) throw error;
@@ -2513,7 +2524,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         prLinkVerificationKey: z.string().optional(),
       })
     )
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       const { session_id } = input;
 
       // 1. Fetch from DB with ownership check, LEFT JOINing the PR cache by PR
@@ -2549,6 +2560,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
       await assertCliSessionTenant(ctx, session.organization_id);
+      throwIfCallerAborted(signal);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
@@ -2565,11 +2577,17 @@ export const cliSessionsV2Router = createTRPCRouter({
         const readRuntime = nativeUts
           ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
           : useUts
-            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId)
+            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId, signal)
             : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
+        throwIfCallerAborted(signal);
         try {
-          runtimeState = await readRuntime();
+          const runtimeRead = readRuntime();
+          runtimeState =
+            signal === undefined || useUts
+              ? await runtimeRead
+              : await untilAborted(runtimeRead, signal);
         } catch (error) {
+          throwIfCallerAborted(signal, error);
           if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry

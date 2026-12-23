@@ -7,6 +7,7 @@ import {
   sessionReadNotRegisteredError,
   sessionReadTrpcError,
   sessionReadUnavailableError,
+  throwIfCallerAborted,
 } from './session-trpc-errors';
 
 const MESSAGES = {
@@ -220,6 +221,45 @@ describe('sessionReadTrpcError', () => {
 
     expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
     expect(logLines).toHaveLength(0);
+  });
+});
+
+describe('throwIfCallerAborted', () => {
+  it('answers a closed caller with CLIENT_CLOSED_REQUEST and keeps the abort as cause', () => {
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const controller = new AbortController();
+    controller.abort(abort);
+
+    let caught: unknown;
+    try {
+      throwIfCallerAborted(controller.signal);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(TRPCError);
+    expect(caught).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((caught as TRPCError).cause).toBe(abort);
+  });
+
+  it('keeps the caught failure as cause when a resolver catch sees the caller abort', () => {
+    const controller = new AbortController();
+    const cause = new Error('fetch aborted');
+    controller.abort(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+
+    let caught: unknown;
+    try {
+      throwIfCallerAborted(controller.signal, cause);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect((caught as TRPCError).cause).toBe(cause);
+  });
+
+  it('does nothing when the caller signal is live or absent', () => {
+    expect(() => throwIfCallerAborted(undefined)).not.toThrow();
+    expect(() => throwIfCallerAborted(new AbortController().signal)).not.toThrow();
   });
 });
 

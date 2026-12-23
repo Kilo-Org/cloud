@@ -177,6 +177,7 @@ import {
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
   sessionReadTrpcError,
+  throwIfCallerAborted,
 } from '@/lib/session-trpc-errors';
 
 /**
@@ -1558,9 +1559,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
                   sessionMessagesUnavailable,
                   signal === undefined ? budget : AbortSignal.any([signal, budget])
                 )
-              : client.getSessionMessagesPage(input),
+              : signal === undefined
+                ? client.getSessionMessagesPage(input)
+                : client.getSessionMessagesPage(input, undefined, {
+                    signal: AbortSignal.any([signal, budget]),
+                  }),
         });
       } catch (error) {
+        throwIfCallerAborted(signal, error);
         throw (
           sessionReadTrpcError(
             error,

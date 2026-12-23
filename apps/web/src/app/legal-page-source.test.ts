@@ -1,6 +1,12 @@
-import { describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-import { extractLegalMainHtml } from './legal-page-source';
+import {
+  extractLegalMainHtml,
+  invalidateLegalMainHtmlCache,
+  LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES,
+  LEGAL_SOURCE_REVALIDATE_SECONDS,
+  loadLegalMainHtml,
+} from './legal-page-source';
 
 const MISSING_MESSAGE = 'Could not find terms content.';
 
@@ -184,5 +190,245 @@ describe('extractLegalMainHtml', () => {
     ],
   ])('strips the destination of %s but keeps its words', (_label, markup, expected) => {
     expect(extractMain(markup)).toBe(expected);
+  });
+});
+
+describe('loadLegalMainHtml', () => {
+  const originalFetch = global.fetch;
+  const sourceUrl = 'https://kilo.ai/terms';
+  const html = '<main><p>Body</p></main>';
+
+  function okResponse(body = html): Response {
+    return { ok: true, status: 200, text: async () => body } as Response;
+  }
+
+  afterEach(() => {
+    invalidateLegalMainHtmlCache();
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  test('reuses the sanitized result without re-fetching or re-extracting', async () => {
+    global.fetch = jest.fn(async () => okResponse());
+    const extract = jest.fn((source: string) => source);
+
+    const first = await loadLegalMainHtml({ sourceUrl, extract });
+    const second = await loadLegalMainHtml({ sourceUrl, extract });
+
+    expect(first).toBe(html);
+    expect(second).toBe(html);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  test('treats a different extractor for the same URL as a separate entry', async () => {
+    global.fetch = jest.fn(async () => okResponse());
+    const extractA = jest.fn((source: string) => `A:${source}`);
+    const extractB = jest.fn((source: string) => `B:${source}`);
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract: extractA })).resolves.toBe(`A:${html}`);
+    await expect(loadLegalMainHtml({ sourceUrl, extract: extractA })).resolves.toBe(`A:${html}`);
+    await expect(loadLegalMainHtml({ sourceUrl, extract: extractB })).resolves.toBe(`B:${html}`);
+
+    expect(extractA).toHaveBeenCalledTimes(1);
+    expect(extractB).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('expires cached entries after the source revalidation window', async () => {
+    let now = 1000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    global.fetch = jest.fn(async () => okResponse());
+    const extract = jest.fn((source: string) => source);
+    const ttlMs = LEGAL_SOURCE_REVALIDATE_SECONDS * 1000;
+
+    await loadLegalMainHtml({ sourceUrl, extract });
+    now += ttlMs - 1;
+    await loadLegalMainHtml({ sourceUrl, extract });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await loadLegalMainHtml({ sourceUrl, extract });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
+  test('evicts the least recently used entry once the cache is full', async () => {
+    global.fetch = jest.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return okResponse(`<main>${url}</main>`);
+    });
+    const extract = (source: string) => source;
+    const load = (index: number) =>
+      loadLegalMainHtml({ sourceUrl: `https://kilo.ai/legal/${index}`, extract });
+
+    for (let index = 0; index < LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES; index += 1) {
+      await load(index);
+    }
+    expect(global.fetch).toHaveBeenCalledTimes(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES);
+
+    await load(0);
+    expect(global.fetch).toHaveBeenCalledTimes(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES);
+
+    await load(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES);
+    expect(global.fetch).toHaveBeenCalledTimes(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES + 1);
+
+    // The newly added entry is cached, while the least recently used one was evicted.
+    await load(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES);
+    expect(global.fetch).toHaveBeenCalledTimes(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES + 1);
+    await load(1);
+    expect(global.fetch).toHaveBeenCalledTimes(LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES + 2);
+  });
+
+  test('coalesces concurrent loads for the same source and extractor', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    global.fetch = jest.fn(async () => {
+      await gate;
+      return okResponse();
+    });
+    const extract = jest.fn((source: string) => source);
+
+    const first = loadLegalMainHtml({ sourceUrl, extract });
+    const second = loadLegalMainHtml({ sourceUrl, extract });
+    release();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([html, html]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  test('explicit invalidation evicts the cached entry', async () => {
+    global.fetch = jest.fn(async () => okResponse());
+    const extract = jest.fn((source: string) => source);
+
+    await loadLegalMainHtml({ sourceUrl, extract });
+    invalidateLegalMainHtmlCache(sourceUrl);
+    await loadLegalMainHtml({ sourceUrl, extract });
+
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
+  test('global invalidation clears every cached entry', async () => {
+    global.fetch = jest.fn(async () => okResponse());
+    const extract = (source: string) => source;
+
+    await loadLegalMainHtml({ sourceUrl: 'https://kilo.ai/terms', extract });
+    await loadLegalMainHtml({ sourceUrl: 'https://kilo.ai/privacy', extract });
+    invalidateLegalMainHtmlCache();
+    await loadLegalMainHtml({ sourceUrl: 'https://kilo.ai/terms', extract });
+    await loadLegalMainHtml({ sourceUrl: 'https://kilo.ai/privacy', extract });
+
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  test('does not let a pre-invalidation in-flight fetch repopulate the cache', async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await gate;
+        return okResponse('<main>Old</main>');
+      }
+      return okResponse('<main>New</main>');
+    });
+    const extract = jest.fn((source: string) => source);
+
+    const first = loadLegalMainHtml({ sourceUrl, extract });
+    invalidateLegalMainHtmlCache(sourceUrl);
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+
+    releaseFirst();
+    await expect(first).resolves.toBe('<main>Old</main>');
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not let a pre-global-invalidation in-flight fetch repopulate the cache', async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await gate;
+        return okResponse('<main>Old</main>');
+      }
+      return okResponse('<main>New</main>');
+    });
+    const extract = jest.fn((source: string) => source);
+
+    const first = loadLegalMainHtml({ sourceUrl, extract });
+    invalidateLegalMainHtmlCache();
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+
+    releaseFirst();
+    await expect(first).resolves.toBe('<main>Old</main>');
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe('<main>New</main>');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not cache fetch rejections', async () => {
+    let calls = 0;
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('network unavailable');
+      }
+      return okResponse();
+    });
+    const extract = (source: string) => source;
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).rejects.toThrow('network unavailable');
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe(html);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not cache non-OK responses', async () => {
+    let calls = 0;
+    global.fetch = jest.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, status: 503, text: async () => '' } as Response;
+      }
+      return okResponse();
+    });
+    const extract = (source: string) => source;
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).rejects.toThrow('Failed to fetch');
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe(html);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not cache extraction failures', async () => {
+    global.fetch = jest.fn(async () => okResponse());
+    let calls = 0;
+    const extract = (source: string) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('Could not find terms content.');
+      }
+      return source;
+    };
+
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).rejects.toThrow(
+      'Could not find terms content.'
+    );
+    await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe(html);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(calls).toBe(2);
   });
 });

@@ -2161,7 +2161,11 @@ describe('managed service account suspension', () => {
     });
 
     const otherOwner = await insertTestUser();
-    const otherOrg = await createTestOrganization(`sa-other-${crypto.randomUUID()}`, otherOwner.id, 0);
+    const otherOrg = await createTestOrganization(
+      `sa-other-${crypto.randomUUID()}`,
+      otherOwner.id,
+      0
+    );
     await db.insert(organization_memberships).values({
       organization_id: otherOrg.id,
       kilo_user_id: active.user.id,

@@ -89,8 +89,10 @@ function isRateLimit(failure: ManagerFailure): boolean {
 
 /** Whether a create failed before the manager could have opened a secret or approval request. */
 function isPreMutationCreateFailure(failure: ManagerFailure): boolean {
-  if (failure.status === 'refused' || isRateLimit(failure)) return true;
-  return failure.detail.toLowerCase().includes('login');
+  // The manager client marks failures where the create POST may have landed (a lost, timed-out,
+  // 5xx, or mismatched 2xx answer). Keep the write-ahead awaiting_approval state for those so
+  // the next run polls describe instead of posting the same secret again.
+  return failure.mayHaveMutated !== true;
 }
 
 /** Rolls back to `storing` after a pre-mutation create failure, bounding a 429's Retry-After. */
@@ -362,7 +364,11 @@ async function store(
           wait: true,
         };
       }
-      log('warn', 'retry', { ...fields, detail: created.detail });
+      if (created.status === 'refused') {
+        log('error', 'refused', { ...fields, detail: created.detail });
+      } else {
+        log('warn', 'retry', { ...fields, detail: created.detail });
+      }
       return { state: writeAhead, wait: true };
   }
 }

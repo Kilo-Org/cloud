@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SecretDescription, SecretWrite } from '../../src/manager/client';
+import { ManagerClient, type SecretDescription, type SecretWrite } from '../../src/manager/client';
+import type { ManagerConfig } from '../../src/manager/config';
 import {
   DEPLOYED_TIMING,
   developmentTiming,
@@ -81,6 +82,8 @@ class World {
   switchOverride: HyperdriveSwitch | null = null;
   describeOverride: SecretDescription | null = null;
   createOverride: SecretWrite | null = null;
+  /** Replaces the stand-in manager port with a real client wired to a faulting stub. */
+  managerOverride: RotationPorts['manager'] | null = null;
   /** Approval requests opened by create calls under the change policy (including duplicates). */
   approvalRequests: string[] = [];
   /** A faulting create under the approval policy: opens the request, then loses its answer once. */
@@ -124,7 +127,7 @@ class World {
         this.passwords.set(login, pending);
         return { status: 'altered' };
       },
-      manager: {
+      manager: this.managerOverride ?? {
         createIdentityStoreSecret: async (name, value) => {
           this.calls.push(`create:${name}`);
           if (this.createOverride !== null) return this.createOverride;
@@ -414,7 +417,12 @@ describe('approval pending', () => {
 
 describe('describe missing', () => {
   it('keeps awaiting approval after a lost create answer and does not create it twice', async () => {
-    world.createOverride = { status: 'unreachable', detail: 'timeout', retryAfterMs: null };
+    world.createOverride = {
+      status: 'unreachable',
+      detail: 'timeout',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    };
     await run();
     expect(job()).toMatchObject({ phase: 'awaiting_approval', nextCheckAt: START + MINUTE });
     // The create landed, but its answer was lost.
@@ -447,6 +455,7 @@ describe('approval policy fault injection', () => {
         status: 'unreachable',
         detail: 'manager create failed with status 502',
         retryAfterMs: null,
+        mayHaveMutated: true,
       },
     },
     {
@@ -455,6 +464,7 @@ describe('approval policy fault injection', () => {
         status: 'unreachable',
         detail: 'manager request timed out',
         retryAfterMs: null,
+        mayHaveMutated: true,
       },
     },
   ];
@@ -512,6 +522,7 @@ describe('approval policy fault injection', () => {
       status: 'unreachable',
       detail: 'manager request timed out',
       retryAfterMs: null,
+      mayHaveMutated: true,
     };
     await run();
     const first = 'uts_app_b_20261127_030000';
@@ -623,6 +634,7 @@ describe('approval policy fault injection', () => {
       status: 'unreachable',
       detail: 'manager create failed with status 503',
       retryAfterMs: 10 * MINUTE,
+      mayHaveMutated: true,
     };
     await run();
     expect(job()).toMatchObject({
@@ -658,6 +670,129 @@ describe('approval policy fault injection', () => {
     expect(job()).toMatchObject({ phase: 'storing', nextAttemptAt: START + MINUTE });
     expect(world.pendingApprovals.size).toBe(0);
   });
+
+  const managerConfig: ManagerConfig = {
+    baseUrl: 'https://manager.test',
+    projectId: 'project-1',
+    environmentSlug: 'production',
+    identityId: '00000000-0000-0000-0000-000000000000',
+    login: {
+      issuer: 'https://uts.test/manager-auth',
+      subject: 'uts:production:rotation',
+      audience: 'https://eu.infisical.com/identities/00000000-0000-0000-0000-000000000000',
+    },
+  };
+  const signed = async () => ({ status: 'signed' as const, jwt: 'login-jwt' });
+  const first = 'uts_app_b_20261127_030000';
+  const bodyFaults: Array<{
+    label: string;
+    response: () => Response;
+    event: [level: string, event: string];
+    other: [level: string, event: string];
+  }> = [
+    {
+      label: 'truncated 200 body',
+      response: () => new Response('{"approval":{"id":"approval-1"', { status: 200 }),
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'errored 200 body',
+      response: () => {
+        const error = new Error('stream reset');
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(error);
+            },
+          }),
+          { status: 200 }
+        );
+      },
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'timed-out 200 body',
+      response: () => {
+        const error = new Error('body timeout');
+        error.name = 'TimeoutError';
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(error);
+            },
+          }),
+          { status: 200 }
+        );
+      },
+      event: ['warn', 'retry'],
+      other: ['error', 'refused'],
+    },
+    {
+      label: 'schema mismatch on 200',
+      response: () => Response.json({ unexpected: true }),
+      event: ['error', 'refused'],
+      other: ['warn', 'retry'],
+    },
+  ];
+
+  for (const fault of bodyFaults) {
+    it(`keeps write-ahead state and never duplicates POSTs on a ${fault.label}`, async () => {
+      const requests: string[] = [];
+      let approved = false;
+      const fetcher: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        const method = init?.method ?? 'GET';
+        requests.push(`${method}:${url.pathname}`);
+        if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+          return Response.json({ accessToken: 'access-1', expiresIn: 600, tokenType: 'Bearer' });
+        }
+        if (method === 'GET') {
+          return approved
+            ? Response.json({ secret: { id: 'secret-1' } })
+            : Response.json({ message: 'Secret not found' }, { status: 404 });
+        }
+        // The create mutated manager state (opened an approval request) before the answer fault.
+        return fault.response();
+      };
+      const client = new ManagerClient(managerConfig, signed, fetcher);
+      world.managerOverride = {
+        createIdentityStoreSecret: (name, value) => client.createIdentityStoreSecret(name, value),
+        describeIdentityStoreSecret: name => client.describeIdentityStoreSecret(name),
+      };
+      const creates = () => requests.filter(request => request.startsWith('POST:/api/v4/secrets/'));
+
+      expect(await run()).toEqual({
+        status: 'ran',
+        phase: 'awaiting_approval',
+        steps: 3,
+      });
+      expect(job()).toMatchObject({
+        phase: 'awaiting_approval',
+        secretName: first,
+        requestedAt: START,
+        nextCheckAt: START + MINUTE,
+      });
+      expect(creates()).toEqual([`POST:/api/v4/secrets/${first}`]);
+      expect(logged(fault.event[0], fault.event[1])).toBe(true);
+      expect(logged(fault.other[0], fault.other[1])).toBe(false);
+
+      // No approval yet: the next run polls describe and never issues a duplicate create POST.
+      world.now += MINUTE;
+      await run();
+      expect(creates()).toHaveLength(1);
+      expect(job().phase).toBe('awaiting_approval');
+
+      // Approval lands: the same write-ahead poll completes the cycle without a second POST.
+      approved = true;
+      world.now += HOUR;
+      await run();
+      expect(job().phase).toBe('idle');
+      expect(world.configs.app.user).toBe('uts_app_b');
+      expect(creates()).toHaveLength(1);
+    });
+  }
 
   it('drops the run without creating when another writer commits during describe', async () => {
     world.describeHook = () => {

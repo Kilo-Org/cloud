@@ -4,18 +4,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
 import {
+  isSensitiveFieldKey,
+  redactEmailAddresses,
+  redactSensitive,
+  redactSensitiveDeep,
+  utf8ByteLength,
+} from '../../src/redaction';
+import {
   UPSTREAM_UNAVAILABLE,
   hasCredentialPrefix,
-  isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
   readRequiredProxySecret,
-  redactEmailAddresses,
   redactLiteralPreview,
-  redactSensitive,
-  redactSensitiveDeep,
-  utf8ByteLength,
 } from '../../src/upstream';
 
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -215,6 +217,19 @@ describe('redactSensitive', () => {
   it('leaves ordinary text, times, and code paths intact', () => {
     const text = 'status=500 at 12:30:45 in std::vector for user-1 (sk-short)';
     expect(redactSensitive(text)).toBe(text);
+  });
+
+  it('redacts provider key prefixes without touching short lookalikes', () => {
+    const shortPrefix = ['s', 'k-short'].join('');
+    expect(redactSensitive(shortPrefix)).toBe(shortPrefix);
+    const longKeys = [
+      ['s', 'k-'].join('') + 'A'.repeat(20),
+      ['gh', 'p_'].join('') + 'a'.repeat(24),
+      ['github_', 'pat_'].join('') + 'a'.repeat(40),
+    ];
+    for (const value of longKeys) {
+      expect(redactSensitive(value)).toBe('[secret]');
+    }
   });
 
   it.each([

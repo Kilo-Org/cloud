@@ -292,9 +292,9 @@ function stripUnknownEffortByComplexity(record: unknown): unknown {
 function stripUnknownRoutingTableEntries(value: unknown): unknown {
   if (!isPlainRecord(value)) return value;
   const result: Record<string, unknown> = { ...value };
-  if ('routes' in value) result.routes = stripUnknownTaxonomyRoutes(value.routes);
+  if ('routes' in value) result['routes'] = stripUnknownTaxonomyRoutes(value['routes']);
   if ('effortByComplexity' in value) {
-    result.effortByComplexity = stripUnknownEffortByComplexity(value.effortByComplexity);
+    result['effortByComplexity'] = stripUnknownEffortByComplexity(value['effortByComplexity']);
   }
   return result;
 }

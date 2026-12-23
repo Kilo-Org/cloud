@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { redactSensitive } from '../../../internal-read-proxy/src/upstream';
+import { redactSensitive } from '../../../internal-read-proxy/src/redaction';
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from './axiom';
 import { routeAggregateKey } from './detectors';
 import { createClosedEpisode } from './episode-machine';

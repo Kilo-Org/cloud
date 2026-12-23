@@ -614,7 +614,7 @@ describe('serialized remediation PR URL validation', () => {
           remediation: {
             ...makeRemediationRow(),
             status: 'pr_opened',
-            pr_url: 'https://evil.example/kilo/repo/pull/1',
+            pr_url: 'https://example.test/kilo/repo/pull/1',
           },
           attempt: null,
         },

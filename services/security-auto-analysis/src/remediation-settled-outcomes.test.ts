@@ -600,16 +600,16 @@ describe('security remediation callback settle wiring', () => {
           'SECURITY_REMEDIATION_RESULT',
           JSON.stringify({
             status: 'blocked',
-            prUrl: 'https://github.com/evil/repo/pull/999',
+            prUrl: 'https://github.com/other/repo/pull/999',
             prNumber: 999,
             draft: true,
-            headBranch: 'evil-branch',
+            headBranch: 'unrelated-branch',
             baseBranch: 'main',
             summary: 'Blocked',
             validation: [],
             riskNotes: null,
             draftReason: null,
-            errorReason: 'unsafe change',
+            errorReason: 'blocked change',
           }),
           'END_SECURITY_REMEDIATION_RESULT',
         ].join('\n'),
@@ -646,7 +646,7 @@ describe('security remediation callback settle wiring', () => {
     expect(auditCall?.[1]).not.toHaveProperty('metadata.pr_number');
   });
 
-  it('rejects a GitHub API PR response whose html_url is not a safe GitHub PR URL', async () => {
+  it('rejects a GitHub API PR response whose html_url is not a valid GitHub PR URL', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
     vi.mocked(settleOperation).mockResolvedValue({

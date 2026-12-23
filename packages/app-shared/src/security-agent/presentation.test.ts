@@ -1022,8 +1022,8 @@ describe('parseSecurityRemediationPrUrl', () => {
     'javascript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
     'http://github.com/kilo/repo/pull/123',
-    'https://github.com.evil.example/kilo/repo/pull/123',
-    'https://evil.example/kilo/repo/pull/123',
+    'https://github.com.example.test/kilo/repo/pull/123',
+    'https://example.test/kilo/repo/pull/123',
     'https://user:@github.com/kilo/repo/pull/123',
     'https://:pass!@github.com/kilo/repo/pull/123',
     'https://github.com:8443/kilo/repo/pull/123',
@@ -1054,7 +1054,7 @@ describe('toSafeRemediationPrUrl', () => {
   });
 
   it.each(['failed', 'blocked', 'no_changes_needed', 'cancelled', null, undefined])(
-    'hides a safe URL when status is %s',
+    'hides a valid URL when status is %s',
     status => {
       expect(toSafeRemediationPrUrl(status, 'https://github.com/kilo/repo/pull/123')).toBeNull();
     }
@@ -1062,7 +1062,7 @@ describe('toSafeRemediationPrUrl', () => {
 
   it.each([
     'javascript:alert(1)',
-    'https://evil.example/kilo/repo/pull/123',
+    'https://example.test/kilo/repo/pull/123',
     'http://github.com/kilo/repo/pull/123',
     'https://github.com/kilo/repo/pull/123?x=1',
     'https://github.com/kilo/repo/pull/123#frag',

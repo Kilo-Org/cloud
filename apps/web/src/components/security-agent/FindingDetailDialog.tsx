@@ -1838,6 +1838,31 @@ type RemediationPresentationSummary = {
   blockedReason: string | null;
 };
 
+type RemediationSummaryInput = {
+  prUrl?: string | null;
+  prNumber?: number | null;
+  prDraft?: boolean | null;
+  failureCode?: string | null;
+  blockedReason?: string | null;
+};
+
+export function getRemediationSummaryPresentation({
+  status,
+  summary,
+}: {
+  status: string | null | undefined;
+  summary: RemediationSummaryInput | null | undefined;
+}): RemediationPresentationSummary {
+  const prUrl = toSafeRemediationPrUrl(status, summary?.prUrl ?? null);
+  return {
+    prUrl,
+    prNumber: prUrl ? (summary?.prNumber ?? null) : null,
+    prDraft: prUrl ? (summary?.prDraft ?? null) : null,
+    failureCode: summary?.failureCode ?? null,
+    blockedReason: summary?.blockedReason ?? null,
+  };
+}
+
 export function getRemediationPresentation({
   status,
   finding,
@@ -2806,8 +2831,6 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
   const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
   const safePrUrl = toSafeRemediationPrUrl(attempt.status, attempt.prUrl);
-  const safePrNumber = safePrUrl ? attempt.prNumber : null;
-  const safePrDraft = safePrUrl ? attempt.prDraft : null;
 
   return (
     <section className="border-border bg-surface-inset rounded-lg border p-4">
@@ -2887,8 +2910,8 @@ export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
       {safePrUrl && (
         <Button variant="link" size="sm" className="h-control-default mt-2 px-0" asChild>
           <a href={safePrUrl} target="_blank" rel="noopener noreferrer">
-            Open {safePrDraft ? 'draft ' : ''}pull request
-            {safePrNumber ? ` #${safePrNumber}` : ''}
+            Open {attempt.prDraft ? 'draft ' : ''}pull request
+            {attempt.prNumber ? ` #${attempt.prNumber}` : ''}
             <ExternalLink className="size-3" aria-hidden="true" />
           </a>
         </Button>
@@ -3079,10 +3102,10 @@ export function FindingDetailDialog({
     effectiveRemediationStatus,
     remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null
   );
-  const safeRemediationSummaryPrUrl = toSafeRemediationPrUrl(
-    effectiveRemediationStatus,
-    remediationSummary?.prUrl ?? null
-  );
+  const safeRemediationSummary = getRemediationSummaryPresentation({
+    status: effectiveRemediationStatus,
+    summary: remediationSummary,
+  });
   const effectiveRemediationOutcomeSummary = isEffectiveRemediationActive
     ? null
     : (remediationSummary?.outcomeSummary ?? null);
@@ -3376,15 +3399,7 @@ export function FindingDetailDialog({
             <FindingRemediation
               finding={finding}
               status={effectiveRemediationStatus}
-              summary={{
-                prUrl: safeRemediationSummaryPrUrl,
-                prNumber: safeRemediationSummaryPrUrl
-                  ? (remediationSummary?.prNumber ?? null)
-                  : null,
-                prDraft: safeRemediationSummaryPrUrl ? (remediationSummary?.prDraft ?? null) : null,
-                failureCode: remediationSummary?.failureCode ?? null,
-                blockedReason: remediationSummary?.blockedReason ?? null,
-              }}
+              summary={safeRemediationSummary}
               outcomeSummary={effectiveRemediationOutcomeSummary}
               unavailableReason={remediationCapability?.startReason}
               unavailableCopy={effectiveRemediationUnavailableCopy}

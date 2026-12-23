@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   AttemptRecord as AttemptRecordType,
   getRemediationPresentation as getRemediationPresentationType,
+  getRemediationSummaryPresentation as getRemediationSummaryPresentationType,
 } from './FindingDetailDialog';
 
 Object.assign(globalThis, { React });
@@ -111,9 +112,11 @@ jest.mock('./SecurityAgentContext', () => ({
 
 let AttemptRecord: typeof AttemptRecordType;
 let getRemediationPresentation: typeof getRemediationPresentationType;
+let getRemediationSummaryPresentation: typeof getRemediationSummaryPresentationType;
 
 beforeAll(async () => {
-  ({ AttemptRecord, getRemediationPresentation } = await import('./FindingDetailDialog'));
+  ({ AttemptRecord, getRemediationPresentation, getRemediationSummaryPresentation } =
+    await import('./FindingDetailDialog'));
 });
 
 function makeAttempt(overrides: Record<string, unknown> = {}) {
@@ -150,17 +153,24 @@ function renderAttempt(overrides: Record<string, unknown>) {
 }
 
 describe('AttemptRecord remediation PR link', () => {
-  it('renders a safe GitHub pull request URL for pr_opened attempts', () => {
+  it('renders a GitHub pull request URL for pr_opened attempts', () => {
     const html = renderAttempt({});
 
     expect(html).toContain('href="https://github.com/kilo/repo/pull/123"');
+  });
+
+  it('renders the pull request number and draft copy for a valid URL', () => {
+    const html = renderAttempt({ prNumber: 456, prDraft: true });
+
+    expect(html).toContain('href="https://github.com/kilo/repo/pull/123"');
+    expect(html).toContain('Open draft pull request #456');
   });
 
   it.each([
     ['javascript URL', 'javascript:alert(1)', 'pr_opened'],
     ['data URL', 'data:text/html,<script>alert(1)</script>', 'pr_opened'],
     ['http URL', 'http://github.com/kilo/repo/pull/123', 'pr_opened'],
-    ['foreign origin', 'https://evil.example/kilo/repo/pull/123', 'pr_opened'],
+    ['different host', 'https://example.test/kilo/repo/pull/123', 'pr_opened'],
     ['non-PR path', 'https://github.com/kilo/repo/issues/123', 'pr_opened'],
     ['query string', 'https://github.com/kilo/repo/pull/123?x=1', 'pr_opened'],
     ['fragment', 'https://github.com/kilo/repo/pull/123#frag', 'pr_opened'],
@@ -191,6 +201,50 @@ describe('AttemptRecord remediation PR link', () => {
     expect(html).not.toContain('href=');
     expect(html).not.toContain('#123');
     expect(html).not.toContain('draft pull request');
+  });
+});
+
+describe('getRemediationSummaryPresentation', () => {
+  it('omits pull request metadata when the URL is rejected', () => {
+    expect(
+      getRemediationSummaryPresentation({
+        status: 'pr_opened',
+        summary: {
+          prUrl: 'https://github.com/kilo/repo/pull/123?x=1',
+          prNumber: 123,
+          prDraft: true,
+          failureCode: 'failed',
+          blockedReason: null,
+        },
+      })
+    ).toEqual({
+      prUrl: null,
+      prNumber: null,
+      prDraft: null,
+      failureCode: 'failed',
+      blockedReason: null,
+    });
+  });
+
+  it('keeps pull request metadata for a valid URL', () => {
+    expect(
+      getRemediationSummaryPresentation({
+        status: 'pr_opened',
+        summary: {
+          prUrl: 'https://github.com/kilo/repo/pull/123/',
+          prNumber: 123,
+          prDraft: true,
+          failureCode: null,
+          blockedReason: 'manual review',
+        },
+      })
+    ).toEqual({
+      prUrl: 'https://github.com/kilo/repo/pull/123',
+      prNumber: 123,
+      prDraft: true,
+      failureCode: null,
+      blockedReason: 'manual review',
+    });
   });
 });
 

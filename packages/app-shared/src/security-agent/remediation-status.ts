@@ -106,7 +106,7 @@ export function parseSecurityRemediationPrUrl(
 
 /**
  * Returns the canonical URL only when the remediation status is pr_opened and
- * the URL is a safe GitHub pull request URL; otherwise returns null.
+ * the URL is a GitHub pull request URL; otherwise returns null.
  */
 export function toSafeRemediationPrUrl(
   status: string | null | undefined,

@@ -214,7 +214,7 @@ describe('SecurityFindingRow remediation PR link', () => {
       ...overrides,
     });
 
-  it('renders a safe GitHub pull request URL', () => {
+  it('renders a GitHub pull request URL', () => {
     const html = renderToStaticMarkup(
       React.createElement(SecurityFindingRow, { finding: rowFinding({}), onClick: () => {} })
     );
@@ -225,7 +225,7 @@ describe('SecurityFindingRow remediation PR link', () => {
   it.each([
     ['javascript URL', 'javascript:alert(1)', 'pr_opened'],
     ['http URL', 'http://github.com/kilo/repo/pull/1', 'pr_opened'],
-    ['foreign origin', 'https://evil.example/kilo/repo/pull/1', 'pr_opened'],
+    ['different host', 'https://example.test/kilo/repo/pull/1', 'pr_opened'],
     ['non-pr_opened status', 'https://github.com/kilo/repo/pull/1', 'failed'],
   ])('does not render a PR link for %s', (_label, prUrl, status) => {
     const finding = rowFinding({

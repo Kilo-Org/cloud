@@ -708,4 +708,38 @@ describe('control-plane file log archive', () => {
     const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
     expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
   });
+
+  it('accepts native logs owned by workloadUid while keeping wrapper log ownership separate', async () => {
+    const files = await fixture();
+    await writeFile(path.join(files.nativeLogDir, 'kilo.log'), 'workload native log\n');
+    const currentUid = process.getuid?.() ?? 0;
+
+    const withWorkloadUid = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: currentUid,
+      workloadUid: currentUid + 1,
+    });
+    expect(withWorkloadUid).toBeDefined();
+    if (!withWorkloadUid) throw new Error('Expected archive');
+    const archive = await extract(Buffer.from(withWorkloadUid), files.root);
+    const nativeName = path.relative(files.homeRoot, path.join(files.nativeLogDir, 'kilo.log'));
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'control-plane session started\n'
+    );
+    expect(archive.get(nativeName)?.toString()).toBe('workload native log\n');
+
+    const foreignWrapperOnly = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: currentUid + 1,
+      workloadUid: currentUid,
+    });
+    // Home root and wrapper log must still match expectedUid (wrapper), not workloadUid.
+    expect(foreignWrapperOnly).toBeUndefined();
+  });
 });

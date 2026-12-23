@@ -246,6 +246,33 @@ export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boo
   return command.status === 'accepted' || command.status === 'running';
 }
 
+export const SECURITY_AGENT_COMMAND_STATUS_BATCH_SIZE = 100;
+
+export function getSecurityAgentCommandStatusBatches(commandIds: Iterable<string>): string[][] {
+  const sortedIds = [...new Set(commandIds)].sort();
+  const batches: string[][] = [];
+  for (let index = 0; index < sortedIds.length; index += SECURITY_AGENT_COMMAND_STATUS_BATCH_SIZE) {
+    batches.push(sortedIds.slice(index, index + SECURITY_AGENT_COMMAND_STATUS_BATCH_SIZE));
+  }
+  return batches;
+}
+
+export function shouldPollSecurityAgentCommandBatch(
+  commands: readonly SecurityAgentCommand[] | undefined
+): boolean {
+  return commands?.some(isActiveSecurityAgentCommand) ?? false;
+}
+
+export function flattenSecurityAgentCommandStatusBatches(
+  batches: readonly (readonly SecurityAgentCommand[] | undefined)[]
+): SecurityAgentCommand[] {
+  const commands: SecurityAgentCommand[] = [];
+  for (const batch of batches) {
+    if (batch) commands.push(...batch);
+  }
+  return commands;
+}
+
 export function mergeSecurityAgentActiveCommands(
   recoveredCommands: readonly SecurityAgentCommand[],
   polledCommands: readonly (SecurityAgentCommand | undefined)[]
@@ -745,34 +772,37 @@ function useSecurityAgentProviderValue(
     }
   }, [commandIdsToPoll, providerState.processedTerminalCommandIds]);
 
+  const commandStatusBatches = useMemo(
+    () => getSecurityAgentCommandStatusBatches(commandIdsToPoll),
+    [commandIdsToPoll]
+  );
+
   const commandStatusQueries = useQueries({
-    queries: [...commandIdsToPoll].map(commandId => ({
+    queries: commandStatusBatches.map(commandIds => ({
       ...(isOrg
-        ? trpc.organizations.securityAgent.getCommandStatus.queryOptions({
+        ? trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
             organizationId,
-            commandId,
+            commandIds,
           })
-        : trpc.securityAgent.getCommandStatus.queryOptions({ commandId })),
-      refetchInterval: (query: { state: { data?: SecurityAgentCommand } }) =>
-        query.state.data?.status === 'accepted' || query.state.data?.status === 'running'
-          ? COMMAND_POLL_INTERVAL_MS
-          : false,
+        : trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds })),
+      refetchInterval: (query: { state: { data?: SecurityAgentCommand[] } }) =>
+        shouldPollSecurityAgentCommandBatch(query.state.data) ? COMMAND_POLL_INTERVAL_MS : false,
     })),
   });
+  const polledCommands = useMemo(
+    () => flattenSecurityAgentCommandStatusBatches(commandStatusQueries.map(query => query.data)),
+    [commandStatusQueries]
+  );
   const activeCommands = useMemo(
-    () =>
-      mergeSecurityAgentActiveCommands(
-        activeCommandsData ?? [],
-        commandStatusQueries.map(query => query.data)
-      ),
-    [activeCommandsData, commandStatusQueries]
+    () => mergeSecurityAgentActiveCommands(activeCommandsData ?? [], polledCommands),
+    [activeCommandsData, polledCommands]
   );
   const { hasActiveSyncCommand, hasActiveDismissCommand, startingAnalysisIds } =
     getSecurityAgentActiveCommandState(activeCommands, providerState.optimisticStartingAnalysisIds);
 
   useEffect(() => {
     const unprocessedTerminalCommands = getUnprocessedTerminalSecurityAgentCommands(
-      commandStatusQueries.map(query => query.data),
+      polledCommands,
       providerState.processedTerminalCommandIds
     );
     if (unprocessedTerminalCommands.length === 0) return;
@@ -809,7 +839,7 @@ function useSecurityAgentProviderValue(
       gitHubError: terminalGitHubError,
     });
   }, [
-    commandStatusQueries,
+    polledCommands,
     providerState.processedTerminalCommandIds,
     isOrg,
     organizationId,

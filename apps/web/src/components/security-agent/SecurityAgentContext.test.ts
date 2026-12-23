@@ -1,11 +1,16 @@
 import { describe, expect, it } from '@jest/globals';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   canViewSecurityAgentAuditReport,
+  flattenSecurityAgentCommandStatusBatches,
   getSecurityAgentActiveCommandState,
   getSecurityAgentCommandGitHubError,
+  getSecurityAgentCommandStatusBatches,
   getUnprocessedTerminalSecurityAgentCommands,
   mergeSecurityAgentActiveCommands,
   refetchConfigOnConflictError,
+  shouldPollSecurityAgentCommandBatch,
   shouldRunSecurityAgentCommandSuccessCallback,
   type SecurityAgentCommand,
 } from './SecurityAgentContext';
@@ -169,6 +174,56 @@ describe('Security Agent audit report role gating', () => {
 
   it('allows personal Security Agent owners', () => {
     expect(canViewSecurityAgentAuditReport(false, undefined)).toBe(true);
+  });
+});
+
+describe('SecurityAgentContext command status polling', () => {
+  it('sorts, dedupes, and chunks command ids into batches of at most 100', () => {
+    expect(getSecurityAgentCommandStatusBatches([])).toEqual([]);
+
+    const ids = Array.from({ length: 250 }, (_, index) =>
+      String(index + 1).padStart(4, '0')
+    ).reverse();
+    const batches = getSecurityAgentCommandStatusBatches([...ids, ids[0], ids[10]]);
+
+    expect(batches).toHaveLength(3);
+    expect(batches.map(batch => batch.length)).toEqual([100, 100, 50]);
+    expect(batches.flat()).toEqual([...ids].sort());
+  });
+
+  it('keeps polling a batch only while any command is active', () => {
+    expect(shouldPollSecurityAgentCommandBatch(undefined)).toBe(false);
+    expect(shouldPollSecurityAgentCommandBatch([])).toBe(false);
+    expect(
+      shouldPollSecurityAgentCommandBatch([
+        command({ status: 'succeeded' }),
+        command({ status: 'failed' }),
+      ])
+    ).toBe(false);
+    expect(
+      shouldPollSecurityAgentCommandBatch([
+        command({ status: 'succeeded' }),
+        command({ status: 'accepted' }),
+      ])
+    ).toBe(true);
+    expect(shouldPollSecurityAgentCommandBatch([command({ status: 'running' })])).toBe(true);
+  });
+
+  it('flattens batched command results in order', () => {
+    const first = command({ id: 'first', status: 'running' });
+    const second = command({ id: 'second', status: 'succeeded' });
+
+    expect(flattenSecurityAgentCommandStatusBatches([undefined, [first], [second]])).toEqual([
+      first,
+      second,
+    ]);
+  });
+
+  it('polls command statuses with the batched getCommandStatuses procedure', () => {
+    const source = readFileSync(join(__dirname, 'SecurityAgentContext.tsx'), 'utf8');
+
+    expect(source).toContain('getCommandStatuses.queryOptions');
+    expect(source).not.toContain('getCommandStatus.queryOptions');
   });
 });
 

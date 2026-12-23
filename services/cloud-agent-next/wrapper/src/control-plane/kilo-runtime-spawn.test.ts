@@ -116,10 +116,14 @@ describe('defaultSpawnKiloProcess listener recording', () => {
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0]?.command).toBe('fake-kilo');
     expect(spawnCalls[0]?.args).toEqual(['serve', '--hostname=127.0.0.1', '--port=0']);
+    const spawnedEnv = spawnCalls[0]?.options.env;
+    expect(spawnedEnv?.BUN_OPTIONS).toBeDefined();
+    expect(spawnedEnv?.BASH_ENV).toBeDefined();
+    expect(spawnedEnv?.ENV).toBeDefined();
     expect(spawnCalls[0]?.options.postGateEnv).toEqual({
-      BUN_OPTIONS: spawnCalls[0]?.options.env?.BUN_OPTIONS,
-      BASH_ENV: spawnCalls[0]?.options.env?.BASH_ENV,
-      ENV: spawnCalls[0]?.options.env?.ENV,
+      BUN_OPTIONS: spawnedEnv?.BUN_OPTIONS ?? '',
+      BASH_ENV: spawnedEnv?.BASH_ENV ?? '',
+      ENV: spawnedEnv?.ENV ?? '',
     });
     expect(recordedPorts).toEqual([43210]);
     expect(result.pid).toBe(4321);

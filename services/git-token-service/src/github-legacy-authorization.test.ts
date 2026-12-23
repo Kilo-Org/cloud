@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { verifyLegacyGitHubRepositoryId } from './github-legacy-authorization.js';
+import {
+  redeemLegacyGitHubCapability,
+  verifyLegacyGitHubRepositoryId,
+} from './github-legacy-authorization.js';
 
 const fetchMock = vi.fn();
 const verify = () => verifyLegacyGitHubRepositoryId('acme', 'repo', 101, 'synthetic-legacy-token');
@@ -8,6 +11,108 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+const legacyClaims = {
+  version: 2 as const,
+  purpose: 'github_scm_session' as const,
+  userId: 'user_1',
+  owner: 'acme',
+  repo: 'repo',
+  source: 'user' as const,
+  outboundContainerId: 'container-1',
+  issuedAt: 1,
+  expiresAt: 2,
+  identity: {
+    installationId: '123',
+    accountLogin: 'acme',
+    appType: 'standard' as const,
+    gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+  },
+};
+
+describe('legacy user capability redemption', () => {
+  it('forwards probed repository metadata to user token scoping', async () => {
+    const scopeUserToken = vi.fn(async () => ({ success: true as const, token: 'scoped-token' }));
+    const result = await redeemLegacyGitHubCapability(
+      {
+        capability: 'unused',
+        outboundContainerId: 'container-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/101/pulls',
+      },
+      legacyClaims,
+      {
+        resolveAuth: vi.fn(),
+        resolveUserAuth: vi.fn(async () => ({
+          success: true as const,
+          githubToken: 'unscoped-token',
+          installationId: '123',
+          accountLogin: 'acme',
+          appType: 'standard' as const,
+          source: 'user' as const,
+          ownedByOrganizationId: 'org_1',
+          credentialSource: 'github_app' as const,
+          repository: { id: 101, nodeId: 'R_repo' },
+          gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+        })),
+        scopeUserToken,
+        verifyRepositoryNodeIds: vi.fn(),
+        installationFetch: vi.fn(async () => null),
+        matchesIdentity: () => true,
+        formatAuthorization: (_url, token) => `Bearer ${token}`,
+      }
+    );
+
+    expect(result).toMatchObject({
+      success: true,
+      authorization: 'Bearer scoped-token',
+      source: 'user',
+    });
+    expect(scopeUserToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedRepositoryId: 101,
+        repository: { id: 101, nodeId: 'R_repo' },
+      })
+    );
+  });
+
+  it('rejects a provided_token repository ID mismatch against probed metadata without fetching', async () => {
+    const verifyRepositoryNodeIds = vi.fn();
+    const result = await redeemLegacyGitHubCapability(
+      {
+        capability: 'unused',
+        outboundContainerId: 'container-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/202/pulls',
+      },
+      legacyClaims,
+      {
+        resolveAuth: vi.fn(),
+        resolveUserAuth: vi.fn(async () => ({
+          success: true as const,
+          githubToken: 'personal-token',
+          installationId: '123',
+          accountLogin: 'acme',
+          appType: 'standard' as const,
+          source: 'user' as const,
+          ownedByOrganizationId: 'org_1',
+          credentialSource: 'provided_token' as const,
+          repository: { id: 101, nodeId: 'R_repo' },
+          gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+        })),
+        scopeUserToken: vi.fn(),
+        verifyRepositoryNodeIds,
+        installationFetch: vi.fn(async () => null),
+        matchesIdentity: () => true,
+        formatAuthorization: (_url, token) => `Bearer ${token}`,
+      }
+    );
+
+    expect(result).toEqual({ success: false, reason: 'repository_mismatch' });
+    expect(verifyRepositoryNodeIds).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe('legacy attachment repository identity', () => {
   it('requires the exact repository ID and case-insensitive full name', async () => {

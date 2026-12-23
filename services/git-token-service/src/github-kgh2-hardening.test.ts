@@ -468,6 +468,85 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     }
   });
 
+  it('reuses probed repository metadata without a duplicate repository fetch', async () => {
+    mocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'synthetic-unscoped-user-token',
+      credentialSource: 'github_app',
+      repository: { id: 101, nodeId: 'R_session_repo' },
+      gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    const redeemed = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      requestMethod: 'POST',
+      requestUrl: 'https://api.github.com/graphql',
+      ...graphqlBody({ query: 'query { repository(owner: "acme", name: "repo") { id } }' }),
+    });
+
+    expect(redeemed).toEqual({
+      success: true,
+      authorization: 'Bearer synthetic-scoped-session-token',
+      installationId: '123',
+      source: 'user',
+      appType: 'standard',
+    });
+    expect(
+      fetchMock.mock.calls.filter(
+        ([input]) => new URL(String(input)).pathname === '/repos/acme/repo'
+      )
+    ).toHaveLength(0);
+  });
+
+  it('validates provided_token repository identity against probed metadata without fetching', async () => {
+    mocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'synthetic-provided-personal-token',
+      credentialSource: 'provided_token',
+      repository: { id: 101, nodeId: 'R_session_repo' },
+      gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+    });
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/202/pulls',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_mismatch' });
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/101/pulls',
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer synthetic-provided-personal-token',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('denies a numeric /repositories/<id> path for another repository before scoping a token', async () => {
     const service = createService();
     const issued = await service.issueGitHubSessionCapability({

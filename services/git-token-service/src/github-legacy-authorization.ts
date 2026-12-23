@@ -17,6 +17,7 @@ import { authorizeLegacyGitHubGraphql } from './github-legacy-graphql.js';
 import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import type { GitHubProbedRepositoryMetadata } from './github-user-authorization-service.js';
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
 const GitHubRepositoryMetadataSchema = z.object({
@@ -78,6 +79,8 @@ type ScopeLegacyUserTokenParams = {
   installationPermissions?: Record<string, unknown> | null;
   expectedRepositoryId?: number;
   expectedRepositoryNodeIds?: readonly string[];
+  /** Already validated repository identity from the push-permission probe. */
+  repository?: GitHubProbedRepositoryMetadata;
 };
 type LegacyAuthorizationDeps = {
   resolveAuth: (params: GetCloudAgentAuthForRepoParams) => Promise<GetCloudAgentAuthForRepoResult>;
@@ -165,6 +168,8 @@ export async function redeemLegacyGitHubCapability(
   const source = auth.source;
   const credentialSource: 'github_app' | 'provided_token' | undefined =
     'credentialSource' in auth ? auth.credentialSource : undefined;
+  const probedRepository: GitHubProbedRepositoryMetadata | undefined =
+    'repository' in auth ? auth.repository : undefined;
   // GitHub user attachments reject installation tokens, even with repository write access.
   // Never escalate an installation-source capability to a personal user OAuth token.
   if (upstream.credential === 'user' && source !== 'user') {
@@ -191,6 +196,15 @@ export async function redeemLegacyGitHubCapability(
     repositoryNodeIds = decision.repositoryNodeIds;
   }
 
+  if (
+    source === 'user' &&
+    probedRepository !== undefined &&
+    ((upstream.repositoryId !== undefined && probedRepository.id !== upstream.repositoryId) ||
+      repositoryNodeIds.some(nodeId => nodeId !== probedRepository.nodeId))
+  ) {
+    return { success: false, reason: 'repository_mismatch' };
+  }
+
   if (source === 'user' && credentialSource !== 'provided_token') {
     const installationPermissions =
       'installationPermissions' in auth ? auth.installationPermissions : undefined;
@@ -205,10 +219,14 @@ export async function redeemLegacyGitHubCapability(
         ? { expectedRepositoryId: upstream.repositoryId }
         : {}),
       ...(repositoryNodeIds.length > 0 ? { expectedRepositoryNodeIds: repositoryNodeIds } : {}),
+      ...(probedRepository !== undefined ? { repository: probedRepository } : {}),
     });
     if (!scoped.success) return scoped;
     token = scoped.token;
-  } else if (upstream.repositoryId !== undefined || repositoryNodeIds.length > 0) {
+  } else if (
+    (upstream.repositoryId !== undefined || repositoryNodeIds.length > 0) &&
+    !(source === 'user' && probedRepository !== undefined)
+  ) {
     // Installation tokens must reach GitHub through the organization's egress when enrolled.
     let githubFetch: GitHubEgressFetch | null = null;
     if (source === 'installation') {

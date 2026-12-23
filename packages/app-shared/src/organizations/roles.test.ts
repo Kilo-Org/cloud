@@ -118,6 +118,45 @@ describe('invitableOrganizationRoles', () => {
     expect(invitableOrganizationRoles('member')).toEqual([]);
     expect(invitableOrganizationRoles(undefined)).toEqual([]);
   });
+
+  it('lets Kilo admins override every caller role', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(invitableOrganizationRoles(role, { isKiloAdmin: true })).toEqual([
+        ...ORGANIZATION_ROLES,
+      ]);
+    }
+  });
+
+  it('treats explicit isKiloAdmin false the same as omitting options', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(invitableOrganizationRoles(role, { isKiloAdmin: false })).toEqual(
+        invitableOrganizationRoles(role)
+      );
+    }
+    expect(invitableOrganizationRoles('admin', { isKiloAdmin: false })).toEqual([
+      'admin',
+      'member',
+      'billing_manager',
+    ]);
+    expect(invitableOrganizationRoles('owner', { isKiloAdmin: false })).toEqual([
+      ...ORGANIZATION_ROLES,
+    ]);
+  });
+
+  it('returns isolated arrays per branch', () => {
+    const cases: Array<
+      [Parameters<typeof invitableOrganizationRoles>[0], { isKiloAdmin?: boolean }?]
+    > = [['owner'], ['admin'], ['billing_manager'], ['member'], [undefined, { isKiloAdmin: true }]];
+    for (const [role, options] of cases) {
+      const expected = [...invitableOrganizationRoles(role, options)];
+      const returned = invitableOrganizationRoles(role, options);
+      returned.push('owner');
+      expect(invitableOrganizationRoles(role, options)).toEqual(expected);
+      expect([...ORGANIZATION_ROLES]).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    }
+  });
 });
 
 describe('assignableOrganizationRoles', () => {
@@ -136,5 +175,41 @@ describe('assignableOrganizationRoles', () => {
     expect(assignableOrganizationRoles('billing_manager')).toEqual([]);
     expect(assignableOrganizationRoles('member')).toEqual([]);
     expect(assignableOrganizationRoles(undefined)).toEqual([]);
+  });
+
+  it('lets Kilo admins override every caller role', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(assignableOrganizationRoles(role, { isKiloAdmin: true })).toEqual([
+        ...ORGANIZATION_ROLES,
+      ]);
+    }
+  });
+
+  it('treats explicit isKiloAdmin false the same as omitting options', () => {
+    const roles = ['owner', 'admin', 'billing_manager', 'member', undefined] as const;
+    for (const role of roles) {
+      expect(assignableOrganizationRoles(role, { isKiloAdmin: false })).toEqual(
+        assignableOrganizationRoles(role)
+      );
+    }
+    expect(assignableOrganizationRoles('admin', { isKiloAdmin: false })).toEqual([
+      'admin',
+      'member',
+      'billing_manager',
+    ]);
+  });
+
+  it('returns isolated arrays per branch', () => {
+    const cases: Array<
+      [Parameters<typeof assignableOrganizationRoles>[0], { isKiloAdmin?: boolean }?]
+    > = [['owner'], ['admin'], ['member'], [undefined, { isKiloAdmin: true }]];
+    for (const [role, options] of cases) {
+      const expected = [...assignableOrganizationRoles(role, options)];
+      const returned = assignableOrganizationRoles(role, options);
+      returned.push('owner');
+      expect(assignableOrganizationRoles(role, options)).toEqual(expected);
+      expect([...ORGANIZATION_ROLES]).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+    }
   });
 });

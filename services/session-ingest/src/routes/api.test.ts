@@ -1,6 +1,7 @@
 import {
   cli_session_retirements,
   cloud_agent_worktrees,
+  kilocode_users,
   shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import { createHash } from 'node:crypto';
@@ -777,6 +778,47 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('POST /session overlaps preflight tombstone probe with user admission query', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insert.mockImplementation(() => {
+      throw new Error('inserting a tombstoned ID must not be attempted');
+    });
+    const probeStarted = Promise.withResolvers<void>();
+    const firstProbe = Promise.withResolvers<boolean>();
+    const isDeleted = vi.fn(() => {
+      probeStarted.resolve();
+      return firstProbe.promise;
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+
+    const pending = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv()
+    );
+    try {
+      await probeStarted.promise;
+      await Promise.resolve();
+      // The admission query runs while the first tombstone probe is still pending.
+      expect(fns.selectTables).toContain(kilocode_users);
+      expect(fns.insert).not.toHaveBeenCalled();
+    } finally {
+      firstProbe.resolve(true);
+    }
+
+    const res = await pending;
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ success: false, error: 'session_deleted' });
+    expect(isDeleted).toHaveBeenCalledTimes(1);
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'POST /session keeps a new row after an inconclusive preflight: %s',
     async inconclusive => {
@@ -1046,6 +1088,59 @@ describe('api routes', () => {
       id: 'ses_12345678901234567890123456',
       ingestPath: '/api/session/ses_12345678901234567890123456/ingest',
     });
+  });
+
+  it('POST /session returns 200 without awaiting putValidated and registers it with executionCtx.waitUntil', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: 'ses_12345678901234567890123456',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const putDeferred = Promise.withResolvers<void>();
+    const putValidated = vi.fn(() => putDeferred.promise);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv(),
+      { waitUntil } as unknown as ExecutionContext
+    );
+
+    expect(res.status).toBe(200);
+    expect(putValidated).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const warmed = waitUntil.mock.calls[0]?.[0];
+    if (!(warmed instanceof Promise)) {
+      throw new Error('Expected waitUntil to receive the cache warm promise');
+    }
+    let settled = false;
+    void warmed.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    putDeferred.resolve();
+    await warmed;
+    expect(settled).toBe(true);
   });
 
   it('POST /session succeeds when cache warming is unavailable during rollout', async () => {

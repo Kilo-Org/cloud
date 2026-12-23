@@ -993,12 +993,13 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
         sessionId: body.sessionId,
       });
       if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-      if (await probeTombstone().catch(() => false)) return { status: 'session_deleted' } as const;
-      if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-        return { status: 'not_admitted' } as const;
-      }
-      if (parentSessionId) {
-        if (parentSessionId === body.sessionId) return { status: 'session_not_found' } as const;
+      // The DO tombstone probe is independent of the Postgres admission and parent reads: start it
+      // now, then await it before any early return so a tombstoned ID still preempts
+      // not_admitted/session_not_found and never reaches the insert.
+      const preflightTombstone = probeTombstone().catch(() => false);
+      const canCreate = await canCreateCliSessionForUser(tx, kiloUserId);
+      let parentFound = false;
+      if (canCreate && parentSessionId && parentSessionId !== body.sessionId) {
         const [parent] = await tx
           .select({ id: cli_sessions_v2.session_id })
           .from(cli_sessions_v2)
@@ -1011,7 +1012,14 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
           )
           .limit(1)
           .for('share');
-        if (!parent) return { status: 'session_not_found' } as const;
+        parentFound = parent !== undefined;
+      }
+      if (await preflightTombstone) return { status: 'session_deleted' } as const;
+      if (!canCreate) {
+        return { status: 'not_admitted' } as const;
+      }
+      if (parentSessionId && (parentSessionId === body.sessionId || !parentFound)) {
+        return { status: 'session_not_found' } as const;
       }
 
       const [createdRow] = await tx
@@ -1101,19 +1109,26 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   }
 
   if (createdRow) {
-    try {
-      await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
-        sessionId: body.sessionId,
-        organizationId: runtime?.organizationId ?? null,
-        cloudAgentSessionScopeId: null,
-      });
-    } catch (error) {
-      console.error('Failed to warm session access cache after create', {
-        kiloUserId,
-        sessionId: body.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    // The cache warm is best-effort: run it on the response context so the
+    // create response never waits for the access cache DO.
+    const warmCache = (async () => {
+      try {
+        await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
+          sessionId: body.sessionId,
+          organizationId: runtime?.organizationId ?? null,
+          cloudAgentSessionScopeId: null,
+        });
+      } catch (error) {
+        console.error('Failed to warm session access cache after create', {
+          kiloUserId,
+          sessionId: body.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })();
+    const executionCtx = honoExecutionCtx(c);
+    if (executionCtx) executionCtx.waitUntil(warmCache);
+    else void warmCache;
   }
 
   return c.json(

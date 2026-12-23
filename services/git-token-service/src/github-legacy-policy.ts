@@ -404,6 +404,15 @@ export function validateReadOnlyGitHubRequest(
   return 'invalid_upstream_request';
 }
 
+/**
+ * Iteratively percent-decodes a URL pathname, returning the fully decoded value
+ * only if decoding stabilizes within four passes.
+ *
+ * Callers rely on this bound to fail closed against nested percent-encoded
+ * traversal: malformed escapes or input that has not stabilized after four
+ * decode passes return `null` and must be treated as an invalid upstream
+ * URL/path.
+ */
 export function decodePathnameIteratively(pathname: string): string | null {
   let decoded = pathname;
   for (let depth = 0; depth < 4; depth++) {

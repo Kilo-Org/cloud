@@ -181,6 +181,61 @@ export function createWorkloadSpawn(
     spawnImpl(command, argv, { ...opts, uid: workload.uid, gid: workload.gid });
 }
 
+/**
+ * Shared hardened Git execution options for wrapper operations that inspect or mutate an
+ * attacker-writable repository: neutralizes repo-local hooks/fsmonitor/sshCommand/ext protocol,
+ * disables system/global git config and interactive prompts, and drops to the unprivileged
+ * workload UID/GID when `workload` separates from the wrapper.
+ */
+export function hardenedWorkloadGitOptions(
+  env: NodeJS.ProcessEnv | undefined,
+  candidateWorkload: WorkloadIdentity | undefined
+): {
+  workload: WorkloadIdentity | undefined;
+  configArgs: readonly string[];
+  spawn: ProcessSpawn | undefined;
+  env: NodeJS.ProcessEnv;
+} {
+  const workload =
+    candidateWorkload !== undefined && separatesFromWrapper(candidateWorkload)
+      ? candidateWorkload
+      : undefined;
+  const spawnImpl = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const configArgs = [
+    '--no-pager',
+    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
+  ];
+  const hardenedEnv: NodeJS.ProcessEnv =
+    env !== undefined
+      ? {
+          ...env,
+          ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_SSH: undefined,
+          GIT_SSH_COMMAND: undefined,
+        }
+      : workload !== undefined
+        ? {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            HOME: workload.home,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+          }
+        : {
+            ...process.env,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_SSH: undefined,
+            GIT_SSH_COMMAND: undefined,
+          };
+  return { workload, configArgs, spawn: spawnImpl, env: hardenedEnv };
+}
+
 export async function runWorkloadGit(
   workload: WorkloadIdentity,
   executablePath: string | undefined,

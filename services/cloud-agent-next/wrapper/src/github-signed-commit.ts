@@ -2,9 +2,7 @@ import fs from 'node:fs/promises';
 import { z } from 'zod';
 import { FULL_COMMIT_HASH, immutableGit } from './commit-objects.js';
 import {
-  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  createWorkloadSpawn,
-  separatesFromWrapper,
+  hardenedWorkloadGitOptions,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import { gitCredentialRecordPath } from './control/git-credentials.js';
@@ -656,57 +654,24 @@ export async function publishSignedCommit(
   options: GitHubSignedCommitOptions
 ): Promise<GitHubSignedCommitOutcome> {
   const { workspacePath, branch, upstream, env, signal, log } = options;
-  const workload =
-    options.workload !== undefined && separatesFromWrapper(options.workload)
-      ? options.workload
-      : undefined;
-  const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedEnv,
+  } = hardenedWorkloadGitOptions(env, options.workload);
   const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const hardenedEnv: NodeJS.ProcessEnv =
-    env !== undefined
-      ? {
-          ...env,
-          ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_SSH: undefined,
-          GIT_SSH_COMMAND: undefined,
-        }
-      : workload !== undefined
-        ? {
-            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-            HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-          }
-        : {
-            ...process.env,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_SSH: undefined,
-            GIT_SSH_COMMAND: undefined,
-          };
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>
-    git(
-      [
-        '--no-pager',
-        ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-        ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
-        ...args,
-      ],
-      {
-        cwd: workspacePath,
-        ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
-        env: hardenedEnv,
-        inheritEnv: false,
-        timeoutMs,
-        signal,
-      }
-    );
+    git(args, {
+      cwd: workspacePath,
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: hardenedEnv,
+      inheritEnv: false,
+      timeoutMs,
+      signal,
+    });
   const local = (
     args: string[],
     extra: Pick<GitOptions, 'maxOutputBytes' | 'stdin'> = {}

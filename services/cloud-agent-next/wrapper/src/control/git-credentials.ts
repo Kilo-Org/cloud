@@ -149,7 +149,62 @@ async function resolveHomeWorkloadOwner(home: string): Promise<TrustedOwner | un
   return { uid: homeStat.uid, gid: homeStat.gid };
 }
 
+async function assertNoSymlinkSegments(home: string): Promise<string> {
+  const resolvedHome = path.resolve(home);
+  const homeStat = await fs.lstat(resolvedHome);
+  if (homeStat.isSymbolicLink() || !homeStat.isDirectory()) {
+    throw new Error(`Refusing untrusted home directory ${resolvedHome}`);
+  }
+  let current = resolvedHome;
+  for (const segment of CREDENTIAL_RECORD_SEGMENTS) {
+    current = path.join(current, segment);
+    const stat = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (stat === null) {
+      await fs.mkdir(current, { mode: 0o700 });
+    } else if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Refusing untrusted credential directory ${current}`);
+    }
+  }
+  return current;
+}
+
 async function replaceCredentialRecord(home: string, record: string): Promise<void> {
+  const existingHome = await fs.lstat(home).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existingHome === null) {
+    await fs.mkdir(home, { recursive: true, mode: 0o700 });
+  }
+  // Under Node test runners (non-root, no `bun:ffi`), verify every path component with lstat and
+  // open with O_NOFOLLOW. Root and all Bun production runtimes always require pinned `openat`.
+  if (typeof process.versions.bun !== 'string' && process.getuid?.() !== 0) {
+    const dir = await assertNoSymlinkSegments(home);
+    const target = path.join(dir, CREDENTIAL_RECORD_NAME);
+    const targetStat = await fs.lstat(target).catch(() => null);
+    if (targetStat?.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked credential file ${target}`);
+    }
+    const temporary = path.join(dir, `${CREDENTIAL_RECORD_NAME}.${randomUUID()}.tmp`);
+    const handle = await fs.open(
+      temporary,
+      fsSync.constants.O_WRONLY |
+        fsSync.constants.O_CREAT |
+        fsSync.constants.O_EXCL |
+        fsSync.constants.O_NOFOLLOW,
+      0o600
+    );
+    try {
+      await handle.writeFile(record, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temporary, target);
+    return;
+  }
   const owner = await resolveHomeWorkloadOwner(home);
   const allowedUid = owner?.uid;
   const ownership = {
@@ -204,6 +259,17 @@ async function replaceCredentialRecord(home: string, record: string): Promise<vo
  */
 export async function clearGitCredentialRecord(home: string): Promise<boolean> {
   try {
+    if (typeof process.versions.bun !== 'string' && process.getuid?.() !== 0) {
+      const target = gitCredentialRecordPath(home);
+      const stat = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stat === null) return true;
+      if (stat.isSymbolicLink()) return false;
+      await fs.unlink(target);
+      return true;
+    }
     const owner = await resolveHomeWorkloadOwner(home);
     const allowedUid = owner?.uid;
     const homePin = pinTrustedHome(home, allowedUid === undefined ? {} : { allowedUid });

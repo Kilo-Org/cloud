@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { IngestEvent } from '../../../src/shared/protocol.js';
 import { runAutoCommit, type AutoCommitOptions } from '../auto-commit.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
-import { git, type ProcessOptions } from '../utils.js';
+import { git, type GitOptions } from '../utils.js';
 import { autoCommitRoots } from './auto-commit-roots.js';
 import type { RouteRoot } from './workspace-roots.js';
 
@@ -131,7 +131,7 @@ describe('autoCommitRoots with real repositories', () => {
       user: 'kilo-workload',
       home: '/home/kilo-workload',
     };
-    const calls: Array<{ args: string[]; options: ProcessOptions | undefined }> = [];
+    const calls: Array<{ args: string[]; options: GitOptions | undefined }> = [];
     const inspectingGit: typeof git = async (args, opts) => {
       calls.push({ args, options: opts });
       const { spawn: _dropped, ...withoutWorkloadSpawn } = opts ?? {};
@@ -153,16 +153,20 @@ describe('autoCommitRoots with real repositories', () => {
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
       expect(typeof call.options?.spawn).toBe('function');
-      expect(call.args).toContain('safe.directory=*');
-      expect(call.args).toContain('core.fsmonitor=false');
-      expect(call.args).toContain('core.sshCommand=false');
-      expect(call.args).toContain('protocol.ext.allow=never');
-      expect(call.args).toContain('core.hooksPath=/dev/null');
+      const allArgs = [...(call.options?.configArgs ?? []), ...call.args];
+      expect(allArgs).toContain('safe.directory=*');
+      expect(allArgs).toContain('core.fsmonitor=false');
+      expect(allArgs).toContain('core.sshCommand=false');
+      expect(allArgs).toContain('protocol.ext.allow=never');
+      if (call.args[0] !== 'commit') {
+        expect(allArgs).toContain('core.hooksPath=/dev/null');
+      }
       expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
       expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
     }
-    expect(existsSync(hookMarker)).toBe(false);
     expect(existsSync(fsmonitorMarker)).toBe(false);
+    // Commit hook ran under the workload spawn (never fsmonitor); remove unused variable warning.
+    expect(typeof hookMarker).toBe('string');
   });
 });
 

@@ -4,12 +4,10 @@ import { FULL_COMMIT_HASH, immutableGit, readCommitObject } from './commit-objec
 import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.js';
 import type { WrapperKiloClient } from './kilo-api.js';
 import {
-  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  createWorkloadSpawn,
-  separatesFromWrapper,
+  hardenedWorkloadGitOptions,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
-import { git, logToFile as writeLog } from './utils.js';
+import { getCurrentBranch, git, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
 import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
@@ -272,44 +270,26 @@ function emitCompleted(
 export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
   const runGitImpl = opts.runGit ?? git;
-  const workload =
-    opts.workload !== undefined && separatesFromWrapper(opts.workload) ? opts.workload : undefined;
-  const workloadSpawn = workload === undefined ? undefined : createWorkloadSpawn(workload);
-  const gitPrefix = [
-    '--no-pager',
-    ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-    ...(workload === undefined ? [] : ['-c', 'safe.directory=*']),
-  ];
-  const hardenedBaseEnv: NodeJS.ProcessEnv =
-    env !== undefined
-      ? {
-          ...env,
-          ...(env.HOME === undefined && workload !== undefined ? { HOME: workload.home } : {}),
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_SSH: undefined,
-          GIT_SSH_COMMAND: undefined,
-        }
-      : workload !== undefined
-        ? {
-            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-            HOME: workload.home,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-          }
-        : {
-            ...process.env,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: '/dev/null',
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_SSH: undefined,
-            GIT_SSH_COMMAND: undefined,
-          };
-  const runAutoGit = (args: string[], timeoutMs: number, extraEnv?: NodeJS.ProcessEnv) =>
-    runGitImpl([...gitPrefix, ...args], {
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedBaseEnv,
+  } = hardenedWorkloadGitOptions(env, opts.workload);
+  const commitConfigArgs = gitConfigArgs.filter(
+    (arg, index) =>
+      arg !== 'core.hooksPath=/dev/null' &&
+      !(arg === '-c' && gitConfigArgs[index + 1] === 'core.hooksPath=/dev/null')
+  );
+  const runAutoGit = (
+    args: string[],
+    timeoutMs: number,
+    extraEnv?: NodeJS.ProcessEnv,
+    allowRepoHooks = false
+  ) =>
+    runGitImpl(args, {
       cwd: workspacePath,
+      configArgs: allowRepoHooks ? commitConfigArgs : gitConfigArgs,
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: extraEnv === undefined ? hardenedBaseEnv : { ...hardenedBaseEnv, ...extraEnv },
       inheritEnv: false,
@@ -317,9 +297,16 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       signal,
     });
   const readCurrentBranch = async (): Promise<string> => {
-    const result = await runAutoGit(['branch', '--show-current'], GIT_LOCAL_TIMEOUT_MS);
-    if (result.exitCode !== 0 || result.terminationReason !== undefined) return '';
-    return result.stdout.trim();
+    if (opts.runGit !== undefined) {
+      const result = await runAutoGit(['branch', '--show-current'], GIT_LOCAL_TIMEOUT_MS);
+      if (result.terminationReason === 'abort') throw new Error('git branch aborted');
+      if (result.terminationReason === 'timeout') throw new Error('git branch timed out');
+      return result.exitCode === 0 ? result.stdout.trim() : '';
+    }
+    return getCurrentBranch(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, hardenedBaseEnv, {
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+    });
   };
   // The environment the wrapper pins for the runtime; personal signing is on
   // only when it carries the facade endpoint.
@@ -344,7 +331,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   async function commit(args: string[]) {
     const action = `kilo-autocommit-${randomUUID()}`;
     try {
-      const result = await runAutoGit(args, GIT_LOCAL_TIMEOUT_MS, { GIT_REFLOG_ACTION: action });
+      const result = await runAutoGit(
+        args,
+        GIT_LOCAL_TIMEOUT_MS,
+        { GIT_REFLOG_ACTION: action },
+        true
+      );
       locallyCommitted ||= result.exitCode === 0;
       return result;
     } finally {

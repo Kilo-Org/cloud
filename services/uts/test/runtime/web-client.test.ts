@@ -2285,12 +2285,17 @@ describe('the credential-recovery clear scope, which only the per-session mint i
   });
 
   it('is still minted by the browser-session token call for its staff session', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         ...minted([UTS_RECOVERY_CLEAR_SCOPE]),
         sessionId: SESSION_ID,
         sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: { action: 'recovery_clear', ...recoveryClear },
       }),
     });
     const response = await call(
@@ -2299,6 +2304,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
         session_handle: randomCredential(),
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         resource: ISSUER,
+        [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(recoveryClear),
       }),
       webDeps(sessions)
     );
@@ -2306,6 +2312,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
     expect(sessions.calls[0].input).toMatchObject({
       scope: UTS_RECOVERY_CLEAR_SCOPE,
       stepUp: false,
+      recoveryClear,
       staff: { accountIds: expect.any(Set) },
     });
   });
@@ -2819,13 +2826,11 @@ describe('recovery-clear staff mint', () => {
     }
   });
 
-  it('keeps dual-accepting an unbound uts:recovery.clear mint when recovery_clear is omitted', async () => {
+  it('rejects missing recovery_clear on uts:recovery.clear with invalid_request', async () => {
     const { response, calls } = await mintRecoveryClear({});
-    expect(response.status).toBe(200);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.input).not.toHaveProperty('recoveryClear');
-    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
-    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
   });
 
   it.each([

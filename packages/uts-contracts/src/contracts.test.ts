@@ -3245,7 +3245,7 @@ describe('client vs server UTS access-token claim schemas', () => {
     });
   });
 
-  it('accepts a recovery_clear decision binding only on the recovery-clear scope with its exact target fields', () => {
+  it('requires a recovery_clear decision binding on the recovery-clear scope with its exact target fields', () => {
     const recovery = {
       ...baseClaims,
       aud: 'uts',
@@ -3253,28 +3253,24 @@ describe('client vs server UTS access-token claim schemas', () => {
       scope: 'uts:recovery.clear',
     };
     const binding = { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' };
-    expect(UtsAccessTokenClaimsSchema.safeParse(recovery).success).toBe(true);
-    expect(
-      UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding: binding }).success
-    ).toBe(true);
-    for (const decision_binding of [
-      { ...binding, subject: '' },
-      { ...binding, operation_id: '' },
-      { action: 'recovery_clear', subject: 'user-1' },
-      { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
-      {
-        action: 'secret_crud_approve',
-        request_id: '00000000-0000-4000-8000-000000000009',
-        nonce: 'n'.repeat(32),
-      },
-    ]) {
-      expect(UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding }).success).toBe(
-        false
-      );
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(recovery).success).toBe(false);
+      expect(schema.safeParse({ ...recovery, decision_binding: binding }).success).toBe(true);
+      for (const decision_binding of [
+        { ...binding, subject: '' },
+        { ...binding, operation_id: '' },
+        { action: 'recovery_clear', subject: 'user-1' },
+        { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
+        {
+          action: 'secret_crud_approve',
+          request_id: '00000000-0000-4000-8000-000000000009',
+          nonce: 'n'.repeat(32),
+        },
+      ]) {
+        expect(schema.safeParse({ ...recovery, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: binding }).success).toBe(false);
     }
-    expect(
-      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
-    ).toBe(false);
   });
 
   it('validates the recovery_clear browser-mint target schema strictly', () => {

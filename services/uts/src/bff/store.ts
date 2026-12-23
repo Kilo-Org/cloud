@@ -109,8 +109,7 @@ export type MintInput = HandleInput & {
   revokeKid?: string;
   /**
    * The credential-recovery clear target to bind into `decision_binding`
-   * (`uts:recovery.clear` scope only). Optional during the expand rollout while older Web
-   * instances still mint unbound tokens.
+   * (`uts:recovery.clear` scope only).
    */
   recoveryClear?: BrowserRecoveryClearTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */

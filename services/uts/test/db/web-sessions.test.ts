@@ -1288,7 +1288,7 @@ describe('read and token', () => {
     expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
   });
 
-  it('binds recovery_clear into decisionBinding when provided while dual-accepting unbound mints', async () => {
+  it('binds recovery_clear into decisionBinding and refuses unbound mints', async () => {
     const recoveryClear = {
       subject: 'oauth/quarantined-1',
       operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
@@ -1327,14 +1327,7 @@ describe('read and token', () => {
       orgId: null,
       staff: { accountIds: new Set([accountId]) },
     });
-    expect(unbound).toMatchObject({
-      outcome: 'issued',
-      authTime: proofAuthTime,
-      amr: ['oauth'],
-    });
-    if (unbound.outcome === 'issued') {
-      expect(unbound.decisionBinding).toBeUndefined();
-    }
+    expect(unbound).toEqual({ outcome: 'step_up_required' });
 
     const nonStaff = await sessions.mint({
       ...handleInput(handle),

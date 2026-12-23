@@ -862,6 +862,34 @@ export const KILO_ENV_SYNC_ALLOWED_EVENTS: readonly string[] = [
   'workflow_dispatch',
 ];
 
+function isPinnedKiloEnvSyncPolicy(policy: Policy): boolean {
+  const { identity } = policy;
+  return (
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    identity.kind === 'github-oidc' &&
+    identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
+    identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === 'refs/heads/main' &&
+    identity.jobWorkflowRefs?.length === 1 &&
+    identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
+    identity.callerWorkflowRefs !== undefined &&
+    identity.callerWorkflowRefs.length >= 1 &&
+    identity.events.length >= 1 &&
+    identity.events.every(event => KILO_ENV_SYNC_ALLOWED_EVENTS.includes(event)) &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.directWorkflow !== true &&
+    policy.secrets.length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.audiences.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    policy.dynamic.length === 1 &&
+    policy.dynamic[0]?.grant === GITHUB_APP_TOKEN_GRANT &&
+    policy.dynamic[0].installation === 'kilo-env-sync'
+  );
+}
+
 /**
  * A permission whose `write` level lets its holder create a credential or grant that outlives the
  * one-hour token (API-token and secret stores, member and role administration, account keys), so
@@ -1321,21 +1349,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     }
   }
   if (entry.installation === 'kilo-env-sync') {
-    const validEnvSyncIdentity =
-      policy.environments.length === 1 &&
-      policy.environments[0] === 'production' &&
-      identity.kind === 'github-oidc' &&
-      identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
-      identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
-      identity.jobWorkflowRefs?.length === 1 &&
-      identity.jobWorkflowRefs[0] === KILO_ENV_SYNC_WORKFLOW_REF &&
-      identity.callerWorkflowRefs !== undefined &&
-      identity.callerWorkflowRefs.length >= 1 &&
-      identity.events.length >= 1 &&
-      identity.events.every(event => KILO_ENV_SYNC_ALLOWED_EVENTS.includes(event)) &&
-      identity.jobWorkflowEvents === undefined &&
-      identity.directWorkflow !== true;
-    if (!validEnvSyncIdentity) {
+    if (!isPinnedKiloEnvSyncPolicy(policy)) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: kilo-env-sync is only for production github-oidc policies running ${KILO_ENV_SYNC_WORKFLOW_REF} in ${KILO_ENV_SYNC_ENVIRONMENT} with callerWorkflowRefs`
       );
@@ -2105,13 +2119,12 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
       problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
     }
   }
-  const isCrossRepoEnvSyncWorkflow = (entry: string): boolean =>
-    entry === KILO_ENV_SYNC_WORKFLOW_REF &&
-    identity.repositoryOwnerId === KILO_ENV_SYNC_OWNER_ID &&
-    identity.environment === KILO_ENV_SYNC_ENVIRONMENT &&
-    (identity.callerWorkflowRefs?.length ?? 0) >= 1;
+  const allowCrossRepoEnvSync = isPinnedKiloEnvSyncPolicy(policy);
   for (const entry of identity.jobWorkflowRefs) {
-    if (!entry.startsWith(workflowPrefix) && !isCrossRepoEnvSyncWorkflow(entry)) {
+    if (
+      !entry.startsWith(workflowPrefix) &&
+      !(allowCrossRepoEnvSync && entry === KILO_ENV_SYNC_WORKFLOW_REF)
+    ) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
     }
     const ref = entry.slice(entry.indexOf('@') + 1);

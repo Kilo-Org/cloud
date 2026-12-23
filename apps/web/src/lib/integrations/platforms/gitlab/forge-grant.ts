@@ -28,6 +28,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import {
   gitLabReviewProjectSelected,
+  lockAgentConfigForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import { RetryableWorkGrantEnrollmentError } from '@/lib/agent-config/db/unattended-work-grants';
@@ -721,9 +722,7 @@ export async function enrollGitLabForgeGrant(
       db.transaction(async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
         // Lock in the same order as the agent-config writers — advisory config lock before any
         // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
-        );
+        await lockAgentConfigForOwner(tx, owner, 'code_review', 'gitlab');
         const [live] = await tx
           .select({
             version: sql<string>`${platform_integrations}.xmin::text`,

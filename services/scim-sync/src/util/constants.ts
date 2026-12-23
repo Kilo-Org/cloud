@@ -65,6 +65,18 @@ export const DRAIN_BUDGET_MS = 20_000;
 export const CONFLICT_RETRY_BUDGET_MS = 60 * 60 * 1000;
 
 /**
+ * Maximum consecutive `unavailable` attempts on the same event before it is
+ * parked and the shared cursor advances past it.
+ *
+ * With the default 60-second poll interval and 5-minute exponential backoff
+ * cap, 10 consecutive attempts span ~37 minutes — long enough for transient
+ * outages, network hiccups, or deploy skew to recover, while bounding how long
+ * one poison event (such as a payload triggering a persistent 500 in the app
+ * or database) can stall every other directory behind it.
+ */
+export const UNAVAILABLE_MAX_ATTEMPTS = 10;
+
+/**
  * How long a `parked_events` row is kept, measured from its `parked_at`. The
  * owner approved 30 days.
  *

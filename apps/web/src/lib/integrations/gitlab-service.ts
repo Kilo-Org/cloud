@@ -33,8 +33,8 @@ import {
   gitLabReviewProjectSelected,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { configAllowsGitLabProject } from '@/lib/code-reviews/core/repository-selection';
 import {
-  configAllowsGitLabProject,
   enrollGitLabForgeGrant,
   gitLabForgeBearer,
   retireGitLabForgeGrantMetadata,

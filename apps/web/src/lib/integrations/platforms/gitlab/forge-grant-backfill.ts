@@ -31,10 +31,8 @@ import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { enrollSelectedGitLabProjects } from '../../gitlab-service';
 import { gitForgeUtsConnection, type GitForgeGrantCreation } from '../git-forge-grants';
 import { GitLabAuthenticationError, GitLabProjectAccessTokenPermissionError } from './adapter';
-import {
-  classifyGitLabProjectEnrollmentError,
-  configSelectedGitLabProjectIds,
-} from './forge-grant';
+import { configSelectedGitLabProjectIds } from '@/lib/code-reviews/core/repository-selection';
+import { classifyGitLabProjectEnrollmentError } from './forge-grant';
 
 const UTS_REQUEST_TIMEOUT_MS = 8_000;
 const BATCH_SIZE = 20;

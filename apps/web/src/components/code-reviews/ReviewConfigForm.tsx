@@ -85,6 +85,7 @@ import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
 import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
+import { parseLegacyGitLabProjectId } from '@/lib/code-reviews/core/repository-selection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -224,20 +225,6 @@ function comparableGuidelineSources(input: string): string[] {
         .split('\n')
         .map(value => value.trim())
         .filter(Boolean);
-}
-
-/**
- * Mirrors the server's legacy GitLab project ID admission rule: a positive safe
- * integer, or its canonical decimal string.
- */
-function parseLegacyGitLabProjectId(value: unknown): number | null {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
-        ? Number(value)
-        : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 export type ReviewCoverageState =

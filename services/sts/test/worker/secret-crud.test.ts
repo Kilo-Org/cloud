@@ -912,7 +912,10 @@ describe('axiom delete gate', () => {
         `| where ScriptName == 'audit-relay'`,
         `| project _time, Logs`,
         `| mv-expand Logs`,
-        `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
+        `| extend raw_message = tostring(Logs.Message[0]), log_time = _time`,
+        `| where contains_cs(raw_message, 'sts:production:bundle:')`,
+        `| where contains_cs(raw_message, 'audit_relay.dead_letter_axiom_owed') or contains_cs(raw_message, 'audit_relay.sequence_hole') or contains_cs(raw_message, 'audit_relay.hole_check_failed') or contains_cs(raw_message, 'audit_relay.batch_delivery_lost') or contains_cs(raw_message, 'audit_relay.dead_letter_archived') or contains_cs(raw_message, 'audit_relay.dead_letter_backup_held') or contains_cs(raw_message, 'audit_relay.custody_register_failed')`,
+        `| extend event = parse_json(raw_message)`,
         `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
         `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_lost', 'audit_relay.dead_letter_archived', 'audit_relay.dead_letter_backup_held') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
       ].join(' ')
@@ -927,7 +930,9 @@ describe('axiom delete gate', () => {
       `| where ScriptName == 'audit-relay'`,
       `| project Logs`,
       `| mv-expand Logs`,
-      `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| extend raw_message = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| where contains_cs(raw_message, 'audit_relay.hole_sweep')`,
+      `| extend event = parse_json(raw_message)`,
       `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
       `| where isnotnull(sweep_ms)`,
       `| top 1 by sweep_ms desc`,
@@ -1119,6 +1124,113 @@ describe('axiom delete gate', () => {
     expect(
       watermarkFromAxiomResponse(JSON.parse(tabular('latest', new Date(NOW).toISOString())))
     ).toBe(NOW);
+
+    const combinedBody = (rows: { workload: unknown; axiom_max_seq: unknown; latest: unknown }[]) =>
+      JSON.stringify({
+        status: { isPartial: false },
+        tables: [
+          {
+            name: '0',
+            fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+            columns: [
+              rows.map(row => row.workload),
+              rows.map(row => row.axiom_max_seq),
+              rows.map(row => row.latest),
+            ],
+          },
+        ],
+      });
+    const combinedFetcher = (body: string, queries: unknown[] = []) =>
+      vi.fn<typeof fetch>(async (_url, init) => {
+        const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        queries.push(parsedBody);
+        const apl =
+          typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
+            ? String(parsedBody.apl)
+            : '';
+        return new Response(
+          apl.includes('axiom_max_seq')
+            ? body
+            : apl.includes('fresh_clean_sweeps')
+              ? tabular('fresh_clean_sweeps', 1)
+              : apl.includes('summarize signals')
+                ? tabular('signals', 0)
+                : tabular('reads', 0),
+          { status: 200 }
+        );
+      });
+    const combinedQueries: unknown[] = [];
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        workloads: ['fly-app'],
+        fetcher: combinedFetcher(
+          combinedBody([
+            {
+              workload: 'fly-app',
+              axiom_max_seq: 10,
+              latest: new Date(NOW - 120_000).toISOString(),
+            },
+            { workload: '', axiom_max_seq: 0, latest: new Date(NOW - 60_000).toISOString() },
+          ]),
+          combinedQueries
+        ) as never,
+        now: NOW,
+      })
+    ).resolves.toEqual({
+      ok: true,
+      reads: 0,
+      watermarkMs: NOW - 60_000,
+      axiomMaxSeqByWorkload: { 'fly-app': 10 },
+    });
+    expect(combinedQueries).toHaveLength(4);
+    expect(combinedQueries).not.toContainEqual(
+      expect.objectContaining({ apl: watermarkApl('production') })
+    );
+    expect(axiomMaxSeqApl('production')).toContain('latest = max(_time)');
+
+    for (const badBody of [
+      combinedBody([]),
+      combinedBody([
+        { workload: 'fly-app', axiom_max_seq: 10, latest: new Date(NOW - 60_000).toISOString() },
+        { workload: '', axiom_max_seq: 0, latest: null },
+      ]),
+      combinedBody([{ workload: 'fly-app', axiom_max_seq: 10, latest: 'not-a-timestamp' }]),
+      JSON.stringify({
+        status: { isPartial: true },
+        tables: [
+          {
+            name: '0',
+            fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+            columns: [['fly-app'], [10], [new Date(NOW - 60_000).toISOString()]],
+          },
+        ],
+      }),
+      combinedBody([
+        {
+          workload: 'fly-app',
+          axiom_max_seq: 10,
+          latest: new Date(NOW - 16 * 60_000).toISOString(),
+        },
+      ]),
+    ]) {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          workloads: ['fly-app'],
+          fetcher: combinedFetcher(badBody) as never,
+          now: NOW,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+    }
 
     await expect(
       checkAxiomZeroReads({
@@ -2364,14 +2476,19 @@ describe('secret-crud serve flow', () => {
           : '';
       if (apl.includes('axiom_max_seq')) {
         const workloads = Object.keys(maxSeqByWorkload);
+        const rows = workloads.length > 0 ? workloads : [''];
         return new Response(
           JSON.stringify({
             status: { isPartial: false },
             tables: [
               {
                 name: '0',
-                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }],
-                columns: [workloads, workloads.map(w => maxSeqByWorkload[w])],
+                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+                columns: [
+                  rows,
+                  rows.map(w => maxSeqByWorkload[w] ?? 0),
+                  rows.map(() => new Date(NOW - 60_000).toISOString()),
+                ],
               },
             ],
           }),

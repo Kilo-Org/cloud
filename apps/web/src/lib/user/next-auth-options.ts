@@ -124,8 +124,6 @@ import {
 import {
   createOpenAiChatGptConnectionSealingKey,
   OpenAiChatGptAuthorizationError,
-  openAiChatGptPersonalOwner,
-  openAiChatGptSharedServicesOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type {
   OpenAiChatGptOwner,
@@ -133,12 +131,16 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import {
   assertOpenAiOrganizationConnectAuthorized,
+  buildOpenAiAccountInfo,
   openAiChatGptConnectFailureUrl,
+  openAiChatGptConnectOwner,
+  openAiChatGptConnectRequiredRoles,
   parseOpenAiProfile,
   persistOpenAiChatGptConnection,
   probeAndMarkOpenAiChatGptEligibility,
   saveOpenAiChatGptConnectionInCallback,
 } from '@/lib/auth/openai/chatgpt-connection';
+import { openAiChatGptConnectErrorUrl } from '@/lib/auth/openai/connect';
 export { parseOpenAiProfile } from '@/lib/auth/openai/chatgpt-connection';
 import { claudeSignInProvider } from '@/lib/auth/claude/sign-in-provider';
 import {
@@ -373,21 +375,12 @@ function createOpenAiAccountInfo(
   assert(user.email, 'User email is required for OpenAI auth');
 
   const sub = (profile as { sub?: unknown } | undefined)?.sub;
-  if (typeof sub !== 'string' || sub.trim() === '') {
-    throw new Error('OpenAI auth profile is missing the subject');
-  }
-
-  return {
-    google_user_email: user.email,
-    google_user_name: user.name || user.email.split('@')[0],
-    google_user_image_url: user.image || '',
-    hosted_domain: hosted_domain_specials.openai,
-    provider: account.provider,
-    // Issuer-qualified subject: a `sub` from any other issuer or client can
-    // never collide with an OpenAI account.
-    provider_account_id: `${OPENAI_ISSUER}#${sub}`,
-    display_name: null,
-  };
+  return buildOpenAiAccountInfo({
+    id: typeof sub === 'string' ? sub : '',
+    email: user.email,
+    name: user.name || '',
+    image: user.image || null,
+  });
 }
 
 function createClaudeAccountInfo(
@@ -1465,7 +1458,7 @@ const baseAuthOptions = {
       ): string => {
         refuse(error);
         if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath) {
-          return `${browserAttempt.returnPath}?${new URLSearchParams({ openai_error: error })}`;
+          return openAiChatGptConnectErrorUrl(browserAttempt.returnPath, error);
         }
         const redirectUrl = new URL(
           authFailureRedirectUrl(error, Boolean(isAccountLinking), stepUpMethods),
@@ -1651,7 +1644,7 @@ const baseAuthOptions = {
               const allowed = await ensureMemberOrganizationAccess(
                 linkingPrincipal,
                 linkingSession.organizationId,
-                linkingSession.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+                openAiChatGptConnectRequiredRoles(linkingSession.chatGptScope)
               ).catch(() => null);
               if (allowed === null) return redirectUrlForCode(LINKING_FAILED);
             }
@@ -1677,7 +1670,7 @@ const baseAuthOptions = {
             const allowed = await ensureMemberOrganizationAccess(
               linkingPrincipal,
               organizationId,
-              chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+              openAiChatGptConnectRequiredRoles(chatGptScope)
             ).catch(() => null);
             if (allowed === null) return openAiConnectRefusal(organizationId, LINKING_FAILED);
           }
@@ -2097,17 +2090,12 @@ const baseAuthOptions = {
                 userId: linkingSession.existingUserId,
                 organizationId: linkingSession.organizationId,
                 providerAccountId: accountInfo.provider_account_id,
-                requiredRoles:
-                  linkingSession.chatGptScope === 'shared_services'
-                    ? (['owner', 'admin'] as const)
-                    : undefined,
-                owner:
-                  linkingSession.chatGptScope === 'shared_services'
-                    ? openAiChatGptSharedServicesOwner(linkingSession.organizationId)
-                    : {
-                        kiloUserId: linkingSession.existingUserId,
-                        organizationId: linkingSession.organizationId,
-                      },
+                requiredRoles: openAiChatGptConnectRequiredRoles(linkingSession.chatGptScope),
+                owner: openAiChatGptConnectOwner({
+                  kiloUserId: linkingSession.existingUserId,
+                  organizationId: linkingSession.organizationId,
+                  chatGptScope: linkingSession.chatGptScope,
+                }),
               }
             : null;
         let preparedOrgSealingKey: OpenAiChatGptSealingKey | undefined;
@@ -2279,12 +2267,11 @@ const baseAuthOptions = {
             if (!scopedOpenAi) {
               // The link session supplies the owner, never the provider profile.
               const { organizationId, chatGptScope } = linkingSession ?? {};
-              const owner =
-                organizationId && chatGptScope === 'shared_services'
-                  ? openAiChatGptSharedServicesOwner(organizationId)
-                  : organizationId
-                    ? { kiloUserId: result.user.id, organizationId }
-                    : openAiChatGptPersonalOwner(result.user.id);
+              const owner = openAiChatGptConnectOwner({
+                kiloUserId: result.user.id,
+                organizationId,
+                chatGptScope,
+              });
               try {
                 await persistOpenAiChatGptConnection(
                   result.user.id,
@@ -2301,10 +2288,11 @@ const baseAuthOptions = {
               }
             } else if (openAiLink?.kind === 'connect' && linkingSession) {
               const { organizationId, chatGptScope } = linkingSession;
-              const owner =
-                organizationId && chatGptScope === 'shared_services'
-                  ? openAiChatGptSharedServicesOwner(organizationId)
-                  : { kiloUserId: result.user.id, organizationId: organizationId ?? null };
+              const owner = openAiChatGptConnectOwner({
+                kiloUserId: result.user.id,
+                organizationId,
+                chatGptScope,
+              });
               try {
                 await persistOpenAiChatGptConnection(
                   result.user.id,

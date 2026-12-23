@@ -1,7 +1,6 @@
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import {
   clearAccountLinkingSession,
@@ -20,8 +19,6 @@ import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   createOpenAiChatGptConnectionSealingKey,
   OpenAiChatGptAuthorizationError,
-  openAiChatGptPersonalOwner,
-  openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
   type OpenAiChatGptSealingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -45,10 +42,13 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import {
   assertOpenAiOrganizationConnectAuthorized,
   buildOpenAiAccountInfo,
+  openAiChatGptConnectOwner,
+  openAiChatGptConnectRequiredRoles,
   persistOpenAiChatGptConnection,
   probeAndMarkOpenAiChatGptEligibility,
   saveOpenAiChatGptConnectionInCallback,
 } from './chatgpt-connection';
+import { openAiChatGptByokPath, openAiChatGptConnectErrorUrl } from './connect';
 import {
   clearStandaloneOpenAiConnectCookie,
   constantTimeStringEqual,
@@ -70,11 +70,18 @@ function redirectWithClearedCookie(
   secure: boolean,
   errorCode?: string
 ): Response {
-  const url = new URL(destinationPath, request.nextUrl.origin);
-  if (errorCode !== undefined) {
-    const safeCode = SAFE_ERROR_CODE.test(errorCode) ? errorCode : DEFAULT_ERROR_CODE;
-    url.searchParams.set('openai_error', safeCode);
-  }
+  const safeCode =
+    errorCode === undefined
+      ? undefined
+      : SAFE_ERROR_CODE.test(errorCode)
+        ? errorCode
+        : DEFAULT_ERROR_CODE;
+  const url = new URL(
+    safeCode === undefined
+      ? destinationPath
+      : openAiChatGptConnectErrorUrl(destinationPath, safeCode),
+    request.nextUrl.origin
+  );
   const headers = new Headers({
     Location: url.toString(),
     'Cache-Control': 'no-store',
@@ -113,7 +120,7 @@ export async function handleStandaloneOpenAiConnectCallback(
   request: NextRequest,
   secure: boolean
 ): Promise<Response> {
-  let returnPath = '/byok';
+  let returnPath = openAiChatGptByokPath(undefined);
   try {
     return await handleStandaloneOpenAiConnectCallbackInner(request, secure, resolved => {
       returnPath = resolved;
@@ -133,7 +140,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const cookieHeader = request.headers.get('cookie');
   const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
   const queryState = request.nextUrl.searchParams.get('state');
-  const fallbackReturnPath = '/byok';
+  const fallbackReturnPath = openAiChatGptByokPath(undefined);
   const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
   const linkingFailedResponse = (path: string) =>
     redirectWithClearedCookie(request, path, secure, LINKING_FAILED);
@@ -242,7 +249,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     const allowed = await ensureMemberOrganizationAccess(
       principal,
       session.organizationId,
-      session.chatGptScope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined
+      openAiChatGptConnectRequiredRoles(session.chatGptScope)
     ).catch(() => null);
     if (allowed === null) {
       return linkingFailure(session.existingUserId, linkTarget.google_user_email);
@@ -302,18 +309,18 @@ async function handleStandaloneOpenAiConnectCallbackInner(
   const orgOwner: {
     userId: string;
     organizationId: string;
-    requiredRoles: typeof ORGANIZATION_MANAGE_ROLES | undefined;
+    requiredRoles: ReturnType<typeof openAiChatGptConnectRequiredRoles>;
     owner: OpenAiChatGptOwner;
   } | null = session.organizationId
     ? {
         userId: session.existingUserId,
         organizationId: session.organizationId,
-        requiredRoles:
-          session.chatGptScope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined,
-        owner:
-          session.chatGptScope === 'shared_services'
-            ? openAiChatGptSharedServicesOwner(session.organizationId)
-            : { kiloUserId: session.existingUserId, organizationId: session.organizationId },
+        requiredRoles: openAiChatGptConnectRequiredRoles(session.chatGptScope),
+        owner: openAiChatGptConnectOwner({
+          kiloUserId: session.existingUserId,
+          organizationId: session.organizationId,
+          chatGptScope: session.chatGptScope,
+        }),
       }
     : null;
 
@@ -404,7 +411,8 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     // Covers both personal connects and organization no-op relinks (when the user already had the
     // same OpenAI identity linked, linkAuthProviderToUser returns early before txHooks run).
     // persistOpenAiChatGptConnection re-runs locked assertOpenAiOrganizationConnectAuthorized.
-    const fallbackOwner = orgOwner ? orgOwner.owner : openAiChatGptPersonalOwner(result.user.id);
+    const fallbackOwner =
+      orgOwner?.owner ?? openAiChatGptConnectOwner({ kiloUserId: result.user.id });
     try {
       await persistOpenAiChatGptConnection(
         result.user.id,

@@ -21,13 +21,17 @@ import {
   type AuthErrorType,
 } from '@kilocode/web-shared/lib/auth/constants';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+} from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   markOpenAiChatGptNotEligible,
   OpenAiChatGptAuthorizationError,
   openAiChatGptPersonalOwner,
+  openAiChatGptSharedServicesOwner,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptSealingKey,
@@ -39,6 +43,7 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { runAfterResponse } from '@/lib/after-response';
 import type { CreateOrUpdateUserArgs } from '@/lib/user';
+import { openAiChatGptByokPath, openAiChatGptConnectErrorUrl } from './connect';
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
@@ -86,6 +91,37 @@ export function parseOpenAiProfile(profile: unknown): ParsedOpenAiProfile {
     name: parsedProfile.name?.trim() || parsedProfile.email.split('@')[0],
     image: parsedProfile.picture ?? null,
   };
+}
+
+export type OpenAiChatGptConnectScope = 'shared_services' | undefined;
+
+/**
+ * The organization roles an organization-scoped ChatGPT connect requires.
+ * Shared-services connects are organization settings that only owners and
+ * admins may change; a member-scoped connect needs only membership.
+ */
+export function openAiChatGptConnectRequiredRoles(
+  scope: OpenAiChatGptConnectScope
+): readonly OrganizationRole[] | undefined {
+  return scope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined;
+}
+
+/**
+ * The server-derived owner for a ChatGPT connect. Callers supply only the
+ * signed linking session's organization and scope, never provider claims.
+ */
+export function openAiChatGptConnectOwner(params: {
+  kiloUserId: string;
+  organizationId?: string | null;
+  chatGptScope?: OpenAiChatGptConnectScope;
+}): OpenAiChatGptOwner {
+  if (params.organizationId && params.chatGptScope === 'shared_services') {
+    return openAiChatGptSharedServicesOwner(params.organizationId);
+  }
+  if (params.organizationId) {
+    return { kiloUserId: params.kiloUserId, organizationId: params.organizationId };
+  }
+  return openAiChatGptPersonalOwner(params.kiloUserId);
 }
 
 export function buildOpenAiAccountInfo(parsed: ParsedOpenAiProfile): CreateOrUpdateUserArgs {
@@ -236,8 +272,7 @@ export async function saveOpenAiChatGptConnectionInCallback(
   const email = profile?.email;
   const owner: OpenAiChatGptOwner = scopedOwner ?? openAiChatGptPersonalOwner(userId);
   const organizationId = owner.organizationId;
-  const requiredRoles =
-    owner.scope === 'shared_services' ? (['owner', 'admin'] as const) : undefined;
+  const requiredRoles = openAiChatGptConnectRequiredRoles(owner.scope);
   const { credentialKeyId } = await saveOpenAiChatGptConnection(
     owner,
     {
@@ -335,6 +370,5 @@ export function openAiChatGptConnectFailureUrl(
   organizationId: string,
   error: AuthErrorType
 ): string {
-  const query = new URLSearchParams({ openai_error: error });
-  return `/organizations/${organizationId}/byok?${query.toString()}`;
+  return openAiChatGptConnectErrorUrl(openAiChatGptByokPath(organizationId), error);
 }

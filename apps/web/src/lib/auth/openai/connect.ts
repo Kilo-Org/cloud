@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 /** Where the connect call returns after OpenAI redirects back to the app. */
 const BYOK_PATH = '/byok';
+const ORGANIZATION_BYOK_PATH = /^\/organizations\/[A-Za-z0-9_-]+\/byok$/;
 const START_PATH = '/api/auth/openai/connect/start';
 
 const startResponseSchema = z.object({
@@ -16,6 +17,15 @@ const startResponseSchema = z.object({
 
 export function openAiChatGptByokPath(organizationId: string | undefined): string {
   return organizationId ? `/organizations/${organizationId}/byok` : BYOK_PATH;
+}
+
+export function isOpenAiChatGptByokReturnPath(value: string): boolean {
+  return value === BYOK_PATH || ORGANIZATION_BYOK_PATH.test(value);
+}
+
+export function openAiChatGptConnectErrorUrl(returnPath: string, error: string): string {
+  const query = new URLSearchParams({ openai_error: error });
+  return `${returnPath}?${query.toString()}`;
 }
 
 /**

@@ -158,6 +158,7 @@ import { eq, and, isNull, inArray, or, sql, gt, desc, isNotNull, ne } from 'driz
 import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
+import { openAiChatGptConnectRequiredRoles } from '@/lib/auth/openai/chatgpt-connection';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import {
@@ -1389,7 +1390,8 @@ export const userRouter = createTRPCRouter({
             await assertOrganizationSso(ctx, input.organizationId);
             // The shared-services connection is an organization setting, so
             // membership alone is not enough to connect it.
-            if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
+            const requiredRoles = openAiChatGptConnectRequiredRoles(input.chatGptScope);
+            if (requiredRoles && !requiredRoles.includes(role)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Only an organization owner or admin can connect shared services.',

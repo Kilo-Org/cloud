@@ -53,6 +53,7 @@ import {
   openAiLinkFingerprintSchema,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import { isOpenAiChatGptByokReturnPath, openAiChatGptByokPath } from '@/lib/auth/openai/connect';
 import {
   guardNextAuthLogger,
   withScopedOpenAiNextAuthLogging,
@@ -86,14 +87,24 @@ const openAiLinkSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('link'), fingerprint: openAiLinkFingerprintSchema }),
   openAiConnectIntentSchema,
 ]);
-const oauthStartSchema = z.strictObject({
-  provider: oauthProviders,
-  id: attemptIdSchema,
-  returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth', 'link']),
-  linkFingerprint: openAiLinkFingerprintSchema.optional(),
-  openAiLink: openAiLinkSchema.optional(),
-});
+const oauthStartSchema = z
+  .strictObject({
+    provider: oauthProviders,
+    id: attemptIdSchema,
+    returnPath: z.string().refine(value => safeReturnPath(value) !== null),
+    mode: z.enum(['issue', 'reauth', 'link']),
+    linkFingerprint: openAiLinkFingerprintSchema.optional(),
+    openAiLink: openAiLinkSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.openAiLink?.kind === 'connect' && !isOpenAiChatGptByokReturnPath(value.returnPath)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['returnPath'],
+        message: 'Invalid ChatGPT BYOK return path',
+      });
+    }
+  });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
 type OAuthAttempt = Pick<
   OAuthStart,
@@ -725,9 +736,7 @@ async function runLegacyBrowserAttempt(
               return unavailable();
             openAiLink = { kind: 'connect', fingerprint, intentId: session.openAiIntentId };
             connectUserId = session.existingUserId;
-            returnPath = session.organizationId
-              ? `/organizations/${session.organizationId}/byok`
-              : '/byok';
+            returnPath = openAiChatGptByokPath(session.organizationId);
           }
         }
       }

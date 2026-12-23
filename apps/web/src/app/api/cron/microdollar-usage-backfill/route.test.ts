@@ -3,6 +3,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 import { backfillEstimate } from '@/lib/usage-backfill-telemetry';
 import { runUsageBackfill } from '@/lib/microdollar-usage-backfill';
+import { RUN_BUDGET_MS } from '@/lib/usage-backfill-pacing';
 import { GET, maxDuration } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -75,7 +76,7 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     }
   );
 
-  it('returns locked without running, estimating, or alerting when the lock is held', async () => {
+  it('allows a bounded handoff and skips without starting work when the lock stays held', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.mocked(withCronRunLock).mockResolvedValue({ locked: true });
 
@@ -86,14 +87,38 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     expect(withCronRunLock).toHaveBeenCalledWith(
       'microdollar-usage-backfill',
       expect.any(Number),
-      expect.any(Function)
+      expect.any(Function),
+      { waitMs: 20_000 }
     );
     const ttlMs = jest.mocked(withCronRunLock).mock.calls[0]?.[1];
     expect(ttlMs).toBeGreaterThan(maxDuration * 1000);
+    expect(20_000 + RUN_BUDGET_MS).toBeLessThan(maxDuration * 1000);
     expect(runUsageBackfill).not.toHaveBeenCalled();
     expect(backfillEstimate).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
     expect(lastLoggedEvent(logSpy)).toMatchObject({ event: 'summary', status: 'locked' });
+  });
+
+  it('reports acquisition time separately and honors a pause observed after the handoff', async () => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+    jest.mocked(withCronRunLock).mockImplementationOnce(async (_, __, run) => {
+      expect(runUsageBackfill).not.toHaveBeenCalled();
+      clock.mockReturnValue(17_000);
+      return { locked: false, value: await run() };
+    });
+    jest.mocked(runUsageBackfill).mockImplementationOnce(async () => {
+      clock.mockReturnValue(17_100);
+      return { status: 'paused' };
+    });
+    const response = await GET(request(validAuthorization));
+    expect(await response.json()).toEqual({ status: 'paused' });
+    expect(lastLoggedEvent(logSpy)).toMatchObject({
+      event: 'summary',
+      status: 'paused',
+      lockWaitMs: 7_000,
+      durationMs: 7_100,
+    });
   });
 
   it.each(['replication', 'replica_disabled', 'vacuum'])(

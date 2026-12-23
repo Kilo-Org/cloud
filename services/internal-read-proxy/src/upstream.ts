@@ -517,6 +517,31 @@ export function isClosingDelimiterQuote(
   // only when the gap between the two quotes is structural punctuation or a trailing `key=`/`key:`
   // assignment that opens a subsequent quoted value (not a quoted secret like `password: " hunter2"`
   // or base64 `password: " aGVsbG8="` after an unmatched quote).
+  const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
+  const openingQuotePrecededByFieldAssign = (): boolean => {
+    let i = matchIndex - 1;
+    while (i >= 0 && text[i] !== '\n' && text[i] !== '\r') {
+      if (text[i] === quote) {
+        let bs = 0;
+        while (i - 1 - bs >= 0 && text[i - 1 - bs] === '\\') bs += 1;
+        const matchesDepth =
+          (escapeDepth === 0 && bs % 2 === 0) ||
+          (escapeDepth === 1 && bs % 4 === 1) ||
+          (escapeDepth === 3 && bs % 8 === 3);
+        if (matchesDepth) {
+          let before = i - bs - 1;
+          while (before >= 0 && (text[before] === ' ' || text[before] === '\t')) before -= 1;
+          const prev = text[before];
+          return prev === '=' || prev === ':';
+        }
+        i -= bs + 1;
+        continue;
+      }
+      i -= 1;
+    }
+    return false;
+  };
+
   const nextQuote = findMatchingQuoteOnLine(text, afterQuote, quote, escapeDepth);
   if (nextQuote.kind === 'eol') {
     let lineEnd = afterQuote;
@@ -526,13 +551,15 @@ export function isClosingDelimiterQuote(
     const restOfLine = text.slice(afterQuote, lineEnd);
     return (
       INTER_FIELD_DELIMITERS_RE.test(restOfLine) ||
-      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine)
+      (openingQuotePrecededByFieldAssign() &&
+        /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(restOfLine))
     );
   }
   if (nextQuote.kind === 'capped') {
     const head = text.slice(afterQuote, afterQuote + 64);
     return (
-      /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head) ||
+      (openingQuotePrecededByFieldAssign() &&
+        /^[ \t]*[,;}\])]*[ \t]*[A-Za-z0-9_.-]+[ \t]*=[^=\s,;}\])]/.test(head)) ||
       (structuralAfterQuote && /^[ \t]*[,;}\])]+[ \t]*(?:[A-Za-z0-9_.-]+[ \t]*:|[[{])/.test(head))
     );
   }
@@ -544,7 +571,6 @@ export function isClosingDelimiterQuote(
   // subsequent lines for multiline values—have odd parity) from `password: " aGVsbG8="` /
   // `password: " aGVsbG8=" user="alice"` (nextQuote closes the value, so remaining quotes have
   // even parity).
-  const quoteLen = escapeDepth === 3 ? 4 : escapeDepth === 1 ? 2 : 1;
   const afterNextQuote = nextQuote.index + quoteLen;
   const otherQuote = quote === '"' ? "'" : '"';
   const countRemainingQuotes = (
@@ -557,8 +583,10 @@ export function isClosingDelimiterQuote(
     let i = start;
     while (i < scanLimit) {
       const ch = text[i];
-      if (stopAtNewline && (ch === '\n' || ch === '\r')) {
-        return { count, hitCap: false };
+      if (ch === '\n' || ch === '\r') {
+        if (stopAtNewline || count > 0) {
+          return { count, hitCap: false };
+        }
       }
       if (ch === '\\') {
         let bs = 0;
@@ -573,8 +601,8 @@ export function isClosingDelimiterQuote(
           i += bs + 1;
           continue;
         }
-        if (escapeDepth === 0 && after === otherQuote && bs % 2 === 0) {
-          if (count % 2 === 1) inOtherQuote = !inOtherQuote;
+        if (escapeDepth === 0 && after === otherQuote) {
+          if (bs % 2 === 0 && count % 2 === 1) inOtherQuote = !inOtherQuote;
           i += bs + 1;
           continue;
         }
@@ -587,7 +615,10 @@ export function isClosingDelimiterQuote(
           i > 0 &&
           /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
           (/[A-Za-z]/.test(text[i + 1] ?? '') ||
-            ((text[i - 1] === 's' || text[i - 1] === 'S') &&
+            (!inOtherQuote &&
+              (text[i - 1] === 's' || text[i - 1] === 'S') &&
+              i > 1 &&
+              /[A-Za-z]/.test(text[i - 2] ?? '') &&
               (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
         if (!isOtherApostrophe) inOtherQuote = !inOtherQuote;
         i += 1;
@@ -599,19 +630,25 @@ export function isClosingDelimiterQuote(
           i > 0 &&
           /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
           (/[A-Za-z]/.test(text[i + 1] ?? '') ||
-            ((text[i - 1] === 's' || text[i - 1] === 'S') &&
+            (count % 2 === 1 &&
+              (text[i - 1] === 's' || text[i - 1] === 'S') &&
+              i > 1 &&
+              /[A-Za-z]/.test(text[i - 2] ?? '') &&
               (i + 1 >= text.length || /[\s,.;:!?)\]}]/.test(text[i + 1] ?? ''))));
         if (!isApostrophe) count += 1;
       }
       i += 1;
     }
-    return { count, hitCap: i < text.length && text[i] !== '\n' && text[i] !== '\r' };
+    return {
+      count,
+      hitCap: i < text.length && (!stopAtNewline || (text[i] !== '\n' && text[i] !== '\r')),
+    };
   };
   const sameLine = countRemainingQuotes(afterNextQuote, true);
-  if (sameLine.count > 0) return sameLine.count % 2 === 1;
   if (sameLine.hitCap) return true;
+  if (sameLine.count > 0) return sameLine.count % 2 === 1;
   const multiLine = countRemainingQuotes(afterNextQuote, false);
-  return multiLine.count % 2 === 1 || (multiLine.count === 0 && multiLine.hitCap);
+  return multiLine.count % 2 === 1 || multiLine.hitCap;
 }
 
 export function skipConsumedSpanParity(

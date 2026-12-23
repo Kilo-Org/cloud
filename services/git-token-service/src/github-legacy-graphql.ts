@@ -1,7 +1,6 @@
 import {
   Kind,
   OperationTypeNode,
-  parse,
   valueFromASTUntyped,
   type ArgumentNode,
   type FieldNode,
@@ -12,6 +11,7 @@ import {
 } from 'graphql';
 import { z } from 'zod';
 import { decodePathnameIteratively } from './github-legacy-policy.js';
+import { parseGitHubGraphqlDocument } from './github-graphql-parse-cache.js';
 
 export type LegacyGitHubGraphqlFailureReason =
   | 'missing_graphql_body'
@@ -26,7 +26,6 @@ export type LegacyGitHubGraphqlDecision =
 /** Matches MAX_GITHUB_LEGACY_GRAPHQL_BYTES in @kilocode/worker-utils/scm-capability-contract. */
 export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 6 * 1024 * 1024;
 const MAX_GRAPHQL_QUERY_CHARS = 65_536;
-const MAX_GRAPHQL_TOKENS = 4096;
 const MAX_SELECTION_DEPTH = 32;
 const MAX_SELECTION_FIELDS = 512;
 const MAX_INPUT_INSPECTION_DEPTH = 16;
@@ -341,7 +340,7 @@ export function authorizeLegacyGitHubGraphql(
   if (!request.success) return deny('invalid_upstream_request');
 
   try {
-    const document = parse(request.data.query, { maxTokens: MAX_GRAPHQL_TOKENS });
+    const document = parseGitHubGraphqlDocument(request.data.query);
     const operations: OperationDefinitionNode[] = [];
     const fragments = new Map<string, FragmentDefinitionNode>();
     for (const definition of document.definitions) {

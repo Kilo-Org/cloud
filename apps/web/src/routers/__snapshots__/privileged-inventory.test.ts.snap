@@ -59,6 +59,7 @@ exports[`privileged inventory covers discovered route handlers the privileged ro
   "/admin/api/users/heuristic-analysis/grouped read -> rest.admin.users",
   "/admin/api/users/heuristic-analysis/raw read -> rest.admin.users",
   "/admin/api/users/payment-methods read -> rest.admin.users",
+  "/admin/api/users/search read -> rest.admin.users",
   "/api/auto-routing/mode read -> rest.autoRouting",
   "/api/auto-routing/mode write -> rest.autoRouting",
   "/api/claw/openclaw-export write -> rest.claw",

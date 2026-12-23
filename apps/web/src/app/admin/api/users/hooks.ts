@@ -12,18 +12,21 @@ type SearchUsersResponse = {
 };
 
 export function useSearchUsers(searchTerm: string) {
+  const trimmedSearchTerm = searchTerm.trim();
+
   return useQuery({
-    queryKey: ['search-users', searchTerm],
-    queryFn: async (): Promise<SearchUsersResponse> => {
+    queryKey: ['search-users', trimmedSearchTerm],
+    queryFn: async ({ signal }): Promise<SearchUsersResponse> => {
       const response = await adminFetch(
-        `/admin/api/users?search=${encodeURIComponent(searchTerm)}&limit=10`
+        `/admin/api/users/search?search=${encodeURIComponent(trimmedSearchTerm)}&limit=10`,
+        { signal }
       );
       if (!response.ok) {
         throw new Error('Failed to search users');
       }
       return response.json() as Promise<SearchUsersResponse>;
     },
-    enabled: searchTerm.trim().length > 0,
+    enabled: trimmedSearchTerm.length > 0,
     staleTime: 30000, // Cache results for 30 seconds
   });
 }

@@ -179,6 +179,35 @@ const UserListOutputSchema = z.object({
   ),
 });
 
+// Member ids visible for user labels, driven from the membership side so the
+// unfiltered preload joins by those ids instead of scanning `kilocode_users`
+// with a correlated visibility predicate per row.
+function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
+  const currentMembers = readDb
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .where(inArray(organization_memberships.organization_id, organizationIds));
+
+  const formerChildMembers = readDb
+    .select({ id: organization_membership_removals.kilo_user_id })
+    .from(organization_membership_removals)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
+    )
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: parentOrganizationsTable.id,
+        kiloUserId: organization_membership_removals.kilo_user_id,
+      })
+    )
+    .where(inArray(organization_membership_removals.organization_id, organizationIds));
+
+  return currentMembers.union(formerChildMembers);
+}
+
 function orgUserLabelVisibility(organizationIds: string[]) {
   const currentMembership = readDb
     .select({ one: sql`1` })
@@ -751,19 +780,27 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       if (allowedIds !== undefined && allowedIds.length === 0) return { users: [] };
 
-      const rows = await readDb
-        .select({
-          id: kilocode_users.id,
-          name: kilocode_users.google_user_name,
-          email: kilocode_users.google_user_email,
-        })
-        .from(kilocode_users)
-        .where(
-          allowedIds === undefined
-            ? visibility
-            : and(inArray(kilocode_users.id, allowedIds), visibility)
-        )
-        .limit(MAX_USER_LABEL_LOOKUP_IDS);
+      const columns = {
+        id: kilocode_users.id,
+        name: kilocode_users.google_user_name,
+        email: kilocode_users.google_user_email,
+      };
+      let rows: { id: string; name: string; email: string }[];
+      if (allowedIds === undefined) {
+        const visibleMembers =
+          orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
+        rows = await readDb
+          .select(columns)
+          .from(visibleMembers)
+          .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
+          .limit(MAX_USER_LABEL_LOOKUP_IDS);
+      } else {
+        rows = await readDb
+          .select(columns)
+          .from(kilocode_users)
+          .where(and(inArray(kilocode_users.id, allowedIds), visibility))
+          .limit(MAX_USER_LABEL_LOOKUP_IDS);
+      }
 
       const usersById = new Map(
         rows.map(r => [

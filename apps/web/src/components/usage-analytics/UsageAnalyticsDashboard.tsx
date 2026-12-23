@@ -158,6 +158,10 @@ type ResolvedOrgUser = {
 const EMPTY_RESOLVED_USERS: ResolvedOrgUser[] = [];
 const EMPTY_USER_IDS: string[] = [];
 
+function identityLabelFor(value: string): string {
+  return value;
+}
+
 const METRIC_OPTIONS: MetricKey[] = [
   'cost',
   'requests',
@@ -500,7 +504,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
 
   const hasActiveUserFilters = filters.userIds.length > 0 || filters.excludedUserIds.length > 0;
   const shouldPreloadOrgUsers =
-    userResolutionOrgIds.length > 0 && (isOrgWideView || hasActiveUserFilters);
+    showDetailedUsage && userResolutionOrgIds.length > 0 && (isOrgWideView || hasActiveUserFilters);
 
   // Preload visible org members in parallel with the usage queries so charts
   // and filters do not wait for userBreakdown/tableData to resolve before
@@ -509,11 +513,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     enabled: shouldPreloadOrgUsers,
   });
   const preloadedUsers = preloadOrgUsersQuery.data?.users ?? EMPTY_RESOLVED_USERS;
-  const preloadSettled =
-    !shouldPreloadOrgUsers ||
-    preloadOrgUsersQuery.isSuccess === true ||
-    preloadOrgUsersQuery.isError === true ||
-    preloadOrgUsersQuery.isLoading === false;
+  const preloadSettled = !shouldPreloadOrgUsers || preloadOrgUsersQuery.isPending === false;
   const preloadedUserIds = useMemo(
     () => new Set(preloadedUsers.map(user => user.id)),
     [preloadedUsers]
@@ -525,13 +525,19 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   );
   const missingFilterUserIds = useMemo(
     () =>
-      preloadSettled && userResolutionOrgIds.length > 0
+      showDetailedUsage && preloadSettled && userResolutionOrgIds.length > 0
         ? filterUserIds.filter(id => !preloadedUserIds.has(id))
         : EMPTY_USER_IDS,
-    [preloadSettled, userResolutionOrgIds.length, filterUserIds, preloadedUserIds]
+    [
+      showDetailedUsage,
+      preloadSettled,
+      userResolutionOrgIds.length,
+      filterUserIds,
+      preloadedUserIds,
+    ]
   );
   const filterFallbackQuery = useResolveOrgUsers(userResolutionOrgIds, missingFilterUserIds, {
-    enabled: preloadSettled && missingFilterUserIds.length > 0,
+    enabled: showDetailedUsage && preloadSettled && missingFilterUserIds.length > 0,
   });
   const outerResolvedUsers = useMemo(() => {
     const fallbackUsers = filterFallbackQuery.data?.users;
@@ -1160,22 +1166,30 @@ function UsageDetailedReport({
   const featureLabelFor = useCallback((value: string) => humanize(value), []);
   const modeLabelFor = useCallback((value: string) => humanize(value), []);
   const projectLabelFor = useCallback((value: string) => labelForProjectValue(value), []);
-  const labelForDimensionValue = useCallback(
+  const userDimensionLabelFor = useMemo(
+    () => (userResolutionOrgIds.length > 0 ? userLabelFor : identityLabelFor),
+    [userResolutionOrgIds.length, userLabelFor]
+  );
+  const seriesLabelFor = useMemo(() => {
+    if (!splitByDimension) return undefined;
+    if (splitByDimension === 'user') return userDimensionLabelFor;
+    if (splitByDimension === 'feature') return featureLabelFor;
+    if (splitByDimension === 'mode') return modeLabelFor;
+    if (splitByDimension === 'project') return projectLabelFor;
+    return identityLabelFor;
+  }, [splitByDimension, userDimensionLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]);
+  const tableUserLabelFor = tableGroupBy.includes('user')
+    ? userDimensionLabelFor
+    : identityLabelFor;
+  const tableLabelForDimensionValue = useCallback(
     (dim: Dimension, value: string): string => {
-      if (dim === 'user' && userResolutionOrgIds.length > 0) return userLabelFor(value);
+      if (dim === 'user') return tableUserLabelFor(value);
       if (dim === 'feature') return featureLabelFor(value);
       if (dim === 'mode') return modeLabelFor(value);
       if (dim === 'project') return projectLabelFor(value);
       return value;
     },
-    [userResolutionOrgIds, userLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
-  );
-  const seriesLabelFor = useMemo(
-    () =>
-      splitByDimension
-        ? (value: string) => labelForDimensionValue(splitByDimension, value)
-        : undefined,
-    [splitByDimension, labelForDimensionValue]
+    [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
   );
 
   const tableColumns: UsageTableColumn[] = useMemo(() => {
@@ -1208,13 +1222,13 @@ function UsageDetailedReport({
           const dims = (row.dimensions as Record<string, string>) ?? {};
           const rawVal = dims[d];
           if (rawVal == null || (d !== 'project' && rawVal === '')) return '—';
-          return labelForDimensionValue(d, rawVal);
+          return tableLabelForDimensionValue(d, rawVal);
         },
         sortAccessor: row => {
           const dims = (row.dimensions as Record<string, string>) ?? {};
           const rawVal = dims[d];
           if (rawVal == null || (d !== 'project' && rawVal === '')) return '';
-          return labelForDimensionValue(d, rawVal);
+          return tableLabelForDimensionValue(d, rawVal);
         },
       })),
       {
@@ -1247,7 +1261,7 @@ function UsageDetailedReport({
       },
     ];
     return cols;
-  }, [granularity, period, tableGroupBy, labelForDimensionValue, costSource]);
+  }, [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]);
 
   const tableRows = useMemo(() => {
     return (tableData?.rows ?? []).map((row, idx) => ({
@@ -1271,9 +1285,9 @@ function UsageDetailedReport({
       granularity,
       period,
       costSource,
-      labelForDimensionValue,
+      labelForDimensionValue: tableLabelForDimensionValue,
     });
-  }, [tableData, tableGroupBy, granularity, period, costSource, labelForDimensionValue]);
+  }, [tableData, tableGroupBy, granularity, period, costSource, tableLabelForDimensionValue]);
 
   const usageDashboardState = resolveUsageDashboardState({
     period,

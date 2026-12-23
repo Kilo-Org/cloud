@@ -3,6 +3,7 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 
 const mockEmptyFilters = {
@@ -20,6 +21,8 @@ const mockEmptyFilters = {
   excludedProjects: [],
 };
 
+type MockFilters = { [K in keyof typeof mockEmptyFilters]: string[] };
+
 const mockRefetchSummary = jest.fn();
 const mockRefetchTimeseries = jest.fn();
 const mockRefetchFeature = jest.fn();
@@ -32,6 +35,31 @@ const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
+let mockDashboardFilters: MockFilters = mockEmptyFilters;
+let mockDashboardGroupBy: 'none' | 'user' = 'none';
+let mockDashboardUsageView:
+  | 'ai-usage'
+  | 'overview'
+  | 'feature-adoption'
+  | 'compute'
+  | 'spend-alerts' = 'ai-usage';
+let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
+let mockTableData:
+  | {
+      rows: {
+        datetime: string;
+        dimensions: Record<string, string>;
+        costMicrodollars: number;
+        requestCount: number;
+        inputTokens: number;
+        outputTokens: number;
+        cacheWriteTokens: number;
+        cacheHitTokens: number;
+        errorCount: number;
+      }[];
+    }
+  | undefined;
+let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
 
 const mockPanelRenders = {
   summary: 0,
@@ -180,6 +208,7 @@ jest.mock('./hooks', () => {
       }
       return {
         ...query(),
+        data: mockUserBreakdown,
         isError: mockErrors.user,
         error: mockQueryErrors.user,
         refetch: mockRefetchUser,
@@ -193,6 +222,7 @@ jest.mock('./hooks', () => {
     }),
     useUsageTable: () => ({
       ...query(),
+      data: mockTableData,
       isError: mockErrors.table,
       error: mockQueryErrors.table,
       refetch: mockRefetchTable,
@@ -210,11 +240,11 @@ jest.mock('./useUsageDashboardState', () => {
         granularity: 'day',
         costSource: 'market',
         chartMetric: 'cost',
-        filters: mockEmptyFilters,
-        groupBy: 'none',
+        filters: mockDashboardFilters,
+        groupBy: mockDashboardGroupBy,
         personalView: 'personal-only',
         orgScope: 'org-1',
-        usageView: 'ai-usage',
+        usageView: mockDashboardUsageView,
       },
       setState: jest.fn(),
     }),
@@ -316,7 +346,8 @@ jest.mock('@/components/ui/sheet', () => {
 });
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('@/components/usage/UsageTableBase', () => ({
-  UsageTableBase: () => {
+  UsageTableBase: (props: { columns: UsageTableColumn[]; data: UsageTableRow[] }) => {
+    mockLastTableProps = props;
     mockPanelRenders.table += 1;
     return null;
   },
@@ -371,7 +402,13 @@ beforeEach(() => {
   ]) {
     fn.mockReset();
   }
-  mockResolveOrgUsers.mockReturnValue({ data: undefined });
+  mockResolveOrgUsers.mockReturnValue({ data: undefined, isPending: true });
+  mockDashboardFilters = { ...mockEmptyFilters };
+  mockDashboardGroupBy = 'none';
+  mockDashboardUsageView = 'ai-usage';
+  mockUserBreakdown = undefined;
+  mockTableData = undefined;
+  mockLastTableProps = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
@@ -458,6 +495,129 @@ describe('UsageAnalyticsDashboard error state', () => {
         ([, userIds, options]) => userIds === undefined || options?.enabled === false
       )
     ).toBe(true);
+  });
+
+  it.each([
+    { usageView: 'compute', organizationPlan: 'teams' },
+    { usageView: 'spend-alerts', organizationPlan: 'teams' },
+    { usageView: 'overview', organizationPlan: 'enterprise' },
+    { usageView: 'feature-adoption', organizationPlan: 'enterprise' },
+  ] as const)(
+    'does not preload user labels on the $usageView view',
+    ({ usageView, organizationPlan }) => {
+      mockDashboardUsageView = usageView;
+      mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+      mockTableData = {
+        rows: [
+          {
+            datetime: '2026-12-01T00:00:00.000Z',
+            dimensions: { user: 'user-2' },
+            costMicrodollars: 1,
+            requestCount: 1,
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheWriteTokens: 0,
+            cacheHitTokens: 0,
+            errorCount: 0,
+          },
+        ],
+      };
+
+      renderToStaticMarkup(renderDashboard({ ...ORG_PROPS, organizationPlan }));
+
+      expect(
+        mockResolveOrgUsers.mock.calls.some(
+          ([, userIds, options]) => userIds === undefined && options?.enabled !== false
+        )
+      ).toBe(false);
+      expect(
+        mockResolveOrgUsers.mock.calls.every(([, , options]) => options?.enabled === false)
+      ).toBe(true);
+    }
+  );
+
+  it('waits for a pending preload before requesting user labels', () => {
+    mockDashboardFilters = { ...mockEmptyFilters, userIds: ['user-1'] };
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-2' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: undefined, isPending: true, isLoading: false }
+          : { data: undefined, isPending: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const preloadCall = mockResolveOrgUsers.mock.calls.find(([, userIds]) => userIds === undefined);
+    expect(preloadCall?.[2]).toEqual({ enabled: true });
+    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined
+    );
+    expect(targetedCalls.length).toBeGreaterThan(0);
+    for (const [, userIds, options] of targetedCalls) {
+      expect(options?.enabled).toBe(false);
+      expect(userIds).toEqual([]);
+    }
+  });
+
+  it('renders preloaded user labels without enabling a fallback lookup', () => {
+    mockDashboardGroupBy = 'user';
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-1' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockUserBreakdown = { breakdown: [{ key: 'user-1', value: 1 }] };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? {
+              data: { users: [{ id: 'user-1', name: 'Alice', email: 'alice@example.test' }] },
+              isPending: false,
+              isSuccess: true,
+            }
+          : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const targetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined
+    );
+    expect(targetedCalls.length).toBeGreaterThan(0);
+    for (const [, userIds, options] of targetedCalls) {
+      expect(userIds).toEqual([]);
+      expect(options?.enabled).toBe(false);
+    }
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
   });
 
   it('does not re-render unaffected panels when one usage query settles', async () => {

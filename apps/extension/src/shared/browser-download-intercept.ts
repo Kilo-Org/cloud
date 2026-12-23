@@ -172,7 +172,7 @@ export const downloadResponsePause = (
 };
 
 /** The disposition's own type: the token before the first `;`, lower-cased. `filename="attachment.pdf"` is not it. */
-const dispositionOf = (disposition: string | undefined): string | undefined => {
+export const dispositionOf = (disposition: string | undefined): string | undefined => {
   const [type] = (disposition ?? '').split(';');
   const trimmed = type?.trim().toLowerCase() ?? '';
 

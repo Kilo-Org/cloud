@@ -96,21 +96,18 @@ export function createMarkdownParseCache(
 function deepFreeze(tree: MarkdownParseTree): void {
   if (!tree || typeof tree !== 'object' || ArrayBuffer.isView(tree)) return;
 
+  const visited = new WeakSet<object>();
   const stack: object[] = [tree];
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current || typeof current !== 'object') continue;
-    if (ArrayBuffer.isView(current) || Object.isFrozen(current)) continue;
+    if (ArrayBuffer.isView(current) || visited.has(current)) continue;
+    visited.add(current);
 
-    Object.freeze(current);
+    if (!Object.isFrozen(current)) Object.freeze(current);
     for (const key of Object.keys(current)) {
       const value = (current as Record<string, unknown>)[key];
-      if (
-        value &&
-        typeof value === 'object' &&
-        !ArrayBuffer.isView(value) &&
-        !Object.isFrozen(value)
-      ) {
+      if (value && typeof value === 'object' && !ArrayBuffer.isView(value) && !visited.has(value)) {
         stack.push(value);
       }
     }

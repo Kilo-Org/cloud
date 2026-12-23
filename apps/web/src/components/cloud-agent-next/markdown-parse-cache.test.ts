@@ -155,6 +155,20 @@ describe('createMarkdownParseCache', () => {
     expect(Object.isFrozen(bytes)).toBe(false);
   });
 
+  it('freezes mutable descendants of nodes that were already frozen on admission', () => {
+    const cache = createMarkdownParseCache();
+    const nested = { type: 'nested' };
+    const frozenBranch = Object.freeze({ type: 'frozen', children: [nested] });
+    const root = { type: 'root', branch: frozenBranch };
+
+    cache.set('pre-frozen', root as unknown as MarkdownParseTree);
+
+    expect(Object.isFrozen(root)).toBe(true);
+    expect(Object.isFrozen(frozenBranch)).toBe(true);
+    expect(Object.isFrozen(frozenBranch.children)).toBe(true);
+    expect(Object.isFrozen(nested)).toBe(true);
+  });
+
   it('does not freeze entries when maxEntries is zero or the source is oversized', () => {
     const disabled = createMarkdownParseCache({ maxEntries: 0, maxSourceUnits: 100 });
     const disabledTree = parseNode('disabled');

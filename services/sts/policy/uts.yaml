@@ -1,6 +1,6 @@
 # The UTS mint Worker (services/uts/wrangler.jsonc: `uts`, binding STS as caller `uts`). Its
 # sign-in, device grant, mail and attestation readers live in
-# /workloads/uts (services/uts/src/secrets.ts); in production the five names that duplicate a Web
+# /workloads/uts (services/uts/src/secrets.ts); in production the six names that duplicate a Web
 # credential alias the one canonical /shared row instead of holding a second copy. The login
 # rotation job has its own policy; its credentials are never part of this bundle. The local config
 # binds no deployed STS.

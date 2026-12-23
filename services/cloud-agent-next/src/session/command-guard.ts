@@ -479,16 +479,9 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
       prefix => `sort*${sep}${prefix}`
     ),
     ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `find*${sep}${prefix}`),
-    ...[
-      "'-e*",
-      '"-e*',
-      "'-o*",
-      '"-o*',
-      "'-d*",
-      '"-d*',
-      "'-f*",
-      '"-f*',
-    ].map(prefix => `find*${sep}${prefix}`),
+    ...["'-e*", '"-e*', "'-o*", '"-o*', "'-d*", '"-d*', "'-f*", '"-f*'].map(
+      prefix => `find*${sep}${prefix}`
+    ),
     `find*${sep}-*''*`,
     `find*${sep}-*""*`,
     `find*${sep}$*`,

@@ -1790,7 +1790,8 @@ test('the build job installs the web closure and validates fast build invariants
   );
   const build = job.steps.find(step => step.name === 'Build application');
   assert.match(build.run, /check-admin-allowed-networks\.ts/, 'checks admin network policy');
-  assert.match(build.run, /git-lfs\.github\.com\/spec\/v1/, 'verifies LFS pointer');
+  assert.match(build.run, /kilo-anim\.mp4/, 'verifies kilo-anim.mp4 LFS pointer');
+  assert.match(build.run, /git-lfs/, 'verifies Git LFS pointer format');
   assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
   assert.equal(job.env.CI_SKIP_SENTRY, '1');
   assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');

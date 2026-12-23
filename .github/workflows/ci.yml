@@ -1443,11 +1443,21 @@ jobs:
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
           NODE_ENV: production
+          VERCEL: '1'
           VERCEL_ENV: production
+          ADMIN_ALLOWED_NETWORKS: '10.0.0.0/8'
         run: |
           set -euo pipefail
           pnpm --filter web script src/scripts/check-admin-allowed-networks.ts
-          grep -q '^version https://git-lfs.github.com/spec/v1$' apps/web/public/benefits/focus-on-fun.mp4
+          node -e "
+            const { readFileSync, statSync } = require('node:fs');
+            const p = 'apps/web/public/kilo-anim.mp4';
+            const st = statSync(p);
+            if (st.size < 1024) {
+              const m = readFileSync(p, 'utf8').match(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize (\d+)\s*$/);
+              if (!m || Number(m[1]) < 1024) throw new Error(p + ' is not a valid Git LFS pointer');
+            }
+          "
 
       - name: Write check cache marker
         if: >-

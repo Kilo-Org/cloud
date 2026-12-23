@@ -32,18 +32,13 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Checkout code (full history for scheduled scan)
-        if: github.event_name == 'schedule'
+      # Native TruffleHog runs directly on the host so it reads Blacksmith's
+      # local git mirror without `dissociate: true` (avoiding the ~30s copy
+      # Docker required) and without shallow-graft history truncation.
+      - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           fetch-depth: 0
-          persist-credentials: false
-
-      - name: Checkout code (shallow diff scan)
-        if: github.event_name != 'schedule'
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        with:
-          fetch-depth: 2
           persist-credentials: false
 
       - name: Setup Node
@@ -117,6 +112,7 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: '1'
         run: |
           trufflehog git file://. \
+            --no-update \
             --results=verified,unknown \
             --fail \
             --exclude-paths=.github/trufflehog-exclude-paths.txt
@@ -126,13 +122,13 @@ jobs:
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_COMMITS: ${{ github.event.pull_request.commits }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           base=""
+          head_ref="HEAD"
           if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
             if [ -n "$MERGE_GROUP_BASE_SHA" ] && [ "$MERGE_GROUP_BASE_SHA" = "$MERGE_GROUP_HEAD_SHA" ]; then
               echo "Empty merge_group diff; nothing to scan."
@@ -140,44 +136,33 @@ jobs:
             fi
             base="$MERGE_GROUP_BASE_SHA"
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-            base=$(git rev-parse HEAD^1)
-            # Fetch PR branch history up to merge-base so multi-commit PRs scan every commit.
-            depth=$(( ${PR_COMMITS:-1} + 2 ))
-            if [ "$depth" -gt 2 ] && [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --no-tags --depth="$depth" origin "$GITHUB_SHA" 2>/dev/null || git fetch --no-tags --unshallow 2>/dev/null || true
-            fi
+            # On PR merge commits, scan the PR branch commits from merge-base to
+            # HEAD^2 so TruffleHog's timestamp-ordered walker never truncates PR
+            # commits when main has a newer timestamp than HEAD^2.
+            head_ref=$(git rev-parse HEAD^2)
+            base=$(git merge-base HEAD^1 "$head_ref")
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             base="$PR_BASE_SHA"
           else
             base="$PUSH_BEFORE_SHA"
           fi
 
-          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
-            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$base" 2>/dev/null || true
-            fi
-            if ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-              git fetch --no-tags --unshallow 2>/dev/null || true
-            fi
-          fi
-
-          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-            if [ "$(git rev-parse "$base")" = "$(git rev-parse HEAD)" ]; then
-              echo "Base equals HEAD; nothing to scan."
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git merge-base --is-ancestor "$base" "$head_ref" 2>/dev/null; then
+            if [ "$(git rev-parse "$base")" = "$(git rev-parse "$head_ref")" ]; then
+              echo "Base equals head; nothing to scan."
               exit 0
             fi
             trufflehog git file://. \
+              --no-update \
               --since-commit "$base" \
-              --branch HEAD \
+              --branch "$head_ref" \
               --results=verified,unknown \
               --fail \
               --exclude-paths=.github/trufflehog-exclude-paths.txt
           else
             # Fail closed: scan full history if base commit is unavailable.
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --no-tags --unshallow
-            fi
             trufflehog git file://. \
+              --no-update \
               --results=verified,unknown \
               --fail \
               --exclude-paths=.github/trufflehog-exclude-paths.txt

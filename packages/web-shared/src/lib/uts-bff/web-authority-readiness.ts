@@ -71,7 +71,8 @@ export async function withWebAuthorityReadiness<T>(
   const subjectOutboxCheck = allowed?.subject
     ? sql`OR EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} q
-        WHERE q.subject = ${allowed.subject}
+        WHERE q.stream = 'user'
+          AND q.subject = ${allowed.subject}
           AND NOT ${retiredWebAuthorityRow('q')}
       )`
     : sql``;

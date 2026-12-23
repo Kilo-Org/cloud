@@ -480,7 +480,7 @@ describe('named organization policy storage', () => {
     const before = await listNamedOrganizationPolicies(access);
     const audit = await namedAudit(organizationId);
     expect(before.policies).toEqual([
-      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: true }),
+      expect.objectContaining({ id: policy.id, schema_version: 2, compatible: false }),
     ]);
     expect(before.policies[0]).not.toHaveProperty('document');
     const fetched = await getNamedOrganizationPolicy(access, policy.id);

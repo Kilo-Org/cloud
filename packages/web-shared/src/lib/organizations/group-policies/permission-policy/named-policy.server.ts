@@ -710,7 +710,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       };
     const attachments = await readAttachments(tx, organizationId);
     const rows = await tx
-      .select(policyMetadataColumns)
+      .select({ ...policyMetadataColumns, document: organization_named_policies.document })
       .from(organization_named_policies)
       .where(eq(organization_named_policies.organization_id, organizationId))
       .orderBy(asc(organization_named_policies.name), asc(organization_named_policies.id));
@@ -726,11 +726,18 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
       organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
       policyRevision,
-      policies: rows.map(row => ({
-        ...row,
-        compatible: row.schema_version === NAMED_POLICY_V2_SCHEMA_VERSION,
-        attachments: scopes.get(row.id) ?? [],
-      })),
+      policies: rows.map(row => {
+        const { document, ...metadata } = row;
+        const parsed = parseActiveStoredPolicy({
+          kind: metadata.kind,
+          document,
+          schema_version: metadata.schema_version,
+        });
+        const policyAttachments = scopes.get(row.id) ?? [];
+        return parsed
+          ? { ...metadata, compatible: true as const, attachments: policyAttachments }
+          : { ...metadata, compatible: false as const, attachments: policyAttachments };
+      }),
     };
   }, snapshot);
 }

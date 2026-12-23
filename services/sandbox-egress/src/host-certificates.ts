@@ -86,10 +86,16 @@ export async function createProxyAuthority(runtimePath: string): Promise<HostTls
 export async function createHostCertificates(
   runtimePath: string,
   authority: HostTlsMaterial,
-  limits: { cachedHosts?: number; pendingHosts?: number; now?: () => number } = {}
+  limits: {
+    cachedHosts?: number;
+    pendingHosts?: number;
+    signingConcurrency?: number;
+    now?: () => number;
+  } = {}
 ) {
   const maxCachedHosts = limits.cachedHosts ?? 128;
   const maxPendingHosts = limits.pendingHosts ?? 8;
+  const maxConcurrentSignings = Math.max(1, Math.floor(limits.signingConcurrency ?? 2));
   const now = limits.now ?? Date.now;
   const directory = await mkdtemp(join(runtimePath, 'tls-'));
   const run = openssl(directory);
@@ -112,44 +118,64 @@ export async function createHostCertificates(
     const privateKey = await readFile(join(directory, 'leaf.key'), 'utf8');
     const cached = new Map<string, { material: HostTlsMaterial; renewAt: number }>();
     const pending = new Map<string, Promise<HostTlsMaterial>>();
+    const signingQueue: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    let activeSignings = 0;
     let closed = false;
+    function acquireSigningSlot() {
+      if (activeSignings < maxConcurrentSignings) {
+        activeSignings += 1;
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) => signingQueue.push({ resolve, reject }));
+    }
+    function releaseSigningSlot() {
+      const next = signingQueue.shift();
+      if (next) next.resolve();
+      else activeSignings -= 1;
+    }
     async function issue(host: string) {
-      // OpenSSL 3.0 sets explicit validity dates through `ca`. Each signing process
-      // gets its own temporary database so parallel requests cannot share its state.
-      const signingDirectory = await mkdtemp(join(directory, 'sign-'));
+      await acquireSigningSlot();
       try {
-        await writeFile(join(signingDirectory, 'index'), '', { mode: 0o600 });
-        await writeFile(
-          join(signingDirectory, 'leaf.ext'),
-          [
-            'basicConstraints=critical,CA:FALSE',
-            'keyUsage=critical,digitalSignature',
-            'extendedKeyUsage=serverAuth',
-            'authorityKeyIdentifier=keyid,issuer',
-            'subjectAltName=DNS:' + host,
-          ].join('\n'),
-          { mode: 0o600 }
-        );
-        const issuedAt = now();
-        const { stdout } = await openssl(signingDirectory)([
-          'ca',
-          '-config',
-          '../leaf-ca.cnf',
-          '-batch',
-          '-notext',
-          '-rand_serial',
-          '-in',
-          '../leaf.csr',
-          '-startdate',
-          asn1Time(issuedAt - LEAF_BACKDATE_MS),
-          '-enddate',
-          asn1Time(issuedAt + LEAF_LIFETIME_MS),
-          '-extfile',
-          'leaf.ext',
-        ]);
-        return { certificate: stdout, privateKey };
+        if (closed) throw new Error('Host TLS authority closed');
+        // OpenSSL 3.0 sets explicit validity dates through `ca`. Each signing process
+        // gets its own temporary database so parallel requests cannot share its state.
+        const signingDirectory = await mkdtemp(join(directory, 'sign-'));
+        try {
+          await writeFile(join(signingDirectory, 'index'), '', { mode: 0o600 });
+          await writeFile(
+            join(signingDirectory, 'leaf.ext'),
+            [
+              'basicConstraints=critical,CA:FALSE',
+              'keyUsage=critical,digitalSignature',
+              'extendedKeyUsage=serverAuth',
+              'authorityKeyIdentifier=keyid,issuer',
+              'subjectAltName=DNS:' + host,
+            ].join('\n'),
+            { mode: 0o600 }
+          );
+          const issuedAt = now();
+          const { stdout } = await openssl(signingDirectory)([
+            'ca',
+            '-config',
+            '../leaf-ca.cnf',
+            '-batch',
+            '-notext',
+            '-rand_serial',
+            '-in',
+            '../leaf.csr',
+            '-startdate',
+            asn1Time(issuedAt - LEAF_BACKDATE_MS),
+            '-enddate',
+            asn1Time(issuedAt + LEAF_LIFETIME_MS),
+            '-extfile',
+            'leaf.ext',
+          ]);
+          return { certificate: stdout, privateKey };
+        } finally {
+          await rm(signingDirectory, { recursive: true, force: true });
+        }
       } finally {
-        await rm(signingDirectory, { recursive: true, force: true });
+        releaseSigningSlot();
       }
     }
     return {
@@ -159,7 +185,14 @@ export async function createHostCertificates(
         if (closed) throw new Error('Host TLS authority closed');
         const existing = cached.get(host);
         // A leaf lasts two days; renew it after one so a long-lived proxy never serves an expired one.
-        if (existing && existing.renewAt > now()) return existing.material;
+        if (existing) {
+          if (existing.renewAt > now()) {
+            cached.delete(host);
+            cached.set(host, existing);
+            return existing.material;
+          }
+          cached.delete(host);
+        }
         const current = pending.get(host);
         if (current) return current;
         if (pending.size >= maxPendingHosts) throw new Error('Host TLS signing busy');
@@ -167,12 +200,15 @@ export async function createHostCertificates(
         pending.set(host, signing);
         try {
           const material = await signing;
-          cached.delete(host);
-          if (cached.size >= maxCachedHosts) {
-            const oldest = cached.keys().next().value;
-            if (oldest) cached.delete(oldest);
+          if (!closed && maxCachedHosts > 0) {
+            cached.delete(host);
+            while (cached.size >= maxCachedHosts) {
+              const oldest = cached.keys().next().value;
+              if (!oldest) break;
+              cached.delete(oldest);
+            }
+            cached.set(host, { material, renewAt: now() + LEAF_RENEW_MS });
           }
-          cached.set(host, { material, renewAt: now() + LEAF_RENEW_MS });
           return material;
         } finally {
           pending.delete(host);
@@ -180,6 +216,9 @@ export async function createHostCertificates(
       },
       async close() {
         closed = true;
+        for (const waiter of signingQueue.splice(0)) {
+          waiter.reject(new Error('Host TLS authority closed'));
+        }
         await Promise.allSettled(pending.values());
         cached.clear();
         await rm(directory, { recursive: true, force: true });

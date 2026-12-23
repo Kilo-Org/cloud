@@ -11,6 +11,7 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
@@ -247,6 +248,10 @@ afterEach(() => {
 });
 
 describe('head', () => {
+  it('keeps the Worker-local head age bound as an alias of the shared contract', () => {
+    expect(FEED_HEAD_MAX_SERVED_AGE_MS).toBe(UTS_FEED_HEAD_MAX_SERVED_AGE_MS);
+  });
+
   it('reads feed 0 and serves the cached head without another read', async () => {
     const reads = feedReads([okHead('head-0'), okHead('head-1')]);
     expect(await head(reads.binding)).toMatchObject({
@@ -259,7 +264,7 @@ describe('head', () => {
   });
 
   it('reads feed 1 when feed 0 fails, is unavailable, or answers a stale head', async () => {
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       resetFeedFailures();
       await caches.default.delete(feedCacheKey(config, 'head'));
@@ -296,7 +301,7 @@ describe('head', () => {
     expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
     expect(reads.calls).toEqual(['head 1']);
 
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       freshIsolateAt(1);
       const failedOver = feedReads([okHead('head-0'), first]);
@@ -489,7 +494,7 @@ describe('head', () => {
     [
       'stale',
       () => {
-        const issuedAt = nowSeconds() - Math.ceil(FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
+        const issuedAt = nowSeconds() - Math.ceil(UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
         return { status: 'ok', head: jws('stale-late', issuedAt), listHash, issuedAt };
       },
     ],

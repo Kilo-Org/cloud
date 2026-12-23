@@ -30,6 +30,8 @@ import {
   RevocationListWireSchema,
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
+  UTS_FEED_HEAD_AGE_HEADER,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_KID_PREFIX,
   UTS_FEED_READ_SCOPE,
   UtsBootstrapWireSchema,
@@ -153,11 +155,11 @@ async function admitted() {
     const head = await get('/revocation/head', headers);
     const text = new TextDecoder().decode(head.body);
     const opened = await openHead(text);
-    const age = Number(head.response.headers.get('kilo-feed-head-age'));
+    const age = Number(head.response.headers.get(UTS_FEED_HEAD_AGE_HEADER));
     log(
       `${workload}: head 200, verifies under a feed key`,
       { kid: opened.kid, bytes: head.body.byteLength, headAge: age, ms: head.ms },
-      head.response.status === 200 && age <= 20
+      head.response.status === 200 && age <= UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000
     );
     const list = await get(`/revocation/list/${opened.list_hash}`, headers);
     const hash = createHash('sha256').update(list.body).digest('base64url');
@@ -180,7 +182,7 @@ async function admitted() {
       {
         keys: UtsJwksSchema.parse(body.jwks).keys.length,
         keyAges: body.key_ages,
-        headAge: Number(boot.response.headers.get('kilo-feed-head-age')),
+        headAge: Number(boot.response.headers.get(UTS_FEED_HEAD_AGE_HEADER)),
         bytes: boot.body.byteLength,
         ms: boot.ms,
       },

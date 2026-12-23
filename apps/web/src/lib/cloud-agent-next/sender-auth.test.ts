@@ -119,7 +119,7 @@ describe('Cloud Agent Next Web sender', () => {
     ['health', client => client.health(), null, false, false],
   ] satisfies [
     string,
-    (client: Trpc.CloudAgentNextClient) => Promise<unknown>,
+    (client: TrpcType.CloudAgentNextClient) => Promise<unknown>,
     string | null,
     boolean,
     boolean,

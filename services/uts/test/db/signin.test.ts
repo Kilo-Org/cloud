@@ -807,6 +807,238 @@ describe('passkey registration', () => {
   });
 });
 
+describe('tier A gate pass', () => {
+  const insertTierACode = async (
+    accountId: string,
+    address: 'current' | 'new',
+    emailHash: Buffer,
+    codeHash: Buffer
+  ) => {
+    const result = await owner.query<{ id: string }>(
+      `INSERT INTO uts.email_codes (purpose, account_id, address, email_hash, code_hash, expires_at)
+       VALUES ('tier_a', $1, $2, $3, $4, now() + interval '10 minutes')
+       RETURNING id`,
+      [accountId, address, emailHash, codeHash]
+    );
+    return result.rows[0].id;
+  };
+
+  const codesOf = (accountId: string) =>
+    owner.query<{
+      id: string;
+      address: string;
+      status: string;
+      attempts: number;
+      consumed: boolean;
+    }>(
+      `SELECT id, address, status, attempts, consumed_at IS NOT NULL AS consumed
+       FROM uts.email_codes WHERE account_id = $1
+       ORDER BY address, created_at`,
+      [accountId]
+    );
+
+  const openGate = (
+    sessionHash: Buffer,
+    input: {
+      action: 'passkey_add' | 'method_add' | 'email_change';
+      emailHash: Buffer;
+      codeHash: Buffer;
+      newEmailHash?: Buffer;
+      newCodeHash?: Buffer;
+    }
+  ) =>
+    new IdentityStore(app).transaction(tx =>
+      openBrowserTierAGatePass(tx, {
+        environment,
+        sessionTokenHash: sessionHash,
+        action: input.action,
+        emailHash: input.emailHash,
+        codeHash: input.codeHash,
+        newEmailHash: input.newEmailHash ?? null,
+        newCodeHash: input.newCodeHash ?? null,
+      })
+    );
+
+  it('counts a wrong code once, exhausts at five attempts, and opens nothing', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const emailHash = randomBytes(32);
+    const codeHash = randomBytes(32);
+    const wrongCodeHash = randomBytes(32);
+    const codeId = await insertTierACode(accountId, 'current', emailHash, codeHash);
+
+    expect(
+      await openGate(session.hash, { action: 'passkey_add', emailHash, codeHash: wrongCodeHash })
+    ).toEqual({ outcome: 'code_invalid' });
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: codeId, address: 'current', status: 'pending', attempts: 1, consumed: false },
+    ]);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.gate_passes WHERE account_id = $1', [accountId])).rows
+    ).toEqual([]);
+
+    await owner.query('UPDATE uts.email_codes SET attempts = 4 WHERE id = $1', [codeId]);
+    expect(
+      await openGate(session.hash, { action: 'passkey_add', emailHash, codeHash: wrongCodeHash })
+    ).toEqual({ outcome: 'code_invalid' });
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: codeId, address: 'current', status: 'exhausted', attempts: 5, consumed: false },
+    ]);
+
+    // An exhausted code refuses even the right code and keeps its attempts at five.
+    expect(await openGate(session.hash, { action: 'passkey_add', emailHash, codeHash })).toEqual({
+      outcome: 'code_invalid',
+    });
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: codeId, address: 'current', status: 'exhausted', attempts: 5, consumed: false },
+    ]);
+    expect(
+      (await owner.query('SELECT 1 FROM uts.gate_passes WHERE account_id = $1', [accountId])).rows
+    ).toEqual([]);
+    expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.gate.refused']);
+  });
+
+  it('opens email_change with both current and new codes, consuming both and auditing the pass', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const currentEmailHash = randomBytes(32);
+    const currentCodeHash = randomBytes(32);
+    const newEmailHash = randomBytes(32);
+    const newCodeHash = randomBytes(32);
+    const currentId = await insertTierACode(
+      accountId,
+      'current',
+      currentEmailHash,
+      currentCodeHash
+    );
+    const newId = await insertTierACode(accountId, 'new', newEmailHash, newCodeHash);
+
+    const opened = await openGate(session.hash, {
+      action: 'email_change',
+      emailHash: currentEmailHash,
+      codeHash: currentCodeHash,
+      newEmailHash,
+      newCodeHash,
+    });
+    expect(opened.outcome).toBe('opened');
+    if (opened.outcome !== 'opened') throw new Error('expected an email change pass');
+
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: currentId, address: 'current', status: 'consumed', attempts: 0, consumed: true },
+      { id: newId, address: 'new', status: 'consumed', attempts: 0, consumed: true },
+    ]);
+    const pass = await owner.query<{
+      action: string;
+      tier: string;
+      satisfied_by: string[];
+      status: string;
+      email_proof_id: string | null;
+      expires_at: Date;
+    }>(
+      `SELECT action, tier, satisfied_by::text[] AS satisfied_by, status, email_proof_id, expires_at
+       FROM uts.gate_passes WHERE id = $1`,
+      [opened.gatePassId]
+    );
+    expect(pass.rows).toEqual([
+      {
+        action: 'email_change',
+        tier: 'a',
+        satisfied_by: ['recent_sign_in', 'email_code', 'email_code_new'],
+        status: 'open',
+        email_proof_id: null,
+        expires_at: opened.expiresAt,
+      },
+    ]);
+    const rows = await auditRows(accountId);
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.gate.passed']);
+    expect(rows[0].event.data).toMatchObject({
+      outcome: 'success',
+      attributes: {
+        action: 'email_change',
+        tier: 'a',
+        gateChecks: ['recent_sign_in', 'email_code', 'email_code_new'],
+        gatePassId: opened.gatePassId,
+        sessionId: session.id,
+      },
+    });
+  });
+
+  it('leaves the valid sibling pending when an email_change code is wrong, then opens when both match', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const currentEmailHash = randomBytes(32);
+    const currentCodeHash = randomBytes(32);
+    const newEmailHash = randomBytes(32);
+    const newCodeHash = randomBytes(32);
+    const currentId = await insertTierACode(
+      accountId,
+      'current',
+      currentEmailHash,
+      currentCodeHash
+    );
+    const newId = await insertTierACode(accountId, 'new', newEmailHash, newCodeHash);
+    const wrongCurrentCodeHash = randomBytes(32);
+    const wrongNewCodeHash = randomBytes(32);
+    const passCount = async () =>
+      (
+        await owner.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM uts.gate_passes WHERE account_id = $1',
+          [accountId]
+        )
+      ).rows[0].count;
+
+    // The wrong new code counts only its own address; the right current code stays pending.
+    expect(
+      await openGate(session.hash, {
+        action: 'email_change',
+        emailHash: currentEmailHash,
+        codeHash: currentCodeHash,
+        newEmailHash,
+        newCodeHash: wrongNewCodeHash,
+      })
+    ).toEqual({ outcome: 'code_invalid' });
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: currentId, address: 'current', status: 'pending', attempts: 0, consumed: false },
+      { id: newId, address: 'new', status: 'pending', attempts: 1, consumed: false },
+    ]);
+
+    // The wrong current code counts only its own address; the right new code stays untouched.
+    expect(
+      await openGate(session.hash, {
+        action: 'email_change',
+        emailHash: currentEmailHash,
+        codeHash: wrongCurrentCodeHash,
+        newEmailHash,
+        newCodeHash,
+      })
+    ).toEqual({ outcome: 'code_invalid' });
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: currentId, address: 'current', status: 'pending', attempts: 1, consumed: false },
+      { id: newId, address: 'new', status: 'pending', attempts: 1, consumed: false },
+    ]);
+    expect(await passCount()).toBe(0);
+
+    const opened = await openGate(session.hash, {
+      action: 'email_change',
+      emailHash: currentEmailHash,
+      codeHash: currentCodeHash,
+      newEmailHash,
+      newCodeHash,
+    });
+    expect(opened.outcome).toBe('opened');
+    if (opened.outcome !== 'opened') throw new Error('expected an email change pass');
+    expect((await codesOf(accountId)).rows).toEqual([
+      { id: currentId, address: 'current', status: 'consumed', attempts: 1, consumed: true },
+      { id: newId, address: 'new', status: 'consumed', attempts: 1, consumed: true },
+    ]);
+    expect(await passCount()).toBe(1);
+    expect(await auditTypes(accountId)).toEqual([
+      'ai.kilo.uts.gate.refused',
+      'ai.kilo.uts.gate.passed',
+    ]);
+  });
+});
+
 describe('passkey step-up', () => {
   it('needs a passkey of the account and records a 10-minute gate step-up of the session', async () => {
     const accountId = await insertAccount(owner);

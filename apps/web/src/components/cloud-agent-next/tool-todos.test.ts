@@ -242,6 +242,31 @@ describe('getTodoPresentation', () => {
     }
   });
 
+  it('prunes expired entries when the cache is accessed', () => {
+    invalidateTodoPresentationCache();
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const deleteSpy = jest.spyOn(Map.prototype, 'delete');
+    try {
+      const lists = Array.from({ length: 3 }, (_, index) => [
+        { content: `Expired task ${index}`, status: 'pending' },
+      ]);
+      for (const list of lists) getTodoPresentation(list);
+
+      const deletesBefore = deleteSpy.mock.calls.length;
+      now += TODO_PRESENTATION_CACHE_TTL_MS;
+      const fresh = [{ content: 'Fresh task', status: 'pending' }];
+      getTodoPresentation(fresh);
+
+      const deletedKeys = deleteSpy.mock.calls.slice(deletesBefore).map(([key]) => key);
+      for (const list of lists) expect(deletedKeys).toContain(list);
+    } finally {
+      deleteSpy.mockRestore();
+      nowSpy.mockRestore();
+      invalidateTodoPresentationCache();
+    }
+  });
+
   it('reparses after explicit invalidation or an in-place list change', () => {
     invalidateTodoPresentationCache();
     let todoReads = 0;

@@ -34,19 +34,22 @@ type CacheEntry<T> = { value: T; expiresAt: number };
 
 function createBoundedObjectCache<T>() {
   const entries = new Map<object, CacheEntry<T>>();
+  const pruneExpired = (now: number): void => {
+    for (const [key, entry] of entries) {
+      if (entry.expiresAt <= now) entries.delete(key);
+    }
+  };
   return {
     read(key: object, now: number): T | typeof CACHE_MISS {
+      pruneExpired(now);
       const entry = entries.get(key);
       if (!entry) return CACHE_MISS;
-      if (entry.expiresAt <= now) {
-        entries.delete(key);
-        return CACHE_MISS;
-      }
       entries.delete(key);
       entries.set(key, entry);
       return entry.value;
     },
     write(key: object, value: T, now: number): void {
+      pruneExpired(now);
       entries.delete(key);
       entries.set(key, { value, expiresAt: now + TODO_PRESENTATION_CACHE_TTL_MS });
       while (entries.size > TODO_PRESENTATION_CACHE_MAX_ENTRIES) {

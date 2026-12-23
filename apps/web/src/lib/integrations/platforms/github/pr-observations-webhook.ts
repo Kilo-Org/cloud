@@ -17,6 +17,26 @@ export async function observePrWebhook(input: {
 }): Promise<void> {
   const event = normalizePrObservationEvent(input.eventType, input.payload);
   if (!event) return;
+  const gitUrl = normalizeGitUrl(`https://github.com/${event.repository}`);
+  const prMatch =
+    event.kind === 'check'
+      ? and(
+          eq(github_branch_pull_requests.git_url, gitUrl),
+          isNotNull(github_branch_pull_requests.pr_number),
+          isNotNull(github_branch_pull_requests.pr_head_sha),
+          eq(github_branch_pull_requests.pr_head_sha, event.sha)
+        )
+      : and(
+          eq(github_branch_pull_requests.git_url, gitUrl),
+          isNotNull(github_branch_pull_requests.pr_number),
+          eq(github_branch_pull_requests.pr_number, event.prNumber)
+        );
+  const [candidate] = await db
+    .select({ git_url: github_branch_pull_requests.git_url })
+    .from(github_branch_pull_requests)
+    .where(prMatch)
+    .limit(1);
+  if (!candidate) return;
   const integrations = await db
     .select({
       id: platform_integrations.id,
@@ -99,15 +119,7 @@ export async function observePrWebhook(input: {
         )
   );
   const ownerScope = ownerConditions.length === 1 ? ownerConditions[0] : or(...ownerConditions);
-  const gitUrl = normalizeGitUrl(`https://github.com/${event.repository}`);
-  const target = and(
-    ownerScope,
-    eq(github_branch_pull_requests.git_url, gitUrl),
-    isNotNull(github_branch_pull_requests.pr_number),
-    event.kind === 'check'
-      ? eq(github_branch_pull_requests.pr_head_sha, event.sha)
-      : eq(github_branch_pull_requests.pr_number, event.prNumber)
-  );
+  const target = and(ownerScope, prMatch);
   await db.transaction(async tx => {
     const rows = await tx
       .select({

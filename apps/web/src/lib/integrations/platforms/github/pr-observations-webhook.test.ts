@@ -1,5 +1,7 @@
 const mockIntegrations = jest.fn();
 const mockIntegrationSelect = jest.fn();
+const mockPrecheckRows = jest.fn();
+const mockPrecheck = jest.fn();
 const mockRows = jest.fn();
 const mockRowSelect = jest.fn();
 const mockOrderBy = jest.fn();
@@ -32,20 +34,36 @@ const mockTx = {
     }),
   }),
 };
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: {
-    select: (selection: unknown) => {
-      mockIntegrationSelect(selection);
-      return { from: () => ({ where: mockIntegrations }) };
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const schema = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+  return {
+    db: {
+      select: (selection: unknown) => ({
+        from: (table: unknown) => ({
+          where: (condition: unknown) => {
+            if (table === schema.github_branch_pull_requests) {
+              return {
+                limit: (limit: unknown) => {
+                  mockPrecheck(condition, limit);
+                  return mockPrecheckRows();
+                },
+              };
+            }
+            mockIntegrationSelect(selection);
+            return mockIntegrations(condition);
+          },
+        }),
+      }),
+      transaction: (callback: (tx: typeof mockTx) => Promise<void>) => mockTransaction(callback),
     },
-    transaction: (callback: (tx: typeof mockTx) => Promise<void>) => mockTransaction(callback),
-  },
-}));
+  };
+});
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   filterAuthorizedGitHubInstallationIntegrationIds: (...args: unknown[]) =>
     mockFilterAuthorized(...args),
 }));
 
+import type * as DbSchema from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { observePrWebhook } from './pr-observations-webhook';
@@ -99,6 +117,7 @@ const input = { eventType: 'status', payload, appType: 'standard' as const };
 describe('passive PR webhook observer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockPrecheckRows.mockResolvedValue([{ git_url: 'https://github.com/owner/repo' }]);
     mockIntegrations.mockResolvedValue([integration]);
     mockFilterAuthorized.mockImplementation((_installationId, _appType, ids: string[]) =>
       Promise.resolve(ids)
@@ -325,6 +344,66 @@ describe('passive PR webhook observer', () => {
     mockLock.mockResolvedValue([{ ...cache, pr_observations: { legacy: true } }]);
     await observePrWebhook(input);
     expect(mockUpdate).toHaveBeenCalledTimes(1);
+  });
+  it('skips integration authorization and locking when no cached PR matches the event', async () => {
+    mockPrecheckRows.mockResolvedValueOnce([]);
+    await observePrWebhook(input);
+    expect(mockPrecheck).toHaveBeenCalledTimes(1);
+    expect(mockIntegrationSelect).not.toHaveBeenCalled();
+    expect(mockIntegrations).not.toHaveBeenCalled();
+    expect(mockFilterAuthorized).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockLock).not.toHaveBeenCalled();
+  });
+  it('prechecks the cached PR with indexed check and thread predicates', async () => {
+    await observePrWebhook(input);
+    expect(mockPrecheck).toHaveBeenCalledTimes(1);
+    expect(mockPrecheck.mock.calls[0][1]).toBe(1);
+    const checkQuery = new PgDialect().sqlToQuery(mockPrecheck.mock.calls[0][0] as SQL);
+    expect(checkQuery.sql).toContain('"pr_number" is not null');
+    expect(checkQuery.sql).toContain('"pr_head_sha" is not null');
+    expect(checkQuery.sql).toContain('"pr_head_sha" =');
+    expect(checkQuery.params).toEqual(
+      expect.arrayContaining(['https://github.com/owner/repo', head])
+    );
+
+    jest.clearAllMocks();
+    mockPrecheckRows.mockResolvedValue([{ git_url: 'https://github.com/owner/repo' }]);
+    await observePrWebhook({
+      ...input,
+      eventType: 'pull_request_review_thread',
+      payload: {
+        installation: { id: 10 },
+        repository: payload.repository,
+        action: 'resolved',
+        pull_request: { number: 7 },
+        thread: { node_id: 'PRRT_100', comments: [{ id: 100 }] },
+      },
+    });
+    expect(mockPrecheck).toHaveBeenCalledTimes(1);
+    expect(mockPrecheck.mock.calls[0][1]).toBe(1);
+    const threadQuery = new PgDialect().sqlToQuery(mockPrecheck.mock.calls[0][0] as SQL);
+    expect(threadQuery.sql).toContain('"pr_number" is not null');
+    expect(threadQuery.sql).toContain('"pr_number" =');
+    expect(threadQuery.sql).not.toContain('"pr_head_sha" =');
+    expect(threadQuery.params).toEqual(
+      expect.arrayContaining(['https://github.com/owner/repo', 7])
+    );
+  });
+  it('propagates precheck failures for webhook retry', async () => {
+    mockPrecheckRows.mockRejectedValueOnce(new Error('precheck unavailable'));
+    await expect(observePrWebhook(input)).rejects.toThrow('precheck unavailable');
+    expect(mockIntegrations).not.toHaveBeenCalled();
+    expect(mockFilterAuthorized).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+  it('still authorizes a matching cached PR row owned by another tenant without writing', async () => {
+    mockLock.mockResolvedValue([]);
+    await observePrWebhook(input);
+    expect(mockPrecheck).toHaveBeenCalledTimes(1);
+    expect(mockFilterAuthorized).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
   it('never creates cache records or processes unrelated events', async () => {
     mockLock.mockResolvedValue([]);

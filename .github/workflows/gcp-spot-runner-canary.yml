@@ -22,9 +22,10 @@ jobs:
       - name: Verify ephemeral GCP Spot runner environment
         run: |
           set -euo pipefail
-          echo "host=$(hostname)"
-          echo "uname=$(uname -a)"
-          echo "node=$(node --version)"
-          echo "pnpm=$(pnpm --version)"
-          echo "git=$(git --version)"
-          echo "GCP_SPOT_RUNNER_CANARY_PASSED"
+          host="$(hostname)"
+          uname_out="$(uname -a)"
+          node_ver="$(node --version)"
+          pnpm_ver="$(pnpm --version)"
+          git_ver="$(git --version)"
+          printf 'host=%s\nuname=%s\nnode=%s\npnpm=%s\ngit=%s\nGCP_SPOT_RUNNER_CANARY_PASSED\n' \
+            "$host" "$uname_out" "$node_ver" "$pnpm_ver" "$git_ver"

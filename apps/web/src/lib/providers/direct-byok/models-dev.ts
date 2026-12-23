@@ -261,6 +261,25 @@ export function isUsableModelsDevModel(model: ModelsDevModel) {
   );
 }
 
+/**
+ * Selects the representative models.dev model ID for a canonical model. The ID equal to the
+ * canonical ID wins, then the shortest ID, then the lexicographically smallest, so selection is
+ * independent of catalog key order.
+ */
+export function preferredCanonicalModelId(
+  current: string | undefined,
+  candidate: string,
+  canonicalId: string
+): string {
+  if (current === undefined) return candidate;
+  if (current === canonicalId) return current;
+  if (candidate === canonicalId) return candidate;
+  if (candidate.length !== current.length) {
+    return candidate.length < current.length ? candidate : current;
+  }
+  return candidate < current ? candidate : current;
+}
+
 export function toRawModel(model: ModelsDevModel): RawModel {
   return {
     id: model.id,

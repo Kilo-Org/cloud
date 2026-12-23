@@ -173,6 +173,8 @@ const SECRET_CHANGE_REQUEST_TABLE: SecretCrudTableSpec = {
   indexes: [
     { name: 'idx_secret_change_status_created', columns: ['status', 'created_at'] },
     { name: 'idx_secret_change_created_id', columns: ['created_at', 'id'] },
+    { name: 'idx_secret_change_folder_key_status', columns: ['folder', 'key', 'status'] },
+    { name: 'idx_secret_change_requester_status', columns: ['requester_sub', 'status'] },
   ],
 };
 

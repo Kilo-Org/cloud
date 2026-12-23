@@ -28,9 +28,11 @@ const OPENAI_STATUS_DATA = { state: 'disconnected' };
 const CLAUDE_STATUS_DATA = { state: 'not_connected' };
 const FALLBACK_DATA = { enabled: false };
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(redirect?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockHeaders = jest.fn<() => Promise<Headers>>();
+const mockGetUserFromAuth = jest.fn<(opts: unknown) => Promise<Record<string, unknown>>>();
+const mockUserOrRedirect =
+  jest.fn<(auth: unknown, url?: string, opts?: unknown) => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockPersonalBYOKPageClient = jest.fn(() => null);
 const mockByokListQueryOptions = jest.fn((_input: unknown) => ({
@@ -89,8 +91,10 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
+jest.mock('next/headers', () => ({ headers: mockHeaders }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+  getUserFromAuth: mockGetUserFromAuth,
+  userOrRedirect: mockUserOrRedirect,
 }));
 jest.mock('./PersonalBYOKPageClient', () => ({
   PersonalBYOKPageClient: mockPersonalBYOKPageClient,
@@ -118,19 +122,47 @@ async function loadPage() {
   return (await import('./page')).default;
 }
 
+async function resolveElement(node: React.ReactNode): Promise<React.ReactNode> {
+  if (Array.isArray(node)) return Promise.all(node.map(resolveElement));
+  if (!React.isValidElement<PageElementProps>(node)) return node;
+  // HydrationBoundary is a client React component that reads context; its
+  // hydrated state is inspected directly by hydratedQueryData instead.
+  if (node.type === HydrationBoundary) return node;
+  if (typeof node.type === 'function' && node.type !== mockPersonalBYOKPageClient) {
+    const Component = node.type as (
+      props: PageElementProps
+    ) => React.ReactNode | Promise<React.ReactNode>;
+    return resolveElement(await Component(node.props));
+  }
+  return React.cloneElement(node, undefined, await resolveElement(node.props.children));
+}
+
 describe('PersonalBYOKPage prefetch', () => {
+  const requestHeaders = new Headers({ 'x-test-header': '1' });
+  const auth = { user: { id: 'user-1' }, authFailedResponse: null };
+
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockHeaders.mockResolvedValue(requestHeaders);
+    mockGetUserFromAuth.mockResolvedValue(auth);
+    mockUserOrRedirect.mockResolvedValue({ id: 'user-1' });
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds keys, connections, and fallback so the loaded page paints first', async () => {
+  it('reuses the SSR auth and seeds keys, connections, and fallback', async () => {
     const PersonalBYOKPage = await loadPage();
-    const page = await PersonalBYOKPage();
+    const page = await resolveElement(await PersonalBYOKPage());
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith();
+    expect(mockHeaders).toHaveBeenCalledTimes(1);
+    expect(mockGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(mockGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in', { requestHeaders });
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ auth, headersList: requestHeaders });
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
     expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith({});
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
@@ -156,19 +188,46 @@ describe('PersonalBYOKPage prefetch', () => {
     );
   });
 
+  it('returns the streamed shell without waiting for prefetch', async () => {
+    let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
+    mockCreateTRPCContext.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveContext = resolve;
+        })
+    );
+    const PersonalBYOKPage = await loadPage();
+    const shell = await PersonalBYOKPage();
+
+    expect(collectElements(shell).some(element => element.type === React.Suspense)).toBe(true);
+    expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+
+    const pagePromise = resolveElement(shell);
+    await Promise.resolve();
+    expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    resolveContext({ user: { id: 'user-1' } });
+    const page = await pagePromise;
+
+    expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
+      true
+    );
+    expect(hydratedQueryData(page, ['byok', 'list', {}])).toEqual(LIST_DATA);
+  });
+
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockUserOrRedirect.mockRejectedValue(redirectSentinel);
     const PersonalBYOKPage = await loadPage();
 
     await expect(PersonalBYOKPage()).rejects.toBe(redirectSentinel);
+    expect(mockGetUserFromAuth).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
   });
 
   it('renders the client page without hydration when prefetch context fails', async () => {
     mockCreateTRPCContext.mockRejectedValue(new Error('context unavailable'));
     const PersonalBYOKPage = await loadPage();
-    const page = await PersonalBYOKPage();
+    const page = await resolveElement(await PersonalBYOKPage());
 
     expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error));
     expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
@@ -182,7 +241,7 @@ describe('PersonalBYOKPage prefetch', () => {
     async code => {
       mockCreateTRPCContext.mockRejectedValue(new TRPCError({ code }));
       const PersonalBYOKPage = await loadPage();
-      const page = await PersonalBYOKPage();
+      const page = await resolveElement(await PersonalBYOKPage());
 
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(
@@ -203,7 +262,8 @@ describe('PersonalBYOKPage prefetch', () => {
           })
       );
       const PersonalBYOKPage = await loadPage();
-      const pagePromise = PersonalBYOKPage();
+      const shell = await PersonalBYOKPage();
+      const pagePromise = resolveElement(shell);
 
       await jest.advanceTimersByTimeAsync(0);
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);

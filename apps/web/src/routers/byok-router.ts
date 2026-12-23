@@ -134,6 +134,7 @@ import {
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import { createModelsCatalogCache } from '@/routers/byok-models-cache';
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
   type ByokPrivateProviderCredentials,
@@ -539,7 +540,24 @@ function modelLabels(providers: ModelsByProvider) {
   );
 }
 
+const SUPPORTED_MODELS_CACHE_TTL_MS = 300_000;
+const SUPPORTED_MODELS_CACHE_MAX_ENTRIES = 2;
+
+const supportedModelsCache = createModelsCatalogCache<ModelsByProvider>(
+  SUPPORTED_MODELS_CACHE_MAX_ENTRIES,
+  SUPPORTED_MODELS_CACHE_TTL_MS
+);
+
+/** Drops both derived model maps so the next call rebuilds them from fresh metadata. */
+export function invalidateSupportedModelsCache(): void {
+  supportedModelsCache.invalidate();
+}
+
 async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
+  return supportedModelsCache.get('catalog', buildCatalogModeSupportedModels);
+}
+
+async function buildCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: ModelsByProvider = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
@@ -560,6 +578,10 @@ async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
 }
 
 async function fetchSupportedModels(): Promise<ModelsByProvider> {
+  return supportedModelsCache.get('supported', buildSupportedModels);
+}
+
+async function buildSupportedModels(): Promise<ModelsByProvider> {
   const [vercelModelMetadata, openRouterModelMetadata] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getOpenRouterModelsMetadataFromDatabase(),

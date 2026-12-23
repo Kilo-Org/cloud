@@ -76,6 +76,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
+import { invalidateSupportedModelsCache } from '@/routers/byok-router';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import {
@@ -154,6 +155,7 @@ describe('BYOK Router', () => {
   });
 
   afterEach(async () => {
+    invalidateSupportedModelsCache();
     await db
       .delete(coding_plan_subscriptions)
       .where(eq(coding_plan_subscriptions.user_id, ownerUser.id));

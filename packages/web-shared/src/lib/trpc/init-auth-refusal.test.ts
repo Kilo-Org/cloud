@@ -441,3 +441,77 @@ describe('createTRPCContext revoked-account admission', () => {
     );
   });
 });
+
+describe('createTRPCContext pre-resolved auth', () => {
+  test('reuses the SSR auth and headers without reading auth again', async () => {
+    const requestHeaders = new Headers({ 'x-kilo-client': 'web' });
+    const auth = {
+      user: { id: 'user-1' },
+      authFailedResponse: null,
+      deviceSessionId: 'device-1',
+    };
+
+    const context = (await createTRPCContext({
+      auth: auth as never,
+      headersList: requestHeaders,
+    })) as { user: { id: string }; deviceSessionId?: string; headersList?: Headers };
+
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(context.user).toEqual({ id: 'user-1' });
+    expect(context.deviceSessionId).toBe('device-1');
+    expect(context.headersList).toBe(requestHeaders);
+  });
+
+  test('keeps the missing-user refusal when the pre-resolved auth has no user', async () => {
+    const auth = {
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Access denied'), { status: 401 }),
+      utsDiscoveryChallenge: true,
+    };
+
+    const error = await caught(
+      createTRPCContext({ auth: auth as never, headersList: new Headers() })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('UNAUTHORIZED');
+    expect((error as TRPCError).cause).toBeInstanceOf(AuthContextError);
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('keeps the UTS bearer refusal when the pre-resolved auth carries one', async () => {
+    const auth = {
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Denied'), { status: 403 }),
+      authorizationRefused: true,
+      utsRefusal: 'denied',
+    };
+
+    const error = await caught(
+      createTRPCContext({ auth: auth as never, headersList: new Headers() })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  test('keeps the UTS browser-session refusal when the pre-resolved auth carries one', async () => {
+    const auth = {
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Blocked'), { status: 403 }),
+      authorizationRefused: true,
+      refusalReason: 'account_blocked',
+      utsBrowserRefusal: true,
+    };
+    const requestHeaders = new Headers({ 'x-kilo-client': 'mobile' });
+
+    const error = await caught(
+      createTRPCContext({ auth: auth as never, headersList: requestHeaders })
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('FORBIDDEN');
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+});

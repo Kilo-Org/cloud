@@ -1,10 +1,15 @@
 import { Suspense } from 'react';
+import { headers } from 'next/headers';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromAuth,
+  userOrRedirect,
+  type GetAuthResponse,
+} from '@kilocode/web-shared/lib/user/server';
 import { rootRouter } from '@/routers/root-router';
 import { PersonalBYOKPageClient } from './PersonalBYOKPageClient';
 
@@ -21,8 +26,28 @@ function reportPrefetchError(error: unknown) {
 }
 
 export default async function PersonalBYOKPage() {
-  await getUserFromAuthOrRedirect();
+  const requestHeaders = await headers();
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
+  });
+  await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
 
+  return (
+    <Suspense>
+      <PersonalBYOKPageContent auth={auth} headersList={requestHeaders} />
+    </Suspense>
+  );
+}
+
+async function PersonalBYOKPageContent({
+  auth,
+  headersList,
+}: {
+  auth: GetAuthResponse;
+  headersList: Headers;
+}) {
   // Seed the keys, connections, and fallback queries so the loaded page paints
   // on first render instead of flashing loading skeletons. A failed or slow
   // prefetch is non-fatal: the client queries still fetch and retry.
@@ -31,7 +56,7 @@ export default async function PersonalBYOKPage() {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
+      const ctx = await createTRPCContext({ auth, headersList });
       if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const personalInput = {};

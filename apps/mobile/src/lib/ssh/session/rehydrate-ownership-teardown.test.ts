@@ -6,7 +6,6 @@ import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import { type SshForward } from '../forwards';
 import { type SshHost } from '../hosts';
 import { type LiveSession } from './live';
-import type * as Manager from './manager';
 
 const HOST: SshHost = {
   id: 'host-1',
@@ -124,6 +123,7 @@ vi.mock('../native', () => ({
       disconnect: state.disconnect,
       closeShell: state.closeShell,
       closeSftp: state.closeSftp,
+      addSshListener: () => ({ remove: () => undefined }),
     }),
 }));
 
@@ -155,10 +155,6 @@ vi.mock('react-native', () => ({
   },
 }));
 vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
-vi.mock('./manager', async importOriginal => {
-  const actual = await importOriginal<typeof Manager>();
-  return { ...actual, ensureSshEvents: () => Promise.resolve() };
-});
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
 
 beforeEach(() => {

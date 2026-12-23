@@ -1,4 +1,11 @@
 import { describe, expect, test } from '@jest/globals';
+import {
+  ByokUnservableReasonSchema,
+  RouteFailoverAttemptSchema,
+  RoutingDecisionByokCandidateSchema,
+  RoutingDecisionResultSchema,
+  RoutingDecisionStepSchema,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision-schemas';
 import { parseRoutingDetails, requestNotSentReason } from './routing-details';
 
 const productionRecord = `{"schema_version":1,"usage_id":"00000000-0000-4000-8000-000000000001","created_at":"2026-11-04T13:32:13.604Z","requested_model":"anthropic/claude-haiku-4.5","api_kind":"chat_completions","owner_type":"organization","steps":[{"step":"custom-llm","outcome":"skipped","reason":"no-match"},{"step":"direct-byok-model","outcome":"skipped","reason":"no-match"},{"step":"byok-key","outcome":"skipped","reason":"no-candidates"},{"step":"kilo","outcome":"selected","gateway":"vercel","bounded_spending":false,"organization_disabled_vercel_ai_gateway":false,"kilo_ignored_providers":[]}],"byok_candidates":[],"result":{"kind":"provider","route":"kilo","provider_type":"vercel","byok_provider_ids":[],"payer":"kilo","is_free":false},"vercel":{"metadata":{"anthropic":{"usage":{"input_tokens":9}},"gateway":{"routing":{"originalModelId":"anthropic/claude-haiku-4.5","resolvedProvider":"bedrock","fallbacksAvailable":["vertexAnthropic"],"planningReasoning":"BYOK credentials available for: bedrock, vertexAnthropic. System credentials planned for: bedrock, vertexAnthropic. Total execution order: bedrock(BYOK) → vertexAnthropic(BYOK) → bedrock(system) → vertexAnthropic(system)","canonicalSlug":"anthropic/claude-haiku-4.5","finalProvider":"bedrock","modelAttemptCount":1,"modelAttempts":[{"canonicalSlug":"anthropic/claude-haiku-4.5","success":true,"providerAttemptCount":1,"providerAttempts":[{"provider":"bedrock","credentialType":"byok","success":true,"startTime":1793799527929,"endTime":1793799528567,"providerRequestId":"04e8455b","statusCode":200,"inferenceEndpoint":{"slug":"eu-central-1","scope":"specific","geoRegion":"eu","providerRegion":"eu-central-1"}}]}],"totalProviderAttemptCount":1,"affinity":{"outcome":"skipped_below_min_prefix"},"clientSessionId":"secret-session","clientSessionIdSource":"fingerprint"},"cost":"0","marketCost":"0.0000979","generationId":"gen_01M6KCH7EPQKNJCFMF37V2P1KN"}}},"enkrypt":{"settings":{"status":"ready","scan_tool_results":true,"detectors":[{"detector":"injection_attack","action":"block"},{"detector":"pii","action":"log","pii_groups":["api_key","credentials"]}]},"verdict":"block","unavailable_reason":null,"added_latency_ms":191,"scans":[{"scan":"blocking","part":"conversation","detectors_enabled":["injection_attack"],"detectors_blocking":["injection_attack"],"verdict_cache":"miss","total_characters":148,"total_segments":1,"cached_characters":0,"cached_segments":0,"omitted_attachments":0,"scanned_characters":148,"decision":"blocked","error":null,"detectors_fired":["injection_attack"],"attempts":1,"credits_cost":2,"latency_ms":197,"verdict_cache_write":"skipped","chunks":1}]}}`;
@@ -743,5 +750,117 @@ describe('parseRoutingDetails for the Kilo credits fallback', () => {
       true,
       undefined,
     ]);
+  });
+});
+
+type SchemaDef = {
+  type: string;
+  shape?: Record<string, unknown>;
+  options?: readonly Schema[];
+  innerType?: Schema;
+  element?: Schema;
+  values?: readonly unknown[];
+  entries?: Record<string, unknown>;
+};
+type Schema = { def: SchemaDef };
+
+function variants(schema: Schema): Schema[] {
+  return schema.def.type === 'union' ? (schema.def.options ?? []).flatMap(variants) : [schema];
+}
+
+function sample(schema: Schema): unknown {
+  const def = schema.def;
+  if (def.type === 'object') {
+    return Object.fromEntries(
+      Object.entries(def.shape ?? {}).map(([key, field]) => [key, sample(field as Schema)])
+    );
+  }
+  if (def.type === 'array') return [sample(def.element!)];
+  if (def.type === 'nullable') return null;
+  if (def.type === 'optional') return sample(def.innerType!);
+  if (def.type === 'union') return sample(def.options![0]!);
+  if (def.type === 'literal') return def.values?.[0];
+  if (def.type === 'enum') return Object.values(def.entries ?? {})[0];
+  if (def.type === 'number' || def.type === 'int') return 1;
+  if (def.type === 'boolean') return true;
+  return 'legacy-value';
+}
+
+describe('parseRoutingDetails canonical drift', () => {
+  const asSchema = (schema: unknown) => schema as Schema;
+
+  test.each(
+    variants(asSchema(RoutingDecisionStepSchema)).map((variant, i) => [i, sample(variant)] as const)
+  )('preserves every field of canonical routing step variant %i', (_index, step) => {
+    const parsed = parseRoutingDetails(JSON.stringify({ steps: [step], byok_candidates: [] }));
+    expect(parsed?.steps).toEqual([step]);
+  });
+
+  test.each(
+    variants(asSchema(ByokUnservableReasonSchema)).map(
+      (variant, i) => [i, sample(variant)] as const
+    )
+  )('preserves every field of canonical fallback reason variant %i', (_index, reason) => {
+    const step = { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons: [reason] };
+    const parsed = parseRoutingDetails(JSON.stringify({ steps: [step], byok_candidates: [] }));
+    expect(parsed?.steps).toEqual([step]);
+  });
+
+  test('preserves every canonical BYOK candidate field', () => {
+    const candidate = sample(asSchema(RoutingDecisionByokCandidateSchema));
+    const parsed = parseRoutingDetails(JSON.stringify({ byok_candidates: [candidate] }));
+    expect(parsed?.byok_candidates).toEqual([candidate]);
+  });
+
+  test.each(
+    variants(asSchema(RoutingDecisionResultSchema)).map(
+      (variant, i) => [i, sample(variant)] as const
+    )
+  )('preserves every field of canonical routing result variant %i', (_index, result) => {
+    const parsed = parseRoutingDetails(JSON.stringify({ result }));
+    expect(parsed?.result).toEqual(result);
+  });
+
+  test('preserves every canonical failover attempt field', () => {
+    const attempt = sample(asSchema(RouteFailoverAttemptSchema));
+    const parsed = parseRoutingDetails(JSON.stringify({ byok_failover_attempts: [attempt] }));
+    expect(parsed?.byok_failover_attempts).toEqual([attempt]);
+  });
+
+  test('preserves null on canonical nullable fields across nested union variants', () => {
+    const steps = [
+      {
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: 'anthropic',
+        reason: 'catalog-only',
+        catalog_model_id: null,
+      },
+    ];
+    const byokCandidates = [
+      {
+        route: 'direct-byok',
+        provider_id: 'anthropic',
+        priority: null,
+        default_rank: 1,
+        route_order: 1,
+        outcome: 'selected',
+      },
+    ];
+    const result = {
+      kind: 'provider',
+      route: null,
+      provider_type: 'vercel',
+      byok_provider_ids: [],
+      payer: null,
+      is_free: false,
+    };
+    const parsed = parseRoutingDetails(
+      JSON.stringify({ steps, byok_candidates: byokCandidates, result })
+    );
+
+    expect(parsed?.steps).toEqual(steps);
+    expect(parsed?.byok_candidates).toEqual(byokCandidates);
+    expect(parsed?.result).toEqual(result);
   });
 });

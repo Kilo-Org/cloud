@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { TRPCError } from '@trpc/server';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
+import { isConfirmedVercelProductionDeployment } from '@kilocode/web-shared/lib/vercel-deployment';
 
 /**
  * The serving environment and cookie names of `kilo-web` browser sessions (design 5.1, 5.5). This
@@ -24,7 +25,7 @@ export function utsBrowserSessionServingEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
+  if (isConfirmedVercelProductionDeployment(runtime)) return 'production';
   const local = (value: string | undefined) => value === undefined || value === 'development';
   if (vercel === undefined && local(environment) && local(target)) return 'development';
   return null;

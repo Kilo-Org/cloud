@@ -21,6 +21,7 @@ import {
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isLoopbackStsUrl } from '@kilocode/web-shared/lib/sts-deployment';
+import { isConfirmedVercelProductionDeployment } from '@kilocode/web-shared/lib/vercel-deployment';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -54,7 +55,7 @@ export function utsDeploymentEnvironment(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = env;
-  if (environment === 'production' && target === 'production') return 'production';
+  if (isConfirmedVercelProductionDeployment(env)) return 'production';
   if (
     vercel === undefined &&
     env.NODE_ENV === 'development' &&

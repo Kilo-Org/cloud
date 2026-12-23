@@ -16,6 +16,7 @@ import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gatewa
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { isConfirmedVercelProductionDeployment } from '@kilocode/web-shared/lib/vercel-deployment';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -44,11 +45,7 @@ async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  // Vercel sets both labels to `production` only on the production target's production
-  // deployment; a staging, preview or local runtime never has both.
-  const confirmedProduction =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  if (confirmedProduction) {
+  if (isConfirmedVercelProductionDeployment(process.env)) {
     const target = URL.canParse(url) ? new URL(url) : null;
     if (
       target?.protocol !== 'https:' ||

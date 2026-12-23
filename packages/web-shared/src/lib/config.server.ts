@@ -4,6 +4,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
+import { isConfirmedVercelProductionDeployment } from '@kilocode/web-shared/lib/vercel-deployment';
 
 export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
 
@@ -12,15 +13,9 @@ const deploymentEnvironment: DeploymentEnvironment = {
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
 
-// Vercel sets both values to `production` only on a production deployment of the production
-// target; a preview or local runtime never has both, whatever its NODE_ENV.
-function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
-  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
-}
-
 /** The running function's deployment identity, read at call time rather than at module load. */
 export function isConfirmedProductionRuntime(): boolean {
-  return isConfirmedVercelProduction({
+  return isConfirmedVercelProductionDeployment({
     VERCEL_ENV: process.env.VERCEL_ENV,
     VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
   });
@@ -31,7 +26,7 @@ export function isConfirmedProductionRuntime(): boolean {
 // fallbacks stay empty.
 const gatewayUsesStsSecrets =
   process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
-  isConfirmedVercelProduction(deploymentEnvironment);
+  isConfirmedVercelProductionDeployment(deploymentEnvironment);
 
 function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)[number]): string {
   return gatewayUsesStsSecrets ? '' : getEnvVariable(name);
@@ -238,7 +233,7 @@ export function resolveProductionDefaultedUrl(
   env: DeploymentEnvironment,
   workersDevName?: string
 ): string {
-  if (isConfirmedVercelProduction(env)) return explicit || productionOrigin;
+  if (isConfirmedVercelProductionDeployment(env)) return explicit || productionOrigin;
   if (!explicit) return '';
   const host = urlHost(explicit);
   if (host === urlHost(productionOrigin)) return '';
@@ -311,7 +306,7 @@ export function resolveInstanceUrlTemplate(
   if (envVar !== undefined && envVar.toLowerCase() === KILL_SWITCH_SENTINEL) {
     return '';
   }
-  if (isConfirmedVercelProduction(env)) return envVar || PRODUCTION_INSTANCE_URL_TEMPLATE;
+  if (isConfirmedVercelProductionDeployment(env)) return envVar || PRODUCTION_INSTANCE_URL_TEMPLATE;
   return envVar && isNonProductionKiloClawUrl(envVar) ? envVar : '';
 }
 
@@ -331,7 +326,7 @@ export function resolveLegacyWorkerUrl(
   apiUrl: string | undefined,
   env: DeploymentEnvironment
 ): string {
-  if (isConfirmedVercelProduction(env)) return apiUrl || 'https://claw.kilo.ai';
+  if (isConfirmedVercelProductionDeployment(env)) return apiUrl || 'https://claw.kilo.ai';
   return apiUrl && isNonProductionKiloClawUrl(apiUrl) ? apiUrl : '';
 }
 

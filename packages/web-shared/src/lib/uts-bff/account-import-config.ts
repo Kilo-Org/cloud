@@ -1,4 +1,5 @@
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { isConfirmedVercelProductionDeployment } from '@kilocode/web-shared/lib/vercel-deployment';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 
 /**
@@ -31,8 +32,7 @@ export function utsAccountImportDrain(
   const production =
     env.NODE_ENV === 'production' &&
     env.VERCEL === '1' &&
-    env.VERCEL_ENV === 'production' &&
-    env.VERCEL_TARGET_ENV === 'production';
+    isConfirmedVercelProductionDeployment(env);
   if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env))) return null;
 
   const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';

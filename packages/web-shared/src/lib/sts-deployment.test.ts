@@ -1,16 +1,37 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  isConfirmedVercelProductionSts,
   isLocalStsIssuer,
   isLoopbackStsUrl,
   matchesUtsEnvironment,
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
 } from './sts-deployment';
+import { isConfirmedVercelProductionDeployment } from './vercel-deployment';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' } as const;
 const LOCAL = {} as const;
 const FOREIGN_ISSUER = 'https://sts.example.test';
+
+describe('isConfirmedVercelProductionDeployment', () => {
+  it('requires both labels to be production and agrees with the STS delegate', () => {
+    const cases = [
+      PRODUCTION,
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' },
+      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'preview' },
+      { VERCEL_ENV: 'production' },
+      { VERCEL_TARGET_ENV: 'production' },
+      STAGING,
+      LOCAL,
+    ] as const;
+    for (const runtime of cases) {
+      const expected = runtime === PRODUCTION;
+      expect(isConfirmedVercelProductionDeployment(runtime)).toBe(expected);
+      expect(isConfirmedVercelProductionSts(runtime)).toBe(expected);
+    }
+  });
+});
 
 describe('stsEnvironmentOfRuntime', () => {
   it.each([
@@ -25,6 +46,9 @@ describe('stsEnvironmentOfRuntime', () => {
     expect(stsEnvironmentOfRuntime({ VERCEL: '1' })).toBeNull();
     expect(
       stsEnvironmentOfRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' })
+    ).toBeNull();
+    expect(
+      stsEnvironmentOfRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'preview' })
     ).toBeNull();
     expect(stsEnvironmentOfRuntime(STAGING)).toBeNull();
     expect(

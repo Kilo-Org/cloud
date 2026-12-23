@@ -1102,7 +1102,7 @@ ${permissions}
       'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
     );
     expect(
-      problems(bouncerEnvSyncPolicy().replace('requireRefProtected: true', 'requireRefProtected: false'))
+      problems(bouncerEnvSyncPolicy().replace('  requireRefProtected: true\n', ''))
     ).toContain(
       'job workflow Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main is not a workflow file of Kilo-Org/bouncer'
     );

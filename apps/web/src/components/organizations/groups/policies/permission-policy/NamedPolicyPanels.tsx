@@ -39,7 +39,9 @@ export function NamedPolicyEditorPanel({
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
   const list = useQuery(api.list.queryOptions({ organizationId }));
   const queryClient = useQueryClient();
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: api.pathKey() });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: api.pathKey() });
+  };
   const create = useMutation(api.create.mutationOptions({ onSuccess: invalidate }));
   const update = useMutation(api.update.mutationOptions({ onSuccess: invalidate }));
 

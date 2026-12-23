@@ -8,6 +8,16 @@ import {
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -218,8 +228,70 @@ function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCo
  * organizations.
  */
 export type UsagePlan =
-  | { mode: 'rollup'; window: HourWindow; builtEnd: string }
+  | {
+      mode: 'rollup';
+      window: HourWindow;
+      builtEnd: string;
+      /** The caller's admitted organizations for personal `include-orgs` reads. */
+      accessibleOrganizationIds?: string[];
+    }
   | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+
+/** The caller's verified SSO provenance, as the SSO policy admits it. */
+function ssoProof(ctx: TRPCContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts') {
+    // A UTS bearer never borrows browser-session proof; only an interactive UTS
+    // bearer carries SSO provenance, and its absence is no proof at all.
+    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+/**
+ * The caller's live effective memberships (direct and inherited) whose
+ * effective SSO policy admits their verified SSO provenance. Fails closed when
+ * membership or policy resolution is unavailable.
+ */
+async function resolveAccessibleOrganizationIds(ctx: TRPCContext): Promise<string[]> {
+  let memberships: { organizationId: string }[];
+  try {
+    memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization membership is unavailable',
+    });
+  }
+  const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+  if (organizationIds.length === 0) return [];
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(
+      organizationIds.map(id => id.toLowerCase())
+    );
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  const proof = ssoProof(ctx);
+  return organizationIds.filter(organizationId => {
+    const policy = policies.get(organizationId.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+}
 
 /**
  * Authorizes the request, then returns what it reads, over a window widened to
@@ -241,10 +313,20 @@ export async function authorizeAndPlan(
   route: string
 ): Promise<UsagePlan | null> {
   const organizationIds = scopeOrganizationIds(filters);
-  const salesDemo = await alongsideAccess(
-    ensureScopeAccess(ctx, filters),
-    organizationIds ? isSalesDemoScope(organizationIds) : false
-  );
+  const includeAccessibleOrganizations =
+    !organizationIds && filters.personalScope === 'include-orgs';
+  let salesDemo = false;
+  let accessibleOrganizationIds: string[] | undefined;
+  if (includeAccessibleOrganizations) {
+    // Deny a mismatched credential before resolving memberships or SSO policies.
+    await ensureScopeAccess(ctx, filters);
+    accessibleOrganizationIds = await resolveAccessibleOrganizationIds(ctx);
+  } else {
+    salesDemo = await alongsideAccess(
+      ensureScopeAccess(ctx, filters),
+      organizationIds ? isSalesDemoScope(organizationIds) : false
+    );
+  }
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
     return window && { mode: 'live', window, organizationIds };
@@ -277,7 +359,14 @@ export async function authorizeAndPlan(
     }
   }
   const window = resolveHourWindow(filters, coverage);
-  return window && { mode: 'rollup', window, builtEnd };
+  return (
+    window && {
+      mode: 'rollup',
+      window,
+      builtEnd,
+      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+    }
+  );
 }
 
 /**
@@ -362,8 +451,13 @@ export async function queryUsage(
       snapshot: true,
     },
     async (tx, { timeoutMs }) => {
-      const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
-      const scope = scopeConditions(filters, ctx.user.id, ids);
+      const accessibleOrganizationIds =
+        plan.mode === 'rollup' ? plan.accessibleOrganizationIds : undefined;
+      const ids = await resolveNumericIds(
+        tx,
+        scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds)
+      );
+      const scope = scopeConditions(filters, ctx.user.id, ids, accessibleOrganizationIds);
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);

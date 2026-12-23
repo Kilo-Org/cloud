@@ -1074,6 +1074,30 @@ describe('scopes', () => {
     await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(135);
   });
 
+  test('include-orgs excludes usage from organizations whose membership was revoked', async () => {
+    await db
+      .delete(organization_memberships)
+      .where(sql`organization_id = ${orgC.id} AND kilo_user_id = ${user.id}`);
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+    await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual({
+      '': 1,
+      [orgA.id]: 2,
+      [orgB.id]: 4,
+    });
+  });
+
+  test('include-orgs excludes usage from soft-deleted organizations', async () => {
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, orgC.id));
+
+    await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+    await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual({
+      '': 1,
+      [orgA.id]: 2,
+      [orgB.id]: 4,
+    });
+  });
+
   test('an organization in self view reads only the caller usage in it', async () => {
     await expect(summaryRequests({ organizationId: orgA.id })).resolves.toBe(2);
     await expect(summaryRequests({ organizationId: orgC.id })).resolves.toBe(128);
@@ -1363,6 +1387,30 @@ describe('scopes', () => {
       await db
         .delete(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, orgA.id));
+    }
+  });
+
+  test('include-orgs enforces SSO for organizations that require it', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgC.id,
+      domain: `analytics-include-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      await expect(summaryRequests({ personalScope: 'include-orgs' })).resolves.toBe(7);
+      await expect(breakdownOf('organization', { personalScope: 'include-orgs' })).resolves.toEqual(
+        { '': 1, [orgA.id]: 2, [orgB.id]: 4 }
+      );
+
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary({
+          ...baseInput,
+          personalScope: 'include-orgs',
+        })
+      ).resolves.toMatchObject({ requestCount: 135 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgC.id));
     }
   });
 

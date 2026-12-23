@@ -20,6 +20,8 @@ import { z } from 'zod';
 const MAX_UPSTREAM_ROWS = 2_000;
 const MAX_DURATION_MS = 86_400_000;
 const MAX_LINE = 10_000_000;
+const MEMO_MAX_ENTRIES = 2_048;
+const MEMO_MAX_CHARS = 256;
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 const SentrySpansResponseSchema = z.object({
   data: z.array(z.unknown()).max(MAX_UPSTREAM_ROWS),
@@ -59,6 +61,24 @@ function normalizeText(value: string, redact: (text: string) => string, maxChars
   return truncate(redact(value), maxChars);
 }
 
+type SpanRedactors = {
+  field: (text: string) => string;
+  spanId: (text: string) => string;
+  fileSegment: (text: string) => string;
+};
+
+function createBoundedRedactor(redact: (text: string) => string): (text: string) => string {
+  const memo = new Map<string, string>();
+  return text => {
+    if (text.length > MEMO_MAX_CHARS) return redact(text);
+    const hit = memo.get(text);
+    if (hit !== undefined) return hit;
+    const result = redact(text);
+    if (memo.size < MEMO_MAX_ENTRIES) memo.set(text, result);
+    return result;
+  };
+}
+
 function normalizeFile(value: string, redact: (text: string) => string): string | undefined {
   let path = value.trim().replaceAll('\\', '/');
   path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
@@ -82,7 +102,7 @@ function normalizeFile(value: string, redact: (text: string) => string): string 
 function projectSpan(
   row: SentrySpanRow,
   allowedProjects: ReadonlySet<string>,
-  redact: (text: string) => string
+  redact: SpanRedactors
 ): { span: InternalReadProxyTraceSpan; traceId: string } | 'incomplete' | 'skip' {
   const traceId = readScalar(row, ['trace', 'trace_id', 'traceId', 'trace.id']);
   const rawSpanId = readScalar(row, ['span_id', 'spanId', 'span.id', 'id', 'event_id']);
@@ -103,8 +123,8 @@ function projectSpan(
     return 'skip';
   }
 
-  const safeTraceId = normalizeText(traceId, redact, PERF_PROFILE_MAX_TRACE_ID_CHARS);
-  const safeSpanId = normalizeText(rawSpanId, redact, PERF_PROFILE_MAX_SPAN_ID_CHARS);
+  const safeTraceId = normalizeText(traceId, redact.field, PERF_PROFILE_MAX_TRACE_ID_CHARS);
+  const safeSpanId = normalizeText(rawSpanId, redact.spanId, PERF_PROFILE_MAX_SPAN_ID_CHARS);
   if (safeTraceId.length === 0 || safeSpanId.length === 0) return 'incomplete';
 
   const rawName =
@@ -119,8 +139,9 @@ function projectSpan(
     ]) ?? 'unknown';
   const rawService =
     readScalar(row, ['project', 'project.name', 'project.slug', 'service']) ?? 'unknown';
-  const name = normalizeText(rawName, redact, PERF_PROFILE_MAX_SYMBOL_CHARS) || 'unknown';
-  const service = normalizeText(rawService, redact, PERF_PROFILE_MAX_SERVICE_CHARS) || 'unknown';
+  const name = normalizeText(rawName, redact.field, PERF_PROFILE_MAX_SYMBOL_CHARS) || 'unknown';
+  const service =
+    normalizeText(rawService, redact.field, PERF_PROFILE_MAX_SERVICE_CHARS) || 'unknown';
 
   const rawParent = readScalar(row, [
     'parent_span',
@@ -130,14 +151,18 @@ function projectSpan(
   ]);
   let parentSpanId: string | undefined;
   if (rawParent !== undefined) {
-    const normalizedParent = normalizeText(rawParent, redact, PERF_PROFILE_MAX_SPAN_ID_CHARS);
+    const normalizedParent = normalizeText(
+      rawParent,
+      redact.spanId,
+      PERF_PROFILE_MAX_SPAN_ID_CHARS
+    );
     if (normalizedParent.length > 0 && normalizedParent !== safeSpanId) {
       parentSpanId = normalizedParent;
     }
   }
 
   const rawFile = readScalar(row, ['code.filepath', 'file', 'filename', 'abs_path']);
-  const file = rawFile === undefined ? undefined : normalizeFile(rawFile, redact);
+  const file = rawFile === undefined ? undefined : normalizeFile(rawFile, redact.fileSegment);
   const rawLine = readScalar(row, ['code.lineno', 'line', 'lineno']);
   const parsedLine = rawLine === undefined ? undefined : Number(rawLine);
   const line =
@@ -171,6 +196,11 @@ export function projectSentrySpans(
   allowedProjects: ReadonlySet<string>,
   redact: (text: string) => string
 ): InternalReadProxyTraceWaterfall | null {
+  const redactors: SpanRedactors = {
+    field: createBoundedRedactor(redact),
+    spanId: createBoundedRedactor(redact),
+    fileSegment: createBoundedRedactor(redact),
+  };
   const traces = new Map<string, Map<string, InternalReadProxyTraceSpan>>();
   const traceOrder: string[] = [];
   let totalRows = 0;
@@ -181,7 +211,7 @@ export function projectSentrySpans(
     for (const rawRow of parsed.data.data) {
       if (rawRow === null || typeof rawRow !== 'object' || Array.isArray(rawRow)) return null;
       totalRows += 1;
-      const projected = projectSpan(rawRow as SentrySpanRow, allowedProjects, redact);
+      const projected = projectSpan(rawRow as SentrySpanRow, allowedProjects, redactors);
       if (projected === 'incomplete') {
         incompleteRows += 1;
         continue;

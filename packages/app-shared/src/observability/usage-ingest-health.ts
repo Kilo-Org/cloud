@@ -18,7 +18,6 @@ export const UsageIngestHealthSchema = z.object({
     .enum([
       'queue_unavailable',
       'queue_backlog_critical',
-      'queue_backlog_sustained',
       'writer_unavailable',
       'writer_overloaded',
       'writer_persistence_errors',

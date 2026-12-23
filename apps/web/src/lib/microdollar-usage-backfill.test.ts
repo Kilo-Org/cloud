@@ -641,7 +641,7 @@ describe('backfillUsageBatch', () => {
         .mockResolvedValueOnce({ ...healthyIngest(), observedAtMs: now - 89_000 })
         .mockResolvedValueOnce({
           ...healthyIngest(),
-          backlog: 25_000,
+          backlog: 10_000,
           hold: 'queue_backlog_critical',
         });
       expect(await runUsageBackfill(db, telemetry)).toMatchObject({

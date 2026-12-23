@@ -167,16 +167,28 @@ describe('scheduled main usage queue backlog alert', () => {
     const h = harness();
     for (const failure of ['', 'partial']) {
       const ctx = createExecutionContext();
-      await h.tick(10_000, failure, ctx);
+      await h.tick(9_999, failure, ctx);
       await waitOnExecutionContext(ctx);
       expect(h.recordUsageHealth).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          backlog: 10_000,
+          backlog: 9_999,
           writer: failure ? null : { rejected: 10, failed: 1, recentSuccesses: 100 },
         })
       );
     }
     expect(h.calls.filter(url => url.includes('axiom.co'))).toHaveLength(2);
+    expect(h.usage()).toHaveLength(0);
+  });
+
+  it('publishes 10k immediately without querying logs or raising a live alert', async () => {
+    const h = harness();
+    const ctx = createExecutionContext();
+    await h.tick(10_000, '', ctx);
+    await waitOnExecutionContext(ctx);
+    expect(h.recordUsageHealth).toHaveBeenCalledWith(
+      expect.objectContaining({ backlog: 10_000, writer: null })
+    );
+    expect(h.calls.some(url => url.includes('axiom.co'))).toBe(false);
     expect(h.usage()).toHaveLength(0);
   });
 

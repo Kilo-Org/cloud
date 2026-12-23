@@ -26,22 +26,13 @@ function tick(
 const warm = tick(tick(tick(null, 0), 1), 2);
 
 describe('usage ingestion hold', () => {
-  it('stops on the first 25k observation, even on retry, and never clears it on a same-minute retry', () => {
-    expect(warm?.latest.hold).toBeNull();
-    const warning = tick(warm, 3, 24_999);
-    expect(warning?.latest.hold).toBeNull();
-    const critical = tick(warning, 3.5, 25_000, null);
+  it('stops at 10k on the first observation, even on retry, and cannot clear in the same minute', () => {
+    const below = tick(warm, 3, 9_999);
+    expect(below?.latest.hold).toBeNull();
+    expect(tick(warm, 3, 10_000, null)?.latest.hold).toBe('queue_backlog_critical');
+    const critical = tick(below, 3.5, 10_000, null);
     expect(critical?.latest.hold).toBe('queue_backlog_critical');
     expect(tick(critical, 3.75)?.latest).toEqual(critical?.latest);
-  });
-
-  it('counts adjacent UTC minutes once and includes the 10k threshold', () => {
-    const warning = tick(warm, 3, 10_000);
-    expect(tick(warning, 3.5, 10_000)?.latest.hold).toBeNull();
-    expect(tick(warning, 4, 9_999)?.latest.hold).toBeNull();
-    expect(tick(warning, 4, 10_000)?.latest.hold).toBe('queue_backlog_sustained');
-    expect(tick(warning, 5, 10_000)?.latest.hold).toBe('ingest_recovering');
-    expect(tick(tick(warning, 4), 4.1, 10_000)?.latest.hold).toBe('queue_backlog_sustained');
   });
 
   it.each([
@@ -59,7 +50,7 @@ describe('usage ingestion hold', () => {
   });
 
   it('requires two elapsed minutes below 5k with healthy writes, including after a gap or jitter', () => {
-    const held = tick(warm, 3, 25_000);
+    const held = tick(warm, 3, 10_000, null);
     const first = tick(held, 4.1, 4_999);
     const second = tick(first, 5, 4_999);
     expect(tick(second, 6)?.latest.hold).toBe('ingest_recovering');
@@ -96,7 +87,7 @@ describe('usage ingestion hold', () => {
 
   it('never leaves an old pass live if the critical sample clock is ahead of the DO', () => {
     const now = start + 3 * minute;
-    const sample = { observedAtMs: now + 1, backlog: 25_000, writer: null };
+    const sample = { observedAtMs: now + 1, backlog: 10_000, writer: null };
     expect(observeUsageHealth(warm, sample, now)?.latest).toMatchObject({
       observedAtMs: now,
       hold: 'queue_backlog_critical',
@@ -139,7 +130,7 @@ describe('usage health sources', () => {
     const ctx = createExecutionContext();
     const bindings = { ...env, ...STS_ENV };
     const stub = getSignalStateDOStub(bindings);
-    const sample = { observedAtMs: Date.now(), backlog: 25_000, writer: null };
+    const sample = { observedAtMs: Date.now(), backlog: 10_000, writer: null };
     await stub.recordUsageHealth(sample);
     await stub.recordUsageHealth({ ...sample, backlog: 0, writer });
     expect((await app.request(USAGE_INGEST_HEALTH_PATH, {}, bindings, ctx)).status).toBe(401);

@@ -6,7 +6,7 @@ import {
 } from '@kilocode/app-shared/observability';
 
 const MINUTE = 60_000;
-export const CRITICAL_BACKLOG = 25_000;
+export const CRITICAL_BACKLOG = 10_000;
 export const UsageHealthStateSchema = z.object({
   previous: UsageIngestHealthSchema.nullable(),
   latest: UsageIngestHealthSchema,
@@ -70,8 +70,6 @@ export function observeUsageHealth(
   let hold: UsageIngestHealth['hold'] = null;
   if (backlog === null) hold = 'queue_unavailable';
   else if (backlog >= CRITICAL_BACKLOG) hold = 'queue_backlog_critical';
-  else if (backlog >= 10_000 && (previous?.backlog ?? 0) >= 10_000)
-    hold = 'queue_backlog_sustained';
   else if (pressure && writerPressure(previous?.writer ?? null)) hold = pressure;
   else if (!writer || writer.recentSuccesses === 0) hold = 'writer_unavailable';
   else if (

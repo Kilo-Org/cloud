@@ -5,6 +5,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  UTS_SIGNIN_MODE_PARAM,
   type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
   isServiceAccountUserId,
@@ -103,8 +104,10 @@ function isValidNewServiceAccountName(name: string): boolean {
 
 /**
  * The authorization URL a Service Account creation belongs to, without the parameters a failed
- * POST retry adds (`prompt=consent`, `retry_org`, `retry_sa`, `retry_sa_name`). Query parameters
- * are sorted so a retry reaches the same canonical URL and therefore the same idempotency key.
+ * POST retry adds (`prompt=consent`, `retry_org`, `retry_sa`, `retry_sa_name`) or the grant-neutral
+ * sign-in routing hints a completed re-authentication drops (`sso`, `domain`, `login_hint`,
+ * `connection_id`, `choose_method`, `mode`, `provider`). Query parameters are sorted so a retry
+ * before or after session rotation reaches the same canonical URL and idempotency key.
  */
 function canonicalServiceAccountRequestUrl(url: URL): string {
   const canonical = new URL(url.href);
@@ -113,6 +116,13 @@ function canonicalServiceAccountRequestUrl(url: URL): string {
   canonical.searchParams.delete(RETRY_ORG_PARAM);
   canonical.searchParams.delete(RETRY_SERVICE_ACCOUNT_PARAM);
   canonical.searchParams.delete(RETRY_SERVICE_ACCOUNT_NAME_PARAM);
+  canonical.searchParams.delete('sso');
+  canonical.searchParams.delete('domain');
+  canonical.searchParams.delete('login_hint');
+  canonical.searchParams.delete('connection_id');
+  canonical.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
+  canonical.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+  canonical.searchParams.delete('provider');
   canonical.searchParams.sort();
   return canonical.href;
 }

@@ -16,7 +16,7 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import type { ScopeRegistry } from '../../src/scopes/policy';
 import type { BrowserSession } from '../../src/signin/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
-import type { SignInMethods } from '../../src/signin/flows';
+import { completedReturnPath, type SignInMethods } from '../../src/signin/flows';
 import { consentStep } from '../../src/third-party/consent';
 import type { ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import type { ServiceAccountCreator } from '../../src/sso-authority/ports';
@@ -491,6 +491,13 @@ describe('Service Account creation idempotency', () => {
       baseUrl.searchParams.set('client_id', CLIENT_ID);
       baseUrl.searchParams.set('scope', KILO_GATEWAY_INFERENCE_SCOPE);
       baseUrl.searchParams.set('state', 'seeded-retry');
+      baseUrl.searchParams.set('sso', 'true');
+      baseUrl.searchParams.set('domain', 'acme.example.test');
+      baseUrl.searchParams.set('login_hint', 'person@acme.example.test');
+      baseUrl.searchParams.set('connection_id', 'conn_123');
+      baseUrl.searchParams.set('choose_method', '1');
+      baseUrl.searchParams.set('mode', 'signup');
+      baseUrl.searchParams.set('provider', 'email');
       const post = async (url: URL, actor: BrowserSession = session): Promise<Request> => {
         const body = new URLSearchParams({
           decision: 'allow',
@@ -524,13 +531,25 @@ describe('Service Account creation idempotency', () => {
       expect(retryUrl.searchParams.get('retry_sa')).toBe('__create__');
       expect(retryUrl.searchParams.get('retry_sa_name')).toBe('Deploy Bot');
 
-      // Reordering the parameters, rotating the browser session and retrying through the review
+      // Reordering the parameters, dropping the spent sign-in hints as a completed
+      // re-authentication does, rotating the browser session and retrying through the review
       // page must keep the submitted Service Account selection/name and derive the exact same key.
       const reordered = [...retryUrl.searchParams.entries()].reverse();
       retryUrl.search = '';
       for (const [name, value] of reordered) retryUrl.searchParams.append(name, value);
+      const afterSignIn = new URL(
+        completedReturnPath(`${retryUrl.pathname}${retryUrl.search}`),
+        retryUrl.origin
+      );
+      afterSignIn.searchParams.delete('connection_id');
+      afterSignIn.searchParams.delete('choose_method');
+      afterSignIn.searchParams.delete('mode');
+      afterSignIn.searchParams.delete('provider');
+      expect(afterSignIn.searchParams.has('login_hint')).toBe(false);
+      expect(afterSignIn.searchParams.has('sso')).toBe(false);
+      expect(afterSignIn.searchParams.has('domain')).toBe(false);
       const rotatedSession: BrowserSession = { ...session, sessionId: fixtureUuid('2') };
-      const retryPage = await step(new Request(retryUrl), pending, rotatedSession);
+      const retryPage = await step(new Request(afterSignIn), pending, rotatedSession);
       if (retryPage.status !== 'interaction') throw new Error('expected the consent page');
       expect(retryPage.response.status).toBe(200);
       const retryHtml = await retryPage.response.text();
@@ -541,7 +560,7 @@ describe('Service Account creation idempotency', () => {
       expect(retryHtml).toContain('name="new_service_account_name"');
       expect(retryHtml).toContain('value="Deploy Bot"');
 
-      const second = await step(await post(retryUrl, rotatedSession), pending, rotatedSession);
+      const second = await step(await post(afterSignIn, rotatedSession), pending, rotatedSession);
       expect(seenKeys).toHaveLength(2);
       expect(seenKeys[1]).toBe(seenKeys[0]);
       expect(second).toMatchObject({

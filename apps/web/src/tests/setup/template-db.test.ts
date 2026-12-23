@@ -1,5 +1,10 @@
 import type { TemplateAdminClient } from './template-db';
-import { cloneWorkerDatabase, templateDbNameFor } from './template-db';
+import {
+  cloneWorkerDatabase,
+  isLoopbackPostgresUrl,
+  templateDbNameFor,
+  tuneEphemeralCiPostgres,
+} from './template-db';
 
 function createAdminClient(createImpl: (sql: string) => Promise<unknown>) {
   const query = jest.fn((sql: string) => {
@@ -101,5 +106,56 @@ describe('cloneWorkerDatabase', () => {
       })
     ).rejects.toThrow(/after 3 attempts.*SQLSTATE 55006/);
     expect(createImpl).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('tuneEphemeralCiPostgres', () => {
+  it('recognizes loopback postgres URLs and rejects remote hosts', () => {
+    expect(isLoopbackPostgresUrl('postgresql://postgres:postgres@localhost:5432/postgres')).toBe(
+      true
+    );
+    expect(isLoopbackPostgresUrl('postgresql://postgres:postgres@127.0.0.1:5432/postgres')).toBe(
+      true
+    );
+    expect(isLoopbackPostgresUrl('postgresql://postgres:postgres@[::1]:5432/postgres')).toBe(true);
+    expect(isLoopbackPostgresUrl('postgresql://u:p@db.prod.example.com:5432/postgres')).toBe(false);
+    expect(isLoopbackPostgresUrl('not-a-url')).toBe(false);
+  });
+
+  it('applies non-durable CI settings and reloads config only when CI=true on loopback', async () => {
+    const { adminClient, query } = createAdminClient(() => Promise.resolve());
+    const applied = await tuneEphemeralCiPostgres(
+      adminClient,
+      'postgresql://postgres:postgres@localhost:5432/postgres',
+      { CI: 'true' }
+    );
+    expect(applied).toBe(true);
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'ALTER SYSTEM SET fsync = off',
+      'ALTER SYSTEM SET synchronous_commit = off',
+      'ALTER SYSTEM SET full_page_writes = off',
+      'ALTER SYSTEM SET autovacuum = off',
+      "ALTER SYSTEM SET checkpoint_timeout = '30min'",
+      'SELECT pg_reload_conf()',
+    ]);
+  });
+
+  it('is a no-op outside CI or for non-loopback databases', async () => {
+    const { adminClient, query } = createAdminClient(() => Promise.resolve());
+    expect(
+      await tuneEphemeralCiPostgres(
+        adminClient,
+        'postgresql://postgres:postgres@localhost:5432/postgres',
+        {}
+      )
+    ).toBe(false);
+    expect(
+      await tuneEphemeralCiPostgres(
+        adminClient,
+        'postgresql://postgres:postgres@db.remote.internal:5432/postgres',
+        { CI: 'true' }
+      )
+    ).toBe(false);
+    expect(query).not.toHaveBeenCalled();
   });
 });

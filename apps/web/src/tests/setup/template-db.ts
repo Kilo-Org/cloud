@@ -41,6 +41,46 @@ function replaceDatabaseName(connectionString: string, dbName: string): string {
   return url.toString();
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const CI_POSTGRES_TURBO_SETTINGS = [
+  'ALTER SYSTEM SET fsync = off',
+  'ALTER SYSTEM SET synchronous_commit = off',
+  'ALTER SYSTEM SET full_page_writes = off',
+  'ALTER SYSTEM SET autovacuum = off',
+  "ALTER SYSTEM SET checkpoint_timeout = '30min'",
+  'SELECT pg_reload_conf()',
+] as const;
+
+export function isLoopbackPostgresUrl(connectionString: string): boolean {
+  try {
+    const hostname = new URL(connectionString).hostname.toLowerCase();
+    return LOOPBACK_HOSTS.has(hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ephemeral CI Postgres containers run on tmpfs and are discarded at job end.
+ * Disabling durable WAL flushes and background autovacuum eliminates the
+ * autovacuum snapshot contention and synchronous commit stalls that caused
+ * 5s hook/test timeouts in `cleanupDbForTest` under 4-worker CI load.
+ */
+export async function tuneEphemeralCiPostgres(
+  adminClient: TemplateAdminClient,
+  connectionString: string,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): Promise<boolean> {
+  if (env.CI !== 'true' || !isLoopbackPostgresUrl(connectionString)) {
+    return false;
+  }
+  for (const statement of CI_POSTGRES_TURBO_SETTINGS) {
+    await adminClient.query(statement);
+  }
+  return true;
+}
+
 async function provisionTestPartitions(testDb: TestPartitionDb): Promise<void> {
   // Production keeps this rolling window current via cron. The shared template
   // starts from the static migration snapshot, so it needs the same window
@@ -108,6 +148,7 @@ export async function prepareTemplateDatabase(originalUrl: string): Promise<void
   });
   await adminClient.connect();
   try {
+    await tuneEphemeralCiPostgres(adminClient, originalUrl);
     await adminClient.query(
       `DROP DATABASE IF EXISTS ${quoteIdentifier(templateName)} WITH (FORCE)`
     );

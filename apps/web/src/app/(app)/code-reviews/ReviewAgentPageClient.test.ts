@@ -236,11 +236,15 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     };
   });
 
-  afterEach(() => {
+  function resetClient() {
     if (root) act(() => root?.unmount());
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+  }
+
+  afterEach(() => {
+    resetClient();
   });
 
   async function flush(rounds = 3) {
@@ -454,6 +458,106 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     }
   });
 
+  it('visually separates the repository provider switcher from dashboard section tabs', async () => {
+    await renderClient();
+
+    const providerTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Repository provider"]'
+    );
+    expect(providerTabList).not.toBeNull();
+    expect(providerTabList?.className).toContain('bg-surface-raised');
+    expect(providerTabList?.className).toContain('border-border');
+    expect(providerTabList?.className).toContain('grid-cols-2');
+    expect(providerTabList?.className).toContain('sm:inline-grid');
+    expect(providerTabList?.className).not.toContain('rounded-none');
+
+    const providerTabs = Array.from(
+      providerTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(providerTabs).toHaveLength(2);
+    for (const tab of providerTabs) {
+      expect(tab.className).toContain('data-[state=active]:bg-surface-selected');
+      expect(tab.className).toContain('data-[state=active]:border-border-strong');
+      expect(tab.className).toContain('hover:bg-surface-hover');
+      expect(tab.className).toContain('min-h-11');
+      expect(tab.className).toContain('sm:min-h-9');
+      expect(tab.className).toContain('focus-visible:ring-[3px]');
+      expect(tab.className).toContain('motion-reduce:transition-none');
+    }
+
+    resetClient();
+
+    mockQueryStates.githubStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient();
+
+    const connectedProviderTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Repository provider"]'
+    );
+    const dashboardTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Code Reviewer sections"]'
+    );
+    expect(connectedProviderTabList).not.toBeNull();
+    expect(dashboardTabList).not.toBeNull();
+    expect(connectedProviderTabList).not.toBe(dashboardTabList);
+    expect(connectedProviderTabList?.className).toContain('bg-surface-raised');
+    expect(connectedProviderTabList?.className).not.toContain('rounded-none');
+    expect(dashboardTabList?.className).toContain('rounded-none');
+    expect(dashboardTabList?.className).toContain('border-b');
+    expect(dashboardTabList?.className).toContain('bg-transparent');
+    expect(dashboardTabList?.className).toContain('p-0');
+    expect(dashboardTabList?.className).toContain('gap-6');
+    expect(dashboardTabList?.className).not.toContain('bg-surface-raised');
+
+    const dashboardTabs = Array.from(
+      dashboardTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(dashboardTabs).toHaveLength(3);
+    for (const tab of dashboardTabs) {
+      expect(tab.className).toContain('rounded-none');
+      expect(tab.className).toContain('border-b-2');
+      expect(tab.className).toContain('data-[state=active]:border-foreground');
+      expect(tab.className).toContain('data-[state=active]:bg-transparent');
+      expect(tab.className).toContain('data-[state=active]:shadow-none');
+      expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');
+      expect(tab.className).not.toContain('data-[state=active]:border-border-strong');
+      expect(tab.className).toContain('min-h-11');
+      expect(tab.className).toContain('sm:min-h-9');
+      expect(tab.className).toContain('focus-visible:ring-[3px]');
+      expect(tab.className).toContain('motion-reduce:transition-none');
+    }
+
+    resetClient();
+
+    mockQueryStates.gitlabStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient({ initialPlatform: 'gitlab' });
+
+    const gitlabDashboardTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Code Reviewer sections"]'
+    );
+    expect(gitlabDashboardTabList?.className).toContain('rounded-none');
+    expect(gitlabDashboardTabList?.className).toContain('border-b');
+    expect(gitlabDashboardTabList?.className).toContain('bg-transparent');
+    const gitlabDashboardTabs = Array.from(
+      gitlabDashboardTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(gitlabDashboardTabs.map(tab => tab.textContent?.trim())).toEqual(['Config', 'Jobs']);
+    for (const tab of gitlabDashboardTabs) {
+      expect(tab.className).toContain('data-[state=active]:border-foreground');
+      expect(tab.className).toContain('data-[state=active]:bg-transparent');
+      expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');
+    }
+  });
+
   it('reports integration connected to the form only once the integration is connected', async () => {
     await renderClient();
 
@@ -463,10 +567,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
         ?.getAttribute('data-integration-connected')
     ).toBe('false');
 
-    if (root) act(() => root?.unmount());
-    root = undefined;
-    cleanup?.();
-    cleanup = undefined;
+    resetClient();
 
     mockQueryStates.githubStatus = {
       data: { connected: true },
@@ -549,10 +650,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
 
-    if (root) act(() => root?.unmount());
-    root = undefined;
-    cleanup?.();
-    cleanup = undefined;
+    resetClient();
 
     mockQueryStates.gitlabStatus = {
       data: { connected: true },

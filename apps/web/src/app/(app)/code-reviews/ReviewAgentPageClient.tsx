@@ -54,6 +54,15 @@ function isRetryableQueryError(error: unknown): boolean {
   return typeof code !== 'string' || !NON_RETRYABLE_ERROR_CODES.has(code);
 }
 
+const PROVIDER_TABS_LIST_CLASS =
+  'grid h-auto w-full max-w-md grid-cols-2 gap-1 rounded-lg border border-border bg-surface-raised p-1 sm:inline-grid sm:w-auto sm:max-w-none';
+const PROVIDER_TAB_TRIGGER_CLASS =
+  'flex min-h-11 items-center justify-center gap-2 rounded-md border border-transparent px-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none hover:bg-surface-hover data-[state=active]:border-border-strong data-[state=active]:bg-surface-selected data-[state=active]:text-foreground data-[state=active]:shadow-none sm:min-h-9';
+const DASHBOARD_TABS_LIST_CLASS =
+  'flex h-auto w-full justify-start gap-6 rounded-none border-b border-border bg-transparent p-0';
+const DASHBOARD_TAB_TRIGGER_CLASS =
+  'flex min-h-11 items-center justify-center gap-2 rounded-none border-0 border-b-2 border-transparent bg-transparent px-3 shadow-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:transition-none hover:text-foreground data-[state=active]:border-0 data-[state=active]:border-b-2 data-[state=active]:border-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none sm:min-h-9';
+
 function QueryLoadingAlert({ title, description }: { title: string; description: string }) {
   return (
     <Alert role="status" aria-live="polite">
@@ -395,11 +404,8 @@ export function ReviewAgentPageClient({
         onValueChange={v => handlePlatformChange(v as Platform)}
         className="w-full"
       >
-        <TabsList className="grid h-auto w-full max-w-md grid-cols-2">
-          <TabsTrigger
-            value="github"
-            className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-          >
+        <TabsList aria-label="Repository provider" className={PROVIDER_TABS_LIST_CLASS}>
+          <TabsTrigger value="github" className={PROVIDER_TAB_TRIGGER_CLASS}>
             <GitHubLogo className="h-4 w-4" />
             GitHub
             {isGitHubAppInstalled && (
@@ -411,10 +417,7 @@ export function ReviewAgentPageClient({
               </Badge>
             )}
           </TabsTrigger>
-          <TabsTrigger
-            value="gitlab"
-            className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-          >
+          <TabsTrigger value="gitlab" className={PROVIDER_TAB_TRIGGER_CLASS}>
             <GitLabLogo className="h-4 w-4" />
             GitLab
             {isGitLabConnected && (
@@ -461,17 +464,14 @@ export function ReviewAgentPageClient({
             </>
           ) : showOperationalView ? (
             <Tabs defaultValue="config" className="w-full">
-              <TabsList className="grid h-auto w-full max-w-2xl grid-cols-3">
-                <TabsTrigger
-                  value="config"
-                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                >
+              <TabsList aria-label="Code Reviewer sections" className={DASHBOARD_TABS_LIST_CLASS}>
+                <TabsTrigger value="config" className={DASHBOARD_TAB_TRIGGER_CLASS}>
                   <Settings2 className="h-4 w-4" />
                   Config
                 </TabsTrigger>
                 <TabsTrigger
                   value="jobs"
-                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  className={DASHBOARD_TAB_TRIGGER_CLASS}
                   disabled={!canUseGitHubJobs}
                 >
                   <ListChecks className="h-4 w-4" />
@@ -479,7 +479,7 @@ export function ReviewAgentPageClient({
                 </TabsTrigger>
                 <TabsTrigger
                   value="memory"
-                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  className={DASHBOARD_TAB_TRIGGER_CLASS}
                   disabled={!isGitHubAppInstalled}
                 >
                   <Brain className="h-4 w-4" />
@@ -575,17 +575,14 @@ export function ReviewAgentPageClient({
             </>
           ) : showOperationalView ? (
             <Tabs defaultValue="config" className="w-full">
-              <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2">
-                <TabsTrigger
-                  value="config"
-                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-                >
+              <TabsList aria-label="Code Reviewer sections" className={DASHBOARD_TABS_LIST_CLASS}>
+                <TabsTrigger value="config" className={DASHBOARD_TAB_TRIGGER_CLASS}>
                   <Settings2 className="h-4 w-4" />
                   Config
                 </TabsTrigger>
                 <TabsTrigger
                   value="jobs"
-                  className="flex min-h-11 items-center gap-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  className={DASHBOARD_TAB_TRIGGER_CLASS}
                   disabled={!canUseGitLabJobs}
                 >
                   <ListChecks className="h-4 w-4" />

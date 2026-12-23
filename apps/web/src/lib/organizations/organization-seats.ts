@@ -227,9 +227,13 @@ function getPlanTypeFromSubscription(subscription: Stripe.Subscription): Organiz
 async function handleSubscriptionEventInternal(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   const meta = SubscriptionMetadataSchema.parse(subscription.metadata);
+  const eventCreatedAt = new Date(
+    (eventCreated ?? Math.floor(Date.now() / 1000)) * 1000
+  ).toISOString();
   logExceptInTest(
     `handling subscription event for ${subscription.id} for org ${meta.organizationId}`
   );
@@ -400,6 +404,7 @@ async function handleSubscriptionEventInternal(
         amount_usd: isSubscriptionEnded ? 0 : amountUsd,
         expires_at: endDate.toISOString(),
         starts_at: startDate.toISOString(),
+        event_created_at: eventCreatedAt,
         // set undefined to autogen a key in the database if one is not supplied
         idempotency_key: idempotencyKey || undefined,
         subscription_status: isSubscriptionEnded ? 'ended' : subscription.status,
@@ -458,10 +463,11 @@ async function handleSubscriptionEventInternal(
 export async function handleSubscriptionEvent(
   subscription: Stripe.Subscription,
   idempotencyKey?: string,
-  isCreation = false
+  isCreation = false,
+  eventCreated?: number
 ) {
   try {
-    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation);
+    await handleSubscriptionEventInternal(subscription, idempotencyKey, isCreation, eventCreated);
   } catch (error) {
     errorExceptInTest('Error handling subscription event:', error);
     captureException(error, {

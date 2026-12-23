@@ -724,6 +724,40 @@ describe('getMostRecentSeatPurchase', () => {
     expect(result?.subscription_stripe_id).toBe('sub_new123');
   });
 
+  test('should prefer the newest event state when rows are recorded out of order', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Test Org', user.id);
+    const now = Date.now();
+
+    await db.insert(organization_seats_purchases).values([
+      {
+        subscription_stripe_id: 'sub_newer_event',
+        organization_id: organization.id,
+        seat_count: 8,
+        amount_usd: 80.0,
+        created_at: sql`NOW() - INTERVAL '1 hour'`,
+        event_created_at: new Date(now + 2000 * 1000).toISOString(),
+        starts_at: new Date(now).toISOString(),
+        expires_at: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+      {
+        subscription_stripe_id: 'sub_older_event',
+        organization_id: organization.id,
+        seat_count: 20,
+        amount_usd: 200.0,
+        created_at: sql`NOW()`,
+        event_created_at: new Date(now + 1000 * 1000).toISOString(),
+        starts_at: new Date(now).toISOString(),
+        expires_at: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ]);
+
+    const result = await getMostRecentSeatPurchase(organization.id);
+
+    expect(result?.seat_count).toBe(8);
+    expect(result?.subscription_stripe_id).toBe('sub_newer_event');
+  });
+
   test('should return single purchase when only one exists', async () => {
     const user = await insertTestUser();
     const organization = await createOrganization('Test Org', user.id);

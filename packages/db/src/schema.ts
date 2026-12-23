@@ -5492,6 +5492,7 @@ export const organization_seats_purchases = pgTable(
     seat_count: integer().notNull(),
     amount_usd: decimal({ mode: 'number' }).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    event_created_at: timestamp({ withTimezone: true, mode: 'string' }),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

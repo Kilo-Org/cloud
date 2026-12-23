@@ -260,21 +260,23 @@ consuming a seat.
 10. The server MUST NOT enforce seat limits when processing
     invitations or when members accept invitations; seat-limit
     enforcement on invitations is a UI-layer-only control.
-11. When a billing period begins with a lower seat count than
-    current usage (e.g., an end-of-period downgrade takes effect),
-    the system MUST NOT remove existing members. The over-usage
-    state persists until resolved by the organization (by removing
-    members or purchasing additional seats). The system SHOULD
-    display a warning to organization owners indicating over-usage.
+11. When seat capacity is lower than current usage (e.g., a
+    downgrade takes effect), the system MUST NOT remove existing
+    members. The over-usage state persists until resolved by the
+    organization (by removing members or purchasing additional
+    seats). The system SHOULD display a warning to organization
+    owners indicating over-usage.
 
 ### Seat Count Updates from Subscription Events
 
 1. The system MUST update the organization's seat count when
    processing an active subscription event.
 2. The organization's effective seat count MUST equal the seat count
-   of the most recently created purchase record among all purchase
-   records that share the most recent billing-period start date for
-   that organization.
+   of the most recent subscription event among all purchase records
+   that share the most recent billing-period start date for that
+   organization. Same-period event recency MUST be determined from the
+   event's source timestamp rather than from the order in which
+   records were stored.
 3. The system MUST apply seat upgrades (higher count with a more
    recent start date) within the same transaction that records
    the purchase.
@@ -382,9 +384,12 @@ consuming a seat.
    is less than the number of seats currently in use.
 3. The system MUST apply prorated billing (immediate invoice) when
    increasing seats.
-4. The system MUST NOT prorate when decreasing seats; the decrease
-   takes effect at the end of the billing cycle. This applies to
-   both monthly and yearly billing cycles.
+4. The system MUST NOT prorate when decreasing seats; the billing
+   change takes effect at the end of the billing cycle without a
+   proration credit or charge. The lower seat count MUST still take
+   effect immediately for seat-count and seat-capacity purposes (see
+   Seat Count Updates from Subscription Events rule 4). This applies
+   to both monthly and yearly billing cycles.
 5. The system MUST support payment authentication challenges (e.g.,
    3D Secure) for seat increases that require additional
    verification, returning a client secret for frontend handling.

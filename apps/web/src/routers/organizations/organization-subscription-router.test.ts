@@ -523,6 +523,7 @@ const purchaseRecord: OrganizationSeatsPurchase = {
   starts_at: new Date().toISOString(),
   expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   created_at: new Date().toISOString(),
+  event_created_at: null,
   updated_at: new Date().toISOString(),
   idempotency_key: randomUUID(),
   billing_cycle: 'monthly',

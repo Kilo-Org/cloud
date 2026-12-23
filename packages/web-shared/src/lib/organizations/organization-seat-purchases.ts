@@ -6,7 +6,9 @@ import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 /** Purchase statuses that terminate a subscription's seat entitlement. */
 export const TERMINAL_SEAT_PURCHASE_STATUSES = ['ended', 'canceled', 'incomplete_expired'] as const;
 
-/** The append-only seat purchase table's latest row is the current subscription state. */
+const seatPurchaseStateTime = sql`coalesce(${organization_seats_purchases.event_created_at}, ${organization_seats_purchases.created_at})`;
+
+/** The append-only seat purchase table's latest state is the current subscription state. */
 export async function getMostRecentSeatPurchase(
   organizationId: Organization['id'],
   fromDb: typeof db = db
@@ -15,7 +17,11 @@ export async function getMostRecentSeatPurchase(
     .select()
     .from(organization_seats_purchases)
     .where(eq(organization_seats_purchases.organization_id, organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
+    .orderBy(
+      desc(seatPurchaseStateTime),
+      desc(organization_seats_purchases.created_at),
+      desc(organization_seats_purchases.id)
+    )
     .limit(1);
 
   return purchase || null;
@@ -91,7 +97,11 @@ async function deriveOrganizationSeatCount(
     .where(
       and(...activeConditions, sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`)
     )
-    .orderBy(desc(organization_seats_purchases.created_at), desc(organization_seats_purchases.id));
+    .orderBy(
+      desc(seatPurchaseStateTime),
+      desc(organization_seats_purchases.created_at),
+      desc(organization_seats_purchases.id)
+    );
 
   if (latestPeriodPurchases.length === 0) {
     return { seatCount: 0, latestPeriodPurchaseCount: 0 };

@@ -989,6 +989,7 @@ export async function cancelOrganizationSeatsForAcceptedDispute(params: {
         amount_usd: 0,
         starts_at: now,
         expires_at: now,
+        event_created_at: now,
         subscription_status: 'ended',
         billing_cycle: params.billingCycle,
         idempotency_key: idempotencyKey,

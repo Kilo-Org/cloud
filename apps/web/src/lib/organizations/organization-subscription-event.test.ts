@@ -851,6 +851,78 @@ describe('Organization seat count tracking', () => {
     ).rejects.toThrow(ORGANIZATION_INVITE_SEAT_LIMIT_REACHED);
   });
 
+  test('should keep the newest same-period event state when an older event is recorded later', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const item = createMockSubscription().items.data[0];
+
+    const newerEventSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '8',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...item,
+            quantity: 8,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+
+    await handleSubscriptionEvent(
+      newerEventSubscription,
+      'test-same-period-newer-event',
+      false,
+      baseTime + 2000
+    );
+
+    const olderEventSubscription = createMockSubscription({
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '20',
+        planType: 'teams',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...item,
+            quantity: 20,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+
+    await handleSubscriptionEvent(
+      olderEventSubscription,
+      'test-same-period-older-event',
+      false,
+      baseTime + 1000
+    );
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(8);
+  });
+
   test('should handle multiple subscription events and use most recent starts_at', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 

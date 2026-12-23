@@ -36,6 +36,17 @@ function writeBlob(root: string, bucket: string, blobId: string, value: unknown)
   writeFileSync(file, gzipSync(JSON.stringify(value)));
 }
 
+function writeRawBlob(
+  root: string,
+  bucket: string,
+  blobId: string,
+  value: string | Uint8Array
+): void {
+  const file = join(root, bucket, 'blobs', blobId);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, value);
+}
+
 function writeMetadata(
   root: string,
   name: string,
@@ -60,6 +71,24 @@ function writeMetadata(
     `);
     const insertObject = db.prepare('INSERT INTO _mf_objects (key, blob_id) VALUES (?, ?)');
     for (const row of rows) insertObject.run(row.key, row.blobId);
+  } finally {
+    db.close();
+  }
+}
+
+function writeMultipartParts(
+  root: string,
+  name: string,
+  parts: Array<{ partNumber: number; blobId: string; objectKey: string }>
+): void {
+  const db = new DatabaseSync(join(root, 'miniflare-R2BucketObject', name));
+  try {
+    const insertPart = db.prepare(
+      'INSERT INTO _mf_multipart_parts (upload_id, part_number, blob_id, object_key) VALUES (?, ?, ?, ?)'
+    );
+    for (const part of parts) {
+      insertPart.run('upload-id', part.partNumber, part.blobId, part.objectKey);
+    }
   } finally {
     db.close();
   }
@@ -318,5 +347,191 @@ describe('readArchive', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it('returns an empty result when the archive root does not exist', () => {
+    const root = join(makeRoot(), 'missing');
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(0);
+    expect(result.conflicts).toBe(0);
+    expect(result.archived.size).toBe(0);
+  });
+
+  it('skips missing blobs and incomplete multipart objects while loading intact siblings', () => {
+    const root = makeRoot();
+    const completeBlobId = 'complete-blob-id';
+    const missingBlobId = 'missing-blob-id';
+    const presentPartBlobId = 'present-part-blob-id';
+    writeBlob(root, 'probe-bucket', completeBlobId, batch);
+    writeBlob(root, 'probe-bucket', presentPartBlobId, {
+      ...batch,
+      stream: 'uts:incomplete:0',
+      fromSeq: 10,
+      toSeq: 10,
+      events: [{ ...batch.events[0]!, id: testEventId(10) }],
+    });
+    const zeroPartsKey = 'streams/uts:development:0/batches/zero-parts.gz';
+    const missingPartKey = 'streams/uts:development:0/batches/missing-part.gz';
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/complete.gz', blobId: completeBlobId },
+      { key: 'streams/uts:development:0/batches/missing.gz', blobId: missingBlobId },
+      { key: zeroPartsKey, blobId: null },
+      { key: missingPartKey, blobId: null },
+    ]);
+    writeMultipartParts(root, 'fixture-r2-object.sqlite', [
+      { partNumber: 1, blobId: presentPartBlobId, objectKey: missingPartKey },
+      { partNumber: 2, blobId: missingBlobId, objectKey: missingPartKey },
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(1);
+    expect(result.conflicts).toBe(0);
+    expect([...result.archived.keys()]).toEqual(['uts:development:0']);
+    expect(result.archived.get('uts:incomplete:0')).toBeUndefined();
+    expect([...result.archived.get('uts:development:0')!.entries()]).toEqual([
+      [1, batch.events[0]?.id],
+    ]);
+  });
+
+  it('skips corrupt payloads and corrupt metadata while loading valid siblings', () => {
+    const root = makeRoot();
+    const event = batch.events[0]!;
+    const rawBatch = {
+      ...batch,
+      fromSeq: 1,
+      toSeq: 2,
+      events: [
+        { ...event, id: testEventId(1) },
+        { ...event, id: testEventId(2) },
+      ],
+    };
+    const legacyBatch = {
+      ...batch,
+      fromSeq: 5,
+      toSeq: 5,
+      events: [{ ...event, id: testEventId(5) }],
+    };
+    const secondaryBatch = {
+      ...batch,
+      stream: 'uts:secondary:0',
+      fromSeq: 10,
+      toSeq: 10,
+      events: [{ ...event, id: testEventId(10) }],
+    };
+    const gzippedRaw = gzipSync(JSON.stringify(rawBatch));
+    writeBlob(root, 'probe-bucket', 'raw-blob-id', rawBatch);
+    writeBlob(root, 'probe-bucket', 'legacy-blob-id', {
+      batch: legacyBatch,
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    });
+    writeBlob(root, 'probe-bucket', 'secondary-blob-id', secondaryBatch);
+    writeRawBlob(root, 'probe-bucket', 'non-gzip-blob-id', 'not-gzip');
+    writeRawBlob(root, 'probe-bucket', 'truncated-gzip-blob-id', gzippedRaw.subarray(0, 8));
+    writeRawBlob(root, 'probe-bucket', 'invalid-json-blob-id', gzipSync('{not-json'));
+    writeRawBlob(root, 'probe-bucket', 'bad-part-one-id', 'part-one');
+    writeRawBlob(root, 'probe-bucket', 'bad-part-two-id', 'part-two');
+    const badMultipartKey = 'streams/uts:development:0/batches/bad-multipart.gz';
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/raw.gz', blobId: 'raw-blob-id' },
+      { key: 'streams/uts:development:0/batches/legacy.gz', blobId: 'legacy-blob-id' },
+      { key: 'streams/uts:development:0/batches/non-gzip.gz', blobId: 'non-gzip-blob-id' },
+      { key: 'streams/uts:development:0/batches/truncated.gz', blobId: 'truncated-gzip-blob-id' },
+      { key: 'streams/uts:development:0/batches/invalid-json.gz', blobId: 'invalid-json-blob-id' },
+      { key: badMultipartKey, blobId: null },
+    ]);
+    writeMultipartParts(root, 'fixture-r2-object.sqlite', [
+      { partNumber: 1, blobId: 'bad-part-one-id', objectKey: badMultipartKey },
+      { partNumber: 2, blobId: 'bad-part-two-id', objectKey: badMultipartKey },
+    ]);
+    writeMetadata(root, 'second-r2-object.sqlite', [
+      { key: 'streams/uts:secondary:0/batches/secondary.gz', blobId: 'secondary-blob-id' },
+    ]);
+    writeFileSync(
+      join(root, 'miniflare-R2BucketObject', 'corrupt.sqlite'),
+      'not a sqlite database'
+    );
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(3);
+    expect(result.conflicts).toBe(0);
+    expect([...result.archived.keys()].sort()).toEqual(['uts:development:0', 'uts:secondary:0']);
+    const defaultSeqs = [...result.archived.get('uts:development:0')!.entries()].sort(
+      ([left], [right]) => left - right
+    );
+    expect(defaultSeqs).toEqual([
+      [1, testEventId(1)],
+      [2, testEventId(2)],
+      [5, testEventId(5)],
+    ]);
+    expect([...result.archived.get('uts:secondary:0')!.entries()]).toEqual([[10, testEventId(10)]]);
+  });
+
+  it('rejects malformed raw and legacy payloads while loading valid siblings', () => {
+    const root = makeRoot();
+    const event = batch.events[0]!;
+    const validRaw = {
+      ...batch,
+      fromSeq: 1,
+      toSeq: 2,
+      events: [
+        { ...event, id: testEventId(1) },
+        { ...event, id: testEventId(2) },
+      ],
+    };
+    const validLegacyBatch = {
+      ...batch,
+      fromSeq: 5,
+      toSeq: 5,
+      events: [{ ...event, id: testEventId(5) }],
+    };
+    const validLegacy = {
+      batch: validLegacyBatch,
+      prevHash: 'a'.repeat(64),
+      hash: 'b'.repeat(64),
+    };
+    const malformed = [
+      { ...batch, extra: true },
+      { ...batch, schemaVersion: 2 },
+      { ...batch, toSeq: 2 },
+      { ...batch, events: [] },
+      null,
+      'not-an-object',
+      [batch],
+      { batch, prevHash: 'a'.repeat(64) },
+      { ...validLegacy, extra: true },
+      { ...validLegacy, hash: 'g'.repeat(64) },
+    ];
+    writeBlob(root, 'probe-bucket', 'valid-raw-blob-id', validRaw);
+    writeBlob(root, 'probe-bucket', 'valid-legacy-blob-id', validLegacy);
+    malformed.forEach((value, index) => {
+      writeBlob(root, 'probe-bucket', `malformed-blob-${index}`, value);
+    });
+    writeMetadata(root, 'fixture-r2-object.sqlite', [
+      { key: 'streams/uts:development:0/batches/valid-raw.gz', blobId: 'valid-raw-blob-id' },
+      { key: 'streams/uts:development:0/batches/valid-legacy.gz', blobId: 'valid-legacy-blob-id' },
+      ...malformed.map((_, index) => ({
+        key: `streams/uts:development:0/batches/malformed-${index}.gz`,
+        blobId: `malformed-blob-${index}`,
+      })),
+    ]);
+
+    const result = readArchive(root);
+
+    expect(result.objects).toBe(2);
+    expect(result.conflicts).toBe(0);
+    expect([...result.archived.keys()]).toEqual(['uts:development:0']);
+    const seqs = [...result.archived.get('uts:development:0')!.entries()].sort(
+      ([left], [right]) => left - right
+    );
+    expect(seqs).toEqual([
+      [1, testEventId(1)],
+      [2, testEventId(2)],
+      [5, testEventId(5)],
+    ]);
   });
 });

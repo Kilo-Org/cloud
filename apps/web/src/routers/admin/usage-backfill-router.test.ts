@@ -364,6 +364,28 @@ describe('admin.usageBackfill', () => {
     expect(await db.select().from(checkpoint)).toEqual([complete]);
   });
 
+  test('leaves an unpaused completed checkpoint disabled and terminal', async () => {
+    const caller = await adminCaller();
+    const end = '2025-03-02T00:00:00.000Z';
+    const [complete] = await db
+      .insert(checkpoint)
+      .values({ cursor_at: end, end_at: end, paused: false, scanned: 12, inserted: 11 })
+      .returning();
+    await expect(caller.get()).resolves.toMatchObject({
+      state: 'complete',
+      enabled: false,
+      cursorAt: end,
+      endAt: end,
+    });
+    await expect(
+      caller.setEnabled({ enabled: true, expectedState: 'complete' })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await caller.setEnabled({ enabled: false, expectedState: 'complete' });
+    expect(await db.select().from(checkpoint)).toEqual([complete]);
+  });
+
   test('rejects non-admin reads and writes without creating a checkpoint', async () => {
     const user = await insertTestUser({ is_admin: false });
     const { admin } = await createSessionCallerForUser(user.id);

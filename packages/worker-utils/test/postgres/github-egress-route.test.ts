@@ -182,33 +182,6 @@ describe('organization admin setting', () => {
   });
 });
 
-describe('legacy allowlist fallback', () => {
-  it('uses a listed organization without the admin setting', async () => {
-    const organizationId = await insertOrganization();
-    await expect(
-      resolveGitHubEgressRouteForOrganization({
-        organizationId,
-        legacyOrganizationIds: ` ${organizationId} `,
-        db: client.db,
-      })
-    ).resolves.toBe('shared');
-  });
-
-  it('uses a listed owner of an installation without the admin setting', async () => {
-    const organizationId = await insertOrganization();
-    const installationId = newInstallationId();
-    await insertIntegration(installationId, { organizationId });
-
-    await expect(
-      resolveGitHubEgressRouteForInstallation({
-        installationId,
-        legacyOrganizationIds: ` ${organizationId} `,
-        db: client.db,
-      })
-    ).resolves.toBe('shared');
-  });
-});
-
 describe('installation to organization mapping', () => {
   it('sends an active association of an enabled organization to the shared route', async () => {
     const organizationId = await insertEnabledOrganization();

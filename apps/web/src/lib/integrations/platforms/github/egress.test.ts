@@ -117,26 +117,6 @@ describe('createGitHubEgressWeb', () => {
     );
   });
 
-  it('uses the legacy allowlist while the organization setting is off', async () => {
-    const transport = jest.fn(async () => Response.json({ id: 102 }));
-    const egress = createGitHubEgressWeb({
-      env: env({ GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} ` }),
-      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: false }]),
-      serviceTokens: fakeTokens(),
-      transport,
-    });
-
-    const githubFetch = await egress.forInstallation('209');
-    if (githubFetch === null) throw new Error('Expected the shared route');
-
-    const response = await githubFetch('https://api.github.com/repos/o/r', {
-      headers: { Authorization: `Bearer ${GITHUB_TOKEN}` },
-    });
-    expect(response.status).toBe(200);
-    const [request] = transport.mock.calls[0] as unknown as [Request, RequestInit];
-    expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
-  });
-
   it('fails closed for an enabled installation with no origin', async () => {
     const egress = createGitHubEgressWeb({
       env: env({ GITHUB_EGRESS_ORIGIN: '' }),

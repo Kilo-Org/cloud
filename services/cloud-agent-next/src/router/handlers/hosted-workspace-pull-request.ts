@@ -438,7 +438,6 @@ async function resolveInstallationCredential(
   try {
     organizationRoute = await resolveGitHubEgressRouteForOrganization({
       organizationId: workspace.organizationId,
-      legacyOrganizationIds: ctx.env.GITHUB_EGRESS_ORG_IDS,
       db: getPgDb(ctx.env),
     });
   } catch (error) {

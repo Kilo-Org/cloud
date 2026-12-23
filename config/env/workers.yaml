@@ -413,14 +413,6 @@ vars:
     production: '023203259720'
     targets:
       - worker:git-token-service
-  GITHUB_EGRESS_ORG_IDS:
-    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORG_IDS`.
-    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
-    targets:
-      - worker:cloud-agent-next
-      - worker:git-token-service
-      - worker:security-auto-analysis
-      - worker:security-sync
   GITHUB_EGRESS_ORIGIN:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORIGIN`.
     production: https://ghe.kiloapps.io

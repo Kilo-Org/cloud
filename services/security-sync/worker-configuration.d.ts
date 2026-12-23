@@ -10,7 +10,6 @@ interface SecuritySyncBindings {
   GIT_TOKEN_SERVICE: Service /* entrypoint GitTokenRPCEntrypoint from git-token-service */;
   ENVIRONMENT: string;
   GITHUB_EGRESS_ORIGIN?: string;
-  GITHUB_EGRESS_ORG_IDS?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   BACKEND_API_URL: string;

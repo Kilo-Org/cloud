@@ -217,14 +217,19 @@ function stubAxiomOk(maxSeqByWorkload: Record<string, number> = {}, onQuery?: ()
         : '';
     if (apl.includes('axiom_max_seq')) {
       const workloads = Object.keys(maxSeqByWorkload);
+      const rows = workloads.length > 0 ? workloads : [''];
       return new Response(
         JSON.stringify({
           status: { isPartial: false },
           tables: [
             {
               name: '0',
-              fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }],
-              columns: [workloads, workloads.map(w => maxSeqByWorkload[w])],
+              fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+              columns: [
+                rows,
+                rows.map(w => maxSeqByWorkload[w] ?? 0),
+                rows.map(() => new Date(NOW - 60_000).toISOString()),
+              ],
             },
           ],
         }),

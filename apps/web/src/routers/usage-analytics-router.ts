@@ -33,6 +33,7 @@ import {
   liveUsageCoverage,
   measureSumsSql,
   metricSql,
+  resolveBotNumericIds,
 } from '@/lib/usage-analytics/query';
 import {
   alongsideAccess,
@@ -147,6 +148,7 @@ function summaryFromRow(
     generationTimeCount,
     totalTokens,
     distinctUsers: toSafeNumber(row?.distinct_users),
+    distinctBots: toSafeNumber(row?.distinct_bots),
     errorRate: ratioSafe(errorCount, requestCount),
     avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
     avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
@@ -264,6 +266,8 @@ const ScopeOrganizationsOutputSchema = z.object({
   organizationName: z.string(),
   /** Direct child organizations, sorted by name. Empty when not a parent org. */
   children: z.array(ScopeOrganizationSchema),
+  /** Whether the organization or any child has had a bot account. */
+  hasBots: z.boolean(),
 });
 
 function parseLegacyOAuthUserId(
@@ -350,14 +354,28 @@ export const usageAnalyticsRouter = createTRPCRouter({
       const plan = await authorizeAndPlan(ctx, input, route);
       if (!plan) return summaryFromRow(undefined, input);
 
+      const orgWide = (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide';
       const [row] = await queryUsage(
-        { ctx, filters: input, plan, route, queryLabel: 'summary', groupsByHour: false },
-        source => sql`
+        {
+          ctx,
+          filters: input,
+          plan,
+          route,
+          queryLabel: 'summary',
+          groupsByHour: false,
+          resolveBots: orgWide,
+        },
+        (source, bots) => sql`
           SELECT
             ${measureSumsSql(input.costSource)},
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
-            COUNT(DISTINCT u.user_numeric_id) AS distinct_users
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
+              bots.length > 0
+                ? sql`,
+            COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
+                : sql``
+            }
           FROM ${source.from}
         `
       );
@@ -710,10 +728,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
           )
         )
         .orderBy(asc(organizations.name));
+      const bots = await resolveBotNumericIds(readDb, [org.id, ...children.map(child => child.id)]);
 
       return {
         organizationId: org.id,
         organizationName: org.name,
+        hasBots: bots.length > 0,
         children: children.map(child => ({
           organizationId: child.id,
           organizationName: child.name,

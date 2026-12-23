@@ -3,17 +3,20 @@ import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-acti
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import * as z from 'zod';
+import { SETTLE_INTERVAL } from '@/lib/microdollar-usage-backfill';
 import {
-  BATCH_ROWS,
-  MAX_BATCHES,
-  MIN_START_INTERVAL_MS,
-  SETTLE_INTERVAL,
-} from '@/lib/microdollar-usage-backfill';
+  BackfillPacing,
+  DEFAULT_BACKFILL_PACING,
+  maxBackfillBatches,
+} from '@/lib/usage-backfill-pacing';
 
 const BackfillState = z.enum(['unconfigured', 'paused', 'unsettled', 'running', 'complete']);
 type BackfillState = z.infer<typeof BackfillState>;
+
+// An operator must still be able to pause or correct a saved pace if ranges narrow.
+const ExpectedPacing = z.object({ batchRows: z.int(), intervalMs: z.int() });
 
 const singleton = eq(checkpointTable.singleton, true);
 
@@ -26,6 +29,8 @@ async function readCheckpoint(connection: DrizzleConnection, forUpdate = false) 
       cursorAt: checkpointTable.cursor_at,
       endAt: checkpointTable.end_at,
       lastStartedAt: checkpointTable.last_started_at,
+      batchRows: checkpointTable.batch_rows,
+      intervalMs: checkpointTable.interval_ms,
       complete: sql<boolean>`${checkpointTable.cursor_at} = ${checkpointTable.end_at}`,
       settled: sql<boolean>`${checkpointTable.end_at} <= now() - ${SETTLE_INTERVAL}`,
     })
@@ -58,6 +63,7 @@ function toIso(timestamp: string | null | undefined) {
 export const adminUsageBackfillRouter = createTRPCRouter({
   get: adminProcedure.query(async () => {
     const checkpoint = await readCheckpoint(db);
+    const pacing = checkpoint ? ExpectedPacing.parse(checkpoint) : DEFAULT_BACKFILL_PACING;
     return {
       state: backfillState(checkpoint),
       enabled: checkpoint ? !checkpoint.paused && !checkpoint.complete : false,
@@ -66,18 +72,49 @@ export const adminUsageBackfillRouter = createTRPCRouter({
       cursorAt: toIso(checkpoint?.cursorAt),
       endAt: toIso(checkpoint?.endAt),
       lastStartedAt: toIso(checkpoint?.lastStartedAt),
-      batchRows: BATCH_ROWS,
-      intervalMs: MIN_START_INTERVAL_MS,
-      maxBatches: MAX_BATCHES,
+      ...pacing,
+      maxBatches: BackfillPacing.safeParse(pacing).success
+        ? maxBackfillBatches(pacing.intervalMs)
+        : null,
     };
   }),
 
+  setPacing: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'usage_backfill.set_pacing' } })
+    .input(
+      z.object({ expected: ExpectedPacing, expectedEnabled: z.boolean(), pacing: BackfillPacing })
+    )
+    .mutation(async ({ input }) => {
+      const { expected, expectedEnabled, pacing } = input;
+      addAdminAuditMetadata({ expected, expectedEnabled, pacing });
+      // Compare and update atomically without changing the cursor or enabling the job.
+      const result = await db
+        .update(checkpointTable)
+        .set({ batch_rows: pacing.batchRows, interval_ms: pacing.intervalMs })
+        .where(
+          and(
+            singleton,
+            lt(checkpointTable.cursor_at, checkpointTable.end_at),
+            eq(checkpointTable.paused, !expectedEnabled),
+            eq(checkpointTable.batch_rows, expected.batchRows),
+            eq(checkpointTable.interval_ms, expected.intervalMs)
+          )
+        );
+      if (!result.rowCount) throw checkpointChanged();
+    }),
+
   setEnabled: adminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'usage_backfill.set_enabled' } })
-    .input(z.object({ enabled: z.boolean(), expectedState: BackfillState }))
+    .input(
+      z.object({
+        enabled: z.boolean(),
+        expectedState: BackfillState,
+        expectedPacing: ExpectedPacing.optional(),
+      })
+    )
     .mutation(async ({ input }) => {
-      const { enabled, expectedState } = input;
-      addAdminAuditMetadata({ enabled, expectedState });
+      const { enabled, expectedState, expectedPacing } = input;
+      addAdminAuditMetadata({ enabled, expectedState, expectedPacing });
 
       // There is no row to lock on first activation. The unique key arbitrates concurrent
       // inserts without overriding another operator's pause.
@@ -100,6 +137,18 @@ export const adminUsageBackfillRouter = createTRPCRouter({
             throw new TRPCError({ code: 'CONFLICT', message: 'The backfill is already complete.' });
           }
           return;
+        }
+        // Don't resume at a pace another operator changed since the last refresh.
+        // A pause must remain available regardless of the displayed pace.
+        if (
+          enabled &&
+          checkpoint.paused &&
+          (!expectedPacing ||
+            !BackfillPacing.safeParse(expectedPacing).success ||
+            checkpoint.batchRows !== expectedPacing.batchRows ||
+            checkpoint.intervalMs !== expectedPacing.intervalMs)
+        ) {
+          throw checkpointChanged();
         }
         if (checkpoint.paused === enabled) {
           await tx.update(checkpointTable).set({ paused: !enabled }).where(singleton);

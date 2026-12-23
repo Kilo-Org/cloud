@@ -7,6 +7,11 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 
 const checkpoint = microdollar_usage_v2_backfill;
 const singleton = eq(checkpoint.singleton, true);
+const pacingChange = {
+  expected: { batchRows: 500, intervalMs: 5_000 },
+  expectedEnabled: false,
+  pacing: { batchRows: 2_125, intervalMs: 625 },
+} as const;
 
 async function adminCaller() {
   const user = await insertTestUser({ is_admin: true });
@@ -60,6 +65,123 @@ describe('admin.usageBackfill', () => {
     await expect(caller.get()).resolves.toMatchObject({ state: 'running', enabled: true });
   });
 
+  test('changes only pacing, preserves a manual pause and audits stale edits', async () => {
+    const caller = await adminCaller();
+    const [initial] = await db
+      .insert(checkpoint)
+      .values({
+        paused: true,
+        cursor_id: crypto.randomUUID(),
+        scanned: 800,
+        inserted: 750,
+        last_started_at: sql`now()`,
+      })
+      .returning();
+    await caller.setPacing(pacingChange);
+    await expect(caller.get()).resolves.toMatchObject({
+      ...pacingChange.pacing,
+      maxBatches: 80,
+      state: 'paused',
+      enabled: false,
+    });
+    await expect(
+      caller.setPacing({ ...pacingChange, pacing: { batchRows: 250, intervalMs: 10_000 } })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([
+      { ...initial, batch_rows: 2_125, interval_ms: 625 },
+    ]);
+    await expect(
+      caller.setEnabled({
+        enabled: true,
+        expectedState: 'paused',
+        expectedPacing: pacingChange.expected,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.pacing,
+    });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: true });
+    const audit = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.action, 'usage_backfill.set_pacing'));
+    expect(audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          outcome: 'success',
+          metadata: expect.objectContaining(pacingChange),
+        }),
+        expect.objectContaining({
+          outcome: 'failure',
+          metadata: expect.objectContaining({ errorCode: 'CONFLICT' }),
+        }),
+      ])
+    );
+  });
+
+  test('rejects a paused edit after resume but allows a pause after a live pace change', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({ paused: true, end_at: '2025-03-02T00:00:00Z' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.expected,
+    });
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setPacing({ ...pacingChange, expectedEnabled: true });
+    await caller.setEnabled({
+      enabled: false,
+      expectedState: 'running',
+      expectedPacing: pacingChange.expected,
+    });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: false });
+  });
+
+  test('does not configure or restart a backfill by saving pacing', async () => {
+    const caller = await adminCaller();
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([]);
+    const end = '2025-03-02T00:00:00Z';
+    const [complete] = await db
+      .insert(checkpoint)
+      .values({ cursor_at: end, end_at: end })
+      .returning();
+    await expect(caller.setPacing(pacingChange)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await db.select().from(checkpoint)).toEqual([complete]);
+  });
+
+  test('rejects invalid pacing on the server', async () => {
+    const caller = await adminCaller();
+    const [initial] = await db.insert(checkpoint).values({}).returning();
+    for (const pacing of [
+      { batchRows: 5_001, intervalMs: 1_000 },
+      { batchRows: 99, intervalMs: 1_000 },
+      { batchRows: 500.5, intervalMs: 1_000 },
+      { batchRows: 500, intervalMs: 499 },
+      { batchRows: 500, intervalMs: 10_001 },
+      { batchRows: 500, intervalMs: 500.5 },
+    ]) {
+      await expect(
+        caller.setPacing({ ...pacingChange, expectedEnabled: true, pacing })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(await db.select().from(checkpoint)).toEqual([initial]);
+  });
+
+  test('allows correction but not resumption at a previously stored out-of-range pace', async () => {
+    const caller = await adminCaller();
+    await db.insert(checkpoint).values({ paused: true, interval_ms: 250 });
+    const expected = { batchRows: 500, intervalMs: 250 };
+    await expect(caller.get()).resolves.toMatchObject({ ...expected, maxBatches: null });
+    await expect(
+      caller.setEnabled({ enabled: true, expectedState: 'paused', expectedPacing: expected })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await caller.setPacing({ ...pacingChange, expected });
+    await expect(caller.get()).resolves.toMatchObject({ ...pacingChange.pacing, enabled: false });
+  });
+
   test('preserves the checkpoint across pause and resume and returns only ISO progress fields', async () => {
     const caller = await adminCaller();
     const [initial] = await db
@@ -87,7 +209,11 @@ describe('admin.usageBackfill', () => {
       lastStartedAt: '2025-03-01T23:02:03.456Z',
     });
 
-    await caller.setEnabled({ enabled: true, expectedState: 'paused' });
+    await caller.setEnabled({
+      enabled: true,
+      expectedState: 'paused',
+      expectedPacing: pacingChange.expected,
+    });
     expect(await db.select().from(checkpoint)).toEqual([initial]);
   });
 
@@ -144,8 +270,8 @@ describe('admin.usageBackfill', () => {
       if (expectedState === 'paused') await db.insert(checkpoint).values({ paused: true });
       const caller = await adminCaller();
       const results = await Promise.allSettled([
-        caller.setEnabled({ enabled: true, expectedState }),
-        caller.setEnabled({ enabled: true, expectedState }),
+        caller.setEnabled({ enabled: true, expectedState, expectedPacing: pacingChange.expected }),
+        caller.setEnabled({ enabled: true, expectedState, expectedPacing: pacingChange.expected }),
       ]);
       expect(results).toEqual(
         expect.arrayContaining([
@@ -215,6 +341,9 @@ describe('admin.usageBackfill', () => {
     const user = await insertTestUser({ is_admin: false });
     const { admin } = await createSessionCallerForUser(user.id);
     await expect(admin.usageBackfill.get()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(admin.usageBackfill.setPacing(pacingChange)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     await expect(
       admin.usageBackfill.setEnabled({ enabled: true, expectedState: 'unconfigured' })
     ).rejects.toMatchObject({

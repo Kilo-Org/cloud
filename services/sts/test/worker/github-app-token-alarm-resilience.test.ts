@@ -628,3 +628,64 @@ it('persists exponential backoff for relay-refused 401 revocations and recovers 
     )
   ).toBe(true);
 });
+
+it('caps exponential revocation backoff at 15 minutes across consecutive transient failures', async () => {
+  const start = 1_800_100_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(3);
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const queueFault = (): void => {
+    fakes.deleteAnswers.push({ status: 502 }, { status: 502 }, { status: 502 });
+  };
+  const snapshot = async () =>
+    await runInDurableObject(stub(), async (_instance, state) => ({
+      backoff: state.storage.kv.get('github-token-revoke-backoff'),
+      sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+      alarm: await state.storage.getAlarm(),
+    }));
+  const deleteCount = (): number => fakes.calls.filter(call => call.method === 'DELETE').length;
+
+  const delays = [60_000, 120_000, 240_000, 480_000, 900_000, 900_000];
+  let time = start;
+  let lastCappedUntil = 0;
+  for (let index = 0; index < delays.length; index += 1) {
+    vi.setSystemTime(time);
+    queueFault();
+    await runDurableObjectAlarm(stub());
+    const until = time + delays[index]!;
+    expect(await snapshot()).toEqual({
+      backoff: { until, consecutiveFailures: index + 1 },
+      sealed: 3,
+      alarm: until,
+    });
+    expect(deleteCount()).toBe((index + 1) * 3);
+    lastCappedUntil = until;
+    time = until + 1;
+  }
+
+  // An early wakeup during the capped window dispatches no revocation and preserves the backoff.
+  const earlyWake = lastCappedUntil - 100_000;
+  vi.setSystemTime(earlyWake);
+  const deletesBeforeEarlyWake = deleteCount();
+  await runDurableObjectAlarm(stub());
+  const earlyWakeSnapshot = await snapshot();
+  expect(earlyWakeSnapshot.backoff).toEqual({
+    until: lastCappedUntil,
+    consecutiveFailures: delays.length,
+  });
+  expect(earlyWakeSnapshot.sealed).toBe(3);
+  expect(earlyWakeSnapshot.alarm).toBe(lastCappedUntil);
+  expect(deleteCount()).toBe(deletesBeforeEarlyWake);
+
+  // Once the capped backoff expires and GitHub recovers, the sweep revokes and clears the backoff.
+  vi.setSystemTime(time);
+  await runDurableObjectAlarm(stub());
+  const recovered = await snapshot();
+  expect(recovered.backoff).toBeUndefined();
+  expect(recovered.sealed).toBe(0);
+  expect(deleteCount()).toBe(7 * 3);
+});

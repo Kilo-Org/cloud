@@ -694,13 +694,15 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
 }
 
 /**
- * Produces a deterministic, literal-redacted SQL preview capped at 512 characters for audit logs.
- * - Suppresses the preview completely if raw SQL contains any `kilo_irp_` token or `postgres(ql)://`
- *   URI prefix so punctuation inside passwords (commas, semicolons) can never leak fragments.
- * - Strips comments and replaces all string/dollar-quoted/numeric literals with `?`.
- * - Replaces non-simple double-quoted strings (e.g. `"alice@example.com"`) with `"?"`.
- * - Captures referenced FROM/JOIN relations (including ONLY and comma-separated lists) without
- *   ever truncating the `+N` overflow marker.
+ * Produces a deterministic, shape-only SQL preview capped at
+ * `INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS` characters for audit logs.
+ * - Returns `[redacted credential in sql]` without lexing or echoing SQL when the input contains a
+ *   credential prefix or matches the Authorization-header pattern.
+ * - Strips comments and preserves only the allowlisted SQL keywords, parameters, and punctuation
+ *   verbatim; every other word, quoted identifier, and string/dollar-quoted/number literal becomes
+ *   `?`, so sensitive text can never reach the preview.
+ * - When the preview is truncated, keeps a bounded head and tail around ` ... ` and appends only
+ *   ` [tables: N]` with the referenced relation count; relation names are never emitted.
  */
 // Shape-only previews: only this safe SQL keyword inventory survives verbatim; every other
 // word, quoted identifier, and literal becomes `?`, so sensitive identifier text (credential-

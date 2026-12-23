@@ -72,7 +72,21 @@ export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 
 /** An opaque service-object id: the session, authorization or allocation it binds. */
-export const SandboxResourceIdSchema = z.string().min(1).max(256);
+const SANDBOX_RESOURCE_ID_MAX_CODE_POINTS = 256;
+export const SandboxResourceIdSchema = z
+  .string()
+  .min(1)
+  // A service-object id is capped at 256 Unicode code points, as the store's checks and the
+  // PostgreSQL `length` constraints count them. Counting UTF-16 code units would refuse a
+  // SQL-valid id containing non-BMP characters, so allow up to twice the code units and refine
+  // only when the short-circuit cannot prove the bound.
+  .max(SANDBOX_RESOURCE_ID_MAX_CODE_POINTS * 2)
+  .refine(
+    value =>
+      value.length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS ||
+      Array.from(value).length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS,
+    `exceeds ${SANDBOX_RESOURCE_ID_MAX_CODE_POINTS} code points`
+  );
 
 /** A sandbox scope pattern; the registry decides which destinations it may name. */
 export const SandboxScopeSchema = UtsScopeSchema;

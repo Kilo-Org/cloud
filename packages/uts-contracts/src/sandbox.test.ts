@@ -92,6 +92,10 @@ describe('sandbox destination policy and request primitives', () => {
     expect(SandboxResourceIdSchema.safeParse('').success).toBe(false);
     expect(SandboxResourceIdSchema.safeParse('x'.repeat(256)).success).toBe(true);
     expect(SandboxResourceIdSchema.safeParse('x'.repeat(257)).success).toBe(false);
+    expect(SandboxResourceIdSchema.safeParse('𐀀'.repeat(256)).success).toBe(true);
+    expect(SandboxResourceIdSchema.safeParse('𐀀'.repeat(257)).success).toBe(false);
+    expect(SandboxSessionKeySchema.safeParse(`${'𐀀'.repeat(254)}:0`).success).toBe(true);
+    expect(SandboxSessionKeySchema.safeParse(`${'𐀀'.repeat(255)}:0`).success).toBe(false);
     expect(SandboxScopeSchema.safeParse('kilo-api:profile.read').success).toBe(true);
     expect(SandboxScopeSchema.safeParse('Invalid Scope!').success).toBe(false);
     expect(

@@ -110,6 +110,9 @@ const secret = 'test-secret';
 
 type MockEnv = {
   NEXTAUTH_SECRET: string;
+  CLOUD_AGENT_STREAM_TICKET_SECRET?: string;
+  STS?: { getBundle: ReturnType<typeof vi.fn> };
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   SandboxContainment: unknown;
   SandboxSmallContainment: unknown;
   WS_ALLOWED_ORIGINS?: string;
@@ -1136,5 +1139,61 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('server /stream dedicated secret enforcement', () => {
+  it('rejects NEXTAUTH_SECRET-signed /stream tickets once CLOUD_AGENT_STREAM_TICKET_SECRET is configured', async () => {
+    const dedicatedSecret = 'dedicated-stream-secret';
+    const env = { ...createEnv(), CLOUD_AGENT_STREAM_TICKET_SECRET: dedicatedSecret };
+    installNonceStore(env);
+    const fetch = vi.fn().mockResolvedValue(new Response('upgraded'));
+    env.SANDBOX_SESSION.get.mockReturnValue({ fetch });
+
+    const legacyResponse = await fetchWorker(streamRequest(signStreamTicket()), env);
+    expect(legacyResponse.status).toBe(401);
+    expect(await legacyResponse.text()).toBe('Invalid ticket signature');
+    expect(fetch).not.toHaveBeenCalled();
+
+    const dedicatedTicket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        nonce: 'nonce-dedicated-stream',
+      },
+      dedicatedSecret,
+      { algorithm: 'HS384', expiresIn: 60, audience: 'cloud-agent-stream' }
+    );
+    const dedicatedResponse = await fetchWorker(streamRequest(dedicatedTicket), env);
+    expect(dedicatedResponse.status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed on /stream in production when STS omits CLOUD_AGENT_STREAM_TICKET_SECRET', async () => {
+    const getBundle = vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'cloud-agent-next',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-12-23T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value: secret, version: 1 } },
+      missing: ['CLOUD_AGENT_STREAM_TICKET_SECRET'],
+    }));
+    const env = {
+      ...createEnv(),
+      ENVIRONMENT: 'production',
+      STS: { getBundle },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    };
+    installNonceStore(env);
+
+    const response = await fetchWorker(streamRequest(signStreamTicket()), env);
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe(
+      'CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker'
+    );
+    expect(getBundle).toHaveBeenCalled();
   });
 });

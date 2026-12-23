@@ -556,16 +556,34 @@ describe('preview entry', () => {
     expect(entryAccepted.status).toBe(303);
   });
 
-  it('fails closed in production when CLOUD_AGENT_STREAM_TICKET_SECRET is missing', async () => {
+  it('fails closed in production when STS serves NEXTAUTH_SECRET without CLOUD_AGENT_STREAM_TICKET_SECRET', async () => {
     const { deps, validateAccess } = fixture();
+    const getBundle = vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'cloud-agent-next',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-12-23T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value: SECRET, version: 1 } },
+      missing: ['CLOUD_AGENT_STREAM_TICKET_SECRET'],
+    }));
     const prodEnv = {
       ENVIRONMENT: 'production',
-      NEXTAUTH_SECRET: SECRET,
+      STS: { getBundle },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       PREVIEW_HOST_SUFFIX: SUFFIX,
     } as unknown as Env;
-    const response = await handlePreviewRequest(entryRequest(entryTicket()), prodEnv, deps);
-    expect(response.status).toBe(401);
+    const openResponse = await handlePreviewOpen(
+      new Request(`https://worker.test/preview/open?ticket=${entryTicket()}`),
+      prodEnv
+    );
+    expect(openResponse.status).toBe(401);
+
+    const entryResponse = await handlePreviewRequest(entryRequest(entryTicket()), prodEnv, deps);
+    expect(entryResponse.status).toBe(401);
     expect(validateAccess).not.toHaveBeenCalled();
+    expect(getBundle).toHaveBeenCalled();
   });
 
   it('resolves a workspace target and binds the cookie to its allocation', async () => {

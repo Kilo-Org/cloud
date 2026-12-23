@@ -1195,6 +1195,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   }
 
   const streamTicketSecret = await readCloudAgentStreamTicketSecret(c.env, requestContext(c));
+  if (!streamTicketSecret) {
+    logger
+      .withFields({ cloudAgentSessionId })
+      .warn('/stream: CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker');
+    return c.text('CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker', 401);
+  }
   const ticketResult = validateStreamTicket(ticket, streamTicketSecret, STREAM_TICKET_AUDIENCE);
   if (!ticketResult.success) {
     logger

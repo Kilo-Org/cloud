@@ -37,9 +37,9 @@ the organization the request runs in. `/decide`, `/classify` and `/preview` payl
 
 The gateway lists every permitted System One model because only this worker knows which one it is
 configured to use. For custom router requests that reach this worker directly, both fields come from
-the gateway's denied-models endpoint; an unreadable policy permits no classifier. That
-answer is cached for 60 seconds per member and pool, like the model policy it arrives with, so a
-changed setting can take that long to reach this route. Gateway requests evaluate it every time.
+the gateway's denied-models endpoint; an unreadable policy permits no classifier. That answer is
+cached for 60 seconds per member and pool, like the model policy it arrives with, so a changed
+setting can take that long to reach this route. Gateway requests evaluate the policy every time.
 
 A classifier that is not permitted never receives the prompt. The decision is recorded as `policy_denied` and continues like a
 failed classification: a cached classification or the conversation's current pick still serves,

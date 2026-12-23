@@ -457,7 +457,7 @@ describe('shared exchanged token (D10)', () => {
       { iss: undefined },
       { iss: 'https://evil.example/kilocode' },
       { iss: 'https://oidc.vercel.com/other' },
-      { iss: 'https://oidc.vercel.com' },
+      { iss: 'https://oidc.vercel.com/' },
       { owner: undefined },
       { owner: 'kilocode/evil' },
       { aud: undefined },
@@ -487,6 +487,63 @@ describe('shared exchanged token (D10)', () => {
 
     expect(cacheGets).toBe(0);
     expect(calls.attempts).toBe(warmedExchanges);
+  });
+
+  it('accepts a global-issuer Vercel base token and still requires the team issuer on the exchanged token', async () => {
+    const exp = nowSeconds() + 7200;
+    const globalBase = baseToken({ iss: 'https://oidc.vercel.com', exp });
+    const exchangedWithTeamIssuer = unsignedJwt({
+      ...DEPLOYMENT,
+      iss: 'https://oidc.vercel.com/kilocode',
+      exp,
+      aud: AUDIENCE,
+      act: ACT,
+    });
+    const exchange: Exchange = async () => ({ kind: 'token', token: exchangedWithTeamIssuer });
+    const instance = new SharedExchangedToken(fakeCache(0), {
+      settings: { jitterMs: 1, claim: false },
+    });
+
+    const result = await instance.get(globalBase, AUDIENCE, exchange);
+    expect(result).toMatchObject({ status: 'ok', token: exchangedWithTeamIssuer });
+  });
+
+  it('enforces expectedDeployment on get, peek, and invalidate so foreign claims cannot access or evict another deployment', async () => {
+    const cache = fakeCache(0);
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const victimBase = baseToken({ deployment_id: 'dpl_VICTIM' });
+    const victimInstance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 1, claim: false },
+      expectedDeployment: {
+        deploymentId: 'dpl_VICTIM',
+        projectId: 'prj_P1',
+        environment: 'production',
+      },
+    });
+    const victimResult = await victimInstance.get(victimBase, AUDIENCE, exchange);
+    expect(victimResult.status).toBe('ok');
+    const victimExchanged = victimResult.status === 'ok' ? victimResult.token : '';
+
+    const ownInstance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 1, claim: false },
+      expectedDeployment: {
+        deploymentId: 'dpl_OWN',
+        projectId: 'prj_P1',
+        environment: 'production',
+      },
+    });
+
+    // Foreign base token cannot peek, read, or invalidate dpl_VICTIM's cached entry.
+    expect(await ownInstance.peek(victimBase, AUDIENCE)).toBe(false);
+    expect(await ownInstance.get(victimBase, AUDIENCE, exchange)).toMatchObject({
+      status: 'failed',
+      detail: 'the base token deployment_id does not match this Vercel deployment',
+      report: { cacheReads: 0, exchangeAttempts: 0 },
+    });
+    expect(await ownInstance.invalidate(victimExchanged)).toBe(false);
+    // Victim entry remains intact in the shared cache.
+    expect(await victimInstance.peek(victimBase, AUDIENCE)).toBe(true);
+    expect(calls.attempts).toBe(1);
   });
 
   it('never stores nor serves a token without the team issuer or act STS requires', async () => {

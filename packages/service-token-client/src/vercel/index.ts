@@ -1,9 +1,10 @@
-import { readFile } from 'node:fs/promises';
+import { getVercelOidcToken } from '@vercel/oidc';
 import { readBoundedJson, type IdentityTokenSource } from '@kilocode/sts-contracts';
 import { clearableTimeout } from '../http';
 import {
   SharedExchangedToken,
   type Exchange,
+  type ExpectedVercelDeployment,
   type SharedCache,
   type SharedTokenSettings,
 } from './shared-token';
@@ -19,6 +20,7 @@ export type {
   Clock,
   Exchange,
   ExchangeAttempt,
+  ExpectedVercelDeployment,
   SharedCache,
   SharedTokenReport,
   SharedTokenResult,
@@ -43,30 +45,34 @@ export type VercelIdentitySource = IdentityTokenSource & {
   isExchangedTokenHeld(): Promise<boolean>;
 };
 
-/**
- * Reads the Vercel runtime's own OIDC base token from `VERCEL_OIDC_TOKEN_FILE` (when set) or
- * `process.env.VERCEL_OIDC_TOKEN`. Never consults `@vercel/request-context` or inbound
- * `x-vercel-oidc-token` headers so untrusted request headers cannot override the runtime token or
- * select another deployment's Runtime Cache entry.
- */
-export async function getVercelRuntimeOidcToken(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): Promise<string> {
-  const tokenFile = env.VERCEL_OIDC_TOKEN_FILE?.trim();
-  if (tokenFile) {
-    const token = (await readFile(tokenFile, 'utf8')).trim();
-    if (!token) {
-      throw new Error('The Vercel OIDC token file is empty');
-    }
-    return token;
+/** Vercel system environment variables exposed to Functions at runtime. */
+export type VercelRuntimeEnv = Readonly<Record<string, string | undefined>> & {
+  VERCEL?: string;
+  VERCEL_DEPLOYMENT_ID?: string;
+  VERCEL_PROJECT_ID?: string;
+  VERCEL_TARGET_ENV?: string;
+  VERCEL_ENV?: string;
+};
+
+type RuntimePinning =
+  | { ok: true; expected: ExpectedVercelDeployment | undefined }
+  | { ok: false; detail: string };
+
+function runtimePinningOf(env: VercelRuntimeEnv): RuntimePinning {
+  const isVercel = env.VERCEL !== undefined && env.VERCEL !== '';
+  const deploymentId = env.VERCEL_DEPLOYMENT_ID?.trim() || undefined;
+  const projectId = env.VERCEL_PROJECT_ID?.trim() || undefined;
+  const environment = env.VERCEL_TARGET_ENV?.trim() || env.VERCEL_ENV?.trim() || undefined;
+  if (isVercel && deploymentId === undefined) {
+    return {
+      ok: false,
+      detail: 'the Vercel runtime lacks VERCEL_DEPLOYMENT_ID to pin the OIDC base token',
+    };
   }
-  const token = env.VERCEL_OIDC_TOKEN?.trim();
-  if (!token) {
-    throw new Error(
-      'Vercel OIDC base token is unavailable: neither VERCEL_OIDC_TOKEN_FILE nor VERCEL_OIDC_TOKEN is set'
-    );
+  if (deploymentId === undefined && projectId === undefined && environment === undefined) {
+    return { ok: true, expected: undefined };
   }
-  return token;
+  return { ok: true, expected: { deploymentId, projectId, environment } };
 }
 
 export type VercelIdentityOptions = {
@@ -79,14 +85,16 @@ export type VercelIdentityOptions = {
    * entry.
    */
   cache: SharedCache;
-  /**
-   * The function's own OIDC token; defaults to `getVercelRuntimeOidcToken()`, which reads only
-   * `VERCEL_OIDC_TOKEN_FILE` or `process.env.VERCEL_OIDC_TOKEN` and ignores inbound request headers.
-   */
+  /** The function's own OIDC token; defaults to `getVercelOidcToken()` from `@vercel/oidc`. */
   getBaseToken?: () => Promise<string>;
   /** Defaults to one POST to `VERCEL_EXCHANGE_URL`. */
   exchange?: Exchange;
   settings?: Partial<SharedTokenSettings>;
+  /**
+   * Vercel runtime environment variables used to pin the base token's `deployment_id`,
+   * `project_id` and `environment` claims to the running deployment; defaults to `process.env`.
+   */
+  runtime?: VercelRuntimeEnv;
 };
 
 /**
@@ -140,10 +148,12 @@ export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
 
 /**
  * The identity a Vercel function presents to STS (`getIdentityToken` of `createHttpServiceTokens`).
- * Create it once per instance, at module scope; each call reads the function's own OIDC token from
- * `VERCEL_OIDC_TOKEN_FILE` or `process.env.VERCEL_OIDC_TOKEN` (never at module scope and never
- * from inbound request headers), and returns a token whose only audience is `stsAudience`, shared
- * across the deployment's instances through the Runtime Cache (decision Q49): used until
+ * Create it once per instance, at module scope; each call reads the function's own OIDC token via
+ * `getVercelOidcToken()`, pins its decoded deployment claims against the running deployment's
+ * immutable Vercel system environment variables (`VERCEL_DEPLOYMENT_ID`, `VERCEL_PROJECT_ID`,
+ * `VERCEL_TARGET_ENV`/`VERCEL_ENV`) so unverified request-context claims cannot select another
+ * deployment's Runtime Cache entry, and returns a token whose only audience is `stsAudience`,
+ * shared across the deployment's instances through the Runtime Cache (decision Q49): used until
  * 60 seconds before its own `exp`; on a miss a random wait and a re-read, then a claim marker so one
  * request exchanges; no second exchange after a 429 while the marker lives; a request with no token
  * after 20 seconds, or with a base token that has under 60 seconds left on a miss, fails. A custom
@@ -155,9 +165,13 @@ export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
  * `createHttpServiceTokens` calls it.
  */
 export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySource {
-  const shared = new SharedExchangedToken(options.cache, { settings: options.settings });
+  const pinning = runtimePinningOf(options.runtime ?? process.env);
+  const shared = new SharedExchangedToken(options.cache, {
+    settings: options.settings,
+    expectedDeployment: pinning.ok ? pinning.expected : undefined,
+  });
   const exchange = options.exchange ?? vercelExchange();
-  const getBaseToken = options.getBaseToken ?? (() => getVercelRuntimeOidcToken());
+  const getBaseToken = options.getBaseToken ?? (() => getVercelOidcToken());
   const fetchToken = async (baseToken: string): Promise<string> => {
     const result = await shared.get(baseToken, options.stsAudience, exchange);
     if (result.status === 'failed') {
@@ -167,8 +181,14 @@ export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySo
   };
   // `shared.get` coalesces on `${deployment}\n${audience}`, so concurrent cold callers share one
   // acquisition without a second pending map here.
-  const get = async (): Promise<string> => await fetchToken(await getBaseToken());
+  const get = async (): Promise<string> => {
+    if (!pinning.ok) {
+      throw new Error(`no Vercel token for the STS audience: ${pinning.detail}`);
+    }
+    return await fetchToken(await getBaseToken());
+  };
   const isExchangedTokenHeld = async (): Promise<boolean> => {
+    if (!pinning.ok) return false;
     try {
       return await shared.peek(await getBaseToken(), options.stsAudience);
     } catch {

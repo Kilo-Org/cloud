@@ -309,6 +309,40 @@ describe('Factory workflow definitions', () => {
     expect(parse(invalidHandoffKind).success).toBe(false);
   });
 
+  it('validates work_item_state bindings against unit machine states', () => {
+    const unitOnlyStateOnTask = cloneWorkflow(prdDrivenWorkflow);
+    unitOnlyStateOnTask.taskMachine.conditions[1] = {
+      id: 'units-done',
+      implementation: 'builtin:work_item_state',
+      bindings: { state: 'draft' },
+    };
+    expect(parse(unitOnlyStateOnTask).success).toBe(true);
+
+    const unitOnlyStateOnUnit = cloneWorkflow(prdDrivenWorkflow);
+    unitOnlyStateOnUnit.unitMachine.conditions.push({
+      id: 'unit-state',
+      implementation: 'builtin:work_item_state',
+      bindings: { state: 'draft' },
+    });
+    expect(parse(unitOnlyStateOnUnit).success).toBe(true);
+
+    const taskOnlyStateOnTask = cloneWorkflow(prdDrivenWorkflow);
+    taskOnlyStateOnTask.taskMachine.conditions[1] = {
+      id: 'units-done',
+      implementation: 'builtin:work_item_state',
+      bindings: { state: 'planned' },
+    };
+    expectIssuePaths(taskOnlyStateOnTask, ['taskMachine.conditions.1.bindings.state']);
+
+    const taskOnlyStateOnUnit = cloneWorkflow(prdDrivenWorkflow);
+    taskOnlyStateOnUnit.unitMachine.conditions.push({
+      id: 'task-state',
+      implementation: 'builtin:work_item_state',
+      bindings: { state: 'planned' },
+    });
+    expectIssuePaths(taskOnlyStateOnUnit, ['unitMachine.conditions.4.bindings.state']);
+  });
+
   it('rejects states that cannot reach a terminal state', () => {
     const unreachable = cloneWorkflow(prdDrivenWorkflow);
     unreachable.unitMachine.states = ['draft', 'implementing', 'validating', 'done', 'stuck'];

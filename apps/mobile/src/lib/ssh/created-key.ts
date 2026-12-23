@@ -18,3 +18,8 @@ export function takeCreatedKeyId(): string | null {
   createdKeyId = null;
   return id;
 }
+
+/** Clears any stashed created-key handoff id at an account boundary. */
+export function clearCreatedKeyId(): void {
+  createdKeyId = null;
+}

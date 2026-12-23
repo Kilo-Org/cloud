@@ -20,6 +20,8 @@ const hoisted = vi.hoisted(() => {
     publishMobileGrant: vi.fn(),
     retireMobileGrant: vi.fn(),
     setMobileGrantRefusedHandler: vi.fn(() => () => undefined),
+    clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
+    setActiveSshAccountUserId: vi.fn(),
     protectedData: {
       available: true,
       whenAvailable: vi.fn(() => Promise.resolve(undefined)),
@@ -160,6 +162,12 @@ vi.mock('@/lib/pr-review/recent-prs', () => ({
 vi.mock('@/lib/pr-review/viewed-files', () => ({
   clearViewedFiles: vi.fn(() => Promise.resolve(undefined)),
 }));
+vi.mock('@/lib/ssh/session/teardown', () => ({
+  clearSshSessions: hoisted.clearSshSessions,
+}));
+vi.mock('@/lib/ssh/session/owner', () => ({
+  setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+}));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
 vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
@@ -274,6 +282,8 @@ describe('AuthProvider organization-selection cleanup', () => {
 
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+    expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(session.subject.userId);
   });
 
   it('clears both organization-selection keys on sign-out', async () => {
@@ -287,6 +297,8 @@ describe('AuthProvider organization-selection cleanup', () => {
 
     expect(hoisted.metadata.has(ORGANIZATION_STORAGE_KEY)).toBe(false);
     expect(hoisted.metadata.has(ORGANIZATION_PERSONAL_STORAGE_KEY)).toBe(false);
+    expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
+    expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
   });
 
   it('fences an old-account selection save during a direct account switch', async () => {

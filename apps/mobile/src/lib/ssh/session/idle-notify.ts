@@ -39,6 +39,17 @@ export function forgetIdleNotify(sessionId: string): void {
   setIdleNotify(sessionId, false);
 }
 
+/** Drops every session's idle-notify arming state at an account boundary. */
+export function clearIdleNotify(): void {
+  if (enabled.size === 0) {
+    return;
+  }
+  enabled.clear();
+  snapshot = new Map();
+  for (const listener of listeners) {
+    listener();
+  }
+}
 export function useIdleNotify(sessionId: string): boolean {
   const all = useSyncExternalStore(subscribeIdleNotify, idleNotifySnapshot, idleNotifySnapshot);
   return all.get(sessionId) ?? false;

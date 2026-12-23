@@ -1,3 +1,6 @@
+import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { type SshHost } from '../hosts';
 import { patchSession } from './session-store';
 import { type SshHostKeyAwaiting, type SshPromptsAwaiting, type SshSessionPhase } from './types';
@@ -8,6 +11,8 @@ import { type SshHostKeyAwaiting, type SshPromptsAwaiting, type SshSessionPhase 
  */
 export type LiveSession = {
   readonly id: string;
+  /** The auth epoch active when this session was opened or adopted. */
+  readonly authEpoch: number;
   host: SshHost;
   nativeSessionId: string | null;
   /** The attempt in flight or last finished; the next one is one higher. */
@@ -35,7 +40,7 @@ export const live = new Map<string, LiveSession>();
 
 /** Whether the session still has a screen: closing it forgets the entry. */
 export function stillOpen(entry: LiveSession): boolean {
-  return live.get(entry.id) === entry;
+  return live.get(entry.id) === entry && !isSignOutActive() && isCurrentAuthEpoch(entry.authEpoch);
 }
 
 export function setPhase(entry: LiveSession, phase: SshSessionPhase): void {

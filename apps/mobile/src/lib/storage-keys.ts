@@ -86,6 +86,13 @@ export const PR_REVIEW_FOOTER_KEY = 'pr-review-footer-enabled';
 export const CONDENSE_TOOL_CALLS_KEY = 'condense-tool-calls';
 /** Point size the SSH terminal renders at, last set by a pinch. */
 export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
+/**
+ * Durable owner user id of live native SSH sessions. Written when an
+ * authenticated account opens an SSH session and deleted on sign-out, account
+ * switch, or when no SSH sessions remain, so a reloaded JS runtime never adopts
+ * another account's native SSH sessions.
+ */
+export const SSH_SESSION_OWNER_KEY = 'ssh-session-owner';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */

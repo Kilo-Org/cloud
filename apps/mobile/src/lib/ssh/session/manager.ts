@@ -1,3 +1,6 @@
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { hostTarget } from '../host-target';
 import { type SshHost } from '../hosts';
 import { newId } from '../id';
@@ -6,7 +9,17 @@ import { trackSshReconnect } from '../analytics';
 import { handleForwardError, resetSessionForwards } from '../forwards-runtime';
 import { forgetIdleNotify } from './idle-notify';
 import { attempt, fail } from './attempt';
-import { clearTimer, live, type LiveSession, setPhase } from './live';
+import { clearTimer, live, type LiveSession, setPhase, stillOpen } from './live';
+import {
+  closeShellQuietlySync,
+  disconnectQuietly,
+  disconnectSequentially,
+} from './native-teardown';
+import {
+  clearSshSessionOwner,
+  getActiveSshAccountUserId,
+  recordSshSessionOwner,
+} from './owner';
 import {
   answerPrompts,
   handleDisconnect,
@@ -20,8 +33,16 @@ import { type SshHostKeyDecision } from './types';
 /** Opens a session for `host` and starts connecting. Returns the screen's id. */
 export function openSession(host: SshHost): string {
   const id = newId();
+  if (isSignOutActive()) {
+    return id;
+  }
+  const activeUserId = getActiveSshAccountUserId();
+  if (activeUserId !== null) {
+    void recordSshSessionOwner(activeUserId);
+  }
   const entry: LiveSession = {
     id,
+    authEpoch: currentAuthEpoch(),
     host,
     nativeSessionId: null,
     attempt: 0,
@@ -61,6 +82,11 @@ export async function closeSession(id: string): Promise<void> {
   }
   clearTimer(entry);
   entry.attemptAbort?.abort();
+  entry.passwords.clear();
+  entry.passphrase = null;
+  entry.authHostId = null;
+  entry.hostKey = null;
+  entry.prompts = null;
   if (entry.reconnecting) {
     entry.reconnecting = false;
     trackSshReconnect('abandoned');
@@ -71,16 +97,19 @@ export async function closeSession(id: string): Promise<void> {
   live.delete(id);
   dropSession(id);
   forgetIdleNotify(id);
+  if (live.size === 0) {
+    void clearSshSessionOwner();
+  }
   await resetSessionForwards(id);
   try {
     const ssh = await sshPackage();
     if (shellId !== null) {
-      ssh.closeShell(shellId);
+      closeShellQuietlySync(ssh, shellId);
     }
     if (nativeSessionId !== null) {
-      await ssh.disconnect(nativeSessionId);
+      await disconnectQuietly(ssh, nativeSessionId);
     }
-    await Promise.all(jumps.map(jump => ssh.disconnect(jump)));
+    await disconnectSequentially(ssh, jumps.toReversed());
   } catch {
     // The connection already went away, or this build carries no module: no
     // native resource is left to release.
@@ -102,8 +131,15 @@ export function retrySession(id: string): void {
 
 /** Retries every session waiting on a timer, now: the network is back. */
 export function resumeSshSessions(): void {
+  if (isSignOutActive()) {
+    return;
+  }
   for (const entry of live.values()) {
-    if (!entry.connecting && sessionById(entry.id)?.phase.kind === 'reconnecting') {
+    if (
+      stillOpen(entry) &&
+      !entry.connecting &&
+      sessionById(entry.id)?.phase.kind === 'reconnecting'
+    ) {
       void attempt(entry);
     }
   }

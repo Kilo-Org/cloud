@@ -20,6 +20,7 @@ import { MAX_RECONNECT_ATTEMPTS, reconnectDelayMs } from './backoff';
 import { requireKeyAccess, waitForForeground } from './biometric';
 import { disconnectAll, releaseShell } from './connection';
 import { clearTimer, type LiveSession, setPhase, stillOpen } from './live';
+import { closeShellQuietlySync, waitForSshClear } from './native-teardown';
 import { passwordFor } from './password';
 import { patchSession, sessionById } from './session-store';
 import { isRetryableReason, type SshCloseReason } from './types';
@@ -131,6 +132,10 @@ export async function attempt(entry: LiveSession): Promise<void> {
     setPhase(entry, { kind: 'connecting', attempt: entry.attempt });
 
     const ssh = await sshPackage();
+    await waitForSshClear();
+    if (!stillOpen(entry) || cancellation.signal.aborted) {
+      return;
+    }
     if (!(await openChain({ entry, db, ssh, opened }, chain, null))) {
       return;
     }
@@ -146,7 +151,8 @@ export async function attempt(entry: LiveSession): Promise<void> {
 
     const shellId = await ssh.openShell(targetSessionId, { term: TERMINAL_TYPE });
     if (!stillOpen(entry)) {
-      ssh.closeShell(shellId);
+      closeShellQuietlySync(ssh, shellId);
+      await disconnectAll(opened);
       return;
     }
     updateHost(db, host.id, { lastConnectedAt: Date.now() });

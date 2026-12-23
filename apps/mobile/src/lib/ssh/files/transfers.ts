@@ -224,6 +224,23 @@ export function clearFinishedTransfers(): void {
   }
 }
 
+/**
+ * Aborts every active SFTP transfer and clears the transfer tray and retry
+ * metadata at an account boundary.
+ */
+export function clearAllTransfers(): void {
+  for (const job of jobs.values()) {
+    job.controller.abort();
+  }
+  jobs.clear();
+  calls.clear();
+  if (transfers.size === 0) {
+    return;
+  }
+  transfers.clear();
+  publish();
+}
+
 /** The transfers one session's browser shows, newest first. */
 export function transfersForSession(
   all: readonly SshTransfer[],

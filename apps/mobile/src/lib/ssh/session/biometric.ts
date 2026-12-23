@@ -1,5 +1,9 @@
 import { AppState } from 'react-native';
 
+import { biometricKeyState, resetKeyAccess } from './biometric-state';
+
+export { resetKeyAccess };
+
 /**
  * The device-auth gate in front of a stored SSH key.
  *
@@ -8,10 +12,7 @@ import { AppState } from 'react-native';
  * train them to dismiss the prompt. Sending the app to the background ends the
  * period, so the next key use asks again.
  */
-let unlocked = false;
 let watching = false;
-let foreground = 0;
-let pending: Promise<boolean> | null = null;
 
 function watchAppState(): void {
   if (watching) {
@@ -20,9 +21,7 @@ function watchAppState(): void {
   watching = true;
   AppState.addEventListener('change', state => {
     if (state === 'background') {
-      unlocked = false;
-      foreground += 1;
-      pending = null;
+      resetKeyAccess();
     }
   });
 }
@@ -41,20 +40,20 @@ export async function requireKeyAccess(
   if (signal?.aborted || (foregroundWait !== null && !(await foregroundWait))) {
     return false;
   }
-  if (unlocked) {
+  if (biometricKeyState.unlocked) {
     return true;
   }
-  if (pending !== null) {
-    return pending;
+  if (biometricKeyState.pending !== null) {
+    return biometricKeyState.pending;
   }
-  const period = foreground;
+  const period = biometricKeyState.foreground;
   const request = unlock(promptMessage, period);
-  pending = request;
+  biometricKeyState.pending = request;
   try {
     return await request;
   } finally {
-    if (pending === request) {
-      pending = null;
+    if (biometricKeyState.pending === request) {
+      biometricKeyState.pending = null;
     }
   }
 }
@@ -101,11 +100,11 @@ async function unlock(promptMessage: string, period: number): Promise<boolean> {
       promptMessage,
       disableDeviceFallback: false,
     });
-    if (foreground !== period || AppState.currentState === 'background') {
+    if (biometricKeyState.foreground !== period || AppState.currentState === 'background') {
       return false;
     }
-    unlocked = result.success;
-    return unlocked;
+    biometricKeyState.unlocked = result.success;
+    return biometricKeyState.unlocked;
   } catch {
     return false;
   }

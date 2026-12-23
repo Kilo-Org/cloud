@@ -1,5 +1,8 @@
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { adoptForwards, resetSessionForwards } from '../forwards-runtime';
 import { listForwardsForHost } from '../forwards';
 import { listHosts } from '../hosts';
@@ -8,6 +11,8 @@ import { sshDatabase } from '../store';
 import { forgetIdleNotify } from './idle-notify';
 import { live } from './live';
 import { ensureSshEvents } from './manager';
+import { disconnectNativeSessions, waitForSshClear } from './native-teardown';
+import { clearSshSessionOwner, readSshSessionOwner } from './owner';
 import {
   type ForwardTarget,
   nativeTarget,
@@ -29,6 +34,17 @@ export type Rehydration = {
   readonly unmatched: number;
 };
 
+export type RehydrateOptions = Readonly<{
+  /**
+   * Currently signed-in user id. Native sessions are only adopted when their
+   * persisted owner matches this id; missing or mismatched ownership fails
+   * closed and disconnects the orphaned native sessions.
+   */
+  ownerUserId: string | null | undefined;
+  /** Auth epoch captured when rehydration was requested. */
+  authEpoch?: number;
+}>;
+
 const NOTHING: Rehydration = { adopted: 0, closed: 0, orphans: 0, unmatched: 0 };
 
 /** What the native registry still holds, in the shape a plan reads it. */
@@ -37,32 +53,138 @@ type RegistrySnapshot = Readonly<{
   forwards: ForwardInfo[];
 }>;
 
+type RehydrationKey = Readonly<{
+  userId: string | null;
+  authEpoch: number;
+}>;
+
+let rehydratedOwner: RehydrationKey | null = null;
+let inFlight: (RehydrationKey & { readonly promise: Promise<Rehydration> }) | null = null;
+
+function normalizeOwnerId(userId: string | null | undefined): string | null {
+  if (userId == null) {
+    return null;
+  }
+  const trimmed = userId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isRehydrationCurrent(authEpoch: number): boolean {
+  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch);
+}
+
 /**
- * Brings the manager back in line with the native registry.
+ * Brings the manager back in line with the native registry for the active
+ * authenticated account.
+ *
+ * Rehydration is bound to `(ownerUserId, authEpoch)`: any native session whose
+ * persisted owner does not match `ownerUserId` (including after a sign-out or
+ * account switch) is disconnected rather than adopted, and an in-flight pass
+ * whose auth epoch becomes stale aborts without touching the store.
  *
  * A build without the module, or any failure reading the registry, leaves the
  * app exactly as it was: rehydration is an improvement over a stale screen, not
  * something a session may fail on.
  */
-export async function rehydrateSshSessions(): Promise<Rehydration> {
-  if (sessionsRehydrated()) {
-    return NOTHING;
+export function rehydrateSshSessions(options: RehydrateOptions): Promise<Rehydration> {
+  const authEpoch = options.authEpoch ?? currentAuthEpoch();
+  const ownerUserId = normalizeOwnerId(options.ownerUserId);
+  if (!isRehydrationCurrent(authEpoch)) {
+    return Promise.resolve(NOTHING);
   }
+  if (
+    sessionsRehydrated() &&
+    rehydratedOwner !== null &&
+    rehydratedOwner.userId === ownerUserId &&
+    rehydratedOwner.authEpoch === authEpoch
+  ) {
+    return Promise.resolve(NOTHING);
+  }
+  if (
+    inFlight !== null &&
+    inFlight.userId === ownerUserId &&
+    inFlight.authEpoch === authEpoch
+  ) {
+    return inFlight.promise;
+  }
+
+  const promise: Promise<Rehydration> = (async () => {
+    try {
+      return await runRehydration(ownerUserId, authEpoch);
+    } finally {
+      if (inFlight?.promise === promise) {
+        inFlight = null;
+      }
+    }
+  })();
+  inFlight = { userId: ownerUserId, authEpoch, promise };
+  return promise;
+}
+
+async function runRehydration(
+  ownerUserId: string | null,
+  authEpoch: number
+): Promise<Rehydration> {
   try {
-    return await adoptRegistrySessions();
+    return await adoptRegistrySessions(ownerUserId, authEpoch);
   } catch {
     // A store that would not open is the storage error's own screen to report;
     // this pass still ends, so no terminal keeps a "not read yet" placeholder.
     return NOTHING;
   } finally {
-    markSessionsRehydrated();
+    if (isRehydrationCurrent(authEpoch)) {
+      rehydratedOwner = { userId: ownerUserId, authEpoch };
+      markSessionsRehydrated();
+    }
   }
 }
 
-async function adoptRegistrySessions(): Promise<Rehydration> {
-  const registry = await readRegistry();
-  if (registry === null) {
+async function adoptRegistrySessions(
+  ownerUserId: string | null,
+  authEpoch: number
+): Promise<Rehydration> {
+  await waitForSshClear();
+  if (!isRehydrationCurrent(authEpoch)) {
     return NOTHING;
+  }
+
+  const registry = await readRegistry();
+  if (registry === null || !isRehydrationCurrent(authEpoch)) {
+    return NOTHING;
+  }
+
+  if (registry.sessions.length > 0 || registry.forwards.length > 0) {
+    const storedOwner = await readSshSessionOwner();
+    if (!isRehydrationCurrent(authEpoch)) {
+      return NOTHING;
+    }
+    if (ownerUserId === null || storedOwner !== ownerUserId) {
+      // Fail closed: surviving native sessions belong to a different account or
+      // to a signed-out session. Disconnect all of them rather than adopting.
+      const clearOwner = clearSshSessionOwner();
+      const foreignIds = new Set(registry.sessions.map(session => session.sessionId));
+      try {
+        const ssh = await sshPackage();
+        await disconnectNativeSessions(registry.sessions, registry.forwards, ssh);
+      } catch {
+        // Build without native SSH module: nothing native exists to disconnect.
+      }
+      await clearOwner;
+      for (const entry of [...live.values()]) {
+        if (
+          entry.authEpoch !== authEpoch ||
+          (entry.nativeSessionId !== null && foreignIds.has(entry.nativeSessionId))
+        ) {
+          closeStale(entry.id);
+        }
+      }
+      return {
+        adopted: 0,
+        closed: registry.sessions.length,
+        orphans: registry.forwards.length,
+        unmatched: 0,
+      };
+    }
   }
 
   const alive = new Set(registry.sessions.map(session => session.sessionId));
@@ -72,6 +194,9 @@ async function adoptRegistrySessions(): Promise<Rehydration> {
   }
 
   const db = await sshDatabase();
+  if (!isRehydrationCurrent(authEpoch)) {
+    return NOTHING;
+  }
   const hosts = listHosts(db);
   const tracked = new Set(
     [...live.values()].map(entry => entry.nativeSessionId).filter((id): id is string => id !== null)
@@ -85,6 +210,7 @@ async function adoptRegistrySessions(): Promise<Rehydration> {
     const id = item.appSessionId;
     live.set(id, {
       id,
+      authEpoch,
       host: item.host,
       nativeSessionId: item.native.sessionId,
       attempt: 1,

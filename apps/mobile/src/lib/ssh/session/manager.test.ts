@@ -1,16 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { endShell } from './manager';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { type SshHost } from '../hosts';
+import { closeSession, endShell, openSession, resumeSshSessions } from './manager';
+import { setActiveSshAccountUserId } from './owner';
 import { handleDisconnect } from './server-requests';
-import { patchSession, sessionById, writeSession } from './session-store';
+import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
 import { type LiveSession } from './live';
 
 const state = vi.hoisted(() => ({
-  live: new Map<string, Pick<LiveSession, 'id' | 'nativeSessionId' | 'jumpSessionIds'>>(),
+  live: new Map<string, LiveSession>(),
+  attempt: vi.fn(),
   fail: vi.fn(),
+  stillOpen: vi.fn(),
+  disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
+  closeShell: vi.fn<(shellId: string) => void>(),
+  secureStore: new Map<string, string>(),
 }));
-vi.mock('../id', () => ({ newId: vi.fn() }));
-vi.mock('../native', () => ({ sshPackage: vi.fn() }));
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn((key: string) => Promise.resolve(state.secureStore.get(key) ?? null)),
+  setItemAsync: vi.fn((key: string, value: string) => {
+    state.secureStore.set(key, value);
+    return Promise.resolve();
+  }),
+  deleteItemAsync: vi.fn((key: string) => {
+    state.secureStore.delete(key);
+    return Promise.resolve();
+  }),
+}));
+vi.mock('../id', () => ({ newId: vi.fn(() => 'generated-session-id') }));
+vi.mock('../native', () => ({
+  sshPackage: vi.fn(() =>
+    Promise.resolve({
+      disconnect: state.disconnect,
+      closeShell: state.closeShell,
+      addSshListener: vi.fn(),
+    })
+  ),
+}));
 vi.mock('../store', () => ({ sshDatabase: vi.fn() }));
 vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('@/lib/analytics/posthog', () => ({ captureEvent: vi.fn() }));
@@ -19,19 +47,61 @@ vi.mock('../forwards-runtime', () => ({
   resetSessionForwards: vi.fn(),
 }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
-vi.mock('./attempt', () => ({ attempt: vi.fn(), fail: state.fail }));
+vi.mock('./attempt', () => ({ attempt: state.attempt, fail: state.fail }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./live', () => ({
   live: state.live,
   clearTimer: vi.fn(),
   setPhase: vi.fn(),
-  stillOpen: vi.fn(),
+  stillOpen: state.stillOpen,
 }));
+
+const HOST: SshHost = {
+  id: 'host',
+  label: 'fixture',
+  hostname: 'fixture',
+  port: 22,
+  username: 'user',
+  authMethod: 'password',
+  password: null,
+  keyId: null,
+  jumpHostId: null,
+  tmuxAttach: false,
+  tmuxSessionName: null,
+  sortOrder: 0,
+  createdAt: 0,
+  updatedAt: 0,
+  lastConnectedAt: null,
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  setActiveSshAccountUserId('user-a');
+  state.secureStore.clear();
   state.live.clear();
-  state.live.set('session', { id: 'session', nativeSessionId: 'native', jumpSessionIds: [] });
+  clearSessions();
+  state.stillOpen.mockReturnValue(true);
+  state.disconnect.mockResolvedValue(undefined);
+  state.closeShell.mockImplementation(() => undefined);
+  state.live.set('session', {
+    id: 'session',
+    authEpoch: 0,
+    host: HOST,
+    nativeSessionId: 'native',
+    jumpSessionIds: [],
+    attempt: 1,
+    reconnecting: false,
+    timer: null,
+    hostKey: null,
+    prompts: null,
+    passwords: new Map(),
+    authHostId: null,
+    passphrase: null,
+    connecting: false,
+    attemptAbort: null,
+    connectAttemptId: null,
+  });
   writeSession({
     id: 'session',
     hostId: 'host',
@@ -64,5 +134,77 @@ describe('native transport and terminal close ordering', () => {
     expect(state.fail).toHaveBeenCalledWith(state.live.get('session'), 'user', {
       origin: 'session',
     });
+  });
+});
+
+describe('account boundary guards in SSH session manager', () => {
+  it('refuses to open or register a session while sign-out is active', () => {
+    state.live.clear();
+    clearSessions();
+    setSignOutActive(true);
+
+    const id = openSession(HOST);
+
+    expect(id).toBe('generated-session-id');
+    expect(state.live.size).toBe(0);
+    expect(sessionById(id)).toBeNull();
+    expect(state.attempt).not.toHaveBeenCalled();
+  });
+
+  it('records the active account as owner when opening a session', async () => {
+    state.live.clear();
+    clearSessions();
+    setActiveSshAccountUserId('user-a');
+
+    const id = openSession(HOST);
+
+    expect(state.live.has(id)).toBe(true);
+    await vi.waitFor(() => {
+      expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    });
+  });
+
+  it('clears credentials, disconnects jump hops when target disconnect rejects, and drops owner on last close', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    const abortController = new AbortController();
+    const entry = state.live.get('session');
+    if (entry === undefined) {
+      throw new Error('session fixture missing');
+    }
+    entry.jumpSessionIds = ['hop-outer', 'hop-inner'];
+    entry.passwords.set('host', 'pw');
+    entry.passphrase = 'secret';
+    entry.attemptAbort = abortController;
+    state.disconnect.mockImplementation(sessionId =>
+      sessionId === 'native' ? Promise.reject(new Error('already dropped')) : Promise.resolve()
+    );
+
+    await closeSession('session');
+
+    expect(abortController.signal.aborted).toBe(true);
+    expect(entry.passwords.size).toBe(0);
+    expect(entry.passphrase).toBeNull();
+    expect(state.live.size).toBe(0);
+    expect(sessionById('session')).toBeNull();
+    expect(state.closeShell).toHaveBeenCalledWith('shell');
+    expect(state.disconnect.mock.calls).toEqual([['native'], ['hop-inner'], ['hop-outer']]);
+    await vi.waitFor(() => {
+      expect(state.secureStore.has(SSH_SESSION_OWNER_KEY)).toBe(false);
+    });
+  });
+
+  it('does not resume reconnecting sessions during sign-out or after epoch change', () => {
+    patchSession('session', {
+      phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' },
+    });
+
+    setSignOutActive(true);
+    resumeSshSessions();
+    expect(state.attempt).not.toHaveBeenCalled();
+
+    setSignOutActive(false);
+    state.stillOpen.mockReturnValue(false);
+    resumeSshSessions();
+    expect(state.attempt).not.toHaveBeenCalled();
   });
 });

@@ -97,6 +97,7 @@ function presentationFor(
       messageId: source.info.id,
       source: part,
     })),
+    visibleParts: source.parts,
     segments: [],
     displayTimestamp: 2,
     isStreaming: false,
@@ -143,13 +144,41 @@ describe('CloudMessage assistant copy text', () => {
     );
 
     expect(mockCapturedGetText).toBeDefined();
-    // Render only performs the two visibility checks (visibility gate + text-part check);
-    // it does not join/trim assistant text.
-    expect(accesses).toBe(parts.length * 2);
+    // Render reuses the projected visible parts and does not re-filter or join assistant text.
+    expect(accesses).toBe(0);
 
     const copied = mockCapturedGetText!();
     expect(copied).toBe('First answer\n\nSecond answer');
     // Invoking the getter performs fresh text accesses rather than returning a precomputed string.
-    expect(accesses).toBe(parts.length * 3);
+    expect(accesses).toBe(parts.length);
+  });
+
+  it('renders the projected visible parts without touching hidden parts', () => {
+    let hiddenAccesses = 0;
+    const visible = countingTextPart('part-visible', 'Visible answer', () => {});
+    const hidden = countingTextPart('part-hidden', '   \n\t  ', () => {
+      hiddenAccesses++;
+    });
+    const message = assistantMessage('assistant-1', [hidden, visible]);
+    const presentation: CloudMessagePresentation = {
+      ...presentationFor(message),
+      visibleParts: [visible],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        CloudPresentationContext.Provider,
+        { value: actions },
+        React.createElement(
+          CloudMessagePresentationContext.Provider,
+          { value: presentation },
+          React.createElement(CloudMessage, {})
+        )
+      )
+    );
+
+    expect(html).toContain('data-message-id="assistant-1"');
+    expect(mockCapturedGetText).toBeDefined();
+    expect(hiddenAccesses).toBe(0);
   });
 });

@@ -19,7 +19,6 @@ import {
 import { MessageErrorBoundary } from '../MessageErrorBoundary';
 import { isPartStreaming, type Part } from '../types';
 import { getToolActivity } from '../toolCardUtils';
-import { getVisibleAssistantParts } from '../message-presentation';
 import { summarizeAgentWork } from '../shared-transcript-presentation';
 import { AgentWorkGroup } from './AgentWorkGroup';
 import { CloudToolRenderer } from './CloudToolRenderer';
@@ -105,8 +104,7 @@ export function CloudMessageParts({ collapseTools = false }: { collapseTools?: b
   const presentation = useCloudMessagePresentation();
   if (!collapseTools) return <MessagePrimitive.Parts>{renderCloudPart}</MessagePrimitive.Parts>;
 
-  const parts = getVisibleAssistantParts(presentation.parts.map(part => part.source));
-  const indices = new Map(parts.map((part, index) => [part, index]));
+  const indices = new Map(presentation.visibleParts.map((part, index) => [part, index]));
   return presentation.segments.map(segment => {
     const content = segment.parts.map(part => {
       const index = indices.get(part);

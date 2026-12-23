@@ -132,7 +132,7 @@ export function getVisibleAssistantParts(parts: Part[]): Part[] {
       case 'reasoning':
         return shouldRenderReasoningPart(part);
       case 'text':
-        return part.text.trim() !== '';
+        return /\S/.test(part.text);
       case 'tool':
         return shouldRenderToolPart(part);
       default:

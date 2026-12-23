@@ -109,7 +109,11 @@ export function stripHtmlComments(value: string): string {
 
 function hasVisibleReasoningText(text: string | undefined): boolean {
   if (text == null) return false;
-  return stripHtmlComments(text.replaceAll('[REDACTED]', '')).replace('<!--', '').trim() !== '';
+  const firstVisibleIndex = text.search(/\S/);
+  if (firstVisibleIndex === -1) return false;
+  const first = text[firstVisibleIndex];
+  if (first !== '<' && first !== '[') return true;
+  return /\S/.test(stripHtmlComments(text.replaceAll('[REDACTED]', '')).replace('<!--', ''));
 }
 
 export function shouldRenderReasoningPart(part: Part): boolean {

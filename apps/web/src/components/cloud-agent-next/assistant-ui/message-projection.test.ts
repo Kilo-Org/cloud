@@ -76,6 +76,17 @@ describe('Cloud message projection', () => {
     expect(a.parts).toHaveLength(1);
   });
 
+  it('exposes the projected visible parts in content order without re-filtering hidden parts', () => {
+    const hidden = text('hidden', 'a', '  \n\t ');
+    const visible = text('visible', 'a');
+    const a = assistant('a', {}, [hidden, visible]);
+    const [row] = createCloudMessageProjector()({ messages: [a], isStreaming: false });
+    expect(row.presentation.visibleParts).toEqual([visible]);
+    expect(row.message.content).toEqual([
+      { type: 'text', id: 'visible', text: 'visible', status: { type: 'complete' } },
+    ]);
+  });
+
   it('retains stable rows and parts during streaming, and invalidates only changed metadata', () => {
     const project = createCloudMessageProjector();
     const a = assistant('a', {}, [text('p1', 'a')]);

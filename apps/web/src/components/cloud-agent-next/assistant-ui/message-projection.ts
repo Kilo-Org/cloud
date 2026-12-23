@@ -138,6 +138,7 @@ export function createCloudMessageProjector() {
         messageIds: sources.map(source => source.info.id),
         sources,
         parts,
+        visibleParts: visible,
         segments: segments.map((segment, index) => ({
           ...segment,
           id: segmentIds[index]?.id ?? '',

@@ -86,49 +86,42 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>New models</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <PolicySwitch
+      <Card>
+        <CardContent className="space-y-6 pt-6">
+          <PolicyRow
+            id={`${id}-new-models`}
+            label="Enable new models by default"
+            help={
+              newModelsEnabled
+                ? 'Members can use new models as soon as an enabled provider offers them.'
+                : 'Members can use new models once an admin enables them on the Models tab. Kilo records each new model in the audit log.'
+            }
+          >
+            <Switch
               id={`${id}-new-models`}
-              label="Enable new models by default"
-              help={
-                newModelsEnabled
-                  ? 'Members can use new models as soon as an enabled provider offers them.'
-                  : 'Members can use new models once an admin enables them on the Models tab. Kilo records each new model in the audit log.'
-              }
               checked={newModelsEnabled}
               disabled={!canEdit || newModelsMutation.isPending}
+              aria-describedby={`${id}-new-models-help`}
               onCheckedChange={checked =>
                 newModelsMutation.mutate({ organizationId, disable_new_models: !checked })
               }
             />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle id={`${id}-data-collection-title`}>Data collection</CardTitle>
-            <CardDescription id={`${id}-data-collection-help`}>
-              We recommend Kilo default. To control data use, select specific models and providers
-              instead.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
+          </PolicyRow>
+          <PolicyRow
+            id={`${id}-data-collection`}
+            label="Data collection"
+            help="We recommend Kilo default. To control data use, select specific models and providers instead."
+          >
             <DataCollectionSelect
               id={`${id}-data-collection`}
-              labelledBy={`${id}-data-collection-title`}
               describedBy={`${id}-data-collection-help`}
               organizationId={organizationId}
               value={dataCollection}
               disabled={!canEdit || isReadOnly}
             />
-          </CardContent>
-        </Card>
-      </div>
+          </PolicyRow>
+        </CardContent>
+      </Card>
 
       <GatewayPoliciesCard
         id={id}
@@ -146,38 +139,26 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
   );
 }
 
-function PolicySwitch({
+function PolicyRow({
   id,
   label,
   help,
-  checked,
-  disabled,
-  onCheckedChange,
+  children,
 }: {
   id: string;
   label: ReactNode;
   help: string;
-  checked: boolean;
-  disabled: boolean;
-  onCheckedChange: (checked: boolean) => void;
+  children: ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-3">
-      <Switch
-        id={id}
-        checked={checked}
-        disabled={disabled}
-        aria-describedby={`${id}-help`}
-        onCheckedChange={onCheckedChange}
-      />
-      <div className="space-y-1">
-        <Label htmlFor={id} className="min-h-6">
-          {label}
-        </Label>
+    <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-8">
+      <div className="max-w-2xl space-y-1">
+        <Label htmlFor={id}>{label}</Label>
         <p id={`${id}-help`} className="text-muted-foreground text-sm">
           {help}
         </p>
       </div>
+      <div className="flex shrink-0 md:w-64 md:justify-end">{children}</div>
     </div>
   );
 }
@@ -212,64 +193,65 @@ function GatewayPoliciesCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6 pt-2">
-        <div className="grid gap-6 lg:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor={`${id}-region`}>Inference region</Label>
-            <Select
-              value={settings.data_region ?? GLOBAL_REGION}
-              disabled={disabled}
-              onValueChange={value =>
-                onChange({
-                  data_region:
-                    value === GLOBAL_REGION ? null : OrganizationDataRegionSchema.parse(value),
-                })
-              }
+        <PolicyRow
+          id={`${id}-region`}
+          label="Inference region"
+          help="Keeps model inference in the selected region. Requests run only through the Vercel AI Gateway, in that region. A model that is not available there returns an error instead of running elsewhere."
+        >
+          <Select
+            value={settings.data_region ?? GLOBAL_REGION}
+            disabled={disabled}
+            onValueChange={value =>
+              onChange({
+                data_region:
+                  value === GLOBAL_REGION ? null : OrganizationDataRegionSchema.parse(value),
+              })
+            }
+          >
+            <SelectTrigger
+              id={`${id}-region`}
+              aria-describedby={`${id}-region-help`}
+              className="min-h-11 w-full"
             >
-              <SelectTrigger
-                id={`${id}-region`}
-                aria-describedby={`${id}-region-help`}
-                className="min-h-11 w-full"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={GLOBAL_REGION} className="min-h-11">
-                  Global
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={GLOBAL_REGION} className="min-h-11">
+                Global
+              </SelectItem>
+              {OrganizationDataRegionSchema.options.map(region => (
+                <SelectItem key={region} value={region} className="min-h-11">
+                  {ORGANIZATION_DATA_REGION_NAMES[region]}
                 </SelectItem>
-                {OrganizationDataRegionSchema.options.map(region => (
-                  <SelectItem key={region} value={region} className="min-h-11">
-                    {ORGANIZATION_DATA_REGION_NAMES[region]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p id={`${id}-region-help`} className="text-muted-foreground text-sm">
-              Keeps model inference in the selected region. Requests run only through the Vercel AI
-              Gateway, in that region. A model that is not available there returns an error instead
-              of running elsewhere.
-            </p>
-          </div>
+              ))}
+            </SelectContent>
+          </Select>
+        </PolicyRow>
 
-          <PolicySwitch
+        <PolicyRow
+          id={`${id}-openrouter`}
+          label={
+            <>
+              Allow OpenRouter
+              <img src="/logos/openrouter.svg" alt="" width={18} height={13} />
+            </>
+          }
+          help={
+            regionName
+              ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
+              : 'When off, requests paid with Kilo credits cannot use OpenRouter. Models that require it will return an error.'
+          }
+        >
+          <Switch
             id={`${id}-openrouter`}
-            label={
-              <>
-                Allow OpenRouter
-                <img src="/logos/openrouter.svg" alt="" width={18} height={13} />
-              </>
-            }
-            help={
-              regionName
-                ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
-                : 'When off, requests paid with Kilo credits cannot use OpenRouter. Models that require it will return an error.'
-            }
             checked={openRouterOn}
             disabled={disabled || !!regionName}
+            aria-describedby={`${id}-openrouter-help`}
             onCheckedChange={checked => onChange({ disable_openrouter: !checked })}
           />
-        </div>
+        </PolicyRow>
 
-        <div className="grid gap-4 xl:grid-cols-3 xl:gap-6">
+        <div className="space-y-4">
           <div className="space-y-1">
             <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
             <p className="text-muted-foreground text-sm">

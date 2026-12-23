@@ -610,7 +610,7 @@ jobs:
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm --filter kilo-app run test --shard="$SHARD/3"
+        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test --shard="$SHARD/3"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that

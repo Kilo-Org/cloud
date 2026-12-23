@@ -22,7 +22,8 @@ jobs:
     # already the base repo, so the guard is a no-op there and only blocks the
     # fork-triggerable path.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Not a required check: this lightweight PR/dispatch check runs on ARM64 flex.
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm;scheduling=flex
     timeout-minutes: 10
     permissions:
       contents: read

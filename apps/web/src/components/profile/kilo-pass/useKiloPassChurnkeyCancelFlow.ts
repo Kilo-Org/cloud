@@ -71,7 +71,7 @@ export function useKiloPassChurnkeyCancelFlow(params: UseKiloPassChurnkeyCancelF
       getChurnkeyAuthHash: () => trpcClient.kiloPass.getChurnkeyAuthHash.query(),
       showCancelFlow,
       cancelSubscription: () => trpcClient.kiloPass.cancelSubscription.mutate(),
-      // The shared helper refreshes state, scheduled change, billing, and credit history;
+      // The shared helper refreshes subscription state, scheduled change, and referral rewards;
       // the coordinator awaits both callbacks, so only one needs to perform the work.
       invalidateKiloPassState: () => invalidateKiloPassSubscriptionCache({ queryClient, trpc }),
       invalidateKiloPassScheduledChange: () => undefined,

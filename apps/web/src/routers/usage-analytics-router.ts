@@ -2,7 +2,11 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, asc, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
@@ -266,9 +270,33 @@ const ScopeOrganizationsOutputSchema = z.object({
   organizationName: z.string(),
   /** Direct child organizations, sorted by name. Empty when not a parent org. */
   children: z.array(ScopeOrganizationSchema),
-  /** Whether the organization or any child has had a bot account. */
+  /**
+   * Whether the organization has had a bot account, or any child has when the
+   * caller may read all of them.
+   */
   hasBots: z.boolean(),
 });
+
+/**
+ * Access to a parent does not cover its children for a credential bound to the
+ * parent, or for a session a child's SSO policy refuses. Such a caller cannot
+ * read the children's usage either, so only the parent is looked up.
+ */
+async function botLookupOrganizationIds(
+  ctx: TRPCContext,
+  organizationId: string,
+  childIds: string[]
+): Promise<string[]> {
+  if (childIds.length === 0) return [organizationId];
+  const organizationIds = [organizationId, ...childIds];
+  try {
+    await ensureOrganizationsAccess(ctx, organizationIds, ORGANIZATION_BILLING_ROLES);
+    return organizationIds;
+  } catch (error) {
+    if (error instanceof TRPCError) return [organizationId];
+    throw error;
+  }
+}
 
 function parseLegacyOAuthUserId(
   userId: string
@@ -371,7 +399,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
             COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
-              bots.length > 0
+              orgWide && bots.length > 0
                 ? sql`,
             COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
                 : sql``
@@ -728,7 +756,14 @@ export const usageAnalyticsRouter = createTRPCRouter({
           )
         )
         .orderBy(asc(organizations.name));
-      const bots = await resolveBotNumericIds(readDb, [org.id, ...children.map(child => child.id)]);
+      const bots = await resolveBotNumericIds(
+        readDb,
+        await botLookupOrganizationIds(
+          ctx,
+          org.id,
+          children.map(child => child.id)
+        )
+      );
 
       return {
         organizationId: org.id,

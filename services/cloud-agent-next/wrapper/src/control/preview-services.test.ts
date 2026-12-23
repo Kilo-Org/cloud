@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { readlink as fsReadlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { PreviewServiceScanTimeoutError, scanPreviewServices } from './preview-services';
+import {
+  PreviewServiceScanTimeoutError,
+  scanPreviewServices,
+  type PreviewServiceScanOptions,
+} from './preview-services';
 
 const temporaryDirectories: string[] = [];
 
@@ -60,6 +65,67 @@ function makeProcRoot(processes: FakeProcess[]): string {
 function writeTcp(root: string, tcp: string[], tcp6: string[] = []): void {
   writeFileSync(join(root, 'net', 'tcp'), tcp.join('\n'));
   writeFileSync(join(root, 'net', 'tcp6'), tcp6.join('\n'));
+}
+
+function makeScanFixture(): string {
+  const root = makeProcRoot([
+    { pid: 200, argv: ['node', 'next'], cwd: 'web-app', socketInodes: [40] },
+  ]);
+  writeTcp(root, [tcpLine(5000, 40)]);
+  return root;
+}
+
+function hang<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+function captureOutcome(promise: Promise<unknown>, fallbackMs = 400): Promise<unknown> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('hung'), fallbackMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        resolve(error);
+      }
+    );
+  });
+}
+
+type StallScenario = {
+  name: string;
+  prepare?: (root: string) => void;
+  options: (root: string) => Partial<PreviewServiceScanOptions>;
+};
+
+function stallScenarios(): StallScenario[] {
+  return [
+    {
+      name: 'listener table read',
+      prepare: root => rmSync(join(root, 'net'), { recursive: true, force: true }),
+      options: () => ({ readFile: () => hang<string>() }),
+    },
+    {
+      name: 'fd directory read',
+      options: () => ({ readdir: () => hang<string[]>() }),
+    },
+    {
+      name: 'fd link read',
+      options: root => ({
+        readlink: path =>
+          path === join(root, '200', 'fd', '3') ? hang<string>() : fsReadlink(path),
+      }),
+    },
+    {
+      name: 'cwd link read',
+      options: root => ({
+        readlink: path => (path === join(root, '200', 'cwd') ? hang<string>() : fsReadlink(path)),
+      }),
+    },
+  ];
 }
 
 describe('preview service discovery scanner', () => {
@@ -217,6 +283,84 @@ describe('preview service discovery scanner', () => {
     expect(error).toBeInstanceOf(PreviewServiceScanTimeoutError);
   });
 
+  it('races stalled listener, ownership and directory reads against the deadline', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          deadlineMs: 15,
+          ...scenario.options(root),
+        })
+      );
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('races stalled listener, ownership and directory reads against AbortSignal', async () => {
+    for (const scenario of stallScenarios()) {
+      const root = makeScanFixture();
+      scenario.prepare?.(root);
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 10);
+      const outcome = await captureOutcome(
+        scanPreviewServices({
+          procRoot: root,
+          signal: controller.signal,
+          ...scenario.options(root),
+        })
+      );
+      clearTimeout(abortTimer);
+      if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+        throw new Error(
+          `${scenario.name}: expected PreviewServiceScanTimeoutError, got ${
+            outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+          }`
+        );
+      }
+    }
+  });
+
+  it('stops dispatching procfs reads after cancellation when in-flight reads settle', async () => {
+    const root = makeScanFixture();
+    const reads: string[] = [];
+    let resolveFirst!: (text: string) => void;
+    const outcome = await captureOutcome(
+      scanPreviewServices({
+        procRoot: root,
+        deadlineMs: 15,
+        readFile: path => {
+          reads.push(path);
+          if (reads.length === 1) {
+            return new Promise<string>(resolve => {
+              resolveFirst = resolve;
+            });
+          }
+          return hang<string>();
+        },
+      })
+    );
+    if (!(outcome instanceof PreviewServiceScanTimeoutError)) {
+      throw new Error(
+        `expected PreviewServiceScanTimeoutError, got ${
+          outcome instanceof Error ? outcome.message : JSON.stringify(outcome)
+        }`
+      );
+    }
+    expect(reads).toHaveLength(1);
+    resolveFirst(tcpLine(5000, 40));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(reads).toHaveLength(1);
+  });
+
   it('removes the deadline abort listener when the scan finishes', async () => {
     const root = makeProcRoot([{ pid: 200, argv: ['node', 'next'], socketInodes: [40] }]);
     writeTcp(root, [tcpLine(5000, 40)]);
@@ -293,6 +437,7 @@ describe('preview service discovery scanner', () => {
         });
       },
       readlink: path => {
+        if (!path.includes('/fd/')) return Promise.resolve('/');
         activeReadlink += 1;
         peakReadlink = Math.max(peakReadlink, activeReadlink);
         return new Promise<string>(resolve => {

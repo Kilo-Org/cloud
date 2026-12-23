@@ -13,3 +13,21 @@ export { KILO_AUTO_MODEL_NAMESPACE_PREFIX };
 export function isVirtualAutoModelId(model: string): boolean {
   return model.trim().toLowerCase().startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX);
 }
+
+/** An alias is a `~` model id whose target moves. */
+export const ALIAS_MODEL_PREFIX = '~';
+
+/** Client-prefixed candidate model strings (`client:<provider>/<model>`). */
+export const CLIENT_CANDIDATE_PREFIX = 'client:';
+
+/**
+ * True when `model` names a concrete platform model: not an alias, not a client-prefixed candidate,
+ * and not a reserved virtual auto-model.
+ */
+export function isConcreteModelId(model: string): boolean {
+  return (
+    !model.startsWith(ALIAS_MODEL_PREFIX) &&
+    !model.startsWith(CLIENT_CANDIDATE_PREFIX) &&
+    !isVirtualAutoModelId(model)
+  );
+}

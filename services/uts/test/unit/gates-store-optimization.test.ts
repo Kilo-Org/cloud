@@ -190,6 +190,9 @@ describe('Tier A gate pass statement consolidation', () => {
       expect(lower).toContain("status = 'consumed'");
       expect(lower).toContain('c.attempts + 1');
       expect(lower).toContain("'exhausted'::uts.email_code_status");
+      const exhaustion = text.match(/c\.attempts \+ 1 >= \$(\d+)/i);
+      expect(exhaustion).not.toBeNull();
+      expect(cte.params[Number(exhaustion![1]) - 1]).toBe(5);
       expect(lower).toContain('and not s.valid');
       expect(lower).toContain("l.address = 'current' and not l.current_match");
       expect(lower).toContain('where c.id = l.id and s.valid');

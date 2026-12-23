@@ -23,6 +23,14 @@ import type {
   VerifyCodeResult,
 } from '../providers/store';
 import {
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_START_MAX_LINKS_PER_HOUR,
+  EMAIL_START_MAX_SENDS_PER_HOUR,
+  RATE_DAY_AGO,
+  RATE_HOUR_AGO,
+  RATE_HOUR_WINDOW,
+} from '../rate-limits';
+import {
   accountOfEmail,
   chargeEmailCodeEntry,
   countEmailCodeFailure,
@@ -93,8 +101,8 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
       sentInHour: l.sentInHour,
       linksInHour: l.linksInHour,
       failuresInDay: l.failuresInDay,
-      hourExpired: lte(l.hourStartedAt, sql`now() - interval '1 hour'`),
-      dayExpired: lte(l.dayStartedAt, sql`now() - interval '1 day'`),
+      hourExpired: lte(l.hourStartedAt, RATE_HOUR_AGO),
+      dayExpired: lte(l.dayStartedAt, RATE_DAY_AGO),
       stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())`,
     })
     .from(l)
@@ -102,9 +110,9 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     .for('update');
   const sent = limit.hourExpired ? 0 : limit.sentInHour;
   const links = limit.hourExpired ? 0 : limit.linksInHour;
-  const stopStarted = !limit.stopped && sent >= 5;
+  const stopStarted = !limit.stopped && sent >= EMAIL_START_MAX_SENDS_PER_HOUR;
   const withCode = !limit.stopped && !stopStarted;
-  const capped = !withCode && links >= 5;
+  const capped = !withCode && links >= EMAIL_START_MAX_LINKS_PER_HOUR;
   await tx
     .update(l)
     .set({
@@ -117,7 +125,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
       stoppedUntil: withCode
         ? null
         : stopStarted
-          ? sql`now() + interval '1 hour'`
+          ? sql`now() + ${RATE_HOUR_WINDOW}`
           : sql`${l.stoppedUntil}`,
     })
     .where(address);
@@ -166,7 +174,7 @@ export async function settleEmailStart(
   if (!input.delivered) {
     await tx
       .update(c)
-      .set({ status: 'exhausted', attempts: 5 })
+      .set({ status: 'exhausted', attempts: EMAIL_CODE_MAX_ATTEMPTS })
       .where(
         and(
           inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
@@ -187,7 +195,7 @@ export async function settleEmailStart(
   // settlements overlap must never exhaust each other, whatever order they land in.
   await tx
     .update(c)
-    .set({ status: 'exhausted', attempts: 5 })
+    .set({ status: 'exhausted', attempts: EMAIL_CODE_MAX_ATTEMPTS })
     .where(
       and(
         eq(c.purpose, settled.purpose),
@@ -309,7 +317,7 @@ export async function verifyEmailCode(
   });
   if (!correct) {
     const attempts = row.attempts + 1;
-    const entriesLeft = 5 - attempts;
+    const entriesLeft = EMAIL_CODE_MAX_ATTEMPTS - attempts;
     // The guess was compared with every pending code fetched here, so every one of them spends
     // an attempt: an older code never keeps guesses the newest code's count does not see.
     for (const compared of pending) {
@@ -319,7 +327,7 @@ export async function verifyEmailCode(
         .update(c)
         .set({
           attempts: comparedAttempts,
-          status: comparedAttempts >= 5 ? 'exhausted' : 'pending',
+          status: comparedAttempts >= EMAIL_CODE_MAX_ATTEMPTS ? 'exhausted' : 'pending',
         })
         .where(eq(c.id, compared.id));
     }

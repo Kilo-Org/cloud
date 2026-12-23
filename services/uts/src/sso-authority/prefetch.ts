@@ -4,6 +4,11 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import {
+  ACCOUNT_USER_CODE_MAX_FAILURES,
+  NETWORK_USER_CODE_MAX_FAILURES,
+  RATE_HOUR_AGO,
+} from '../signin/rate-limits';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
 import {
@@ -638,13 +643,13 @@ export async function deviceCodeAuthorityTarget(
         eq(deviceCodes.status, 'pending'),
         gt(deviceCodes.expiresAt, sql`now()`),
         sql`not exists (select 1 from uts.account_user_code_failures as f
-          where f.account_id = ${session.accountId} and f.failures >= 10
-            and f.window_started_at > now() - interval '1 hour')`,
+          where f.account_id = ${session.accountId} and f.failures >= ${ACCOUNT_USER_CODE_MAX_FAILURES}
+            and f.window_started_at > ${RATE_HOUR_AGO})`,
         input.clientIp === null
           ? undefined
           : sql`not exists (select 1 from uts.network_user_code_failures as n
-              where n.client_network = ${clientNetwork(input.clientIp)} and n.failures >= 30
-                and n.window_started_at > now() - interval '1 hour')`
+              where n.client_network = ${clientNetwork(input.clientIp)} and n.failures >= ${NETWORK_USER_CODE_MAX_FAILURES}
+                and n.window_started_at > ${RATE_HOUR_AGO})`
       )
     );
   return row ?? null;

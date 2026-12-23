@@ -15,10 +15,11 @@ import {
 } from '../db/schema';
 import { bytes, col, dbInputError, requireInputs } from './identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
+import { EMAIL_CODE_MAX_ATTEMPTS, RATE_ATTESTATION_DAY_WINDOW } from './rate-limits';
 
 const now = sql<string>`now()`;
 const recent = sql<string>`now() - ${recentSignInInterval}`;
-const yesterday = sql<string>`now() - interval '24 hours'`;
+const yesterday = sql<string>`now() - ${RATE_ATTESTATION_DAY_WINDOW}`;
 const g = gatePasses;
 
 type TierBCheck = 'recent_sign_in' | 'passkey';
@@ -259,7 +260,7 @@ async function openTierA(tx: UtsDb, input: TierAInput, session: GateSession): Pr
     updated as (
       update ${c} as c
       set attempts = c.attempts + 1,
-        status = case when c.attempts + 1 >= 5 then 'exhausted'::uts.email_code_status
+        status = case when c.attempts + 1 >= ${EMAIL_CODE_MAX_ATTEMPTS} then 'exhausted'::uts.email_code_status
           else 'pending'::uts.email_code_status end
       from locked as l, summary as s
       where c.id = l.id

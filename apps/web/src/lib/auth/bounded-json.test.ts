@@ -1,8 +1,4 @@
-import {
-  BoundedJsonTooLargeError,
-  readBoundedJson,
-  readBoundedRequestBytes,
-} from './bounded-json';
+import { BoundedJsonTooLargeError, readBoundedJson, readBoundedRequestBytes } from './bounded-json';
 
 function requestWithBody(body: string, headers: Record<string, string> = {}): Request {
   return new Request('http://localhost:3000/api/auth/native/otp', {

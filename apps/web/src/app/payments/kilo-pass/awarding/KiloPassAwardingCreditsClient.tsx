@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, Loader2 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 
@@ -17,6 +17,7 @@ import {
 } from '@/app/(app)/claw/components/billing/billing-types';
 
 const POLL_INTERVAL_MS = 1000;
+const MAX_POLL_INTERVAL_MS = 10_000;
 const TIMEOUT_MS = 90_000;
 const REDIRECT_SECONDS = 5;
 
@@ -40,6 +41,27 @@ function stepStatus(step: ActivationStep, current: ActivationStep): 'done' | 'ac
   if (stepIndex < currentIndex) return 'done';
   if (stepIndex === currentIndex) return 'active';
   return 'pending';
+}
+
+type CheckoutReturnPollQuery = {
+  state: {
+    data?: { creditsAwarded?: boolean } | null;
+    status: string;
+    dataUpdateCount?: number;
+  };
+};
+
+export function getCheckoutReturnPollInterval(
+  query: CheckoutReturnPollQuery,
+  didTimeout: boolean
+): number | false {
+  if (didTimeout) return false;
+  if (query.state.data?.creditsAwarded === true) return false;
+  if (query.state.status === 'error') return false;
+  const updateCount = query.state.dataUpdateCount ?? 0;
+  if (updateCount <= 0) return POLL_INTERVAL_MS;
+  if (updateCount >= 4) return MAX_POLL_INTERVAL_MS;
+  return POLL_INTERVAL_MS * (1 << updateCount);
 }
 
 function WelcomePromoIneligibleNotice() {
@@ -103,13 +125,8 @@ export function KiloPassAwardingCreditsClient() {
   const { data: checkoutState, isError: checkoutStateIsError } = useQuery({
     ...trpc.kiloPass.getCheckoutReturnState.queryOptions({ sessionId: checkoutSessionId }),
     enabled: checkoutSessionId.length > 0,
-    refetchInterval: query => {
-      const data = query.state.data;
-      if (didTimeout) return false;
-      if (data?.creditsAwarded === true) return false;
-      return POLL_INTERVAL_MS;
-    },
-    refetchIntervalInBackground: true,
+    refetchInterval: query => getCheckoutReturnPollInterval(query, didTimeout),
+    refetchIntervalInBackground: false,
     retry: false,
   });
 

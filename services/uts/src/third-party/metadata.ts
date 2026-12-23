@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import { UTS_GRANT_TYPES, clientIdMetadataUrlProblem } from '@kilocode/uts-contracts';
 import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import { UTS_CLIENT_ID_TOKEN_ALGS, type ClientIdTokenAlg } from '../keys/ed25519';
 import * as limits from './limits';
@@ -109,20 +109,9 @@ const DOMAIN_NAME =
  */
 export function clientIdUrlProblem(clientId: string): limits.ClientIdProblem | null {
   if (clientId.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
-  let url: URL;
-  try {
-    url = new URL(clientId);
-  } catch {
-    return 'not a URL';
-  }
-  if (url.protocol !== 'https:') return 'not HTTPS';
-  if (url.href !== clientId) return 'not in canonical form';
-  if (url.username !== '' || url.password !== '') return 'carries credentials';
-  if (url.port !== '') return 'names a port';
-  // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
-  if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
-  if (url.pathname === '/' || url.pathname === '') return 'has no path';
-  return publicHostProblem(url.hostname);
+  const problem = clientIdMetadataUrlProblem(clientId);
+  if (problem !== null) return problem;
+  return publicHostProblem(new URL(clientId).hostname);
 }
 
 /**

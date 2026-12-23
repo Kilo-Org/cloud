@@ -1151,6 +1151,7 @@ export function TriggerForm({
                 ) : (
                   <ProfileSelector
                     organizationId={runAsCreator ? undefined : organizationId}
+                    currentUserId={viewer.id}
                     emptyLabel="Use defaults"
                     savedSelectionLabel={
                       isEditMode && profileId === initialData?.profileId

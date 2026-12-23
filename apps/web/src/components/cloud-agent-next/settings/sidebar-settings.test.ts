@@ -70,6 +70,9 @@ const trpc: SidebarSettingsTRPC = {
     listWorkspaces: {
       pathFilter: () => ({ queryKey: [['cliSessionsV2', 'listWorkspaces']] }),
     },
+    workspaceSummaries: {
+      pathFilter: () => ({ queryKey: [['cliSessionsV2', 'workspaceSummaries']] }),
+    },
   },
 };
 
@@ -83,6 +86,16 @@ function folderKey(organizationId: string | null, userId?: string) {
 function workspaceListKey(organizationId: string | null, userId?: string) {
   return sidebarUserQueryKey(
     [['cliSessionsV2', 'listWorkspaces'], { input: { organizationId }, type: 'infinite' }],
+    userId
+  );
+}
+
+function workspaceSummaryKey(organizationId: string | null, userId?: string) {
+  return sidebarUserQueryKey(
+    [
+      ['cliSessionsV2', 'workspaceSummaries'],
+      { input: { organizationId, worktreeIds: ['worktree_1'] }, type: 'query' },
+    ],
     userId
   );
 }
@@ -115,9 +128,16 @@ describe('syncWorkspaceFolderMutationCaches', () => {
       { workspaceOrder: 'manual', nextCursor: '1' },
       { workspaceOrder: 'manual', nextCursor: null },
     ]);
+    const matchingSummaryKey = workspaceSummaryKey('org-1', USER_ID);
+    const otherUserSummaryKey = workspaceSummaryKey('org-1', OTHER_USER_ID);
+    const otherOrgSummaryKey = workspaceSummaryKey('org-2', USER_ID);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
     queryClient.setQueryData(matchingListKey, multiPage);
     queryClient.setQueryData(otherUserListKey, multiPage);
     queryClient.setQueryData(otherOrgListKey, multiPage);
+    queryClient.setQueryData(matchingSummaryKey, summaryData);
+    queryClient.setQueryData(otherUserSummaryKey, summaryData);
+    queryClient.setQueryData(otherOrgSummaryKey, summaryData);
 
     const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
     const created = folder({ id: 'folder_new', name: 'Done', smartPreset: 'done' });
@@ -138,19 +158,32 @@ describe('syncWorkspaceFolderMutationCaches', () => {
     });
     expect(queryClient.getQueryData(otherUserListKey)).toEqual(multiPage);
     expect(queryClient.getQueryData(otherOrgListKey)).toEqual(multiPage);
+    expect(queryClient.getQueryData(matchingSummaryKey)).toEqual(summaryData);
+    expect(queryClient.getQueryData(otherUserSummaryKey)).toEqual(summaryData);
+    expect(queryClient.getQueryData(otherOrgSummaryKey)).toEqual(summaryData);
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    const [filter] = invalidate.mock.calls[0] ?? [];
-    expect(filter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
-    const predicate = filter?.predicate;
-    expect(typeof predicate).toBe('function');
-    const matches = (key: readonly unknown[]) => {
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    const invalidationFor = (path: string) =>
+      invalidate.mock.calls
+        .map(([filter]) => filter)
+        .find(filter => {
+          const first = filter?.queryKey?.[0];
+          return Array.isArray(first) && first[1] === path;
+        });
+    const listFilter = invalidationFor('listWorkspaces');
+    expect(listFilter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
+    const summaryFilter = invalidationFor('workspaceSummaries');
+    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
+    const matches = (filter: typeof listFilter, key: readonly unknown[]) => {
       const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      return query ? Boolean(predicate?.(query)) : false;
+      return query ? Boolean(filter?.predicate?.(query)) : false;
     };
-    expect(matches(matchingListKey)).toBe(true);
-    expect(matches(otherUserListKey)).toBe(false);
-    expect(matches(otherOrgListKey)).toBe(false);
+    expect(matches(listFilter, matchingListKey)).toBe(true);
+    expect(matches(listFilter, otherUserListKey)).toBe(false);
+    expect(matches(listFilter, otherOrgListKey)).toBe(false);
+    expect(matches(summaryFilter, matchingSummaryKey)).toBe(true);
+    expect(matches(summaryFilter, otherUserSummaryKey)).toBe(false);
+    expect(matches(summaryFilter, otherOrgSummaryKey)).toBe(false);
 
     syncWorkspaceFolderMutationCaches({
       queryClient,
@@ -162,16 +195,17 @@ describe('syncWorkspaceFolderMutationCaches', () => {
     expect(queryClient.getQueryData(matchingKey)).toEqual({ folders: [existing] });
     expect(queryClient.getQueryData(otherUserKey)).toEqual({ folders: [existing] });
     expect(queryClient.getQueryData(otherOrgKey)).toEqual({ folders: [existing] });
-    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(4);
     const invalidatedPaths = invalidate.mock.calls.map(([call]) => {
       const path = call?.queryKey?.[0];
       return Array.isArray(path) ? path[1] : undefined;
     });
+    expect(invalidatedPaths).toContain('workspaceSummaries');
     expect(invalidatedPaths).not.toContain('getWorkspaceOrder');
     expect(invalidatedPaths).not.toContain('list');
   });
 
-  it('patches and invalidates user-scoped caches for the organization when currentUserId is omitted', () => {
+  it('fails closed without patching caches when currentUserId is omitted', () => {
     const queryClient = newClient();
     const existing = folder();
     const userKey = folderKey('org-1', USER_ID);
@@ -186,13 +220,16 @@ describe('syncWorkspaceFolderMutationCaches', () => {
     const listKey = workspaceListKey('org-1', USER_ID);
     const otherUserListKey = workspaceListKey('org-1', OTHER_USER_ID);
     const otherOrgListKey = workspaceListKey('org-2', USER_ID);
+    const summaryKey = workspaceSummaryKey('org-1', USER_ID);
     const multiPage = workspaceListData([
       { workspaceOrder: 'manual', nextCursor: '1' },
       { workspaceOrder: 'manual', nextCursor: null },
     ]);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
     queryClient.setQueryData(listKey, multiPage);
     queryClient.setQueryData(otherUserListKey, multiPage);
     queryClient.setQueryData(otherOrgListKey, multiPage);
+    queryClient.setQueryData(summaryKey, summaryData);
 
     const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
     const created = folder({ id: 'folder_new', name: 'Done', smartPreset: 'done' });
@@ -203,29 +240,15 @@ describe('syncWorkspaceFolderMutationCaches', () => {
       mutation: { type: 'create', folder: created },
     });
 
-    expect(queryClient.getQueryData(userKey)).toEqual({ folders: [existing, created] });
-    expect(queryClient.getQueryData(otherUserKey)).toEqual({ folders: [existing, created] });
-    expect(queryClient.getQueryData(unscopedKey)).toEqual({ folders: [existing, created] });
+    expect(queryClient.getQueryData(userKey)).toEqual({ folders: [existing] });
+    expect(queryClient.getQueryData(otherUserKey)).toEqual({ folders: [existing] });
+    expect(queryClient.getQueryData(unscopedKey)).toEqual({ folders: [existing] });
     expect(queryClient.getQueryData(otherOrgKey)).toEqual({ folders: [existing] });
-    expect(queryClient.getQueryData(listKey)).toEqual({
-      pages: [multiPage.pages[0]],
-      pageParams: [0],
-    });
-    expect(queryClient.getQueryData(otherUserListKey)).toEqual({
-      pages: [multiPage.pages[0]],
-      pageParams: [0],
-    });
+    expect(queryClient.getQueryData(listKey)).toEqual(multiPage);
+    expect(queryClient.getQueryData(otherUserListKey)).toEqual(multiPage);
     expect(queryClient.getQueryData(otherOrgListKey)).toEqual(multiPage);
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    const [filter] = invalidate.mock.calls[0] ?? [];
-    const predicate = filter?.predicate;
-    const matches = (key: readonly unknown[]) => {
-      const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      return query ? Boolean(predicate?.(query)) : false;
-    };
-    expect(matches(listKey)).toBe(true);
-    expect(matches(otherUserListKey)).toBe(true);
-    expect(matches(otherOrgListKey)).toBe(false);
+    expect(queryClient.getQueryData(summaryKey)).toEqual(summaryData);
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('treats user-scoped personal caches without an input as organization null', () => {
@@ -243,11 +266,19 @@ describe('syncWorkspaceFolderMutationCaches', () => {
       [['cliSessionsV2', 'listWorkspaces'], { type: 'infinite' }],
       USER_ID
     );
+    const personalSummaryKey = sidebarUserQueryKey(
+      [['cliSessionsV2', 'workspaceSummaries'], { type: 'query' }],
+      USER_ID
+    );
+    const orgSummaryKey = workspaceSummaryKey('org-1', USER_ID);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
     const multiPage = workspaceListData([
       { workspaceOrder: 'manual', nextCursor: '1' },
       { workspaceOrder: 'manual', nextCursor: null },
     ]);
     queryClient.setQueryData(personalListKey, multiPage);
+    queryClient.setQueryData(personalSummaryKey, summaryData);
+    queryClient.setQueryData(orgSummaryKey, summaryData);
 
     const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
     const created = folder({ id: 'folder_new', name: 'Done', smartPreset: 'done' });
@@ -267,14 +298,39 @@ describe('syncWorkspaceFolderMutationCaches', () => {
       pages: [multiPage.pages[0]],
       pageParams: [0],
     });
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    const [filter] = invalidate.mock.calls[0] ?? [];
-    const predicate = filter?.predicate;
-    const query = queryClient.getQueryCache().find({
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    const invalidationFor = (path: string) =>
+      invalidate.mock.calls
+        .map(([filter]) => filter)
+        .find(filter => {
+          const first = filter?.queryKey?.[0];
+          return Array.isArray(first) && first[1] === path;
+        });
+    const listQuery = queryClient.getQueryCache().find({
       queryKey: personalListKey,
       exact: true,
     });
-    expect(query ? Boolean(predicate?.(query)) : false).toBe(true);
+    expect(
+      listQuery ? Boolean(invalidationFor('listWorkspaces')?.predicate?.(listQuery)) : false
+    ).toBe(true);
+    const summaryQuery = queryClient.getQueryCache().find({
+      queryKey: personalSummaryKey,
+      exact: true,
+    });
+    expect(
+      summaryQuery
+        ? Boolean(invalidationFor('workspaceSummaries')?.predicate?.(summaryQuery))
+        : false
+    ).toBe(true);
+    const orgSummaryQuery = queryClient.getQueryCache().find({
+      queryKey: orgSummaryKey,
+      exact: true,
+    });
+    expect(
+      orgSummaryQuery
+        ? Boolean(invalidationFor('workspaceSummaries')?.predicate?.(orgSummaryQuery))
+        : false
+    ).toBe(false);
 
     syncWorkspaceOrderMutationCaches({
       queryClient,
@@ -393,7 +449,7 @@ describe('syncWorkspaceOrderMutationCaches', () => {
     expect(matches(otherUserComplete)).toBe(false);
   });
 
-  it('patches user-scoped personal caches without an input and matches all users when currentUserId is omitted', () => {
+  it('patches user-scoped personal caches without an input and fails closed when currentUserId is omitted', () => {
     const queryClient = newClient();
     const orderKey = [['cloudAgentSettings', 'getWorkspaceOrder'], { type: 'query' }];
     queryClient.setQueryData(orderKey, { workspaceOrder: 'manual' });
@@ -426,18 +482,16 @@ describe('syncWorkspaceOrderMutationCaches', () => {
       { workspaceOrder: 'manual', nextCursor: null },
     ]);
     queryClient.setQueryData(personalUserKey, multiPage);
+    queryClient.setQueryData(otherUserKey, multiPage);
+    const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
     syncWorkspaceOrderMutationCaches({
       queryClient,
       trpc,
       workspaceOrder: 'created',
     });
     expect(queryClient.getQueryData(orderKey)).toEqual({ workspaceOrder: 'created' });
-    expect(queryClient.getQueryData(personalUserKey)).toEqual({
-      pages: [multiPage.pages[0]],
-      pageParams: [0],
-    });
-    expect(queryClient.getQueryData(otherUserKey)).toEqual(
-      workspaceListData([{ workspaceOrder: 'created', nextCursor: null }])
-    );
+    expect(queryClient.getQueryData(personalUserKey)).toEqual(multiPage);
+    expect(queryClient.getQueryData(otherUserKey)).toEqual(multiPage);
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

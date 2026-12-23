@@ -71,6 +71,7 @@ export type SidebarSettingsTRPC = {
   };
   cliSessionsV2: {
     listWorkspaces: { pathFilter: () => PathFilter };
+    workspaceSummaries: { pathFilter: () => PathFilter };
   };
 };
 
@@ -110,17 +111,19 @@ function matchesSidebarScope(
   organizationId: string | null,
   currentUserId: string | undefined
 ): boolean {
+  if (currentUserId === undefined) return false;
   const scope = queryKeyScope(queryKey);
   if (scope.organizationId !== organizationId) return false;
-  return currentUserId === undefined || scope.userId === currentUserId;
+  return scope.userId === currentUserId;
 }
 
 function matchesCurrentUser(
   queryKey: readonly unknown[],
   currentUserId: string | undefined
 ): boolean {
+  if (currentUserId === undefined) return false;
   const scope = queryKeyScope(queryKey);
-  return currentUserId === undefined || scope.userId === currentUserId;
+  return scope.userId === currentUserId;
 }
 
 function isInfiniteWorkspaceListData(data: unknown): data is InfiniteWorkspaceListData {
@@ -178,6 +181,7 @@ export function syncWorkspaceFolderMutationCaches({
   currentUserId?: string;
   mutation: { type: 'create'; folder: WorkspaceFolder } | { type: 'delete'; folderId: string };
 }): void {
+  if (currentUserId === undefined) return;
   const folderFilter = trpc.workspaceFolders.list.pathFilter();
   queryClient.setQueriesData<WorkspaceFolderListData>(
     {
@@ -208,6 +212,12 @@ export function syncWorkspaceFolderMutationCaches({
     ...workspaceFilter,
     predicate: query => matchesWorkspaceScope(query.queryKey),
   });
+
+  const summariesFilter = trpc.cliSessionsV2.workspaceSummaries.pathFilter();
+  void queryClient.invalidateQueries({
+    ...summariesFilter,
+    predicate: query => matchesWorkspaceScope(query.queryKey),
+  });
 }
 
 export function syncWorkspaceOrderMutationCaches({
@@ -226,6 +236,7 @@ export function syncWorkspaceOrderMutationCaches({
     data => (data && typeof data === 'object' ? { ...data, workspaceOrder } : data)
   );
 
+  if (currentUserId === undefined) return;
   const workspaceFilter = trpc.cliSessionsV2.listWorkspaces.pathFilter();
   const invalidateHashes = new Set<string>();
   for (const query of queryClient.getQueryCache().findAll({

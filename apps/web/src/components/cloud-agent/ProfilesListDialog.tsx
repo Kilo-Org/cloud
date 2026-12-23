@@ -8,6 +8,7 @@ import {
 
 type ProfilesListDialogProps = {
   organizationId?: string;
+  currentUserId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialSection?: 'profiles' | 'personal-profiles';

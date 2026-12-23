@@ -131,6 +131,16 @@ function workspaceListData(workspaceOrder: 'manual' | 'created', nextCursors: (s
   };
 }
 
+function workspaceSummaryKey(organizationId: string | null, userId?: string) {
+  return sidebarUserQueryKey(
+    [
+      ['cliSessionsV2', 'workspaceSummaries'],
+      { input: { organizationId, worktreeIds: ['worktree_1'] }, type: 'query' },
+    ],
+    userId
+  );
+}
+
 async function flush() {
   for (let index = 0; index < 5; index++) {
     await act(async () => {
@@ -228,10 +238,17 @@ describe('SidebarSettingsSection cache synchronization', () => {
     const matchingListKey = workspaceListKey(null, USER_ID);
     const otherUserListKey = workspaceListKey(null, OTHER_USER_ID);
     const otherOrgListKey = workspaceListKey('org-1', USER_ID);
+    const matchingSummaryKey = workspaceSummaryKey(null, USER_ID);
+    const otherUserSummaryKey = workspaceSummaryKey(null, OTHER_USER_ID);
+    const otherOrgSummaryKey = workspaceSummaryKey('org-1', USER_ID);
     const multiPage = workspaceListData('manual', ['1', null]);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
     queryClient.setQueryData(matchingListKey, multiPage);
     queryClient.setQueryData(otherUserListKey, multiPage);
     queryClient.setQueryData(otherOrgListKey, multiPage);
+    queryClient.setQueryData(matchingSummaryKey, summaryData);
+    queryClient.setQueryData(otherUserSummaryKey, summaryData);
+    queryClient.setQueryData(otherOrgSummaryKey, summaryData);
 
     const invalidateSpy = spyOnInvalidateQueries(queryClient);
     await clickButton('Add to sidebar');
@@ -252,12 +269,24 @@ describe('SidebarSettingsSection cache synchronization', () => {
     expect(queryClient.getQueryData(otherUserListKey)).toEqual(multiPage);
     expect(queryClient.getQueryData(otherOrgListKey)).toEqual(multiPage);
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(1);
-    const filter = (invalidateSpy.mock.calls[0]?.[0] ?? {}) as InvalidatedFilter;
-    expect(filter.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
-    expect(matchesFilter(queryClient, filter, matchingListKey)).toBe(true);
-    expect(matchesFilter(queryClient, filter, otherUserListKey)).toBe(false);
-    expect(matchesFilter(queryClient, filter, otherOrgListKey)).toBe(false);
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    const invalidatedFor = (path: string) =>
+      invalidateSpy.mock.calls
+        .map(([filter]) => (filter ?? {}) as InvalidatedFilter)
+        .find(filter => {
+          const first = filter.queryKey?.[0];
+          return Array.isArray(first) && first[1] === path;
+        });
+    const listFilter = invalidatedFor('listWorkspaces');
+    expect(listFilter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
+    expect(matchesFilter(queryClient, listFilter ?? {}, matchingListKey)).toBe(true);
+    expect(matchesFilter(queryClient, listFilter ?? {}, otherUserListKey)).toBe(false);
+    expect(matchesFilter(queryClient, listFilter ?? {}, otherOrgListKey)).toBe(false);
+    const summaryFilter = invalidatedFor('workspaceSummaries');
+    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, matchingSummaryKey)).toBe(true);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherUserSummaryKey)).toBe(false);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherOrgSummaryKey)).toBe(false);
 
     await clickButton('Remove');
     expect(queryClient.getQueryData<{ folders: WorkspaceFolder[] }>(folderKey)?.folders).toEqual(
@@ -288,7 +317,7 @@ describe('SidebarSettingsSection cache synchronization', () => {
     queryClient.setQueryData(completeKey, completeData);
     queryClient.setQueryData(orgCompleteKey, completeData);
     queryClient.setQueryData(paginatedKey, multiPage);
-    queryClient.setQueryData(otherUserKey, completeData);
+    queryClient.setQueryData(otherUserKey, multiPage);
 
     const invalidateSpy = spyOnInvalidateQueries(queryClient);
     await clickButton('Created');
@@ -307,7 +336,7 @@ describe('SidebarSettingsSection cache synchronization', () => {
       pages: [multiPage.pages[0]],
       pageParams: [0],
     });
-    expect(queryClient.getQueryData(otherUserKey)).toEqual(completeData);
+    expect(queryClient.getQueryData(otherUserKey)).toEqual(multiPage);
 
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
     const filter = (invalidateSpy.mock.calls[0]?.[0] ?? {}) as InvalidatedFilter;

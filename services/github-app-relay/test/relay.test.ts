@@ -1472,6 +1472,46 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     }
   );
 
+  it.each([
+    [403, 'malformed JSON', '{"message":"truncated'],
+    [403, 'invalid UTF-8', new Uint8Array([0x7b, 0xff, 0x7d])],
+    [429, 'malformed JSON', '{"message":"truncated'],
+    [429, 'invalid UTF-8', new Uint8Array([0x7b, 0xff, 0x7d])],
+  ] as const)(
+    'returns 502 upstream_unavailable without upstream provenance for a revoke %s with %s',
+    async (status, _label, body) => {
+      const { relay, logs } = setup(
+        async () =>
+          new Response(body, {
+            status,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '45',
+            },
+          }),
+        { now: () => STS_NOW }
+      );
+      const response = await relay(
+        request(
+          STS_REVOKE_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+            authorization: `token ${INSTALLATION_TOKEN}`,
+          },
+          { method: 'DELETE' }
+        )
+      );
+      expect(response.status).toBe(502);
+      expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_unavailable');
+      expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
+      expect(response.headers.get('retry-after')).toBeNull();
+      expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
+      expect(logs).toHaveLength(1);
+      expect(logs[0]?.route).toBe('sts-revoke');
+      expect(logs[0]?.reason).toBe('upstream_unavailable');
+    }
+  );
+
   it('returns 502 upstream_unavailable when a passthrough 403 body stream errors', async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {

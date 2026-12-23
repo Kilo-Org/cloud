@@ -266,6 +266,8 @@ function credentialAad(
   });
 }
 
+class BitbucketRefreshParentInvalidatedError extends Error {}
+
 export class BitbucketAuthorizationService {
   constructor(
     private env: BitbucketAuthorizationEnv,
@@ -397,9 +399,17 @@ export class BitbucketAuthorizationService {
       );
       if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestRefreshToken(decision.inputs);
-      return await db.transaction(tx =>
-        this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
-      );
+      try {
+        return await db.transaction(tx =>
+          this.commitRefresh(tx, candidate, decision.inputs, refreshed, attemptId, writer)
+        );
+      } catch (error) {
+        if (error instanceof BitbucketRefreshParentInvalidatedError) {
+          const reloaded = await this.loadAuthorization(db, candidate.owner);
+          return reloaded.status === 'available' ? { status: 'reconnect_required' } : reloaded;
+        }
+        throw error;
+      }
     } finally {
       writer.wipe();
     }
@@ -659,8 +669,7 @@ export class BitbucketAuthorizationService {
       .where(and(eq(platform_integrations.id, authorization.integrationId), liveParent))
       .returning({ id: platform_integrations.id });
     if (!updatedIntegration) {
-      const reloaded = await this.loadAuthorization(tx, authorization.owner);
-      return reloaded.status === 'available' ? { status: 'reconnect_required' } : reloaded;
+      throw new BitbucketRefreshParentInvalidatedError();
     }
     return {
       status: 'available',

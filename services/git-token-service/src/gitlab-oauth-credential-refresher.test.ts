@@ -228,7 +228,7 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
         where: vi.fn(() => {
           if (table === platform_integrations) {
             state.integrationUpdates.push(values);
-            return Promise.resolve();
+            return { returning: vi.fn(async () => [{ id: 'integration-1' }]) };
           }
           if (table === platform_oauth_credentials) {
             state.credentialUpdates.push(values);
@@ -372,7 +372,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
           where: vi.fn(() => {
             if (table === platform_integrations) {
               integrationUpdates.push(values);
-              return Promise.resolve();
+              return { returning: vi.fn().mockResolvedValue([{ id: input.parent.integrationId }]) };
             }
             if (table === platform_oauth_credentials) {
               credentialUpdates.push(values);
@@ -464,7 +464,9 @@ describe('GitLabOAuthCredentialRefresher', () => {
       update: vi.fn((table: unknown) => ({
         set: vi.fn((values: Record<string, unknown>) => ({
           where: vi.fn(() => {
-            if (table === platform_integrations) return Promise.resolve();
+            if (table === platform_integrations) {
+              return { returning: vi.fn().mockResolvedValue([{ id: input.parent.integrationId }]) };
+            }
             if (table === platform_oauth_credentials) {
               credentialUpdates.push(values);
               return { returning: vi.fn().mockResolvedValue([{ id: input.credential.id }]) };
@@ -1102,5 +1104,59 @@ describe('GitLabOAuthCredentialRefresher', () => {
     expect(state.credentialUpdates).toEqual([]);
     expect(state.integrationUpdates).toEqual([]);
     expect(state.leases.size).toBe(0);
+  });
+
+  it('rolls back and returns reconnect_required when the guarded integration update matches 0 rows', async () => {
+    const input = orgRefreshInput();
+    const live = loadedRow(input);
+    let rolledBack = false;
+    const tx = {
+      execute: vi.fn(async () => undefined),
+      select: chainableSelectMock(async () => [live]),
+      ...grantedLeaseStubs(),
+      update: vi.fn((table: unknown) => ({
+        set: vi.fn(() => ({
+          where: vi.fn(() => {
+            if (table === platform_oauth_credentials) {
+              return { returning: vi.fn(async () => [{ id: input.credential.id }]) };
+            }
+            if (table === platform_integrations) {
+              return { returning: vi.fn(async () => []) };
+            }
+            throw new Error('Unexpected table');
+          }),
+        })),
+      })),
+    };
+    getWorkerDbMock.mockReturnValue({
+      transaction: vi.fn(async (callback: (dbTx: typeof tx) => Promise<unknown>) => {
+        try {
+          return await callback(tx);
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      }),
+    });
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn(async () => refreshedTokenResponse()) as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(rolledBack).toBe(true);
   });
 });

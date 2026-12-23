@@ -274,6 +274,8 @@ export function buildLiveGitLabOAuthParentCondition(
   );
 }
 
+class GitLabRefreshParentInvalidatedError extends Error {}
+
 export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefresherContract {
   private crypto: GitLabCredentialCrypto;
 
@@ -345,7 +347,10 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       } finally {
         prepared.seals.wipe();
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof GitLabRefreshParentInvalidatedError) {
+        return { status: 'reconnect_required' };
+      }
       return { status: 'temporarily_unavailable' };
     }
   }
@@ -609,14 +614,18 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
       return current ? { status: 'temporarily_unavailable' } : { status: 'reconnect_required' };
     }
 
-    await tx
+    const [updatedIntegration] = await tx
       .update(platform_integrations)
       .set({
         integration_type: 'oauth',
         scopes: refreshed.data.scope.split(/\s+/).filter(Boolean),
         updated_at: now.toISOString(),
       })
-      .where(and(eq(platform_integrations.id, loaded.integrationId), liveParent));
+      .where(and(eq(platform_integrations.id, loaded.integrationId), liveParent))
+      .returning({ id: platform_integrations.id });
+    if (!updatedIntegration) {
+      throw new GitLabRefreshParentInvalidatedError();
+    }
     return {
       status: 'available',
       token: refreshed.data.access_token,

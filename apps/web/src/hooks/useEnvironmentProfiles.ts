@@ -28,17 +28,18 @@ export function useEnvironmentProfiles({
     organizationId: organizationId ?? '',
     enabled: enabled && !!organizationId,
   });
-  const bindings = useRepoBindings({ organizationId, enabled });
-  const summaries = organizationId ? combined.data?.allProfiles : personal.data;
   const binds = appliesRepoBindings(environment);
-  const binding =
-    !binds || repository?.platform === 'bitbucket'
-      ? undefined
-      : bindings.data?.find(
-          candidate =>
-            candidate.platform === repository?.platform &&
-            candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
-        );
+  const canApplyBindings =
+    enabled && binds && !!repository?.fullName && repository.platform !== 'bitbucket';
+  const bindings = useRepoBindings({ organizationId, enabled: canApplyBindings });
+  const summaries = organizationId ? combined.data?.allProfiles : personal.data;
+  const binding = canApplyBindings
+    ? bindings.data?.find(
+        candidate =>
+          candidate.platform === repository.platform &&
+          candidate.repoFullName.toLowerCase() === repository.fullName.toLowerCase()
+      )
+    : undefined;
   const layers = resolveProfileLayers({
     repoBindingProfileId: binding?.profileId ?? null,
     effectiveDefaultProfileId: organizationId
@@ -61,7 +62,7 @@ export function useEnvironmentProfiles({
   });
   const queries = [
     organizationId ? combined : personal,
-    bindings,
+    ...(canApplyBindings ? [bindings] : []),
     ...(layers.base ? [base] : []),
     ...(layers.top ? [top] : []),
   ];

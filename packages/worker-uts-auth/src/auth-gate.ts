@@ -36,6 +36,7 @@ import {
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
   RESOURCE_METADATA_PATH,
+  WORKFLOW_CLAIMS,
   bearerChallenge,
   userBearerFamily,
   utsEnvironmentOf,
@@ -47,24 +48,6 @@ import {
 const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_AUTHORITY_PARTITIONS = 16;
-
-// Only the direct workflow mint profile, never a child, targeted or runtime grant.
-const WORKFLOW_CLAIMS = new Set([
-  'iss',
-  'exp',
-  'aud',
-  'sub',
-  'client_id',
-  'iat',
-  'jti',
-  'scope',
-  'org',
-  'act',
-  'req',
-  'sid',
-  'env',
-  'workflow_grant',
-]);
 
 /** What live organization membership + SSO policy authorization answers. */
 export type UtsAuthOrgDecision = 'admitted' | 'not_member' | 'sso_required' | 'unavailable';

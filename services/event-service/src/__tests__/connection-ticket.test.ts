@@ -557,6 +557,132 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('refreshes the UTS revocation feed once per /connect upgrade', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-single-refresh';
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+      });
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.calls.head = 0;
+      fixture.calls.list = 0;
+      fixture.calls.bootstrap = 0;
+      fixture.calls.jwks = 0;
+
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      upgrade.webSocket?.accept();
+      upgrade.webSocket?.close();
+
+      expect(fixture.calls.head).toBe(1);
+      expect(fixture.calls.list).toBe(0);
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('denies a revoked UTS session at the edge with no feed RPC and no UserSessionDO wake', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-edge-revoked';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([sid]);
+      // A fresh binding object gives the Worker a cold verifier, whose bootstrap loads the
+      // revoked list into the isolate's held feed copy without changing the ticket's identity.
+      Object.defineProperty(env, 'UTS_FEED', {
+        configurable: true,
+        value: { ...fixture.feed },
+      });
+      const owner = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: 'user-uts-edge-revoked-warm',
+      });
+      const warm = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${owner}` },
+      });
+      expect(warm.status).toBe(200);
+
+      fixture.calls.head = 0;
+      fixture.calls.list = 0;
+      fixture.calls.bootstrap = 0;
+      fixture.calls.jwks = 0;
+      const getSession = vi.spyOn(env.USER_SESSION_DO, 'get');
+      try {
+        expect((await connect(ticket)).status).toBe(401);
+        expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+        expect(getSession).not.toHaveBeenCalled();
+      } finally {
+        getSession.mockRestore();
+      }
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('accepts a UTS ticket from a cold Worker isolate through the DO refresh', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-cold-worker';
+      const now = Math.floor(Date.now() / 1000);
+      const { ticket } = await storeTicket({
+        userId,
+        expiresAt: Date.now() + 30_000,
+        utsSession: {
+          sub: userId,
+          sid: crypto.randomUUID(),
+          issuedAt: now,
+          expiresAt: now + 600,
+        },
+      });
+
+      Object.defineProperty(env, 'UTS_FEED', {
+        configurable: true,
+        value: { ...fixture.feed },
+      });
+
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      upgrade.webSocket?.accept();
+      upgrade.webSocket?.close();
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
   it('forwards verified UTS session metadata and closes the socket when revoked on alarm', async () => {
     const fixture = await createUtsFixture('production');
     fixture.setHeadAgeSeconds(2);

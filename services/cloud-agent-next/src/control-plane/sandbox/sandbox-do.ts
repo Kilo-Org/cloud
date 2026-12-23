@@ -463,6 +463,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         controlRequestMs?: number;
         workspaceSnapshotIdleMs?: number;
         grantIssueMs?: number;
+        mcpGrantIssueMs?: number;
       })
     | undefined;
   /** Whether the v1 workspace's owner may run compute now. Tests install a fake. */
@@ -550,6 +551,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       owners: (): CredentialOwners => this.owners,
       seams: {
         grantIssueMs: () => this.timerOverrides?.grantIssueMs,
+        mcpGrantIssueMs: () => this.timerOverrides?.mcpGrantIssueMs,
         membership: (userId, organizationId) =>
           this.organizationMembershipFor(userId, organizationId),
         mcpGrant: (ownerId, binding) => this.cloudAgentMcpGrantFor(ownerId, binding),

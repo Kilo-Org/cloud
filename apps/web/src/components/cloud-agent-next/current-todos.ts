@@ -39,6 +39,7 @@ type ScanSnapshot = {
   partsLengths: number[];
   lastParts: (Part | undefined)[];
   resolved: (ToolPart | null)[];
+  resolvedIndexes: number[];
   resolvedStates: (ToolPart['state'] | undefined)[];
   expiresAt: number;
 };
@@ -107,13 +108,16 @@ function isValidMessageEntry(
   return true;
 }
 
-function resolveLatestTodoPartForParts(parts: readonly Part[]): ToolPart | null {
+function resolveLatestTodoForParts(parts: readonly Part[]): {
+  part: ToolPart | null;
+  partIndex: number;
+} {
   const now = Date.now();
   const cached = messageTodoCache.get(parts);
   if (cached) {
     if (isValidMessageEntry(parts, cached, now)) {
       touchEntry(messageTodoCache, parts, cached);
-      return cached.part;
+      return { part: cached.part, partIndex: cached.partIndex };
     }
     messageTodoCache.delete(parts);
   }
@@ -137,14 +141,14 @@ function resolveLatestTodoPartForParts(parts: readonly Part[]): ToolPart | null 
     expiresAt: now + CURRENT_TODOS_CACHE_TTL_MS,
   };
   setBoundedEntry(messageTodoCache, parts, entry, CURRENT_TODOS_MESSAGE_CACHE_MAX_ENTRIES);
-  return found;
+  return { part: found, partIndex };
 }
 
 export function findLatestTodoPart(messages: readonly StoredMessage[]): ToolPart | null {
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
     const parts = messages[messageIndex]?.parts;
     if (!parts) continue;
-    const part = resolveLatestTodoPartForParts(parts);
+    const { part } = resolveLatestTodoForParts(parts);
     if (part) return part;
   }
   return null;
@@ -221,6 +225,7 @@ export function scanCurrentTodos(messages: readonly StoredMessage[]): CurrentTod
       partsLengths: [],
       lastParts: [],
       resolved: [],
+      resolvedIndexes: [],
       resolvedStates: [],
       expiresAt: now + CURRENT_TODOS_CACHE_TTL_MS,
     };
@@ -232,19 +237,22 @@ export function scanCurrentTodos(messages: readonly StoredMessage[]): CurrentTod
     const message = messages[commonPrefix];
     const previousMessage = snapshot.messages[commonPrefix];
     const parts = message?.parts;
+    const resolvedPart = snapshot.resolved[commonPrefix];
     if (
       message !== previousMessage ||
       parts !== snapshot.partsRefs[commonPrefix] ||
       (parts?.length ?? 0) !== snapshot.partsLengths[commonPrefix] ||
       parts?.[(parts?.length ?? 0) - 1] !== snapshot.lastParts[commonPrefix] ||
-      (snapshot.resolved[commonPrefix]?.state ?? undefined) !==
-        snapshot.resolvedStates[commonPrefix]
+      (resolvedPart?.state ?? undefined) !== snapshot.resolvedStates[commonPrefix] ||
+      (resolvedPart !== null &&
+        parts?.[snapshot.resolvedIndexes[commonPrefix] ?? -1] !== resolvedPart)
     ) {
       break;
     }
   }
 
   snapshot.resolved.length = commonPrefix;
+  snapshot.resolvedIndexes.length = commonPrefix;
   snapshot.resolvedStates.length = commonPrefix;
   snapshot.partsRefs.length = commonPrefix;
   snapshot.partsLengths.length = commonPrefix;
@@ -252,9 +260,10 @@ export function scanCurrentTodos(messages: readonly StoredMessage[]): CurrentTod
 
   for (let index = commonPrefix; index < messages.length; index++) {
     const parts = messages[index]?.parts;
-    const part = parts ? resolveLatestTodoPartForParts(parts) : null;
-    snapshot.resolved.push(part);
-    snapshot.resolvedStates.push(part?.state);
+    const resolved = parts ? resolveLatestTodoForParts(parts) : { part: null, partIndex: -1 };
+    snapshot.resolved.push(resolved.part);
+    snapshot.resolvedIndexes.push(resolved.partIndex);
+    snapshot.resolvedStates.push(resolved.part?.state);
     snapshot.partsRefs.push(parts);
     snapshot.partsLengths.push(parts?.length ?? 0);
     snapshot.lastParts.push(parts?.[parts.length - 1]);

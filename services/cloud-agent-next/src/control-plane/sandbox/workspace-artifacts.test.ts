@@ -2,7 +2,10 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from '../../shared/workspace-artifacts.js';
+import {
+  WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS,
+  WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+} from '../../shared/workspace-artifacts.js';
 import migrations from './drizzle/migrations.js';
 import { createWorkspaceArtifactIndex } from './workspace-artifacts.js';
 
@@ -125,6 +128,41 @@ describe('workspace artifact index reserve short-circuit', () => {
       contentHash: HASH_B,
     });
     expect(reserved.status).toBe('ok');
+  });
+
+  it('ignores expired and malformed reservations when charging in-flight limits', async () => {
+    const { index, kv } = await sqliteFixture();
+    for (let position = 0; position < 12; position += 1) {
+      kv.set(`workspace_artifact_reservation:${SANDBOX_ID}/expired-${position}`, {
+        sandboxId: SANDBOX_ID,
+        expiresAt: 1_000,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+    }
+    kv.set(`workspace_artifact_reservation:${SANDBOX_ID}/malformed-future`, {
+      sandboxId: SANDBOX_ID,
+      expiresAt: 2_000,
+      sizeBytes: 1,
+      unexpected: true,
+    });
+    kv.set(`workspace_artifact_reservation:${SANDBOX_ID}/malformed-expiry`, {
+      sandboxId: SANDBOX_ID,
+      expiresAt: 'later',
+      sizeBytes: 1,
+    });
+    kv.set(`workspace_artifact_reservation:${SANDBOX_ID}/null-entry`, null);
+
+    for (let position = 0; position < WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS; position += 1) {
+      expect(
+        index.reserve({
+          relativePath: `active/${position}.bin`,
+          sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+        }).status
+      ).toBe('ok');
+    }
+    expect(index.reserve({ relativePath: 'active/overflow.bin', sizeBytes: 1 })).toEqual({
+      status: 'busy',
+    });
   });
 });
 

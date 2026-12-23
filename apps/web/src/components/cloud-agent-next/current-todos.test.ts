@@ -263,6 +263,20 @@ describe('incremental current todos', () => {
     expect(scanCurrentTodos([first])?.shown).toEqual([pending]);
   });
 
+  it('recomputes when a resolved todo part is replaced in place', () => {
+    const todo = completedPart('p1', [pending]);
+    const text = textPart('t1', 'm1');
+    const history = message('m1', [todo, text]);
+
+    expect(scanCurrentTodos([history])?.sourcePartId).toBe('p1');
+
+    history.parts[0] = completedPart('p2', [active]);
+    expect(scanCurrentTodos([history])).toMatchObject({
+      sourcePartId: 'p2',
+      shown: [active],
+    });
+  });
+
   it('validates cached values against part state and metadata references', () => {
     const part = completedPart('p1', [pending]);
     const initial = getCurrentTodosForPart(part);

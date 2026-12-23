@@ -1,5 +1,5 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -72,24 +72,34 @@ async function rows(stub: DurableObjectStub<SandboxControlV2>) {
   });
 }
 
-async function expireReservation(
+async function expireReservations(
   stub: DurableObjectStub<SandboxControlV2>,
-  objectKey: string
+  objectKeys: readonly string[]
 ): Promise<void> {
+  if (objectKeys.length === 0) return;
   await runInDurableObject(stub, (_instance, state) => {
-    const key = `workspace_artifact_reservation:${objectKey}`;
-    const reservation = state.storage.kv.get<Record<string, unknown>>(key);
-    if (reservation !== undefined) {
-      state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
+    for (const objectKey of objectKeys) {
+      const key = `workspace_artifact_reservation:${objectKey}`;
+      const reservation = state.storage.kv.get<Record<string, unknown>>(key);
+      if (reservation !== undefined) {
+        state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
+      }
     }
     // The orphan queue time backs the reservation TTL, so the sweep only claims it once both
     // the KV reservation and its queued_at have aged past the TTL.
     const db = drizzle(state.storage, { logger: false });
     db.update(workspaceArtifactOrphans)
       .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
-      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .where(inArray(workspaceArtifactOrphans.object_key, [...objectKeys]))
       .run();
   });
+}
+
+async function expireReservation(
+  stub: DurableObjectStub<SandboxControlV2>,
+  objectKey: string
+): Promise<void> {
+  await expireReservations(stub, [objectKey]);
 }
 
 async function reservationExists(
@@ -825,6 +835,7 @@ describe('workspace artifact index', () => {
     });
 
     const pendingPaths: string[] = [];
+    const abandonedObjectKeys: string[] = [];
     let firstObjectKey: string | undefined;
     for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
       const relativePath = `pending/${index}.txt`;
@@ -836,8 +847,14 @@ describe('workspace artifact index', () => {
       if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
       // Abandoned uploads: only the first stays active, so the active cap is not hit.
       if (firstObjectKey === undefined) firstObjectKey = reserved.objectKey;
-      else await expireReservation(stub, reserved.objectKey);
+      else abandonedObjectKeys.push(reserved.objectKey);
+      // Expire a batch before the active cap fills, so the 1000-upload loop makes
+      // a bounded number of Durable Object round trips instead of one per upload.
+      if (abandonedObjectKeys.length >= WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS - 1) {
+        await expireReservations(stub, abandonedObjectKeys.splice(0));
+      }
     }
+    await expireReservations(stub, abandonedObjectKeys);
 
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {

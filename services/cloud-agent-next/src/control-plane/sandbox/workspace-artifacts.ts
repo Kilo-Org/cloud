@@ -124,8 +124,22 @@ export function createWorkspaceArtifactIndex(input: {
     for (const [key, value] of input.storage.kv.list<unknown>({
       prefix: WORKSPACE_ARTIFACT_RESERVATION_PREFIX,
     })) {
+      // Most listed entries can be expired reservations awaiting the sweep. Reject those
+      // before the full schema parse so the scan cost stays proportional to active uploads.
+      const expiresAt =
+        typeof value === 'object' && value !== null
+          ? (value as { expiresAt?: unknown }).expiresAt
+          : undefined;
+      if (
+        typeof expiresAt !== 'number' ||
+        !Number.isInteger(expiresAt) ||
+        expiresAt < 0 ||
+        expiresAt <= at
+      ) {
+        continue;
+      }
       const parsed = workspaceArtifactReservationSchema.safeParse(value);
-      if (!parsed.success || parsed.data.expiresAt <= at) continue;
+      if (!parsed.success) continue;
       active += 1;
       bytes += parsed.data.sizeBytes ?? WORKSPACE_ARTIFACT_MAX_FILE_BYTES;
       keys.add(key.slice(WORKSPACE_ARTIFACT_RESERVATION_PREFIX.length));

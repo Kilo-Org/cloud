@@ -465,6 +465,11 @@ export function ReviewConfigForm({
   >([]);
   const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
   const preserveDraftOnNextHydrationRef = useRef(false);
+  const skipNextSaveRefetchRef = useRef(false);
+  const savedDraftSnapshotBeforeToggleRef = useRef<string | null>(null);
+  const pendingToggleDraftSnapshotRef = useRef<string | null>(null);
+  const toggleFlowRefetchPendingRef = useRef(false);
+  const currentConfigSnapshotRef = useRef<string>('');
   const hasUnsavedChangesRef = useRef(false);
   const hydratedContextKeyRef = useRef<string | null>(null);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
@@ -827,6 +832,8 @@ export function ReviewConfigForm({
     ]
   );
 
+  currentConfigSnapshotRef.current = currentConfigSnapshot;
+
   const isDraftHydrated = Boolean(configData) && hydratedContextKey === hydrationContextKey;
   const hasUnsavedChanges =
     isDraftHydrated &&
@@ -847,10 +854,24 @@ export function ReviewConfigForm({
     }
     // Keep local draft edits when a same-context refetch arrives with a new config
     // object (for example window focus). Initial/context hydration still runs below,
-    // and a refetch matching the saved draft can still hydrate.
-    if (!isNewHydrationContext && hadUnsavedChanges && hasUnsavedChanges) {
+    // and a refetch matching the saved draft can still hydrate. The refetch issued by
+    // the save-and-enable toggle flow also hydrates server-adjusted state, but only
+    // when it is that specific refetch and the user has not edited since saving.
+    const isExpectedToggleRefetch =
+      toggleFlowRefetchPendingRef.current &&
+      currentConfigSnapshotRef.current === savedDraftSnapshotBeforeToggleRef.current;
+    if (
+      !isNewHydrationContext &&
+      hadUnsavedChanges &&
+      hasUnsavedChanges &&
+      !isExpectedToggleRefetch
+    ) {
+      savedDraftSnapshotBeforeToggleRef.current = null;
+      toggleFlowRefetchPendingRef.current = false;
       return;
     }
+    savedDraftSnapshotBeforeToggleRef.current = null;
+    toggleFlowRefetchPendingRef.current = false;
     setReviewStyle(configData.reviewStyle);
     setFocusAreas(configData.focusAreas);
     setCustomInstructions(configData.customInstructions || '');
@@ -937,6 +958,13 @@ export function ReviewConfigForm({
     });
   };
 
+  const armToggleFlowRefetchHydration = () => {
+    const snapshot = pendingToggleDraftSnapshotRef.current;
+    if (snapshot === null) return;
+    savedDraftSnapshotBeforeToggleRef.current = snapshot;
+    toggleFlowRefetchPendingRef.current = true;
+  };
+
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
@@ -954,6 +982,7 @@ export function ReviewConfigForm({
         if (!data.isEnabled && hasUnsavedChangesRef.current) {
           preserveDraftOnNextHydrationRef.current = true;
         }
+        armToggleFlowRefetchHydration();
         await refetch();
       },
       onError: error => {
@@ -986,10 +1015,15 @@ export function ReviewConfigForm({
         } else {
           toast.success('Review configuration saved');
         }
+        if (skipNextSaveRefetchRef.current) {
+          skipNextSaveRefetchRef.current = false;
+          return;
+        }
         const refreshed = await refetch();
         reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
+        skipNextSaveRefetchRef.current = false;
         setMutationError(error.message);
         toast.error('Failed to save configuration', {
           description: error.message,
@@ -1015,6 +1049,7 @@ export function ReviewConfigForm({
         if (!data.isEnabled && hasUnsavedChangesRef.current) {
           preserveDraftOnNextHydrationRef.current = true;
         }
+        armToggleFlowRefetchHydration();
         await refetch();
       },
       onError: error => {
@@ -1047,10 +1082,15 @@ export function ReviewConfigForm({
         } else {
           toast.success('Review configuration saved');
         }
+        if (skipNextSaveRefetchRef.current) {
+          skipNextSaveRefetchRef.current = false;
+          return;
+        }
         const refreshed = await refetch();
         reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
+        skipNextSaveRefetchRef.current = false;
         setMutationError(error.message);
         toast.error('Failed to save configuration', {
           description: error.message,
@@ -1380,9 +1420,13 @@ export function ReviewConfigForm({
       const patch = buildSavePatch();
       if (!patch) return;
       setIsToggleFlowPending(true);
+      let didSave = false;
+      skipNextSaveRefetchRef.current = true;
+      pendingToggleDraftSnapshotRef.current = currentConfigSnapshot;
       try {
         if (organizationId) {
           await orgSaveMutation.mutateAsync({ organizationId, ...patch });
+          didSave = true;
           await orgToggleMutation.mutateAsync({
             organizationId,
             platform,
@@ -1391,6 +1435,7 @@ export function ReviewConfigForm({
           });
         } else {
           await personalSaveMutation.mutateAsync(patch);
+          didSave = true;
           await personalToggleMutation.mutateAsync({
             platform,
             isEnabled: true,
@@ -1399,7 +1444,17 @@ export function ReviewConfigForm({
         }
       } catch {
         // Mutation onError handlers already show the user-facing toast.
+        if (didSave) {
+          armToggleFlowRefetchHydration();
+          const refreshed = await refetch();
+          reconcileSkippedRepositoriesAfterSave(refreshed.data);
+        } else {
+          skipNextSaveRefetchRef.current = false;
+          savedDraftSnapshotBeforeToggleRef.current = null;
+          toggleFlowRefetchPendingRef.current = false;
+        }
       } finally {
+        pendingToggleDraftSnapshotRef.current = null;
         setIsToggleFlowPending(false);
       }
       return;

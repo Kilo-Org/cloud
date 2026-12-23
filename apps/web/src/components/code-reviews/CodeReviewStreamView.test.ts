@@ -16,7 +16,7 @@ import type { RootRouter } from '@/routers/root-router';
 import type { CodeReviewStreamView as CodeReviewStreamViewComponent } from './CodeReviewStreamView';
 import type { fetchStreamTicket } from './fetch-stream-ticket';
 
-type ReviewInput = { reviewId: string; attemptId?: string };
+type ReviewInput = { reviewId: string; attemptId?: string; cursor?: string };
 type ReviewOutputs = inferRouterOutputs<RootRouter>['codeReviews'];
 type StreamInfo = ReviewOutputs['getReviewStreamInfo'];
 type SessionMessages = ReviewOutputs['getSessionMessages'];
@@ -393,6 +393,87 @@ describe('CodeReviewStreamView', () => {
     expect(response).toBeDefined();
     expect(response?.classList.contains('whitespace-pre-wrap')).toBe(true);
     expect(response?.classList.contains('min-w-0')).toBe(true);
+  });
+
+  it('batches rapid live stream events into a single committed transcript update', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ organizationId: undefined }));
+    await renderView();
+    const live = socket();
+    committedText.length = 0;
+
+    await act(async () => {
+      live.config.onEvent(streamEvent('started'));
+    });
+    await act(async () => {
+      live.config.onEvent(textPart('Batched stream message.'));
+    });
+
+    expect(text()).not.toContain('Batched stream message.');
+    await advanceTime(1);
+    expect(text()).toContain('Execution started');
+    expect(text()).toContain('Batched stream message.');
+    expect(committedText.some(snapshot => snapshot.includes('Batched stream message.'))).toBe(true);
+    expect(
+      committedText.some(
+        snapshot =>
+          snapshot.includes('Execution started') && !snapshot.includes('Batched stream message.')
+      )
+    ).toBe(false);
+  });
+
+  it('forwards transcript cursors and merges incremental deltas into the cached transcript', async () => {
+    const initial: SessionMessages = {
+      success: true,
+      entries: [
+        {
+          timestamp,
+          message: 'Initial progress.',
+          eventType: 'text',
+        },
+      ],
+      nextCursor: 'v1:1:initial',
+    };
+    const incremental: SessionMessages = {
+      success: true,
+      entries: [
+        {
+          timestamp,
+          message: 'Incremental progress.',
+          eventType: 'text',
+        },
+      ],
+      incremental: true,
+      fromIndex: 1,
+      nextCursor: 'v1:2:incremental',
+    };
+    mockGetMessages.mockResolvedValueOnce(initial).mockResolvedValueOnce(incremental);
+
+    await renderView();
+    expect(text()).toContain('Initial progress.');
+    expect(mockGetMessages).toHaveBeenLastCalledWith({ reviewId, attemptId: undefined });
+
+    await advanceTime(2000);
+    expect(mockGetMessages).toHaveBeenLastCalledWith({
+      reviewId,
+      attemptId: undefined,
+      cursor: 'v1:1:initial',
+    });
+    expect(text()).toContain('Initial progress.');
+    expect(text()).toContain('Incremental progress.');
+    const cached = queryClient.getQueryData<SessionMessages>(
+      mockTrpc.codeReviews.getSessionMessages.queryOptions({
+        reviewId,
+        attemptId: undefined,
+      }).queryKey
+    );
+    expect(cached).toMatchObject({
+      success: true,
+      nextCursor: 'v1:2:incremental',
+      entries: [
+        expect.objectContaining({ message: 'Initial progress.' }),
+        expect.objectContaining({ message: 'Incremental progress.' }),
+      ],
+    });
   });
 
   it('replaces running organization snapshots every 2000 ms without requesting a bot-owner ticket', async () => {

@@ -3913,6 +3913,20 @@
       "processingNeedsReview": "Traitement à examiner",
       "retryHint": "Relance le chargement du statut de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licences payées"
+    },
+    "acceptInvite": {
+      "title": "Invitation à une organisation",
+      "description": "Acceptez cette invitation pour rejoindre l'organisation.",
+      "accept": "Accepter l'invitation",
+      "accepting": "Acceptation de l'invitation…",
+      "acceptedTitle": "Vous avez rejoint l'organisation.",
+      "acceptedDescription": "Ouverture en cours.",
+      "openOrganization": "Ouvrir l'organisation",
+      "invalidTitle": "Invitation indisponible",
+      "invalidDescription": "Cette invitation n'est pas valide, a expiré ou a été envoyée à un autre compte.",
+      "ssoTitle": "Connexion SSO requise",
+      "ssoDescription": "Cette organisation exige une connexion via SSO. Déconnectez-vous, puis reconnectez-vous avec la méthode de votre organisation pour accepter cette invitation.",
+      "errorTitle": "Impossible d'accepter l'invitation"
     }
   },
   "feedback": {

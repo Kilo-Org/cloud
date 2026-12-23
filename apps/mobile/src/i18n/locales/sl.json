@@ -3991,6 +3991,20 @@
       "retryHint": "Znova poskusi naložiti stanje naročnine Kilo Pass.",
       "paidSeat_two": "{{displayCount}} plačani uporabniški mesti",
       "paidSeat_few": "{{displayCount}} plačana uporabniška mesta"
+    },
+    "acceptInvite": {
+      "title": "Povabilo v organizacijo",
+      "description": "Sprejmite to povabilo in se pridružite organizaciji.",
+      "accept": "Sprejmi povabilo",
+      "accepting": "Sprejemanje povabila…",
+      "acceptedTitle": "Pridružili ste se organizaciji.",
+      "acceptedDescription": "Zdaj jo odpiramo.",
+      "openOrganization": "Odpri organizacijo",
+      "invalidTitle": "Povabilo ni na voljo",
+      "invalidDescription": "To povabilo je neveljavno, je poteklo ali je bilo poslano drugemu računu.",
+      "ssoTitle": "Zahtevana je enotna prijava",
+      "ssoDescription": "Ta organizacija zahteva prijavo prek SSO. Odjavite se in se nato prijavite z metodo svoje organizacije, da sprejmete to povabilo.",
+      "errorTitle": "Povabila ni bilo mogoče sprejeti"
     }
   },
   "authErrors": {

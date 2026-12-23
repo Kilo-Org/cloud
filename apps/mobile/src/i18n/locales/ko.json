@@ -3778,6 +3778,20 @@
       "processingNeedsReview": "처리 검토 필요",
       "retryHint": "Kilo Pass 상태를 다시 불러옵니다.",
       "paidSeat_one": "유료 라이선스 {{displayCount}}개"
+    },
+    "acceptInvite": {
+      "title": "조직 초대",
+      "description": "이 초대를 수락하여 조직에 참여하세요.",
+      "accept": "초대 수락",
+      "accepting": "초대 수락 중…",
+      "acceptedTitle": "조직에 참여했습니다.",
+      "acceptedDescription": "지금 열고 있습니다.",
+      "openOrganization": "조직 열기",
+      "invalidTitle": "초대 사용 불가",
+      "invalidDescription": "이 초대는 유효하지 않거나 만료되었거나 다른 계정으로 전송되었습니다.",
+      "ssoTitle": "SSO 필요",
+      "ssoDescription": "이 조직은 SSO로 로그인해야 합니다. 로그아웃한 후 조직의 방식을 사용하여 로그인해 이 초대를 수락하세요.",
+      "errorTitle": "초대를 수락할 수 없음"
     }
   },
   "feedback": {

@@ -3789,6 +3789,20 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "acceptInvite": {
+      "title": "Jemputan organisasi",
+      "description": "Terima jemputan ini untuk menyertai organisasi.",
+      "accept": "Terima jemputan",
+      "accepting": "Menerima jemputan…",
+      "acceptedTitle": "Anda telah menyertai organisasi.",
+      "acceptedDescription": "Membukanya sekarang.",
+      "openOrganization": "Buka organisasi",
+      "invalidTitle": "Jemputan tidak tersedia",
+      "invalidDescription": "Jemputan ini tidak sah, telah tamat tempoh atau dihantar ke akaun lain.",
+      "ssoTitle": "Log masuk tunggal diperlukan",
+      "ssoDescription": "Organisasi ini memerlukan log masuk dengan SSO. Log keluar, kemudian log masuk dengan kaedah organisasi anda untuk menerima jemputan ini.",
+      "errorTitle": "Tidak dapat menerima jemputan"
     }
   },
   "authErrors": {

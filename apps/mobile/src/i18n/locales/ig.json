@@ -3792,6 +3792,20 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "acceptInvite": {
+      "title": "Òkù ịbanye n'òtù",
+      "description": "Nabata òkù a iji sonyere n'òtù.",
+      "accept": "Nabata òkù",
+      "accepting": "Na-anabata òkù…",
+      "acceptedTitle": "Ị sonyela n'òtù.",
+      "acceptedDescription": "Na-emepe ya ugbu a.",
+      "openOrganization": "Mepee òtù",
+      "invalidTitle": "Òkù adịghị",
+      "invalidDescription": "Òkù a adịghị mma, agwụla ya, ma ọ bụ ezigara ya akaụntụ dị iche.",
+      "ssoTitle": "Achọrọ SSO",
+      "ssoDescription": "Òtù a chọrọ ịbanye site na SSO. Pụta, wee banye site na usoro òtù gị iji nabata òkù a.",
+      "errorTitle": "Enweghị ike ịnabata òkù"
     }
   },
   "authErrors": {

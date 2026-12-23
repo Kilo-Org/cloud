@@ -3851,6 +3851,20 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "acceptInvite": {
+      "title": "Erakundearen gonbidapena",
+      "description": "Onartu gonbidapen hau erakundera batzeko.",
+      "accept": "Onartu gonbidapena",
+      "accepting": "Gonbidapena onartzen…",
+      "acceptedTitle": "Erakundera batu zara.",
+      "acceptedDescription": "Orain irekitzen ari da.",
+      "openOrganization": "Ireki erakundea",
+      "invalidTitle": "Gonbidapena ez dago eskuragarri",
+      "invalidDescription": "Gonbidapen hau baliogabea da, iraungita dago, edo beste kontu batera bidali zen.",
+      "ssoTitle": "SSO bidezko saioa behar da",
+      "ssoDescription": "Erakunde honek SSO bidez saioa hastea eskatzen du. Itxi saioa, eta gero hasi saioa zure erakundearen metodoarekin gonbidapen hau onartzeko.",
+      "errorTitle": "Ezin izan da gonbidapena onartu"
     }
   },
   "authErrors": {

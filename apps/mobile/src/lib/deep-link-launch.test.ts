@@ -1169,3 +1169,30 @@ describe('organization create pages from the org-root Android filter', () => {
     expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/create');
   });
 });
+
+describe('organization invitation launch capture', () => {
+  it.each([
+    'https://app.kilo.ai/users/accept-invite/invite-token',
+    'kiloapp:///users/accept-invite/invite-token',
+  ])('captures %s as the native acceptance screen', url => {
+    _resetDeepLinkLaunchForTests();
+    _setGetLinkingURLForTests(() => url);
+
+    captureLaunchDeepLink();
+
+    // Synchronous capture: no await. Read arrival before consuming the slot.
+    expect(getPendingDeepLinkArrival()).toBe('restored');
+    expect(getPendingDeepLink()).toBe('/(app)/accept-invite/invite-token');
+    expect(wasLaunchAppRouteCaptured()).toBe(false);
+  });
+
+  it('survives a signed-out cold launch for sign-in to complete', () => {
+    _resetDeepLinkLaunchForTests();
+    _setGetLinkingURLForTests(() => 'https://app.kilo.ai/users/accept-invite/invite-token');
+    captureLaunchDeepLink();
+
+    setCurrentDeepLinkUserId(null);
+
+    expect(getPendingDeepLink()).toBe('/(app)/accept-invite/invite-token');
+  });
+});

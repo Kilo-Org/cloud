@@ -210,6 +210,7 @@ export default function AppLayout() {
                 gestureEnabled: false,
               }}
             />
+            <Stack.Screen name="accept-invite/[token]" options={{ headerShown: false }} />
             <Stack.Screen name="pr-review/index" options={{ headerShown: false }} />
             <Stack.Screen
               name="pr-review/[owner]/[repo]/[number]"

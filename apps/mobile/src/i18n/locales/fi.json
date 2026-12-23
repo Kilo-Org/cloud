@@ -3851,6 +3851,20 @@
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
       "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+    },
+    "acceptInvite": {
+      "title": "Organisaatiokutsu",
+      "description": "Hyväksy tämä kutsu liittyäksesi organisaatioon.",
+      "accept": "Hyväksy kutsu",
+      "accepting": "Hyväksytään kutsua…",
+      "acceptedTitle": "Olet liittynyt organisaatioon.",
+      "acceptedDescription": "Avataan organisaatio nyt.",
+      "openOrganization": "Avaa organisaatio",
+      "invalidTitle": "Kutsu ei ole käytettävissä",
+      "invalidDescription": "Tämä kutsu on virheellinen, vanhentunut tai lähetetty toiseen tiliin.",
+      "ssoTitle": "Kertakirjautuminen vaaditaan",
+      "ssoDescription": "Tämä organisaatio edellyttää kirjautumista SSO:lla. Kirjaudu ulos ja kirjaudu sitten sisään organisaatiosi menetelmällä hyväksyäksesi tämän kutsun.",
+      "errorTitle": "Kutsun hyväksyminen epäonnistui"
     }
   },
   "authErrors": {

@@ -4131,6 +4131,20 @@
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
       "paidSeat_many": "{{displayCount}} sedd daledig"
+    },
+    "acceptInvite": {
+      "title": "Gwahoddiad sefydliad",
+      "description": "Derbyniwch y gwahoddiad hwn i ymuno â'r sefydliad.",
+      "accept": "Derbyn gwahoddiad",
+      "accepting": "Yn derbyn y gwahoddiad…",
+      "acceptedTitle": "Rydych wedi ymuno â'r sefydliad.",
+      "acceptedDescription": "Yn ei agor nawr.",
+      "openOrganization": "Agor sefydliad",
+      "invalidTitle": "Nid yw'r gwahoddiad ar gael",
+      "invalidDescription": "Mae'r gwahoddiad hwn yn annilys, wedi dod i ben, neu wedi'i anfon i gyfrif gwahanol.",
+      "ssoTitle": "Mae angen mewngofnodi sengl",
+      "ssoDescription": "Mae angen mewngofnodi gyda SSO ar y sefydliad hwn. Allgofnodwch, yna mewngofnodwch â dull eich sefydliad i dderbyn y gwahoddiad hwn.",
+      "errorTitle": "Methu derbyn y gwahoddiad"
     }
   },
   "authErrors": {

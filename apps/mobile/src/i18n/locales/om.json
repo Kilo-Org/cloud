@@ -3851,6 +3851,20 @@
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
       "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+    },
+    "acceptInvite": {
+      "title": "Affeeramni dhaabbataa",
+      "description": "Affeeramni kana fudhadhu dhaabbataatti makamuuf.",
+      "accept": "Affeeramni fudhadhu",
+      "accepting": "Affeeramni fudhatamaa jira…",
+      "acceptedTitle": "Dhaabbataatti makamteetta.",
+      "acceptedDescription": "Amma banamaa jira.",
+      "openOrganization": "Dhaabbata bani",
+      "invalidTitle": "Affeeramni hin argamu",
+      "invalidDescription": "Affeeramni kun sirrii miti, yeroon isaa darbee, yookaan herrega biraatti ergameera.",
+      "ssoTitle": "Seensa SSO barbaachisa",
+      "ssoDescription": "Dhaabbanni kun SSO'n seenuu barbaachisa. Ba'i, sana booda mala dhaabbata keetii fayyadamuun seeni affeeramni kana fudhachuuf.",
+      "errorTitle": "Affeeramni fudhachuu hin dandeenye"
     }
   },
   "authErrors": {

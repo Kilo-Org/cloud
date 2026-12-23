@@ -3843,6 +3843,20 @@
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
       "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+    },
+    "acceptInvite": {
+      "title": "Organisatie-uitnodiging",
+      "description": "Accepteer deze uitnodiging om lid te worden van de organisatie.",
+      "accept": "Uitnodiging accepteren",
+      "accepting": "Uitnodiging accepteren…",
+      "acceptedTitle": "Je bent lid geworden van de organisatie.",
+      "acceptedDescription": "Wordt nu geopend.",
+      "openOrganization": "Organisatie openen",
+      "invalidTitle": "Uitnodiging niet beschikbaar",
+      "invalidDescription": "Deze uitnodiging is ongeldig, verlopen of naar een ander account verzonden.",
+      "ssoTitle": "Single sign-on vereist",
+      "ssoDescription": "Deze organisatie vereist aanmelden met SSO. Meld je af en meld je vervolgens aan met de methode van je organisatie om deze uitnodiging te accepteren.",
+      "errorTitle": "Kan uitnodiging niet accepteren"
     }
   },
   "feedback": {

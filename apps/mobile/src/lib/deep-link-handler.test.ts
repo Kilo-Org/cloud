@@ -642,3 +642,51 @@ describe('organization create links', () => {
     expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/org_1');
   });
 });
+
+describe('organization invitation links', () => {
+  const HREF = '/(app)/accept-invite/invite-token';
+
+  it.each([
+    'https://app.kilo.ai/users/accept-invite/invite-token',
+    'kiloapp:///users/accept-invite/invite-token',
+    'kiloapp://app.kilo.ai/users/accept-invite/invite-token',
+  ])('stashes %s for cold and warm arrivals', path => {
+    for (const initial of [true, false]) {
+      _resetDeepLinkLaunchForTests();
+      expect(redirectSystemPath({ path, initial })).toBeNull();
+      expect(getPendingDeepLink()).toBe(HREF);
+      expect(resolvePendingNavigation(HREF)).toEqual({
+        href: HREF,
+        method: 'navigate',
+        withAnchor: true,
+      });
+    }
+  });
+
+  it('keeps the pending invitation through a signed-out account settle', () => {
+    setCurrentDeepLinkUserId(null);
+    redirectSystemPath({
+      path: 'https://app.kilo.ai/users/accept-invite/invite-token',
+      initial: false,
+    });
+    expect(getPendingDeepLink()).toBe(HREF);
+  });
+
+  it('keeps an encoded token as one route segment', () => {
+    redirectSystemPath({
+      path: 'https://app.kilo.ai/users/accept-invite/tok%2Fen',
+      initial: false,
+    });
+    expect(getPendingDeepLink()).toBe('/(app)/accept-invite/tok%2Fen');
+  });
+
+  it('ignores a malformed invitation link without changing the slot', () => {
+    expect(
+      redirectSystemPath({
+        path: 'https://app.kilo.ai/users/accept-invite/',
+        initial: false,
+      })
+    ).toBeNull();
+    expect(getPendingDeepLink()).toBeNull();
+  });
+});

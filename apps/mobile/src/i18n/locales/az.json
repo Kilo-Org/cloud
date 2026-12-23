@@ -3851,6 +3851,20 @@
       "processingBlocked": "Emal bloklanıb",
       "processingNeedsReview": "Emalı yoxlamaq lazımdır",
       "retryHint": "Kilo Pass statusunun yüklənməsinə yenidən cəhd edir."
+    },
+    "acceptInvite": {
+      "title": "Təşkilat dəvəti",
+      "description": "Təşkilata qoşulmaq üçün bu dəvəti qəbul edin.",
+      "accept": "Dəvəti qəbul et",
+      "accepting": "Dəvət qəbul edilir…",
+      "acceptedTitle": "Təşkilata qoşuldunuz.",
+      "acceptedDescription": "İndi açılır.",
+      "openOrganization": "Təşkilatı aç",
+      "invalidTitle": "Dəvət mövcud deyil",
+      "invalidDescription": "Bu dəvət etibarsızdır, vaxtı keçib və ya başqa hesaba göndərilib.",
+      "ssoTitle": "SSO tələb olunur",
+      "ssoDescription": "Bu təşkilat SSO ilə daxil olmağı tələb edir. Çıxış edin, sonra bu dəvəti qəbul etmək üçün təşkilatınızın üsulu ilə daxil olun.",
+      "errorTitle": "Dəvət qəbul edilə bilmədi"
     }
   },
   "authErrors": {

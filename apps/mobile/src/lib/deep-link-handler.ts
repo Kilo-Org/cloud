@@ -1,5 +1,6 @@
 import { resolveIncomingResume } from '@kilocode/app-shared/universal-links';
 
+import { acceptInviteHref } from './organization/accept-invite-link';
 import { opensAppRoutePath, opensDestination, shellRouteHref } from './deep-link-destination';
 import { resumeDeepLinkHref, setPendingDeepLink, wasLaunchLinkHandled } from './deep-link-launch';
 import { isRemovedMobileDeepLink } from './deep-link-policy';
@@ -51,6 +52,16 @@ export function redirectSystemPath({
   try {
     if (isRemovedMobileDeepLink(path)) {
       return initial ? '/' : null;
+    }
+    // An organization invitation is account-independent: stash it for the
+    // pending slot so a signed-out reader signs in first, then lands on the
+    // acceptance screen through the anchored navigation.
+    const inviteHref = acceptInviteHref(path);
+    if (inviteHref !== null) {
+      if (!initial || wasLaunchLinkHandled() !== inviteHref) {
+        setPendingDeepLink(inviteHref, 'universal-link');
+      }
+      return null;
     }
     const resume = resolveIncomingResume(path);
     // Not a universal-link route: only the app's own route namespace reaches the

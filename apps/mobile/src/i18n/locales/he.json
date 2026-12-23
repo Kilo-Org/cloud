@@ -3913,6 +3913,20 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "acceptInvite": {
+      "title": "הזמנה לארגון",
+      "description": "קבלו את ההזמנה הזו כדי להצטרף לארגון.",
+      "accept": "קבלת ההזמנה",
+      "accepting": "מתקבלת ההזמנה…",
+      "acceptedTitle": "הצטרפת לארגון.",
+      "acceptedDescription": "פותח את הארגון עכשיו.",
+      "openOrganization": "פתיחת הארגון",
+      "invalidTitle": "ההזמנה אינה זמינה",
+      "invalidDescription": "ההזמנה הזו אינה תקינה, פג תוקפה או נשלחה לחשבון אחר.",
+      "ssoTitle": "נדרשת התחברות SSO",
+      "ssoDescription": "הארגון הזה דורש התחברות עם SSO. יש להתנתק ואז להתחבר באמצעות שיטת ההתחברות של הארגון כדי לקבל את ההזמנה.",
+      "errorTitle": "לא ניתן היה לקבל את ההזמנה"
     }
   },
   "feedback": {

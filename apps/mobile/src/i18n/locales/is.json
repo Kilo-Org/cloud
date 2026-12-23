@@ -3851,6 +3851,20 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Boð í félag",
+      "description": "Samþykktu þetta boð til að ganga í félagið.",
+      "accept": "Samþykkja boð",
+      "accepting": "Samþykkir boð…",
+      "acceptedTitle": "Þú hefur gengið í félagið.",
+      "acceptedDescription": "Opnar það núna.",
+      "openOrganization": "Opna félagið",
+      "invalidTitle": "Boð ekki tiltækt",
+      "invalidDescription": "Þetta boð er ógilt, útrunnið eða var sent á annan reikning.",
+      "ssoTitle": "Krafist er SSO-innskráningar",
+      "ssoDescription": "Þetta félag krefst innskráningar með SSO. Skráðu þig út og aftur inn með aðferð félagsins til að samþykkja þetta boð.",
+      "errorTitle": "Gat ekki samþykkt boðið"
     }
   },
   "authErrors": {

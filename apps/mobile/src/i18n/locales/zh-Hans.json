@@ -3779,6 +3779,20 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "acceptInvite": {
+      "title": "组织邀请",
+      "description": "接受此邀请以加入组织。",
+      "accept": "接受邀请",
+      "accepting": "正在接受邀请…",
+      "acceptedTitle": "您已加入组织。",
+      "acceptedDescription": "正在打开。",
+      "openOrganization": "打开组织",
+      "invalidTitle": "邀请不可用",
+      "invalidDescription": "此邀请无效、已过期，或已发送至其他账户。",
+      "ssoTitle": "需要单点登录",
+      "ssoDescription": "此组织要求使用 SSO 登录。请退出登录，然后使用您组织的登录方式登录以接受此邀请。",
+      "errorTitle": "无法接受邀请"
     }
   },
   "feedback": {

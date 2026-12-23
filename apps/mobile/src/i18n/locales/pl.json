@@ -3983,6 +3983,20 @@
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
       "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+    },
+    "acceptInvite": {
+      "title": "Zaproszenie do organizacji",
+      "description": "Zaakceptuj to zaproszenie, aby dołączyć do organizacji.",
+      "accept": "Zaakceptuj zaproszenie",
+      "accepting": "Akceptowanie zaproszenia…",
+      "acceptedTitle": "Dołączono do organizacji.",
+      "acceptedDescription": "Otwieranie teraz.",
+      "openOrganization": "Otwórz organizację",
+      "invalidTitle": "Zaproszenie niedostępne",
+      "invalidDescription": "To zaproszenie jest nieprawidłowe, wygasło lub zostało wysłane na inne konto.",
+      "ssoTitle": "Wymagane logowanie przez SSO",
+      "ssoDescription": "Ta organizacja wymaga zalogowania się przez SSO. Wyloguj się, a następnie zaloguj się metodą swojej organizacji, aby zaakceptować to zaproszenie.",
+      "errorTitle": "Nie udało się zaakceptować zaproszenia"
     }
   },
   "feedback": {

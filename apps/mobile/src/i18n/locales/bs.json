@@ -3921,6 +3921,20 @@
       "processingNeedsReview": "Potrebno je provjeriti obradu",
       "retryHint": "Ponovo pokušava učitati status pretplate Kilo Pass.",
       "paidSeat_few": "{{displayCount}} plaćena korisnička mjesta"
+    },
+    "acceptInvite": {
+      "title": "Poziv u organizaciju",
+      "description": "Prihvatite ovaj poziv da se pridružite organizaciji.",
+      "accept": "Prihvati poziv",
+      "accepting": "Prihvatanje poziva…",
+      "acceptedTitle": "Pridružili ste se organizaciji.",
+      "acceptedDescription": "Otvaramo je sada.",
+      "openOrganization": "Otvori organizaciju",
+      "invalidTitle": "Poziv nije dostupan",
+      "invalidDescription": "Ovaj poziv je nevažeći, istekao ili je poslan na drugi račun.",
+      "ssoTitle": "Potrebna je SSO prijava",
+      "ssoDescription": "Ova organizacija zahtijeva prijavu putem SSO-a. Odjavite se, a zatim se prijavite metodom svoje organizacije da biste prihvatili ovaj poziv.",
+      "errorTitle": "Nije moguće prihvatiti poziv"
     }
   },
   "authErrors": {

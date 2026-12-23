@@ -3851,6 +3851,20 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Ftesë organizate",
+      "description": "Prano këtë ftesë për t'u bashkuar me organizatën.",
+      "accept": "Prano ftesën",
+      "accepting": "Po pranohet ftesa…",
+      "acceptedTitle": "U bashkuat me organizatën.",
+      "acceptedDescription": "Po hapet tani.",
+      "openOrganization": "Hap organizatën",
+      "invalidTitle": "Ftesa nuk është e disponueshme",
+      "invalidDescription": "Kjo ftesë është e pavlefshme, e skaduar ose u dërgua në një llogari tjetër.",
+      "ssoTitle": "Kërkohet hyrja me SSO",
+      "ssoDescription": "Kjo organizatë kërkon identifikim me SSO. Shkëputuni, më pas identifikohuni me metodën e organizatës tuaj për të pranuar këtë ftesë.",
+      "errorTitle": "Ftesa nuk u pranua"
     }
   },
   "authErrors": {

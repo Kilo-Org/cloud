@@ -3913,6 +3913,20 @@
       "processingNeedsReview": "El procesamiento requiere revisión",
       "retryHint": "Reintenta la carga del estado de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licencias pagadas"
+    },
+    "acceptInvite": {
+      "title": "Invitación a la organización",
+      "description": "Acepta esta invitación para unirte a la organización.",
+      "accept": "Aceptar invitación",
+      "accepting": "Aceptando invitación…",
+      "acceptedTitle": "Te has unido a la organización.",
+      "acceptedDescription": "Abriéndola ahora.",
+      "openOrganization": "Abrir organización",
+      "invalidTitle": "Invitación no disponible",
+      "invalidDescription": "Esta invitación no es válida, ha expirado o se envió a una cuenta diferente.",
+      "ssoTitle": "Se requiere inicio de sesión único",
+      "ssoDescription": "Esta organización requiere iniciar sesión con SSO. Cierra sesión y luego inicia sesión con el método de tu organización para aceptar esta invitación.",
+      "errorTitle": "No se pudo aceptar la invitación"
     }
   },
   "feedback": {

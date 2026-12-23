@@ -3851,6 +3851,20 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "acceptInvite": {
+      "title": "Envitasyon òganizasyon",
+      "description": "Aksepte envitasyon sa a pou w rantre nan òganizasyon an.",
+      "accept": "Aksepte envitasyon",
+      "accepting": "N ap aksepte envitasyon…",
+      "acceptedTitle": "Ou rantre nan òganizasyon an.",
+      "acceptedDescription": "N ap louvri li kounye a.",
+      "openOrganization": "Louvri òganizasyon an",
+      "invalidTitle": "Envitasyon pa disponib",
+      "invalidDescription": "Envitasyon sa a pa valab, li ekspire, oswa li te voye nan yon lòt kont.",
+      "ssoTitle": "SSO obligatwa",
+      "ssoDescription": "Òganizasyon sa a mande pou w konekte ak SSO. Dekonekte, epi konekte ak metòd òganizasyon w la pou aksepte envitasyon sa a.",
+      "errorTitle": "Pa t kapab aksepte envitasyon"
     }
   },
   "authErrors": {

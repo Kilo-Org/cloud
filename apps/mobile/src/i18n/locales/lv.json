@@ -3921,6 +3921,20 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "acceptInvite": {
+      "title": "Organizācijas uzaicinājums",
+      "description": "Pieņemiet šo uzaicinājumu, lai pievienotos organizācijai.",
+      "accept": "Pieņemt uzaicinājumu",
+      "accepting": "Uzaicinājums tiek pieņemts…",
+      "acceptedTitle": "Jūs pievienojāties organizācijai.",
+      "acceptedDescription": "Tūlīt tiks atvērta.",
+      "openOrganization": "Atvērt organizāciju",
+      "invalidTitle": "Uzaicinājums nav pieejams",
+      "invalidDescription": "Šis uzaicinājums ir nederīgs, ir beidzies tā derīguma termiņš vai tas tika nosūtīts uz citu kontu.",
+      "ssoTitle": "Nepieciešama vienotā pierakstīšanās",
+      "ssoDescription": "Šī organizācija prasa pierakstīties, izmantojot SSO. Izrakstieties, pēc tam pierakstieties ar savas organizācijas metodi, lai pieņemtu šo uzaicinājumu.",
+      "errorTitle": "Nevarēja pieņemt uzaicinājumu"
     }
   },
   "authErrors": {

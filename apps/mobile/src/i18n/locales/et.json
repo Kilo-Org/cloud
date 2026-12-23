@@ -3851,6 +3851,20 @@
       "processingBlocked": "Töötlemine blokeeritud",
       "processingNeedsReview": "Töötlemine vajab ülevaatamist",
       "retryHint": "Proovib Kilo Passi oleku laadimist uuesti."
+    },
+    "acceptInvite": {
+      "title": "Organisatsiooni kutse",
+      "description": "Võta see kutse vastu, et organisatsiooniga liituda.",
+      "accept": "Võta kutse vastu",
+      "accepting": "Kutse vastuvõtmine…",
+      "acceptedTitle": "Oled organisatsiooniga liitunud.",
+      "acceptedDescription": "Avame selle kohe.",
+      "openOrganization": "Ava organisatsioon",
+      "invalidTitle": "Kutse pole saadaval",
+      "invalidDescription": "See kutse on kehtetu, aegunud või saadetud teisele kontole.",
+      "ssoTitle": "Nõutav on ühekordne sisselogimine",
+      "ssoDescription": "See organisatsioon nõuab SSO-ga sisselogimist. Logi välja ja seejärel logi sisse oma organisatsiooni meetodiga, et see kutse vastu võtta.",
+      "errorTitle": "Kutset ei õnnestunud vastu võtta"
     }
   },
   "authErrors": {

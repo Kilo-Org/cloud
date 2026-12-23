@@ -3851,6 +3851,20 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Fanasana ho amin'ny fikambanana",
+      "description": "Ekeo ity fanasana ity hidirana amin'ny fikambanana.",
+      "accept": "Ekeo ny fanasana",
+      "accepting": "Eo am-panekena ny fanasana…",
+      "acceptedTitle": "Niditra tao amin'ny fikambanana ianao.",
+      "acceptedDescription": "Sokafana izao.",
+      "openOrganization": "Sokafy ny fikambanana",
+      "invalidTitle": "Tsy misy ny fanasana",
+      "invalidDescription": "Tsy manan-kery, lany andro, na nalefa ho amin'ny kaonty hafa ity fanasana ity.",
+      "ssoTitle": "Ilaina ny SSO",
+      "ssoDescription": "Mitaky ny hidirana amin'ny SSO ity fikambanana ity. Mivoaha, dia midira amin'ny fomba fidiran'ny fikambananao mba handray ity fanasana ity.",
+      "errorTitle": "Tsy nahomby ny fanekena ny fanasana"
     }
   },
   "authErrors": {

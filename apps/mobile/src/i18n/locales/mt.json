@@ -4061,6 +4061,20 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "acceptInvite": {
+      "title": "Stedina għall-organizzazzjoni",
+      "description": "Aċċetta din l-istedina biex tingħaqad mal-organizzazzjoni.",
+      "accept": "Aċċetta l-istedina",
+      "accepting": "Qed taċċetta l-istedina…",
+      "acceptedTitle": "Ingħaqadt mal-organizzazzjoni.",
+      "acceptedDescription": "Qed tiftaħha issa.",
+      "openOrganization": "Iftaħ l-organizzazzjoni",
+      "invalidTitle": "Stedina mhix disponibbli",
+      "invalidDescription": "Din l-istedina mhix valida, skadiet, jew intbagħtet lil kont differenti.",
+      "ssoTitle": "Meħtieġ single sign-on",
+      "ssoDescription": "Din l-organizzazzjoni teħtieġ id-dħul b'SSO. Oħroġ, imbagħad idħol bil-metodu tal-organizzazzjoni tiegħek biex taċċetta din l-istedina.",
+      "errorTitle": "L-istedina ma setgħetx tiġi aċċettata"
     }
   },
   "authErrors": {

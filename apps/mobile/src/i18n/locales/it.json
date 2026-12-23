@@ -3913,6 +3913,20 @@
       "processingNeedsReview": "Elaborazione da verificare",
       "retryHint": "Riprova a caricare lo stato di Kilo Pass.",
       "paidSeat_many": "{{displayCount}} posti acquistati"
+    },
+    "acceptInvite": {
+      "title": "Invito all'organizzazione",
+      "description": "Accetta questo invito per unirti all'organizzazione.",
+      "accept": "Accetta l'invito",
+      "accepting": "Accettazione dell'invito…",
+      "acceptedTitle": "Ti sei unito all'organizzazione.",
+      "acceptedDescription": "Apertura in corso.",
+      "openOrganization": "Apri l'organizzazione",
+      "invalidTitle": "Invito non disponibile",
+      "invalidDescription": "Questo invito non è valido, è scaduto oppure è stato inviato a un altro account.",
+      "ssoTitle": "Accesso con SSO obbligatorio",
+      "ssoDescription": "Questa organizzazione richiede l'accesso con SSO. Disconnettiti, quindi accedi con il metodo della tua organizzazione per accettare questo invito.",
+      "errorTitle": "Impossibile accettare l'invito"
     }
   },
   "feedback": {

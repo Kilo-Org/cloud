@@ -3780,6 +3780,20 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "acceptInvite": {
+      "title": "組織への招待",
+      "description": "この招待を承諾して組織に参加します。",
+      "accept": "招待を承諾",
+      "accepting": "招待を承諾しています…",
+      "acceptedTitle": "組織に参加しました。",
+      "acceptedDescription": "今すぐ開きます。",
+      "openOrganization": "組織を開く",
+      "invalidTitle": "招待は利用できません",
+      "invalidDescription": "この招待は無効、期限切れ、または別のアカウントに送信されています。",
+      "ssoTitle": "シングルサインオンが必要です",
+      "ssoDescription": "この組織ではSSOでのサインインが必要です。サインアウトしてから、組織の方法でサインインしてこの招待を承諾してください。",
+      "errorTitle": "招待を承諾できませんでした"
     }
   },
   "feedback": {

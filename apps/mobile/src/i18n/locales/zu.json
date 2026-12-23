@@ -3851,6 +3851,20 @@
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
       "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Isimemo senhlangano",
+      "description": "Amukela lesi simemo ukuze ujoyine inhlangano.",
+      "accept": "Amukela isimemo",
+      "accepting": "Kuyamukelwa isimemo…",
+      "acceptedTitle": "Ujoyine inhlangano.",
+      "acceptedDescription": "Iyavulwa manje.",
+      "openOrganization": "Vula inhlangano",
+      "invalidTitle": "Isimemo asitholakali",
+      "invalidDescription": "Lesi simemo asivumelekile, siphelelwe yisikhathi, noma sithunyelwe ku-akhawunti ehlukile.",
+      "ssoTitle": "Kudingeka ukungena nge-SSO",
+      "ssoDescription": "Le nhlangano idinga ukungena nge-SSO. Phuma, bese ungena ngendlela yenhlangano yakho ukuze wamukele lesi simemo.",
+      "errorTitle": "Akukwazekanga ukwamukela isimemo"
     }
   },
   "authErrors": {

@@ -3794,6 +3794,20 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "acceptInvite": {
+      "title": "Ìkésíni àjọ",
+      "description": "Tẹ́wọ́gbà ìkésíni yìí láti dara pọ̀ mọ́ àjọ náà.",
+      "accept": "Tẹ́wọ́gbà ìkésíni",
+      "accepting": "Ń tẹ́wọ́gbà ìkésíni…",
+      "acceptedTitle": "O ti dara pọ̀ mọ́ àjọ náà.",
+      "acceptedDescription": "Ń ṣí i báyìí.",
+      "openOrganization": "Ṣí àjọ",
+      "invalidTitle": "Ìkésíni kò wà",
+      "invalidDescription": "Ìkésíni yìí kò tọ́, ó ti kọjá àkókò, tàbí a rán an sí àkáǹtì tó yàtọ̀.",
+      "ssoTitle": "A nílò ìwọlé ẹyọ kan",
+      "ssoDescription": "Àjọ yìí nílò ìwọlé pẹ̀lú SSO. Jáde, kí o sì wọlé pẹ̀lú ọ̀nà àjọ rẹ láti tẹ́wọ́gbà ìkésíni yìí.",
+      "errorTitle": "A kò lè tẹ́wọ́gbà ìkésíni"
     }
   },
   "authErrors": {

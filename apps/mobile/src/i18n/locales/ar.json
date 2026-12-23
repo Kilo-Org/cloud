@@ -4123,6 +4123,20 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "acceptInvite": {
+      "title": "دعوة المؤسسة",
+      "description": "اقبل هذه الدعوة للانضمام إلى المؤسسة.",
+      "accept": "قبول الدعوة",
+      "accepting": "جارٍ قبول الدعوة…",
+      "acceptedTitle": "لقد انضممت إلى المؤسسة.",
+      "acceptedDescription": "جارٍ فتحها الآن.",
+      "openOrganization": "فتح المؤسسة",
+      "invalidTitle": "الدعوة غير متاحة",
+      "invalidDescription": "هذه الدعوة غير صالحة أو منتهية الصلاحية أو أُرسلت إلى حساب مختلف.",
+      "ssoTitle": "مطلوب تسجيل الدخول الموحّد",
+      "ssoDescription": "تتطلب هذه المؤسسة تسجيل الدخول عبر SSO. سجّل الخروج، ثم سجّل الدخول باستخدام طريقة مؤسستك لقبول هذه الدعوة.",
+      "errorTitle": "تعذّر قبول الدعوة"
     }
   },
   "feedback": {

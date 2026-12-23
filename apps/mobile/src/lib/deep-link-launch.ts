@@ -16,6 +16,7 @@ import {
 import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-link-record';
 import { currentRouteHref } from './current-route-href';
+import { acceptInviteHref } from './organization/accept-invite-link';
 import { opensDestination, shellRouteHref } from './deep-link-destination';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
 import { APP_SCHEME, isSystemSearchFamilyLink } from './system-search-families';
@@ -578,6 +579,19 @@ export function captureLaunchDeepLink(): void {
     setPendingDeepLink(launchCapturedHref, 'universal-link', {
       fromLaunchAppScheme: url.startsWith(APP_SCHEME),
       sessionBound: isSystemSearchFamilyLink(url),
+      // The OS launched this process with the URL: a replayed Intent, not a
+      // gesture someone made in this process.
+      arrival: 'restored',
+    });
+    return;
+  }
+  // An organization invitation link is captured through the same universal-link
+  // slot as a web-table link, so a signed-out cold launch signs in first.
+  const inviteHref = acceptInviteHref(url);
+  if (inviteHref !== null) {
+    launchCapturedHref = inviteHref;
+    setPendingDeepLink(inviteHref, 'universal-link', {
+      fromLaunchAppScheme: url.startsWith(APP_SCHEME),
       // The OS launched this process with the URL: a replayed Intent, not a
       // gesture someone made in this process.
       arrival: 'restored',

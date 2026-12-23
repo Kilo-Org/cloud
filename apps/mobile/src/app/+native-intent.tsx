@@ -346,6 +346,16 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only invitation acceptance states
+    // (`kiloapp:///dev/accept-invite-fixture/<state>`): each link renders the
+    // real state view in that lifecycle phase while signed out.
+    const acceptInviteFixture =
+      /(?:^|\/)dev\/accept-invite-fixture\/(confirm|accepting|accepted|invalid|sso-required|error)\/?$/.exec(
+        path
+      );
+    if (acceptInviteFixture) {
+      return `/(auth)/accept-invite-fixture?state=${acceptInviteFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

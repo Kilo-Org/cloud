@@ -3851,6 +3851,20 @@
       "processingBlocked": "Behandling blokkert",
       "processingNeedsReview": "Behandlingen må kontrolleres",
       "retryHint": "Prøver å laste inn status for Kilo Pass på nytt."
+    },
+    "acceptInvite": {
+      "title": "Organisasjonsinvitasjon",
+      "description": "Godta denne invitasjonen for å bli med i organisasjonen.",
+      "accept": "Godta invitasjon",
+      "accepting": "Godtar invitasjon…",
+      "acceptedTitle": "Du har blitt med i organisasjonen.",
+      "acceptedDescription": "Åpner den nå.",
+      "openOrganization": "Åpne organisasjon",
+      "invalidTitle": "Invitasjonen er ikke tilgjengelig",
+      "invalidDescription": "Denne invitasjonen er ugyldig, utløpt eller sendt til en annen konto.",
+      "ssoTitle": "SSO kreves",
+      "ssoDescription": "Denne organisasjonen krever innlogging med SSO. Logg ut, og logg deretter inn med organisasjonens metode for å godta denne invitasjonen.",
+      "errorTitle": "Kunne ikke godta invitasjonen"
     }
   },
   "authErrors": {

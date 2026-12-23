@@ -3851,6 +3851,20 @@
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
       "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Martiqaadka ururka",
+      "description": "Aqbal martiqaadkan si aad ugu biirto ururka.",
+      "accept": "Aqbal martiqaadka",
+      "accepting": "Waxaa la aqbalayaa martiqaadka…",
+      "acceptedTitle": "Waad ku biirtay ururka.",
+      "acceptedDescription": "Hadda ayaa la furayaa.",
+      "openOrganization": "Fur ururka",
+      "invalidTitle": "Martiqaadku lama heli karo",
+      "invalidDescription": "Martiqaadkan ma ansaxo, wuu dhacay, ama akoon kale ayaa loo diray.",
+      "ssoTitle": "Gelida hal-calal (SSO) ayaa loo baahan yahay",
+      "ssoDescription": "Ururkan wuxuu u baahan yahay in lagu galo SSO. Ka bax, kadibna ku soo gal habka ururkaaga si aad u aqbasho martiqaadkan.",
+      "errorTitle": "Martiqaadka lama aqbali karin"
     }
   },
   "authErrors": {

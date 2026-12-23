@@ -3502,6 +3502,20 @@
     "sendFeedback": "Send feedback"
   },
   "organization": {
+    "acceptInvite": {
+      "title": "Organization invitation",
+      "description": "Accept this invitation to join the organization.",
+      "accept": "Accept invitation",
+      "accepting": "Accepting invitation…",
+      "acceptedTitle": "You've joined the organization.",
+      "acceptedDescription": "Opening it now.",
+      "openOrganization": "Open organization",
+      "invalidTitle": "Invitation unavailable",
+      "invalidDescription": "This invitation is invalid, expired, or was sent to a different account.",
+      "ssoTitle": "Single sign-on required",
+      "ssoDescription": "This organization requires signing in with SSO. Sign out, then sign in with your organization's method to accept this invitation.",
+      "errorTitle": "Couldn't accept invitation"
+    },
     "auditLog": {
       "title": "Audit log",
       "permissionDenied": "Only an organization owner, admin or billing manager on the Enterprise plan can read its audit log. $t(organization.boundary.accessDeniedDescription)",

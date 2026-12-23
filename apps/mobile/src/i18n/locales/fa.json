@@ -3851,6 +3851,20 @@
       "processingBlocked": "پردازش متوقف شده است",
       "processingNeedsReview": "پردازش نیاز به بررسی دارد",
       "retryHint": "دوباره برای بارگذاری وضعیت Kilo Pass تلاش می‌کند."
+    },
+    "acceptInvite": {
+      "title": "دعوت سازمانی",
+      "description": "این دعوت را بپذیرید تا به سازمان بپیوندید.",
+      "accept": "پذیرش دعوت",
+      "accepting": "در حال پذیرش دعوت…",
+      "acceptedTitle": "به سازمان پیوسته‌اید.",
+      "acceptedDescription": "اکنون باز می‌شود.",
+      "openOrganization": "باز کردن سازمان",
+      "invalidTitle": "دعوت در دسترس نیست",
+      "invalidDescription": "این دعوت نامعتبر است، منقضی شده یا برای حساب دیگری ارسال شده است.",
+      "ssoTitle": "ورود یکپارچه الزامی است",
+      "ssoDescription": "این سازمان ورود با SSO را الزامی می‌کند. خارج شوید، سپس با روش سازمان خود وارد شوید تا این دعوت را بپذیرید.",
+      "errorTitle": "پذیرش دعوت ممکن نشد"
     }
   },
   "authErrors": {

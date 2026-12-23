@@ -3851,6 +3851,20 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "acceptInvite": {
+      "title": "Organisationsinbjudan",
+      "description": "Acceptera den här inbjudan för att gå med i organisationen.",
+      "accept": "Acceptera inbjudan",
+      "accepting": "Accepterar inbjudan…",
+      "acceptedTitle": "Du har gått med i organisationen.",
+      "acceptedDescription": "Öppnar den nu.",
+      "openOrganization": "Öppna organisation",
+      "invalidTitle": "Inbjudan är inte tillgänglig",
+      "invalidDescription": "Den här inbjudan är ogiltig, har gått ut eller skickades till ett annat konto.",
+      "ssoTitle": "SSO krävs",
+      "ssoDescription": "Den här organisationen kräver inloggning med SSO. Logga ut och logga sedan in med organisationens metod för att acceptera den här inbjudan.",
+      "errorTitle": "Kunde inte acceptera inbjudan"
     }
   },
   "authErrors": {

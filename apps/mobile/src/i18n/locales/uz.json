@@ -3851,6 +3851,20 @@
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
       "retryHint": "Kilo Pass holatini qayta yuklaydi."
+    },
+    "acceptInvite": {
+      "title": "Tashkilot taklifi",
+      "description": "Tashkilotga qo'shilish uchun ushbu taklifni qabul qiling.",
+      "accept": "Taklifni qabul qilish",
+      "accepting": "Taklif qabul qilinmoqda…",
+      "acceptedTitle": "Siz tashkilotga qo'shildingiz.",
+      "acceptedDescription": "Hozir ochilmoqda.",
+      "openOrganization": "Tashkilotni ochish",
+      "invalidTitle": "Taklif mavjud emas",
+      "invalidDescription": "Bu taklif yaroqsiz, muddati o'tgan yoki boshqa hisobga yuborilgan.",
+      "ssoTitle": "SSO orqali kirish talab qilinadi",
+      "ssoDescription": "Bu tashkilot SSO orqali kirishni talab qiladi. Ushbu taklifni qabul qilish uchun tizimdan chiqing, so'ngra tashkilotingiz usuli bilan tizimga kiring.",
+      "errorTitle": "Taklifni qabul qilib bo'lmadi"
     }
   },
   "authErrors": {

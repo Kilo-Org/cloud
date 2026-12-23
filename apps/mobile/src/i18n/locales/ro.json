@@ -3921,6 +3921,20 @@
       "processingNeedsReview": "Procesarea necesită verificare",
       "retryHint": "Reîncearcă încărcarea stării Kilo Pass.",
       "paidSeat_few": "{{displayCount}} locuri plătite"
+    },
+    "acceptInvite": {
+      "title": "Invitație de organizație",
+      "description": "Acceptă această invitație pentru a te alătura organizației.",
+      "accept": "Acceptă invitația",
+      "accepting": "Se acceptă invitația…",
+      "acceptedTitle": "Te-ai alăturat organizației.",
+      "acceptedDescription": "Se deschide acum.",
+      "openOrganization": "Deschide organizația",
+      "invalidTitle": "Invitație indisponibilă",
+      "invalidDescription": "Această invitație este nevalidă, a expirat sau a fost trimisă către un alt cont.",
+      "ssoTitle": "Autentificare SSO necesară",
+      "ssoDescription": "Această organizație necesită autentificarea prin SSO. Deconectează-te, apoi autentifică-te cu metoda organizației tale pentru a accepta această invitație.",
+      "errorTitle": "Nu s-a putut accepta invitația"
     }
   },
   "authErrors": {

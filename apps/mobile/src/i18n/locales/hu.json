@@ -3851,6 +3851,20 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "acceptInvite": {
+      "title": "Szervezeti meghívás",
+      "description": "A meghívás elfogadásával csatlakozhat a szervezethez.",
+      "accept": "Meghívás elfogadása",
+      "accepting": "Meghívás elfogadása…",
+      "acceptedTitle": "Csatlakozott a szervezethez.",
+      "acceptedDescription": "Azonnal megnyitjuk.",
+      "openOrganization": "Szervezet megnyitása",
+      "invalidTitle": "A meghívás nem érhető el",
+      "invalidDescription": "Ez a meghívás érvénytelen, lejárt, vagy egy másik fiókhoz lett elküldve.",
+      "ssoTitle": "Egyszeri bejelentkezés szükséges",
+      "ssoDescription": "Ez a szervezet SSO-val történő bejelentkezést igényel. Jelentkezzen ki, majd jelentkezzen be a szervezet módszerével a meghívás elfogadásához.",
+      "errorTitle": "Nem sikerült elfogadni a meghívást"
     }
   },
   "authErrors": {

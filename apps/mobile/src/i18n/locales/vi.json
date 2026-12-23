@@ -3843,6 +3843,20 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Lời mời tham gia tổ chức",
+      "description": "Chấp nhận lời mời này để tham gia tổ chức.",
+      "accept": "Chấp nhận lời mời",
+      "accepting": "Đang chấp nhận lời mời…",
+      "acceptedTitle": "Bạn đã tham gia tổ chức.",
+      "acceptedDescription": "Đang mở ngay bây giờ.",
+      "openOrganization": "Mở tổ chức",
+      "invalidTitle": "Lời mời không khả dụng",
+      "invalidDescription": "Lời mời này không hợp lệ, đã hết hạn hoặc được gửi đến một tài khoản khác.",
+      "ssoTitle": "Yêu cầu đăng nhập SSO",
+      "ssoDescription": "Tổ chức này yêu cầu đăng nhập bằng SSO. Hãy đăng xuất, sau đó đăng nhập bằng phương thức của tổ chức bạn để chấp nhận lời mời này.",
+      "errorTitle": "Không thể chấp nhận lời mời"
     }
   },
   "feedback": {

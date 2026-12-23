@@ -3921,6 +3921,20 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "acceptInvite": {
+      "title": "Invitació a l'organització",
+      "description": "Accepta aquesta invitació per unir-te a l'organització.",
+      "accept": "Accepta la invitació",
+      "accepting": "Acceptant la invitació…",
+      "acceptedTitle": "T'has unit a l'organització.",
+      "acceptedDescription": "S'està obrint ara.",
+      "openOrganization": "Obre l'organització",
+      "invalidTitle": "Invitació no disponible",
+      "invalidDescription": "Aquesta invitació no és vàlida, ha caducat o es va enviar a un altre compte.",
+      "ssoTitle": "Es requereix l'inici de sessió únic (SSO)",
+      "ssoDescription": "Aquesta organització requereix iniciar sessió amb SSO. Tanca la sessió i, després, inicia-la amb el mètode de la teva organització per acceptar aquesta invitació.",
+      "errorTitle": "No s'ha pogut acceptar la invitació"
     }
   },
   "authErrors": {

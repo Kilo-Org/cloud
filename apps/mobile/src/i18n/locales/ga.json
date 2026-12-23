@@ -4061,6 +4061,20 @@
       "paidSeat_two": "{{displayCount}} shuíochán íoctha",
       "paidSeat_few": "{{displayCount}} shuíochán íoctha",
       "paidSeat_many": "{{displayCount}} suíochán íoctha"
+    },
+    "acceptInvite": {
+      "title": "Cuireadh eagraíochta",
+      "description": "Glac leis an gcuireadh seo chun dul isteach san eagraíocht.",
+      "accept": "Glac leis an gcuireadh",
+      "accepting": "Ag glacadh leis an gcuireadh…",
+      "acceptedTitle": "Tá tú tar éis dul isteach san eagraíocht.",
+      "acceptedDescription": "Á oscailt anois.",
+      "openOrganization": "Oscail an eagraíocht",
+      "invalidTitle": "Níl an cuireadh ar fáil",
+      "invalidDescription": "Tá an cuireadh seo neamhbhailí, imithe in éag, nó seoladh chuig cuntas eile é.",
+      "ssoTitle": "Teastaíonn sínithe isteach aonair",
+      "ssoDescription": "Teastaíonn ón eagraíocht seo sínithe isteach le SSO. Sínigh amach, ansin sínigh isteach le modh d'eagraíochta chun glacadh leis an gcuireadh seo.",
+      "errorTitle": "Níorbh fhéidir glacadh leis an gcuireadh"
     }
   },
   "authErrors": {

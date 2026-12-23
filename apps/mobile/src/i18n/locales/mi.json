@@ -3851,6 +3851,20 @@
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
       "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Pōwhiri rōpū",
+      "description": "Whakaaetia tēnei pōwhiri kia uru ai koe ki te rōpū.",
+      "accept": "Whakaaetia te pōwhiri",
+      "accepting": "E whakaaetia ana te pōwhiri…",
+      "acceptedTitle": "Kua uru koe ki te rōpū.",
+      "acceptedDescription": "E whakatuwhera ana ināianei.",
+      "openOrganization": "Whakatuwhera rōpū",
+      "invalidTitle": "Kāore te pōwhiri i te wātea",
+      "invalidDescription": "Kāore tēnei pōwhiri i te whaimana, kua pau te wā, i tukuna rānei ki tētahi pūkete kē.",
+      "ssoTitle": "E hiahiatia ana te SSO",
+      "ssoDescription": "Me takiuru tēnei rōpū mā te SSO. Takiputa, kātahi ka takiuru mā te ara a tō rōpū ki te whakaae i tēnei pōwhiri.",
+      "errorTitle": "Kāore i taea te whakaae i te pōwhiri"
     }
   },
   "authErrors": {

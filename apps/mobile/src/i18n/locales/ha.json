@@ -3851,6 +3851,20 @@
       "processingBlocked": "An toshe sarrafawa",
       "processingNeedsReview": "Ana buƙatar duba yadda ake sarrafawa",
       "retryHint": "Yana sake gwada loda halin Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Gayyatar ƙungiya",
+      "description": "Karɓi wannan gayyata don shiga ƙungiyar.",
+      "accept": "Karɓi gayyata",
+      "accepting": "Ana karɓar gayyata…",
+      "acceptedTitle": "Ka shiga ƙungiyar.",
+      "acceptedDescription": "Ana buɗe ta yanzu.",
+      "openOrganization": "Buɗe ƙungiya",
+      "invalidTitle": "Gayyatar ba ta samuwa",
+      "invalidDescription": "Wannan gayyatar ba ta da inganci, ta ƙare, ko an aika ta zuwa wani asusu daban.",
+      "ssoTitle": "Ana buƙatar shiga da SSO",
+      "ssoDescription": "Wannan ƙungiyar tana buƙatar shiga da SSO. Fita, sannan ka shiga ta hanyar ƙungiyarka don karɓar wannan gayyata.",
+      "errorTitle": "An kasa karɓar gayyata"
     }
   },
   "authErrors": {

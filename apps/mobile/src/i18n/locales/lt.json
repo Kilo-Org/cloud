@@ -3991,6 +3991,20 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "acceptInvite": {
+      "title": "Organizacijos pakvietimas",
+      "description": "Priimkite šį pakvietimą, kad prisijungtumėte prie organizacijos.",
+      "accept": "Priimti pakvietimą",
+      "accepting": "Priimamas pakvietimas…",
+      "acceptedTitle": "Prisijungėte prie organizacijos.",
+      "acceptedDescription": "Atidaroma dabar.",
+      "openOrganization": "Atidaryti organizaciją",
+      "invalidTitle": "Pakvietimas nepasiekiamas",
+      "invalidDescription": "Šis pakvietimas negalioja, jo galiojimas baigėsi arba jis buvo išsiųstas kitai paskyrai.",
+      "ssoTitle": "Reikalingas SSO prisijungimas",
+      "ssoDescription": "Ši organizacija reikalauja prisijungti naudojant SSO. Atsijunkite, tada prisijunkite savo organizacijos būdu, kad priimtumėte šį pakvietimą.",
+      "errorTitle": "Nepavyko priimti pakvietimo"
     }
   },
   "authErrors": {

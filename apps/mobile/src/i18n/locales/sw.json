@@ -3851,6 +3851,20 @@
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
       "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+    },
+    "acceptInvite": {
+      "title": "Mwaliko wa shirika",
+      "description": "Kubali mwaliko huu ili kujiunga na shirika.",
+      "accept": "Kubali mwaliko",
+      "accepting": "Inakubali mwaliko…",
+      "acceptedTitle": "Umejiunga na shirika.",
+      "acceptedDescription": "Inafunguliwa sasa.",
+      "openOrganization": "Fungua shirika",
+      "invalidTitle": "Mwaliko haupatikani",
+      "invalidDescription": "Mwaliko huu si sahihi, umeisha muda, au umetumwa kwa akaunti tofauti.",
+      "ssoTitle": "SSO inahitajika",
+      "ssoDescription": "Shirika hili linahitaji kuingia kwa SSO. Toka, kisha uingie kwa njia ya shirika lako ili kukubali mwaliko huu.",
+      "errorTitle": "Imeshindikana kukubali mwaliko"
     }
   },
   "authErrors": {

@@ -3983,6 +3983,20 @@
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licenças pagas"
+    },
+    "acceptInvite": {
+      "title": "Convite para organização",
+      "description": "Aceite este convite para entrar na organização.",
+      "accept": "Aceitar convite",
+      "accepting": "Aceitando convite…",
+      "acceptedTitle": "Você entrou na organização.",
+      "acceptedDescription": "Abrindo agora.",
+      "openOrganization": "Abrir organização",
+      "invalidTitle": "Convite indisponível",
+      "invalidDescription": "Este convite é inválido, expirou ou foi enviado para outra conta.",
+      "ssoTitle": "Login único (SSO) necessário",
+      "ssoDescription": "Esta organização exige login com SSO. Saia da sua conta e entre com o método da sua organização para aceitar este convite.",
+      "errorTitle": "Não foi possível aceitar o convite"
     }
   },
   "feedback": {

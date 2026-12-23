@@ -105,6 +105,7 @@ describe('createPreview', () => {
   it.each([
     ['absent', { NEXTAUTH_SECRET }],
     ['empty', { CLOUD_AGENT_STREAM_TICKET_SECRET: '', NEXTAUTH_SECRET }],
+    ['whitespace-only', { CLOUD_AGENT_STREAM_TICKET_SECRET: '   \t ', NEXTAUTH_SECRET }],
   ])(
     'falls back to NEXTAUTH_SECRET when CLOUD_AGENT_STREAM_TICKET_SECRET is %s',
     async (_label, secrets) => {
@@ -128,6 +129,7 @@ describe('createPreview', () => {
   it.each([
     ['absent', {}],
     ['empty', { CLOUD_AGENT_STREAM_TICKET_SECRET: '', NEXTAUTH_SECRET: '' }],
+    ['whitespace-only', { CLOUD_AGENT_STREAM_TICKET_SECRET: '   ', NEXTAUTH_SECRET: ' \t ' }],
   ])(
     'throws V1Failure(503, preview_unavailable) when both secrets are %s',
     async (_label, secrets) => {

@@ -7,7 +7,7 @@ import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { SignJWT } from 'jose';
-import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from '../secrets.js';
+import { readOptionalCloudAgentNextSecret } from '../secrets.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
@@ -65,7 +65,7 @@ export async function createPreview(
   }
   const secret =
     (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET')) ??
-    (await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET').catch(() => null));
+    (await readOptionalCloudAgentNextSecret(env, 'NEXTAUTH_SECRET'));
   if (!secret) {
     throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
       retryable: true,

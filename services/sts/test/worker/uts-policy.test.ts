@@ -25,6 +25,7 @@ const UTS_ALIASES = {
   UTS_MAILGUN_SENDING_KEY: 'MAILGUN_API_KEY',
   SIGNIN_WORKOS_API_KEY: 'WORKOS_API_KEY',
   SIGNIN_LINKEDIN_CLIENT_SECRET: 'LINKEDIN_CLIENT_SECRET',
+  SIGNIN_DISCORD_CLIENT_SECRET: 'DISCORD_OAUTH_CLIENT_SECRET',
 } as const;
 
 /** The ExecutionContext a SecretsBroker binding with `props: { caller }` gives the entrypoint. */

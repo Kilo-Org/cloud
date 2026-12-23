@@ -29,3 +29,7 @@ secrets:
 scopes:
   - web:internal-read-proxy.eligibility.read
   - uts-feed:revocation.read
+environmentGrants:
+  production:
+    aliases:
+      IRP_PYLON_READ_TOKEN: PYLON_API_KEY

@@ -3138,7 +3138,14 @@
     "scopes": [
       "web:internal-read-proxy.eligibility.read",
       "uts-feed:revocation.read"
-    ]
+    ],
+    "environmentGrants": {
+      "production": {
+        "aliases": {
+          "IRP_PYLON_READ_TOKEN": "PYLON_API_KEY"
+        }
+      }
+    }
   },
   "kilo-ai-attribution.yaml": {
     "workload": "kilo-ai-attribution",
@@ -3914,7 +3921,8 @@
           "SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY": "CLAUDE_FEDERATION_PRIVATE_KEY",
           "UTS_MAILGUN_SENDING_KEY": "MAILGUN_API_KEY",
           "SIGNIN_WORKOS_API_KEY": "WORKOS_API_KEY",
-          "SIGNIN_LINKEDIN_CLIENT_SECRET": "LINKEDIN_CLIENT_SECRET"
+          "SIGNIN_LINKEDIN_CLIENT_SECRET": "LINKEDIN_CLIENT_SECRET",
+          "SIGNIN_DISCORD_CLIENT_SECRET": "DISCORD_OAUTH_CLIENT_SECRET"
         }
       }
     }
@@ -4161,6 +4169,7 @@
         ],
         "aliases": {
           "CALLBACK_TOKEN_SECRET": "CODE_REVIEW_CALLBACK_TOKEN_SECRET",
+          "IMPACT_ADVOCATE_ACCOUNT_SID": "IMPACT_ACCOUNT_SID",
           "IMPACT_ADVOCATE_AUTH_TOKEN": "IMPACT_AUTH_TOKEN"
         }
       }

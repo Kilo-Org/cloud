@@ -921,6 +921,24 @@ describe('explicit sandbox session creation', () => {
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
+  it('replays a reset that arrives behind a remote exception prefix', async () => {
+    const register = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error('remote exception: Durable Object reset because its code was updated.')
+      )
+      .mockResolvedValueOnce({ success: true });
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).resolves.toMatchObject({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+    });
+
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     'Internal error while starting up Durable Object storage caused object to be reset',
     'Internal error while starting up Durable Object storage caused object to be reset; reference = example-reference',
@@ -987,6 +1005,10 @@ describe('explicit sandbox session creation', () => {
     'Internal error while starting up Durable Object storage caused object to be reset. Application note',
     'Durable Object exceeded its CPU time limit and was reset.',
     "Durable Object's isolate exceeded its memory limit and was reset.",
+    "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+      'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+      'or due to reading too many values in a single operation (e.g. a large list()). ' +
+      'All objects in the isolate were reset.',
   ])('does not replay an ineligible registration failure: %s', async message => {
     const register = vi.fn().mockRejectedValue(new Error(message));
     const doStub = makeDoStub({ registerSessionFromMetadata: register });

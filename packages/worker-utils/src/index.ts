@@ -5,13 +5,24 @@ export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
   classifyDurableObjectFailure,
+  classifyDurableObjectPlatformFailure,
+  classifyDurableObjectPlatformMessage,
+  DURABLE_OBJECT_CODE_UPDATED_PREFIX,
+  DURABLE_OBJECT_INTERNAL_ERROR_PREFIX,
+  DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+  DURABLE_OBJECT_STORAGE_STARTUP_RESET,
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
-export type { DurableObjectFailureKind } from './durable-object-failure.js';
+export type {
+  DurableObjectFailureKind,
+  DurableObjectPlatformFailureClassification,
+  DurableObjectPlatformFailureKind,
+  DurableObjectPlatformFailureReference,
+} from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
 export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';

@@ -5,6 +5,14 @@ import type {
   HttpBodyCollectionTarget,
   StackFrame,
 } from '@sentry/core';
+import {
+  classifyDurableObjectPlatformMessage,
+  DURABLE_OBJECT_CODE_UPDATED_PREFIX,
+  DURABLE_OBJECT_INTERNAL_ERROR_PREFIX,
+  DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+  DURABLE_OBJECT_STORAGE_STARTUP_RESET,
+  type DurableObjectPlatformFailureKind,
+} from '@kilocode/worker-utils';
 
 export type CloudAgentSentryIdentity = {
   userId?: string;
@@ -223,59 +231,49 @@ type CloudflareErrorKind =
   | 'code_updated_reset'
   | 'network_lost'
   | 'rpc_method_missing'
-  | 'internal_error';
+  | 'internal_error'
+  | 'broken';
 
-const CLOUDFLARE_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
-const CLOUDFLARE_CODE_UPDATED_PREFIX = 'Durable Object reset because its code was updated';
-const CLOUDFLARE_STORAGE_REFERENCE_PREFIX = '; reference = ';
-const CLOUDFLARE_STORAGE_STARTUP_RESET =
-  'Internal error while starting up Durable Object storage caused object to be reset';
-const CLOUDFLARE_STORAGE_INTERNAL_RESET =
-  'Internal error in Durable Object storage caused object to be reset';
-const CLOUDFLARE_STORAGE_WRITE_RESET =
-  'Internal error in Durable Object storage write caused object to be reset; reference = ';
-const CLOUDFLARE_STORAGE_DELETE_ALL_RESET =
-  'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = ';
-
-// Platform text, never application text. The internal-error entry keeps the
-// reference prefix so ordinary application text cannot select it.
-const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind])[] = [
-  ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
-  ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
-  [
-    "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
-      'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
-      'or due to reading too many values in a single operation (e.g. a large list()). ' +
-      'All objects in the isolate were reset.',
-    'memory_limit_reset',
-  ],
-  [
-    'Durable Object storage operation exceeded timeout which caused object to be reset.',
-    'storage_timeout_reset',
-  ],
-  ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
-  [CLOUDFLARE_STORAGE_INTERNAL_RESET, 'storage_internal_reset'],
-  [CLOUDFLARE_STORAGE_WRITE_RESET, 'storage_internal_reset'],
-  [CLOUDFLARE_STORAGE_DELETE_ALL_RESET, 'storage_internal_reset'],
-  ['Durable Object is overloaded', 'overloaded'],
-  [
-    'Your account is generating too much load on Durable Objects. Please back off and try again later.',
-    'account_overload',
-  ],
-  [CLOUDFLARE_CODE_UPDATED_PREFIX, 'code_updated_reset'],
-  ['The RPC receiver does not implement the method ', 'rpc_method_missing'],
-  [CLOUDFLARE_INTERNAL_ERROR_PREFIX, 'internal_error'],
-];
-
-const CLOUDFLARE_ERROR_EXACT: readonly (readonly [string, CloudflareErrorKind])[] = [
-  [
-    'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
-      'The call was canceled and the Durable Object was reset.',
-    'concurrency_timeout_reset',
-  ],
-  ['Network connection lost.', 'network_lost'],
-  ['internal error', 'internal_error'],
-];
+function cloudflareKindForFamily(kind: DurableObjectPlatformFailureKind): CloudflareErrorKind {
+  switch (kind) {
+    case 'overloaded_account_rate':
+      return 'account_overload';
+    case 'overloaded':
+    case 'overloaded_queued_requests':
+    case 'overloaded_queued_bytes':
+    case 'overloaded_queue_timeout':
+    case 'overloaded_object_rate':
+      return 'overloaded';
+    case 'code_updated_reset':
+      return 'code_updated_reset';
+    case 'storage_startup_reset':
+    case 'storage_internal_reset':
+    case 'storage_read_reset':
+    case 'storage_write_reset':
+    case 'storage_delete_all_reset':
+      return 'storage_internal_reset';
+    case 'storage_timeout_reset':
+      return 'storage_timeout_reset';
+    case 'cpu_limit_reset':
+      return 'cpu_limit_reset';
+    case 'memory_limit_reset':
+      return 'memory_limit_reset';
+    case 'concurrency_timeout_reset':
+      return 'concurrency_timeout_reset';
+    case 'connection_lost':
+      return 'network_lost';
+    case 'internal_error':
+      return 'internal_error';
+    case 'rpc_method_missing':
+      return 'rpc_method_missing';
+    case 'broken':
+      return 'broken';
+    default: {
+      const exhaustive: never = kind;
+      return exhaustive;
+    }
+  }
+}
 
 const CLOUDFLARE_FLAGS = ['retryable', 'overloaded', 'durableObjectReset', 'remote'] as const;
 
@@ -359,37 +357,8 @@ function causeChain(exception: unknown): object[] {
 }
 
 function cloudflareKind(message: string): CloudflareErrorKind | undefined {
-  for (const [exact, kind] of CLOUDFLARE_ERROR_EXACT) {
-    if (message === exact) return kind;
-  }
-  for (const [prefix, kind] of CLOUDFLARE_ERROR_PREFIXES) {
-    if (message.startsWith(prefix)) return kind;
-  }
-  return undefined;
-}
-
-function hasReferenceToken(reference: string): boolean {
-  return reference.length > 0 && !/\s/.test(reference);
-}
-
-function hasStorageResetReference(suffix: string): boolean {
-  const marker = suffix.startsWith('.')
-    ? `.${CLOUDFLARE_STORAGE_REFERENCE_PREFIX}`
-    : CLOUDFLARE_STORAGE_REFERENCE_PREFIX;
-  return suffix.startsWith(marker) && hasReferenceToken(suffix.slice(marker.length));
-}
-
-function confirmedStorageInternalReset(message: string): boolean {
-  for (const reset of [CLOUDFLARE_STORAGE_STARTUP_RESET, CLOUDFLARE_STORAGE_INTERNAL_RESET]) {
-    if (!message.startsWith(reset)) continue;
-    const suffix = message.slice(reset.length);
-    return suffix === '' || suffix === '.' || hasStorageResetReference(suffix);
-  }
-  for (const reset of [CLOUDFLARE_STORAGE_WRITE_RESET, CLOUDFLARE_STORAGE_DELETE_ALL_RESET]) {
-    if (!message.startsWith(reset)) continue;
-    return hasReferenceToken(message.slice(reset.length));
-  }
-  return false;
+  const classification = classifyDurableObjectPlatformMessage(message);
+  return classification ? cloudflareKindForFamily(classification.kind) : undefined;
 }
 
 export function confirmedTransientCloudflareErrorKind(error: unknown) {
@@ -402,22 +371,54 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   }
   const message = readProperty(error, 'message');
   if (typeof message !== 'string') return undefined;
-  const kind = cloudflareKind(message);
-  if (kind === 'internal_error') {
-    const reference = message.slice(CLOUDFLARE_INTERNAL_ERROR_PREFIX.length);
-    return hasReferenceToken(reference) ? kind : undefined;
+  const classification = classifyDurableObjectPlatformMessage(message);
+  if (!classification) return undefined;
+  const kind = cloudflareKindForFamily(classification.kind);
+  switch (classification.kind) {
+    case 'internal_error': {
+      if (
+        classification.reference === 'valid' &&
+        message.startsWith(DURABLE_OBJECT_INTERNAL_ERROR_PREFIX)
+      ) {
+        return kind;
+      }
+      return undefined;
+    }
+    case 'code_updated_reset': {
+      if (
+        message === DURABLE_OBJECT_CODE_UPDATED_PREFIX ||
+        message === `${DURABLE_OBJECT_CODE_UPDATED_PREFIX}.`
+      ) {
+        return kind;
+      }
+      return undefined;
+    }
+    case 'storage_startup_reset': {
+      if (
+        message.startsWith(DURABLE_OBJECT_STORAGE_STARTUP_RESET) &&
+        classification.reference !== 'invalid'
+      ) {
+        return kind;
+      }
+      return undefined;
+    }
+    case 'storage_internal_reset': {
+      if (
+        message.startsWith(DURABLE_OBJECT_STORAGE_INTERNAL_RESET) &&
+        classification.reference !== 'invalid'
+      ) {
+        return kind;
+      }
+      return undefined;
+    }
+    case 'storage_write_reset':
+    case 'storage_delete_all_reset':
+      return classification.reference === 'valid' ? kind : undefined;
+    case 'connection_lost':
+      return kind;
+    default:
+      return undefined;
   }
-  if (
-    kind === 'code_updated_reset' &&
-    (message === CLOUDFLARE_CODE_UPDATED_PREFIX || message === `${CLOUDFLARE_CODE_UPDATED_PREFIX}.`)
-  ) {
-    return kind;
-  }
-  if (kind === 'storage_internal_reset') {
-    return confirmedStorageInternalReset(message) ? kind : undefined;
-  }
-  if (kind === 'network_lost') return kind;
-  return undefined;
 }
 
 function deriveErrorFacts(

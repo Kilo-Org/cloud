@@ -548,12 +548,17 @@ describe('Cloud Agent Sentry error facts', () => {
         'Internal error in Durable Object storage caused object to be reset',
         'storage_internal_reset',
       ],
+      [
+        `Internal error in Durable Object storage read caused object to be reset; reference = ${reference}`,
+        'storage_internal_reset',
+      ],
       ['Durable Object is overloaded. Please back off.', 'overloaded'],
       [
         'Your account is generating too much load on Durable Objects. Please back off and try again later.',
         'account_overload',
       ],
       ['Durable Object reset because its code was updated.', 'code_updated_reset'],
+      ["The Durable Object's code has been updated", 'code_updated_reset'],
       [
         'The RPC receiver does not implement the method listWorkspaceArtifacts',
         'rpc_method_missing',
@@ -578,7 +583,6 @@ describe('Cloud Agent Sentry error facts', () => {
       'Network connection lost. Retry later.',
       'internal error while processing',
       'Internal error in Durable Object storage write while saving',
-      'Internal error in Durable Object storage read caused object to be reset; reference = synthetic',
       "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. Application note.",
       'A call to blockConcurrencyWhile() in a Durable Object waited for too long. Application note.',
       'private application message',
@@ -685,6 +689,60 @@ describe('Cloud Agent Sentry error facts', () => {
       Object.assign(new Error('Network connection lost.'), { remote: true }),
       new Error('Network connection lost'),
       new Error('Network connection lost. Retry later.'),
+    ]) {
+      expect(confirmedTransientCloudflareErrorKind(excluded)).toBeUndefined();
+    }
+  });
+
+  it('confirms only narrow reset and internal-reference forms', () => {
+    expect(
+      confirmedTransientCloudflareErrorKind(
+        new Error('Internal error in Durable Object storage caused object to be reset')
+      )
+    ).toBe('storage_internal_reset');
+    expect(
+      confirmedTransientCloudflareErrorKind(
+        new Error(
+          'Internal error in Durable Object storage caused object to be reset; reference = synthetic-reference'
+        )
+      )
+    ).toBe('storage_internal_reset');
+    expect(
+      confirmedTransientCloudflareErrorKind(
+        new Error('Durable Object reset because its code was updated.')
+      )
+    ).toBe('code_updated_reset');
+    expect(
+      confirmedTransientCloudflareErrorKind(
+        new Error(
+          'Internal error in Durable Object storage write caused object to be reset; reference = synthetic-reference'
+        )
+      )
+    ).toBe('storage_internal_reset');
+    expect(
+      confirmedTransientCloudflareErrorKind(
+        new Error('internal error; reference = synthetic-reference')
+      )
+    ).toBe('internal_error');
+    for (const excluded of [
+      new Error('Internal error in Durable Object storage read caused object to be reset'),
+      new Error('Internal error in Durable Object storage write caused object to be reset'),
+      new Error(
+        'Internal error in Durable Object storage caused object to be reset; reference = two tokens'
+      ),
+      new Error('Durable Object exceeded its CPU time limit and was reset.'),
+      new Error("Durable Object's isolate exceeded its memory limit and was reset."),
+      new Error(
+        'Durable Object storage operation exceeded timeout which caused object to be reset.'
+      ),
+      new Error('internal error'),
+      new Error('internal error; reference = '),
+      Object.assign(new Error('internal error; reference = synthetic-reference'), {
+        remote: true,
+      }),
+      Object.assign(new Error('internal error; reference = synthetic-reference'), {
+        overloaded: true,
+      }),
     ]) {
       expect(confirmedTransientCloudflareErrorKind(excluded)).toBeUndefined();
     }

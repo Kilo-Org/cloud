@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   classifyDurableObjectFailure,
+  classifyDurableObjectPlatformFailure,
+  classifyDurableObjectPlatformMessage,
   isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
@@ -297,5 +299,137 @@ describe('isDurableObjectRetryDeadline', () => {
 
   it('does not treat an ordinary error as a deadline', () => {
     expect(isDurableObjectRetryDeadline(new Error('boom'))).toBe(false);
+  });
+});
+
+describe('classifyDurableObjectPlatformFailure', () => {
+  it('classifies canonical platform message families', () => {
+    const cases: [string, string][] = [
+      ['Durable Object is overloaded. Too much data queued.', 'overloaded_queued_bytes'],
+      [
+        'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+        'overloaded_account_rate',
+      ],
+      ['Durable Object reset because its code was updated.', 'code_updated_reset'],
+      ["The Durable Object's code has been updated", 'code_updated_reset'],
+      [
+        'Internal error while starting up Durable Object storage caused object to be reset',
+        'storage_startup_reset',
+      ],
+      [
+        'Internal error in Durable Object storage caused object to be reset',
+        'storage_internal_reset',
+      ],
+      [
+        'Internal error in Durable Object storage read caused object to be reset',
+        'storage_read_reset',
+      ],
+      [
+        'Internal error in Durable Object storage write caused object to be reset',
+        'storage_write_reset',
+      ],
+      [
+        'Internal error in Durable Object storage deleteAll() caused object to be reset',
+        'storage_delete_all_reset',
+      ],
+      [
+        'Durable Object storage operation exceeded timeout which caused object to be reset.',
+        'storage_timeout_reset',
+      ],
+      [
+        'Durable Object storage operation exceeded timeout which caused object to be reset',
+        'storage_timeout_reset',
+      ],
+      ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
+      ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
+      [
+        "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+          'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+          'or due to reading too many values in a single operation (e.g. a large list()). ' +
+          'All objects in the isolate were reset.',
+        'memory_limit_reset',
+      ],
+      [
+        'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
+          'The call was canceled and the Durable Object was reset.',
+        'concurrency_timeout_reset',
+      ],
+      ['Network connection lost.', 'connection_lost'],
+      ['internal error; reference = abc123', 'internal_error'],
+      ['internal error', 'internal_error'],
+      [
+        'The RPC receiver does not implement the method listWorkspaceArtifacts',
+        'rpc_method_missing',
+      ],
+      ['Durable Object is broken.', 'broken'],
+    ];
+    for (const [message, kind] of cases) {
+      expect(classifyDurableObjectPlatformFailure(new Error(message))?.kind).toBe(kind);
+    }
+    expect(classifyDurableObjectPlatformFailure(null)).toBeUndefined();
+    expect(
+      classifyDurableObjectPlatformFailure(new Error('Ticket already consumed'))
+    ).toBeUndefined();
+    expect(classifyDurableObjectPlatformFailure('Durable Object is broken.')).toBeUndefined();
+  });
+
+  it('reports bounded reference-token states for resets and internal errors', () => {
+    expect(
+      classifyDurableObjectPlatformMessage(
+        'Internal error in Durable Object storage caused object to be reset'
+      )?.reference
+    ).toBe('none');
+    expect(
+      classifyDurableObjectPlatformMessage(
+        'Internal error in Durable Object storage caused object to be reset; reference = abc123'
+      )?.reference
+    ).toBe('valid');
+    expect(
+      classifyDurableObjectPlatformMessage(
+        'Internal error in Durable Object storage caused object to be reset; reference = two tokens'
+      )?.reference
+    ).toBe('invalid');
+    expect(classifyDurableObjectPlatformMessage('internal error')?.reference).toBe('none');
+    expect(
+      classifyDurableObjectPlatformMessage('internal error; reference = abc123')?.reference
+    ).toBe('valid');
+    expect(classifyDurableObjectPlatformMessage('internal error; reference = ')?.reference).toBe(
+      'invalid'
+    );
+    expect(
+      classifyDurableObjectPlatformMessage(
+        'Internal error in Durable Object storage write caused object to be reset; reference = abc123'
+      )?.reference
+    ).toBe('valid');
+    expect(
+      classifyDurableObjectPlatformMessage(
+        'Internal error in Durable Object storage write caused object to be reset'
+      )?.reference
+    ).toBe('none');
+  });
+
+  it('keeps the storage-cache memory reset transient and overload classification aligned', () => {
+    const memoryReset = new Error(
+      "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+        'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+        'or due to reading too many values in a single operation (e.g. a large list()). ' +
+        'All objects in the isolate were reset.'
+    );
+    expect(isTransientDurableObjectFailure(memoryReset)).toBe(true);
+    expect(
+      isDurableObjectOverloaded(new Error('Durable Object is overloaded. Too much data queued.'))
+    ).toBe(true);
+    expect(
+      isDurableObjectOverloaded(new Error('The RPC receiver does not implement the method x'))
+    ).toBe(false);
+  });
+
+  it('accepts the period-less storage timeout reset as transient', () => {
+    const reset = new Error(
+      'Durable Object storage operation exceeded timeout which caused object to be reset'
+    );
+    expect(classifyDurableObjectPlatformFailure(reset)?.kind).toBe('storage_timeout_reset');
+    expect(isTransientDurableObjectFailure(reset)).toBe(true);
+    expect(classifyDurableObjectFailure(reset)).toBe('reset');
   });
 });

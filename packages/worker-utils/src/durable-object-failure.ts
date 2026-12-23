@@ -17,34 +17,55 @@
 
 const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 
-const INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+export const DURABLE_OBJECT_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+
+const INTERNAL_ERROR_MESSAGE = 'internal error';
 
 const ACCOUNT_OVERLOADED_MESSAGE =
   'Your account is generating too much load on Durable Objects. Please back off and try again later.';
 
 const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
 
-const RESET_PLATFORM_MESSAGES: readonly string[] = [
-  "Durable Object's isolate exceeded its memory limit and was reset.",
-  'Internal error while starting up Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage caused object to be reset',
-  'Internal error in Durable Object storage read caused object to be reset',
-  'Internal error in Durable Object storage write caused object to be reset',
-  'Internal error in Durable Object storage deleteAll() caused object to be reset',
-  'Durable Object storage operation exceeded timeout which caused object to be reset',
-  'Durable Object exceeded its CPU time limit and was reset.',
-  'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
-  'Durable Object reset because its code was updated.',
-  'Durable Object reset because its code was updated',
-  "The Durable Object's code has been updated",
-];
+export const DURABLE_OBJECT_CODE_UPDATED_PREFIX =
+  'Durable Object reset because its code was updated';
 
-const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  ACCOUNT_OVERLOADED_MESSAGE,
-  ...RESET_PLATFORM_MESSAGES,
-  INTERNAL_ERROR_PREFIX,
-  NETWORK_CONNECTION_LOST_MESSAGE,
-];
+const CODE_UPDATED_ALT_PREFIX = "The Durable Object's code has been updated";
+
+const STORAGE_STARTUP_RESET_PREFIX = 'Internal error while starting up Durable Object storage';
+
+export const DURABLE_OBJECT_STORAGE_STARTUP_RESET =
+  'Internal error while starting up Durable Object storage caused object to be reset';
+
+export const DURABLE_OBJECT_STORAGE_INTERNAL_RESET =
+  'Internal error in Durable Object storage caused object to be reset';
+
+const STORAGE_READ_RESET =
+  'Internal error in Durable Object storage read caused object to be reset';
+
+const STORAGE_WRITE_RESET =
+  'Internal error in Durable Object storage write caused object to be reset';
+
+const STORAGE_DELETE_ALL_RESET =
+  'Internal error in Durable Object storage deleteAll() caused object to be reset';
+
+const STORAGE_TIMEOUT_RESET =
+  'Durable Object storage operation exceeded timeout which caused object to be reset';
+
+const CPU_LIMIT_RESET = 'Durable Object exceeded its CPU time limit and was reset.';
+
+const MEMORY_LIMIT_RESET = "Durable Object's isolate exceeded its memory limit and was reset.";
+
+const STORAGE_CACHE_MEMORY_RESET =
+  "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+  'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+  'or due to reading too many values in a single operation (e.g. a large list()). ' +
+  'All objects in the isolate were reset.';
+
+const CONCURRENCY_TIMEOUT_RESET =
+  'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
+  'The call was canceled and the Durable Object was reset.';
+
+const RPC_METHOD_MISSING_PREFIX = 'The RPC receiver does not implement the method ';
 
 const BROKEN_PLATFORM_MESSAGE = /^(?:(?:The )?Durable Object (?:is )?)?broken(?:[.:]|$)/;
 
@@ -67,7 +88,48 @@ export type DurableObjectFailureKind =
   | 'broken'
   | 'retryable';
 
-const OVERLOAD_DETAIL_KINDS: ReadonlyMap<string, DurableObjectFailureKind> = new Map([
+/**
+ * Detailed platform-message families shared by retry classification, telemetry
+ * and replay confirmation. Callers choose their own policy without matching
+ * platform text again.
+ */
+export type DurableObjectPlatformFailureKind =
+  | 'overloaded'
+  | 'overloaded_queued_requests'
+  | 'overloaded_queued_bytes'
+  | 'overloaded_queue_timeout'
+  | 'overloaded_object_rate'
+  | 'overloaded_account_rate'
+  | 'code_updated_reset'
+  | 'storage_startup_reset'
+  | 'storage_internal_reset'
+  | 'storage_read_reset'
+  | 'storage_write_reset'
+  | 'storage_delete_all_reset'
+  | 'storage_timeout_reset'
+  | 'cpu_limit_reset'
+  | 'memory_limit_reset'
+  | 'concurrency_timeout_reset'
+  | 'connection_lost'
+  | 'internal_error'
+  | 'rpc_method_missing'
+  | 'broken';
+
+export type DurableObjectPlatformFailureReference = 'none' | 'valid' | 'invalid';
+
+export type DurableObjectPlatformFailureClassification = {
+  kind: DurableObjectPlatformFailureKind;
+  reference: DurableObjectPlatformFailureReference;
+};
+
+type OverloadDetailKind =
+  | 'overloaded_queued_requests'
+  | 'overloaded_queued_bytes'
+  | 'overloaded_queue_timeout'
+  | 'overloaded_object_rate'
+  | 'overloaded_account_rate';
+
+const OVERLOAD_DETAIL_KINDS: ReadonlyMap<string, OverloadDetailKind> = new Map([
   ['Durable Object is overloaded. Too many requests queued.', 'overloaded_queued_requests'],
   ['Durable Object is overloaded. Too much data queued.', 'overloaded_queued_bytes'],
   ['Durable Object is overloaded. Requests queued for too long.', 'overloaded_queue_timeout'],
@@ -78,8 +140,226 @@ const OVERLOAD_DETAIL_KINDS: ReadonlyMap<string, DurableObjectFailureKind> = new
   [ACCOUNT_OVERLOADED_MESSAGE, 'overloaded_account_rate'],
 ]);
 
+type PlatformMessagePattern = {
+  text: string;
+  kind: DurableObjectPlatformFailureKind;
+  match: 'exact' | 'prefix';
+  transientPrefix: boolean;
+};
+
+// Platform text, never application text. Ordered so more specific families are
+// not shadowed by a general prefix. `transientPrefix` preserves the retry
+// classifier's startswith matching for platform prefixes such as the
+// truncation-tolerant reset lines.
+const PLATFORM_MESSAGE_PATTERNS: readonly PlatformMessagePattern[] = [
+  {
+    text: DURABLE_OBJECT_INTERNAL_ERROR_PREFIX,
+    kind: 'internal_error',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  { text: INTERNAL_ERROR_MESSAGE, kind: 'internal_error', match: 'exact', transientPrefix: false },
+  { text: OVERLOADED_PREFIX, kind: 'overloaded', match: 'prefix', transientPrefix: true },
+  {
+    text: ACCOUNT_OVERLOADED_MESSAGE,
+    kind: 'overloaded_account_rate',
+    match: 'exact',
+    transientPrefix: true,
+  },
+  { text: CPU_LIMIT_RESET, kind: 'cpu_limit_reset', match: 'prefix', transientPrefix: true },
+  { text: MEMORY_LIMIT_RESET, kind: 'memory_limit_reset', match: 'prefix', transientPrefix: true },
+  {
+    text: STORAGE_CACHE_MEMORY_RESET,
+    kind: 'memory_limit_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: CONCURRENCY_TIMEOUT_RESET,
+    kind: 'concurrency_timeout_reset',
+    match: 'exact',
+    transientPrefix: true,
+  },
+  {
+    text: STORAGE_TIMEOUT_RESET,
+    kind: 'storage_timeout_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: STORAGE_STARTUP_RESET_PREFIX,
+    kind: 'storage_startup_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: STORAGE_READ_RESET,
+    kind: 'storage_read_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: STORAGE_WRITE_RESET,
+    kind: 'storage_write_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: STORAGE_DELETE_ALL_RESET,
+    kind: 'storage_delete_all_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+    kind: 'storage_internal_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: DURABLE_OBJECT_CODE_UPDATED_PREFIX,
+    kind: 'code_updated_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: CODE_UPDATED_ALT_PREFIX,
+    kind: 'code_updated_reset',
+    match: 'prefix',
+    transientPrefix: true,
+  },
+  {
+    text: RPC_METHOD_MISSING_PREFIX,
+    kind: 'rpc_method_missing',
+    match: 'prefix',
+    transientPrefix: false,
+  },
+  {
+    text: NETWORK_CONNECTION_LOST_MESSAGE,
+    kind: 'connection_lost',
+    match: 'exact',
+    transientPrefix: true,
+  },
+];
+
+const RESET_MESSAGE_PREFIXES: readonly string[] = [
+  MEMORY_LIMIT_RESET,
+  STORAGE_CACHE_MEMORY_RESET,
+  DURABLE_OBJECT_STORAGE_STARTUP_RESET,
+  DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+  STORAGE_READ_RESET,
+  STORAGE_WRITE_RESET,
+  STORAGE_DELETE_ALL_RESET,
+  STORAGE_TIMEOUT_RESET,
+  CPU_LIMIT_RESET,
+  CONCURRENCY_TIMEOUT_RESET,
+  DURABLE_OBJECT_CODE_UPDATED_PREFIX,
+  CODE_UPDATED_ALT_PREFIX,
+];
+
 const TRANSIENT_R2_ERROR_CODE = 10001;
 const R2_ERROR_CODE_SUFFIX = /\((\d{3,6})\)$/;
+
+function isValidReferenceToken(reference: string): boolean {
+  return reference.length > 0 && !/\s/.test(reference);
+}
+
+function storageReferenceState(
+  suffix: string,
+  allowDotReference: boolean
+): DurableObjectPlatformFailureReference {
+  if (suffix === '' || suffix === '.') return 'none';
+  const dotMarker = '.; reference = ';
+  if (allowDotReference && suffix.startsWith(dotMarker)) {
+    return isValidReferenceToken(suffix.slice(dotMarker.length)) ? 'valid' : 'invalid';
+  }
+  const marker = '; reference = ';
+  if (suffix.startsWith(marker)) {
+    return isValidReferenceToken(suffix.slice(marker.length)) ? 'valid' : 'invalid';
+  }
+  return 'invalid';
+}
+
+function platformMessageReference(
+  pattern: PlatformMessagePattern,
+  message: string
+): DurableObjectPlatformFailureReference {
+  if (pattern.kind === 'internal_error') {
+    if (!message.startsWith(DURABLE_OBJECT_INTERNAL_ERROR_PREFIX)) return 'none';
+    return isValidReferenceToken(message.slice(DURABLE_OBJECT_INTERNAL_ERROR_PREFIX.length))
+      ? 'valid'
+      : 'invalid';
+  }
+  switch (pattern.kind) {
+    case 'storage_startup_reset':
+      if (!message.startsWith(DURABLE_OBJECT_STORAGE_STARTUP_RESET)) return 'none';
+      return storageReferenceState(
+        message.slice(DURABLE_OBJECT_STORAGE_STARTUP_RESET.length),
+        true
+      );
+    case 'storage_internal_reset':
+      return storageReferenceState(
+        message.slice(DURABLE_OBJECT_STORAGE_INTERNAL_RESET.length),
+        true
+      );
+    case 'storage_read_reset':
+      return storageReferenceState(message.slice(STORAGE_READ_RESET.length), true);
+    case 'storage_write_reset':
+      return storageReferenceState(message.slice(STORAGE_WRITE_RESET.length), false);
+    case 'storage_delete_all_reset':
+      return storageReferenceState(message.slice(STORAGE_DELETE_ALL_RESET.length), false);
+    default:
+      return 'none';
+  }
+}
+
+/**
+ * Classify a platform message into a detailed family. Callers apply their own
+ * policy using the family and the bounded reference-token state.
+ */
+export function classifyDurableObjectPlatformMessage(
+  message: string
+): DurableObjectPlatformFailureClassification | undefined {
+  const detailKind = OVERLOAD_DETAIL_KINDS.get(message);
+  if (detailKind !== undefined) return { kind: detailKind, reference: 'none' };
+  for (const pattern of PLATFORM_MESSAGE_PATTERNS) {
+    const matches =
+      pattern.match === 'exact' ? message === pattern.text : message.startsWith(pattern.text);
+    if (!matches) continue;
+    return { kind: pattern.kind, reference: platformMessageReference(pattern, message) };
+  }
+  if (BROKEN_PLATFORM_MESSAGE.test(message)) return { kind: 'broken', reference: 'none' };
+  return undefined;
+}
+
+/**
+ * Classify an error carrying a platform message into a detailed family, or
+ * `undefined` for application errors and non-object values.
+ */
+export function classifyDurableObjectPlatformFailure(
+  error: unknown
+): DurableObjectPlatformFailureClassification | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  if (!('message' in error) || typeof error.message !== 'string') return undefined;
+  return classifyDurableObjectPlatformMessage(error.message);
+}
+
+function isTransientPlatformMessagePrefix(message: string): boolean {
+  return PLATFORM_MESSAGE_PATTERNS.some(
+    pattern => pattern.transientPrefix && message.startsWith(pattern.text)
+  );
+}
+
+function isOverloadKind(kind: DurableObjectPlatformFailureKind): boolean {
+  return (
+    kind === 'overloaded' ||
+    kind === 'overloaded_queued_requests' ||
+    kind === 'overloaded_queued_bytes' ||
+    kind === 'overloaded_queue_timeout' ||
+    kind === 'overloaded_object_rate' ||
+    kind === 'overloaded_account_rate'
+  );
+}
 
 /**
  * True when `error` is a Durable Object / platform failure that a retry can
@@ -99,7 +379,7 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
   return (
     message.startsWith(OVERLOADED_PREFIX) ||
     BROKEN_PLATFORM_MESSAGE.test(message) ||
-    TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
+    isTransientPlatformMessagePrefix(message)
   );
 }
 
@@ -113,9 +393,8 @@ export function isDurableObjectOverloaded(error: unknown): boolean {
   if (error === null || typeof error !== 'object') return false;
   if ('overloaded' in error && error.overloaded === true) return true;
   if (!('message' in error) || typeof error.message !== 'string') return false;
-  return (
-    error.message.startsWith(OVERLOADED_PREFIX) || error.message === ACCOUNT_OVERLOADED_MESSAGE
-  );
+  const classification = classifyDurableObjectPlatformMessage(error.message);
+  return classification !== undefined && isOverloadKind(classification.kind);
 }
 
 /**
@@ -130,7 +409,7 @@ export function classifyDurableObjectFailure(error: unknown): DurableObjectFailu
   const message =
     'message' in error && typeof error.message === 'string' ? error.message : undefined;
   if (message !== undefined) {
-    if (message.startsWith(INTERNAL_ERROR_PREFIX)) return 'internal_error';
+    if (message.startsWith(DURABLE_OBJECT_INTERNAL_ERROR_PREFIX)) return 'internal_error';
     const detailKind = OVERLOAD_DETAIL_KINDS.get(message);
     if (detailKind !== undefined) return detailKind;
   }
@@ -139,16 +418,13 @@ export function classifyDurableObjectFailure(error: unknown): DurableObjectFailu
   if (message !== undefined) {
     if (message.startsWith(OVERLOADED_PREFIX)) return 'overloaded';
     if (message === NETWORK_CONNECTION_LOST_MESSAGE) return 'connection_lost';
-    if (RESET_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))) {
+    if (RESET_MESSAGE_PREFIXES.some(candidate => message.startsWith(candidate))) {
       return 'reset';
     }
     if (BROKEN_PLATFORM_MESSAGE.test(message)) return 'broken';
   }
   if ('retryable' in error && error.retryable === true) return 'retryable';
-  if (
-    message !== undefined &&
-    TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
-  ) {
+  if (message !== undefined && isTransientPlatformMessagePrefix(message)) {
     return 'retryable';
   }
   return undefined;

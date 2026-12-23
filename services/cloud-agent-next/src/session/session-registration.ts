@@ -71,7 +71,15 @@ import {
   type CreateSessionForCloudAgentResult,
   type SessionCloneRejectionCode,
 } from '@kilocode/session-ingest-contracts';
-import { normalizeGitUrl } from '@kilocode/worker-utils';
+import {
+  classifyDurableObjectPlatformMessage,
+  DURABLE_OBJECT_CODE_UPDATED_PREFIX,
+  DURABLE_OBJECT_INTERNAL_ERROR_PREFIX,
+  DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+  DURABLE_OBJECT_STORAGE_STARTUP_RESET,
+  normalizeGitUrl,
+  withCallScope,
+} from '@kilocode/worker-utils';
 import { generateBranchSlugFromSeed } from '@kilocode/worker-utils/deployment-slug';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
@@ -107,7 +115,6 @@ import {
   type SandboxProviderBinding,
 } from '../sandbox-provider-binding.js';
 import { logger } from '../logger.js';
-import { withCallScope } from '@kilocode/worker-utils';
 import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
@@ -1925,21 +1932,51 @@ function buildSessionRegistrationCommand(
 const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
 type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
 
+function isReplayableStorageReset(
+  message: string,
+  base: string,
+  reference: 'none' | 'valid' | 'invalid'
+): boolean {
+  if (message === base) return true;
+  return reference === 'valid' && message.startsWith(`${base}; reference = `);
+}
+
 /** Platform failures a repeated register can clear; the register is idempotent per stored intent. */
 function canReplaySplitRegistration(error: unknown): boolean {
   if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
     return false;
   }
   const message = error.message.replace(/^remote exception: /, '');
-  return (
-    /^Durable Object reset because its code was updated\.?$/.test(message) ||
-    /^Internal error (?:in|while starting up) Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
-      message
-    ) ||
-    ('retryable' in error &&
-      error.retryable === true &&
-      /^internal error; reference = \S+$/.test(message))
-  );
+  const classification = classifyDurableObjectPlatformMessage(message);
+  if (!classification) return false;
+  switch (classification.kind) {
+    case 'code_updated_reset':
+      return (
+        message === DURABLE_OBJECT_CODE_UPDATED_PREFIX ||
+        message === `${DURABLE_OBJECT_CODE_UPDATED_PREFIX}.`
+      );
+    case 'storage_startup_reset':
+      return isReplayableStorageReset(
+        message,
+        DURABLE_OBJECT_STORAGE_STARTUP_RESET,
+        classification.reference
+      );
+    case 'storage_internal_reset':
+      return isReplayableStorageReset(
+        message,
+        DURABLE_OBJECT_STORAGE_INTERNAL_RESET,
+        classification.reference
+      );
+    case 'internal_error':
+      return (
+        classification.reference === 'valid' &&
+        message.startsWith(DURABLE_OBJECT_INTERNAL_ERROR_PREFIX) &&
+        'retryable' in error &&
+        error.retryable === true
+      );
+    default:
+      return false;
+  }
 }
 
 function unconfirmedSplitRegistration(cause: unknown): TRPCError {

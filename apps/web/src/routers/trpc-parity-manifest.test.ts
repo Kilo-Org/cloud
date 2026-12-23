@@ -37,6 +37,7 @@ const ROUTE_FILE_PATTERN = /^route\.(?:[jt]sx?|mdx?)$/;
 /** Prebuilt external worker packages whose runtime bundle lives outside `services/<name>/src/`. */
 const PREBUILT_EXTERNAL_WORKERS: Readonly<Record<string, true>> = {
   pages: true,
+  'pages-prod': true,
   'pages-output': true,
 };
 

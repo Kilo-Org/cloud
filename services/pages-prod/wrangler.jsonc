@@ -1,0 +1,89 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Production Pages Worker, promoted independently from services/pages (pages-dev).
+  // `pnpm run build` checks the pinned Pages package (source.json) against this file
+  // and fails if structural fields differ.
+  "account_id": "e115e769bcdd4c3d66af59d3332cb394",
+  "name": "pages",
+  "main": "dist/worker/index.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "assets": {
+    "directory": "dist/public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true,
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "pages.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": false,
+    },
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PAGES", "class_name": "Page" },
+      { "name": "CATALOGS", "class_name": "Catalog" },
+      { "name": "PAGE_RECORDS", "class_name": "PageRecords" },
+      // Projects keep the class name Space: it is their storage identity.
+      { "name": "PROJECTS", "class_name": "Space" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Page", "Catalog"] },
+    { "tag": "v2", "new_sqlite_classes": ["PageRecords"] },
+    { "tag": "v3", "new_sqlite_classes": ["Space"] },
+  ],
+  "triggers": {
+    "crons": ["5 0 * * *", "35 * * * *"],
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pages-auth",
+      "database_id": "a0d01d25-7f79-4b1a-b8bb-27630082f219",
+    },
+    {
+      "binding": "PAGES_USAGE",
+      "database_name": "pages-usage",
+      "database_id": "b341a253-7cff-414c-a65a-7c841c2a649a",
+    },
+  ],
+  "r2_buckets": [{ "binding": "PAGES_ASSETS", "bucket_name": "pages-assets" }],
+  // STS serves NOTEBOOK_CLOUD_APP_SESSION_KEYS over the account-internal binding.
+  // `props.caller` is what STS authorizes on and must equal this Worker's top-level name;
+  // services/sts/policy/pages.yaml grants the keyring and pages-auth scopes.
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "pages" },
+    },
+  ],
+  "vars": {
+    "NOTEBOOK_CLOUD_PUBLIC_ORIGIN": "https://pages.kiloapps.io",
+    "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
+    "PAGES_CATALOG_INDEX": "1",
+    "PAGES_DEFAULT_PAGE_QUOTA": "250",
+    "PAGES_KILO_APP_URL": "https://app.kilo.ai",
+    "PAGES_KILO_AUDIENCE": "pages",
+    "PAGES_KILO_SCOPED_EXCHANGE": "true",
+    "PAGES_KILO_SCOPED_DIRECTORY": "true",
+    "PAGES_OAUTH_METADATA_EGRESS": "public-https",
+    "PAGES_SEARCH_INDEX": "1",
+    "PAGES_COMMENT_INBOX": "true",
+    "PAGES_RENDER_LINKS": "true",
+    "PAGES_ACCOUNT_LINKS": [{ "label": "Profile", "href": "https://app.kilo.ai/profile" }],
+  },
+}

@@ -70,9 +70,9 @@ export function pinRelease({ tag, work, gh, sourcePath }) {
   return source;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
-  const [tag, ...extra] = process.argv.slice(2);
+/** CLI entrypoint for `pin.mjs pages-<build_id>`, writing `<service>/source.json`. */
+export function runPin(targetService, argv = process.argv.slice(2)) {
+  const [tag, ...extra] = argv;
   if (!tag || extra.length || !TAG.test(tag)) {
     console.error('Usage: pin.mjs pages-<build_id>');
     process.exit(2);
@@ -86,7 +86,7 @@ if (isMain) {
       tag,
       work,
       gh,
-      sourcePath: path.join(service, 'source.json'),
+      sourcePath: path.join(targetService, 'source.json'),
     });
     console.log(JSON.stringify(source, null, 2));
   } catch (error) {
@@ -96,3 +96,6 @@ if (isMain) {
     rmSync(work, { recursive: true, force: true });
   }
 }
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) runPin(service);

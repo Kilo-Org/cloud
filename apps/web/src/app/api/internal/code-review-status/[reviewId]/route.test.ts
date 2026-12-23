@@ -5298,6 +5298,35 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       }
     });
 
+    it('returns 503 without persisting a result when the callback value cannot be read', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
+
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never
       // enforce a merge gate (they report the decision only), so a block decision must NOT fail the

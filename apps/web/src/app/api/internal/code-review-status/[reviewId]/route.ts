@@ -1473,9 +1473,15 @@ export async function POST(
       'code_review_status',
       async () => {
         const callbackToken = req.headers.get(CALLBACK_TOKEN_HEADER);
-        const secret = callbackToken
-          ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
-          : '';
+        let secret = '';
+        if (callbackToken) {
+          const read = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+          if (read === null) {
+            logExceptInTest('[code-review-status] Callback token secret unavailable', { reviewId });
+            return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
+          }
+          secret = read;
+        }
         const valid =
           !!secret &&
           (await verifyCallbackToken({

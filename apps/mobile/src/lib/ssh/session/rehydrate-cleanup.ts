@@ -25,6 +25,27 @@ export function closeStale(id: string): void {
   void resetSessionForwards(id);
 }
 
+export function snapshotPreReadNativeIds(): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const entry of live.values()) {
+    if (entry.nativeSessionId !== null) {
+      ids.set(entry.id, entry.nativeSessionId);
+    }
+  }
+  return ids;
+}
+
+export function closePreReadStale(preRead: ReadonlyMap<string, string>): number {
+  let closed = 0;
+  for (const entry of live.values()) {
+    if (entry.nativeSessionId !== null && preRead.get(entry.id) === entry.nativeSessionId) {
+      closeStale(entry.id);
+      closed += 1;
+    }
+  }
+  return closed;
+}
+
 export async function stopOrphans(orphans: readonly string[]): Promise<void> {
   if (orphans.length === 0) {
     return;

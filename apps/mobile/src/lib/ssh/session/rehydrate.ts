@@ -17,7 +17,12 @@ import {
   readPreRuntimeSshSessionOwner,
   recordSshSessionOwner,
 } from './owner';
-import { closeStale, stopOrphans } from './rehydrate-cleanup';
+import {
+  closePreReadStale,
+  closeStale,
+  snapshotPreReadNativeIds,
+  stopOrphans,
+} from './rehydrate-cleanup';
 import {
   type ForwardTarget,
   nativeTarget,
@@ -146,36 +151,20 @@ async function adoptRegistrySessions(
     return null;
   }
 
-  // Snapshot native ids already attached before `readRegistry()` so a healthy
-  // session that finishes connecting while the read is in flight is not swept
-  // as stale against an empty pre-connect snapshot.
-  const preReadNativeIds = new Map<string, string>();
-  for (const entry of live.values()) {
-    if (entry.nativeSessionId !== null) {
-      preReadNativeIds.set(entry.id, entry.nativeSessionId);
-    }
-  }
-
+  const preReadNativeIds = snapshotPreReadNativeIds();
   const registry = await readRegistry();
   if (registry === null || !isRehydrationCurrent(authEpoch)) {
     return null;
   }
 
   if (registry.sessions.length === 0 && registry.forwards.length === 0) {
-    const staleCandidates = [...live.values()].filter(
-      entry =>
-        entry.nativeSessionId !== null && preReadNativeIds.get(entry.id) === entry.nativeSessionId
-    );
-    const stale = planStale(staleCandidates, new Set<string>());
-    for (const id of stale) {
-      closeStale(id);
-    }
+    const closed = closePreReadStale(preReadNativeIds);
     const hasCurrentEpochLive = [...live.values()].some(entry => entry.authEpoch === authEpoch);
     await (hasCurrentEpochLive ? markPreRuntimeSshOwnerVerified() : clearSshSessionOwner());
     if (!isRehydrationCurrent(authEpoch)) {
       return null;
     }
-    return { adopted: 0, closed: stale.length, orphans: 0, unmatched: 0 };
+    return { adopted: 0, closed, orphans: 0, unmatched: 0 };
   }
 
   const currentEpochNativeIds = new Set<string>();

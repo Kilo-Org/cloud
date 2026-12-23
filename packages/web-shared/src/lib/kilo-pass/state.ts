@@ -8,7 +8,7 @@ import {
 import type { StripeSubscriptionStatus } from '@kilocode/db/schema-types';
 
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   type KiloPassPaymentProvider,
   KiloPassPaymentProvider as KiloPassPaymentProviderValue,
@@ -44,6 +44,7 @@ type KiloPassSubscriptionRowForState = Omit<KiloPassSubscriptionState, 'endedAt'
 
 /** The subscription columns selected for both the locking and joined reads. */
 const subscriptionStateSelection = {
+  kiloUserId: kilo_pass_subscriptions.kilo_user_id,
   subscriptionId: kilo_pass_subscriptions.id,
   stripeSubscriptionId: kilo_pass_subscriptions.stripe_subscription_id,
   paymentProvider: kilo_pass_subscriptions.payment_provider,
@@ -60,6 +61,7 @@ const subscriptionStateSelection = {
 };
 
 type KiloPassSubscriptionRowWithDetails = KiloPassSubscriptionRowForState & {
+  kiloUserId: string;
   openPauseEventId: string | null;
   openPauseResumesAt: string | null;
   latestStorePurchaseExpiresAt: string | null;
@@ -240,4 +242,39 @@ export async function getKiloPassStateForUser(
   }
 
   return projectKiloPassSubscriptionState(selected);
+}
+
+/**
+ * Projects the Kilo Pass subscription state for each user in one batched read.
+ * Users without a subscription are absent from the map. Each entry matches what
+ * `getKiloPassStateForUser` returns for that user.
+ */
+export async function getKiloPassStatesForUsers(
+  db: DrizzleConnection,
+  kiloUserIds: readonly string[]
+): Promise<Map<string, KiloPassSubscriptionState>> {
+  const states = new Map<string, KiloPassSubscriptionState>();
+  const uniqueUserIds = [...new Set(kiloUserIds)];
+  if (uniqueUserIds.length === 0) return states;
+
+  const subscriptions = await selectSubscriptionsWithDetails(db).where(
+    inArray(kilo_pass_subscriptions.kilo_user_id, uniqueUserIds)
+  );
+  const subscriptionsByUser = new Map<string, KiloPassSubscriptionRowWithDetails[]>();
+  for (const subscription of subscriptions) {
+    const existing = subscriptionsByUser.get(subscription.kiloUserId);
+    if (existing) {
+      existing.push(subscription);
+    } else {
+      subscriptionsByUser.set(subscription.kiloUserId, [subscription]);
+    }
+  }
+
+  for (const [kiloUserId, userSubscriptions] of subscriptionsByUser) {
+    const selected = pickKiloPassSubscriptionForProjection(userSubscriptions);
+    if (selected) {
+      states.set(kiloUserId, projectKiloPassSubscriptionState(selected));
+    }
+  }
+  return states;
 }

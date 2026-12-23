@@ -2,11 +2,15 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
-import { requireAgentScope } from './access';
+import { requireAgentScope, requireManageOwner, requireReadOwner } from './access';
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  ),
   ensureOrganizationAccess: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
@@ -111,6 +115,92 @@ describe('requireAgentScope', () => {
       claim: { runId, environmentId },
     });
 
+    expect(ensureOrganizationAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('signed organization scope on owner helpers', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(ensureOrganizationAccess).mockResolvedValue('owner');
+    jest.mocked(getOrganizationById).mockResolvedValue({ id: organizationId } as never);
+  });
+
+  const scopedCredentials: [string, Partial<TRPCContext>][] = [
+    ['signedOrganizationId', { signedOrganizationId: organizationId }],
+    ['utsSignedOrganizationId', { utsSignedOrganizationId: organizationId }],
+  ];
+  it.each(scopedCredentials)('rejects an omitted organization for %s', async (_name, scope) => {
+    const ctx = { user: { id: userId }, ...scope } as unknown as TRPCContext;
+
+    await expect(requireReadOwner(ctx, undefined)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(requireManageOwner(ctx, undefined)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(ensureOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different organization than the signed scope', async () => {
+    const ctx = {
+      user: { id: userId },
+      signedOrganizationId: '66666666-6666-4666-8666-666666666666',
+    } as unknown as TRPCContext;
+
+    await expect(requireReadOwner(ctx, organizationId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(requireManageOwner(ctx, organizationId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(ensureOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('allows a matching signed organization through the normal access checks', async () => {
+    const ctx = {
+      user: { id: userId },
+      signedOrganizationId: organizationId,
+    } as unknown as TRPCContext;
+
+    await expect(requireReadOwner(ctx, organizationId)).resolves.toEqual({
+      type: 'organization',
+      id: organizationId,
+    });
+    await expect(requireManageOwner(ctx, organizationId)).resolves.toEqual({
+      type: 'organization',
+      id: organizationId,
+    });
+    expect(ensureOrganizationAccess).toHaveBeenCalledWith(ctx, organizationId);
+    expect(ensureOrganizationAccess).toHaveBeenCalledWith(
+      ctx,
+      organizationId,
+      ORGANIZATION_MANAGE_ROLES
+    );
+  });
+
+  it('rejects any organization for a personal-only delegated credential', async () => {
+    const ctx = {
+      user: { id: userId },
+      utsPersonalScopeOnly: true,
+    } as unknown as TRPCContext;
+
+    await expect(requireReadOwner(ctx, organizationId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(requireManageOwner(ctx, organizationId)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(requireReadOwner(ctx, undefined)).resolves.toEqual({
+      type: 'user',
+      id: userId,
+    });
     expect(ensureOrganizationAccess).not.toHaveBeenCalled();
   });
 });

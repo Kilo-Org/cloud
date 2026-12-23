@@ -1,7 +1,10 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { cloudEnvironmentSetupRouter } from './cloud-environment-setup-router';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
@@ -146,6 +149,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional(), repository: listRepositorySchema }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -163,6 +167,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -174,6 +179,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional(), environmentId: z.uuid() }))
     .output(environmentResponseSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -185,6 +191,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(createEnvironmentBodySchema.and(z.object({ organizationId: z.uuid().optional() })))
     .output(z.object({ id: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
@@ -249,6 +256,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     )
     .output(z.object({ success: z.boolean(), configurationRevision: z.number() }))
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
@@ -333,6 +341,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().optional(), environmentId: z.uuid() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
@@ -374,6 +383,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(environmentBuildScopeSchema)
     .output(environmentBuildStatusSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -403,6 +413,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     )
     .output(environmentBuildRequestResultSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
@@ -429,6 +440,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     )
     .output(environmentBuildLogsSchema)
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
@@ -452,6 +464,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     .input(environmentBuildScopeSchema.extend({ buildId: z.uuid() }))
     .output(environmentBuildCancelResultSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }

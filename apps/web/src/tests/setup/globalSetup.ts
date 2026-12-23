@@ -1,8 +1,11 @@
+import 'tsconfig-paths/register';
+
 import { config as loadEnvFile } from 'dotenv';
 import { rmSync, existsSync } from 'fs';
 import { join } from 'path';
+import { prepareTemplateDatabase } from './template-db';
 
-export default function globalSetup() {
+export default async function globalSetup() {
   // Load environment files following Next.js convention for test environment
   // Order: .env -> .env.test -> .env.test.local (later files override earlier ones)
   // See: https://nextjs.org/docs/basic-features/environment-variables#environment-variable-load-order
@@ -20,5 +23,8 @@ export default function globalSetup() {
     console.log('Cleaning up previous test run flag files...');
     rmSync(tmpDir, { recursive: true, force: true });
   }
-  return Promise.resolve();
+
+  if (process.env.POSTGRES_URL) {
+    await prepareTemplateDatabase(process.env.POSTGRES_URL);
+  }
 }

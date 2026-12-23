@@ -34,24 +34,15 @@
     "packages/worker-utils/**",
     "services/session-ingest/**",
     "tools/admin-audit/**",
-    "tools/lib/**",
-    "package.json",
-    "pnpm-lock.yaml"
+    "tools/lib/**"
   ],
-  "cloud_agent_next": [
-    "services/cloud-agent-next/**",
-    ".github/workflows/ci.yml",
-    "package.json",
-    "pnpm-lock.yaml"
-  ],
+  "cloud_agent_next": ["services/cloud-agent-next/**", ".github/workflows/ci.yml"],
   "ai_gateway": [
     "apps/ai-gateway/**",
     "apps/web/.env",
     "apps/web/.env.test",
     "packages/**",
-    ".github/workflows/ci.yml",
-    "package.json",
-    "pnpm-lock.yaml"
+    ".github/workflows/ci.yml"
   ],
   "harness_sdk": ["packages/harness-sdk/**"],
   "ai_gateway_secure_proxy": [

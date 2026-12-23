@@ -66,6 +66,9 @@ jobs:
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       mobile: ${{ steps.detect.outputs.mobile }}
       lint_only: ${{ steps.detect.outputs.lint_only }}
@@ -96,6 +99,21 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      # On canonical main pushes, skip the suite when a merge_group run of
+      # this workflow already succeeded for the exact Git tree at HEAD^{tree}.
+      # The twice-daily release workflow requires a non-skipped shard job on
+      # its target commit and falls back to workflow_call when push reused.
+      - name: Verify canonical merge-queue CI reuse on main
+        id: main_reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: kilo-app-ci.yml
+        run: |
+          res=$(node scripts/ci/verify-main-tree-reuse.mjs)
+          echo "$res"
+          echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
+
       # The suite jobs always report: `i18n-leftover` and `check-unused` are
       # required contexts published only here, so every PR must receive them;
       # only the suite's own paths justify the heavy work. The patterns are pinned
@@ -119,6 +137,7 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       - name: Detect mobile-relevant changes
         id: detect
+        if: steps.main_reuse.outputs.reused != 'true'
         env:
           PR_OR_GROUP_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}

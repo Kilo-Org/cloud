@@ -75,6 +75,7 @@ type TicketTarget = {
 };
 
 let activeClients: Set<number>;
+let endedClients: Set<number>;
 let connectedIds: number[];
 let useCounts: Map<number, number>;
 let queries: Query[];
@@ -146,6 +147,7 @@ function resultFor(query: Query) {
 beforeEach(() => {
   resetRequiredSsoHints();
   activeClients = new Set();
+  endedClients = new Set();
   connectedIds = [];
   useCounts = new Map();
   queries = [];
@@ -177,7 +179,10 @@ beforeEach(() => {
   });
   vi.spyOn(pg.Client.prototype, 'end').mockImplementation(async function (this: pg.Client) {
     const id = (this as unknown as { connectionId?: number }).connectionId;
-    if (id !== undefined) activeClients.delete(id);
+    if (id !== undefined) {
+      activeClients.delete(id);
+      endedClients.add(id);
+    }
   });
   vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (
     this: pg.Client,
@@ -186,13 +191,21 @@ beforeEach(() => {
   ) {
     const query = queryParts(arg, values);
     const id = (this as unknown as { connectionId?: number }).connectionId ?? 0;
+    if (endedClients.has(id)) {
+      return Promise.reject(new Error('injected query on an ended Postgres client'));
+    }
     queries.push(query);
     useCounts.set(id, (useCounts.get(id) ?? 0) + 1);
     const result = resultFor(query);
     if (query.text === 'COMMIT' && commitDelay !== undefined) {
       return Promise.resolve()
         .then(() => commitDelay?.(query))
-        .then(() => result);
+        .then(() => {
+          if (endedClients.has(id)) {
+            throw new Error('injected COMMIT on an ended Postgres client');
+          }
+          return result;
+        });
     }
     return Promise.resolve(result);
   } as never);
@@ -446,6 +459,64 @@ describe('ticket store connection lifecycle', () => {
     expect(Math.max(...samples)).toBe(0);
     expect(connectedIds).toHaveLength(4);
     expect(activeClients.size).toBe(0);
+  });
+
+  it('keeps a committing client open when a concurrent call releases during outbound authority lookup', async () => {
+    let commitEntered!: () => void;
+    const committing = new Promise<void>(resolve => {
+      commitEntered = resolve;
+    });
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>(resolve => {
+      releaseCommit = resolve;
+    });
+    let pausedCommit = false;
+    commitDelay = async () => {
+      if (pausedCommit) return;
+      pausedCommit = true;
+      commitEntered();
+      await commitGate;
+    };
+    let outboundLookups = 0;
+    const outboundSnapshots: number[][] = [];
+    let concurrentLookupEntered!: () => void;
+    const concurrentLookup = new Promise<void>(resolve => {
+      concurrentLookupEntered = resolve;
+    });
+    const orgs = vi.fn<OrgsDirectory>(async () => {
+      outboundLookups++;
+      if (outboundLookups === 2) {
+        outboundSnapshots.push([...activeClients].sort((a, b) => a - b));
+        concurrentLookupEntered();
+      }
+      return orgListOk();
+    });
+    const sso = vi.fn<SsoAuthority>();
+    const { context, promises } = collector();
+    const access = ticketAccess(CONNECTION_STRING, context, { orgs, sso });
+
+    const first = access(tickets => tickets.issue(ticketInput()));
+    await committing;
+    expect(activeClients.size).toBe(1);
+    const committingClientId = [...activeClients][0]!;
+
+    const second = access(tickets => tickets.issue(ticketInput()));
+    await concurrentLookup;
+
+    releaseCommit();
+    const settled = await Promise.allSettled([first, second]);
+    expect(outboundSnapshots).toEqual([[committingClientId]]);
+    for (const outcome of settled) {
+      expect(outcome.status).toBe('fulfilled');
+      if (outcome.status === 'fulfilled') {
+        expect(outcome.value).toMatchObject({ outcome: 'issued' });
+      }
+    }
+    await Promise.all(promises);
+
+    expect(connectedIds).toHaveLength(4);
+    expect(activeClients.size).toBe(0);
+    expect(endedClients.size).toBe(4);
   });
 
   it('completes one-time redemption after sequential authority lookups exceed the shared operation deadline', async () => {

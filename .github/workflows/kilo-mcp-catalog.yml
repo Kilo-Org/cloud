@@ -641,11 +641,14 @@ jobs:
               [
                 '-c',
                 'gc.auto=0',
+                '-c',
+                'fetch.negotiationAlgorithm=noop',
                 'fetch',
                 'origin',
                 '--no-tags',
                 '--no-write-fetch-head',
                 '--recurse-submodules=no',
+                '--no-filter',
                 '--stdin',
               ],
               { input: list.map(blob => `${blob}\n`).join('') }

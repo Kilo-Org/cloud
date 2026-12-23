@@ -433,6 +433,7 @@ describe('isolated agent probe in the page', () => {
       ],
       scrollX: 0,
       scrollY: 0,
+      viewport: { height: 768, width: 1024 },
     });
   });
 
@@ -469,6 +470,7 @@ describe('isolated agent probe in the page', () => {
       ],
       scrollX: 0,
       scrollY: 0,
+      viewport: { height: 768, width: 1024 },
     });
   });
 

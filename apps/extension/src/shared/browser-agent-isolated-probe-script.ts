@@ -911,8 +911,12 @@ export const runIsolatedAgentProbe = (
 
     scan(document);
 
-    // oxlint-disable-next-line unicorn/prefer-global-this -- the debugger probe expression runs with the page's `window`.
-    return JSON.stringify({ boxes, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+    return JSON.stringify({
+      boxes,
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0,
+      viewport: { height: window.innerHeight, width: window.innerWidth },
+    });
   }
 
   if (kind === 'presence') {

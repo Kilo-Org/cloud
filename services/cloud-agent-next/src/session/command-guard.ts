@@ -126,36 +126,41 @@ const BITBUCKET_CODE_REVIEW_DIFF_NAME_ONLY_DENIED_COMMANDS = [
 
 // `rg --pre` executes an arbitrary preprocessor command for every searched file.
 // Ripgrep requires the exact `--pre` / `--pre-glob` spelling (no prefix
-// abbreviation), so `--pretty` and `--prefix` stay allowed while every plain,
-// `=`, tab, single/multi-quote, single/multi-backslash (normalized to `/`), and
-// line-continued form of `--pre` is refused.
+// abbreviation), so `--pretty`, `--prefix`, and quoted search patterns like
+// `rg "->" src`, `rg "---" docs`, `rg "-1" src`, `rg -F "--method" src`, and
+// `rg '\d+' src` stay allowed while every plain, `=`, tab, quote-split,
+// backslash-split (normalized to `/`), `$`-expanded, and line-continued form of
+// `--pre` is refused.
 const RG_PRE_FLAG_TOKENS = [
   '--pre',
   '--pre\t*',
   '--pre=*',
   '--pre-glob*',
-  "'-*",
-  '"-*',
-  '/-*',
-  "''-*",
-  '""-*',
-  "''*pre*",
-  '""*pre*',
-  "-'*",
-  '-"*',
-  '-/*',
-  "--'*",
-  '--"*',
-  '--/*',
-  "--p'*",
-  '--p"*',
-  '--p/*',
-  "--pr'*",
-  '--pr"*',
-  '--pr/*',
+  "'-*-*p*r*e*",
+  '"-*-*p*r*e*',
+  '/-*-*p*r*e*',
+  "''*-*p*r*e*",
+  '""*-*p*r*e*',
+  "-'*-*p*r*e*",
+  '-"*-*p*r*e*',
+  '-/*-*p*r*e*',
+  "--'*p*r*e*",
+  '--"*p*r*e*',
+  '--/*p*r*e*',
+  "--p'*r*e*",
+  '--p"*r*e*',
+  '--p/*r*e*',
+  "--pr'*e*",
+  '--pr"*e*',
+  '--pr/*e*',
   "--pre'*",
   '--pre"*',
   '--pre/*',
+  "$'*",
+  '${*',
+  '$(*',
+  '$*--*',
+  '`*',
 ];
 
 const RG_PRE_DENIED_PATTERNS = [
@@ -201,12 +206,23 @@ const CODE_REVIEW_GH_API_GLOBAL_FLAG_TOKENS = [
   "'-*",
   '"-*',
   '/-*',
+  "/'*",
+  '/"*',
+  '//*',
   "''-*",
-  '""-*',
-  "''\"\"-*",
-  '""\'\'-*',
   "''/*",
+  "''\"-*",
+  "''\"\"*",
+  "''\"'*",
+  "''\"/*",
+  "'''*",
+  '""-*',
   '""/*',
+  '""\'-*',
+  '""\'\'*',
+  '""\'"*',
+  '""\'/*',
+  '"""*',
   "-'*",
   '-"*',
   '-/*',
@@ -221,21 +237,32 @@ const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
     `gh api * ${token}`,
     `gh api *\t${token}`,
   ]),
+  // Shell expansions (`$'-X'`, `${a}-X`, `$(...)`, backticks) never appear in
+  // legitimate `gh api` read commands; heredoc publications are re-allowed
+  // afterward so review bodies containing `$` or backticks keep working.
+  'gh api *$*',
+  'gh api *`*',
   // `pulls/*/comments` never accepts `--input`.
   ...['--inp*', "--i'*", '--i"*', '--i/*', "--in'*", '--in"*', '--in/*'].flatMap(token => [
     `gh api repos/*/pulls/*/comments* ${token}`,
     `gh api repos/*/pulls/*/comments*\t${token}`,
   ]),
   // Prevent spaces or tabs inside the repository/PR/comment path segments of a
-  // non-heredoc `gh api` command (e.g. `gh api repos/o/r/pulls/7/merge -X PUT -H x:/pulls/7/reviews`).
-  'gh api repos/* */pulls/*',
-  'gh api repos/*\t*/pulls/*',
-  'gh api repos/*/pulls/* */*',
-  'gh api repos/*/pulls/*\t*/*',
-  'gh api repos/* */issues/*',
-  'gh api repos/*\t*/issues/*',
+  // non-heredoc `gh api` command without matching `/` inside `--jq` or `-H`.
+  'gh api repos/* */pulls/*/reviews*',
+  'gh api repos/*\t*/pulls/*/reviews*',
+  'gh api repos/*/pulls/* */reviews*',
+  'gh api repos/*/pulls/*\t*/reviews*',
+  'gh api repos/* */pulls/*/comments*',
+  'gh api repos/*\t*/pulls/*/comments*',
+  'gh api repos/*/pulls/* */comments*',
+  'gh api repos/*/pulls/*\t*/comments*',
+  'gh api repos/* */issues/*/comments*',
+  'gh api repos/*\t*/issues/*/comments*',
   'gh api repos/*/issues/* */comments*',
   'gh api repos/*/issues/*\t*/comments*',
+  'gh api repos/* */issues/comments/*',
+  'gh api repos/*\t*/issues/comments/*',
   'gh api */\n*',
 ];
 
@@ -325,6 +352,19 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
     `sort*${sep}-'o*`,
     `sort*${sep}-"o*`,
     `sort*${sep}-/o*`,
+    `sort*${sep}/-*`,
+    `sort*${sep}-/*`,
+    `sort*${sep}--/*`,
+    `sort*${sep}''-*`,
+    `sort*${sep}""-*`,
+    `sort*${sep}$*`,
+    `sort*${sep}\`*`,
+    `find*${sep}/-*`,
+    `find*${sep}-/*`,
+    `find*${sep}''-*`,
+    `find*${sep}""-*`,
+    `find*${sep}$*`,
+    `find*${sep}\`*`,
     `find*${sep}'-exec*`,
     `find*${sep}"-exec*`,
     `find*${sep}/-exec*`,
@@ -455,6 +495,19 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
   ...['fetch', 'pull'].flatMap(subcommand => [
     `git ${subcommand} *--upl*`,
     `git ${subcommand} *ext::*`,
+    `git ${subcommand} *::*`,
+    `git ${subcommand} *:/:*`,
+    `git ${subcommand} *:*':*`,
+    `git ${subcommand} *:*":*`,
+    `git ${subcommand} *$*`,
+    `git ${subcommand} *\`*`,
+    ...[' ', '\t'].flatMap(sep => [
+      `git ${subcommand}*${sep}/-*`,
+      `git ${subcommand}*${sep}-/*`,
+      `git ${subcommand}*${sep}--/*`,
+      `git ${subcommand}*${sep}''-*`,
+      `git ${subcommand}*${sep}""-*`,
+    ]),
     `git ${subcommand} *'--upl*`,
     `git ${subcommand} *"--upl*`,
     `git ${subcommand} */--upl*`,
@@ -467,23 +520,20 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
     `git ${subcommand} *--up'*`,
     `git ${subcommand} *--up"*`,
     `git ${subcommand} *--up/*`,
-    `git ${subcommand} *e'xt::*`,
-    `git ${subcommand} *e"xt::*`,
-    `git ${subcommand} *e/xt::*`,
-    `git ${subcommand} *ex't::*`,
-    `git ${subcommand} *ex"t::*`,
-    `git ${subcommand} *ex/t::*`,
-    `git ${subcommand} *ext'::*`,
-    `git ${subcommand} *ext"::*`,
-    `git ${subcommand} *ext/::*`,
-    `git ${subcommand} *ext:':*`,
-    `git ${subcommand} *ext:":*`,
-    `git ${subcommand} *ext:/:*`,
   ]),
   ...['diff', 'log', 'show'].flatMap(subcommand => [
     `git ${subcommand} *--output*`,
     `git ${subcommand} *--ext-diff*`,
     `git ${subcommand} *--text*`,
+    ...[' ', '\t'].flatMap(sep => [
+      `git ${subcommand}*${sep}/-*`,
+      `git ${subcommand}*${sep}-/*`,
+      `git ${subcommand}*${sep}--/*`,
+      `git ${subcommand}*${sep}''-*`,
+      `git ${subcommand}*${sep}""-*`,
+      `git ${subcommand}*${sep}$'-*`,
+      `git ${subcommand}*${sep}\${*--*`,
+    ]),
     `git ${subcommand} *'--o*`,
     `git ${subcommand} *"--o*`,
     `git ${subcommand} */--o*`,
@@ -563,80 +613,6 @@ const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
   ])
 );
 
-const CODE_REVIEW_GIT_DIR_BACKSLASH_SPLITS = [
-  './git',
-  '.g/it',
-  '.gi/t',
-  './g/it',
-  './gi/t',
-  '.g/i/t',
-  './g/i/t',
-];
-
-// A redirect into the repository's git directory or user/XDG git configuration,
-// across relative, absolute, quoted, quote-split, backslash-escaped (normalized
-// to `/`), globbed, and character-class spellings.
-const CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
-  '*>*.git/*',
-  '*>*.git',
-  '*>*.git *',
-  '*>*.git\t*',
-  '*>*.git\n*',
-  '*>*.git"*',
-  "*>*.git'*",
-  ...CODE_REVIEW_GIT_DIR_BACKSLASH_SPLITS.flatMap(split => [
-    `*>*${split}/*`,
-    `*>*${split}`,
-    `*>*${split} *`,
-    `*>*${split}\t*`,
-    `*>*${split}\n*`,
-  ]),
-  '*>*."g*/*',
-  "*>*.'g*/*",
-  '*>*"."g*/*',
-  "*>*'.'g*/*",
-  '*>*.g"*/*',
-  "*>*.g'*/*",
-  '*>*.gi"*/*',
-  "*>*.gi'*/*",
-  '*>*.g?t/*',
-  '*>*.?it/*',
-  '*>*.gi?/*',
-  '*>*?.git/*',
-  '*>*.g?t',
-  '*>*.g?t *',
-  '*>*.g?t\t*',
-  '*>*.g?t\n*',
-  '*>*.[g]*/*',
-  '*>*.g[*/*',
-  '*>*.gi[*/*',
-  '*>*[.]git*',
-  '*>*gitconfig*',
-  '*>*gitcon*',
-  '*>*config/git/*',
-  '*>*git/config*',
-  "*>*g'itconfig*",
-  '*>*g"itconfig*',
-  "*>*gi'tconfig*",
-  '*>*gi"tconfig*',
-  "*>*git'config*",
-  '*>*git"config*',
-  "*>*gitc'onfig*",
-  '*>*gitc"onfig*',
-  "*>*gitco'nfig*",
-  '*>*gitco"nfig*',
-  '*>*g/itconfig*',
-  '*>*gi/tconfig*',
-  '*>*gitc/onfig*',
-  '*>*gitco/nfig*',
-  '*>*g?tconfig*',
-  '*>*gi?config*',
-  '*>*gitc?nfig*',
-  '*>*gitco?fig*',
-  '*>*gitconf?g*',
-  '*>*gitconfi?*',
-];
-
 // Reject any `>` appearing before `--input - ... <<`, closing redirects placed
 // before `--input -` on `glab api` commands as well as attempts to spoof an
 // allowed `--input - << 'EOF'\n` header inside a heredoc body after a command-
@@ -645,11 +621,15 @@ const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = ['*>*--input -*<
 
 // The policy denies the edit tool, so a review session writes no file. An output
 // redirect on an allow-listed command is the one write form a pattern can name,
-// and it is refused for every command the policy allows. Heredoc publication
-// commands are re-allowed afterward only when carrying `--input -` and `<<`.
-const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_ALLOWED_COMMANDS.map(
-  command => `${command} *>*`
-);
+// and it is refused for every command the policy allows (including no-space
+// redirects attached to wildcard-ending `gh api` / `glab api` entries). Heredoc
+// publication commands are re-allowed afterward only with an immediate newline
+// after the `EOF` delimiter.
+const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = [
+  ...CODE_REVIEW_ALLOWED_COMMANDS.map(command => `${command} *>*`),
+  'gh api *>*',
+  'glab api *>*',
+];
 
 const CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(
   subcommand => `git ${subcommand} *>*`
@@ -1146,9 +1126,9 @@ export function getCommandGuardPolicy(
       ],
       // The read set and exact heredoc publication forms are installed after
       // the git, write-flag, and redirect denials, so legitimate review heredoc
-      // bodies mentioning prose like `rm -f` or `--force` stay allowed. All
-      // read-option, git-redirect, heredoc path-injection, inline-redirect, and
-      // `.git`/gitconfig target denials are installed after them so they always
+      // bodies mentioning prose like `rm -f`, `--force`, `.get(`, or `.git/`
+      // stay allowed. All read-option, git-redirect, heredoc path-injection,
+      // and inline-redirect denials are installed after them so they always
       // win.
       allowedAfterDenied: [
         ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
@@ -1162,7 +1142,6 @@ export function getCommandGuardPolicy(
         ...CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS,
         ...CODE_REVIEW_GH_API_HEREDOC_PATH_INJECTION_DENIED_PATTERNS,
         ...CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS,
-        ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
       ],
     };
   }

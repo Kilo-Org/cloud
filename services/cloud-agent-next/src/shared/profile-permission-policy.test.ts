@@ -3,6 +3,7 @@ import { buildBuiltinAgentEntries } from './runtime-profile-config.js';
 import { RuntimeBuiltinAgentsSchema } from './runtime-profile.js';
 import {
   buildCommandGuardBashPermissions,
+  getCommandGuardPermissions,
   getCommandGuardPolicy,
 } from '../session/command-guard.js';
 import {
@@ -771,6 +772,25 @@ describe('narrowProfilePermission', () => {
       'ask'
     );
 
+    // Trailing catch-all allow after an earlier denial: Pass 2 must keep
+    // `'*': 'ask'` so unmentioned tools never widen back to `'allow'`.
+    const trailingWildcardAllow: PermissionMap = { edit: 'deny', '*': 'allow' };
+    const composedTrailingAllow = narrowProfilePermission(
+      trailingWildcardAllow,
+      'ask'
+    ) as PermissionMap;
+    expect(resolveWithToolGlobs(trailingWildcardAllow, composedTrailingAllow, 'read', 'a.ts')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(trailingWildcardAllow, composedTrailingAllow, 'edit', 'a.ts')).toBe(
+      'ask'
+    );
+
+    const trailingWildcardWithDeny: PermissionMap = {
+      edit: 'deny',
+      '*': { '*': 'allow', 'rm *': 'deny' },
+    };
+
     // Narrowing must be strictly idempotent across repeated application
     // (`registration.ts` + `runtime-profile.ts`).
     for (const session of [
@@ -779,6 +799,8 @@ describe('narrowProfilePermission', () => {
       { bash: { '*': 'deny' } } as PermissionMap,
       wildcardDenyFirst,
       wildcardDenyLast,
+      trailingWildcardAllow,
+      trailingWildcardWithDeny,
       globDenySession,
       partialWildcardSession,
       partialOverrideSession,
@@ -787,6 +809,22 @@ describe('narrowProfilePermission', () => {
       const pass2 = narrowProfilePermission(session, pass1) as PermissionMap;
       expect(pass2).toEqual(pass1);
     }
+  });
+
+  it('never allows a wildcard tool map with allow rules to widen session asks or denials', () => {
+    const session: PermissionMap = {
+      edit: 'deny',
+      webfetch: 'ask',
+      bash: { '*': 'allow', 'git push': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      '*': { dummy: 'ask', '*': 'allow' },
+      edit: 'deny',
+    }) as PermissionMap;
+    expect(composed).toEqual({ edit: 'deny' });
+    expect(resolveWithToolGlobs(session, composed, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(session, composed, 'webfetch', 'https://x')).toBe('ask');
+    expect(resolveWithToolGlobs(session, composed, 'bash', 'git push')).toBe('ask');
   });
 
   it('composes per-tool flat ask against session pattern maps that retain non-denied commands', () => {
@@ -805,6 +843,34 @@ describe('narrowProfilePermission', () => {
     }) as PermissionMap;
     expect(resolve(partialDenySession, composedPartialBash, 'bash', 'ls')).toBe('ask');
     expect(resolve(partialDenySession, composedPartialBash, 'bash', 'rm -rf /')).toBe('deny');
+
+    // Real code-review bash policy uses `allowedAfterDenied` for git reads and
+    // heredoc publication; per-tool `{ bash: 'ask' }` must preserve those as
+    // `'ask'` rather than flipping them to `'deny'`.
+    const realCodeReviewSession = getCommandGuardPermissions(
+      getCommandGuardPolicy('code-review', 'github')!,
+      '/workspace'
+    );
+    const composedRealBash = narrowProfilePermission(realCodeReviewSession, {
+      bash: 'ask',
+    }) as PermissionMap;
+    const heredocReview =
+      'gh api repos/o/r/pulls/7/reviews --input - << \'EOF\'\n{"body":"> finding"}\nEOF';
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git diff')).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git status')).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', heredocReview)).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(
+      resolve(realCodeReviewSession, composedRealBash, 'bash', 'git diff --output=/tmp/x')
+    ).toBe('deny');
+    expect(narrowProfilePermission(realCodeReviewSession, composedRealBash)).toEqual(
+      composedRealBash
+    );
 
     // A tool completely denied by the session stays dropped so the session deny governs.
     expect(narrowProfilePermission({ edit: 'deny' }, { edit: 'ask' })).toBeUndefined();
@@ -1066,6 +1132,50 @@ describe('narrowProfileAgents', () => {
       'deny'
     );
     expect(resolveWithToolGlobs(reviewSession, permission!, 'read', 'a.ts')).toBe('ask');
+
+    // Full 2-pass idempotency against the real code-review and
+    // security-remediation command-guard permission maps without exhausting NFA
+    // work budgets or flipping `allowedAfterDenied` rules to `'deny'`.
+    const codeReviewFull = getCommandGuardPermissions(
+      getCommandGuardPolicy('code-review', 'github')!,
+      '/workspace'
+    );
+    const crPass1 = narrowProfileAgents(codeReviewFull, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const crPass2 = narrowProfileAgents(codeReviewFull, crPass1);
+    const crPerm = crPass2[0]?.config.permission as PermissionMap;
+    expect(crPerm).toEqual(crPass1[0]?.config.permission);
+    const heredocReview =
+      'gh api repos/o/r/pulls/7/reviews --input - << \'EOF\'\n{"body":"> finding"}\nEOF';
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git diff')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git log --oneline')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git status')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', heredocReview)).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'rg --pre sh src')).toBe('deny');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'edit', 'src/a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'todowrite', 'x')).toBe('ask');
+
+    const secRemFull = getCommandGuardPermissions(
+      getCommandGuardPolicy('security-remediation', 'github')!,
+      '/workspace'
+    );
+    const srPass1 = narrowProfileAgents(secRemFull, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const srPass2 = narrowProfileAgents(secRemFull, srPass1);
+    const srPerm = srPass2[0]?.config.permission as PermissionMap;
+    expect(srPerm).toEqual(srPass1[0]?.config.permission);
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git push origin main')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git push --force origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git switch -c fix/a')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'edit', 'src/a.ts')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'edit', '.git/config')).toBe('deny');
   });
 
   it('returns the agents unchanged for a session without a policy', () => {

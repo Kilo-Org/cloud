@@ -180,30 +180,30 @@ describe('identity generation fencing', () => {
     let webCalls = 0;
     let o11yCalls = 0;
 
+    const seenRecoveryAuth: (string | null)[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
       const request = JSON.parse(init?.body as string) as MintRequest;
+      const auth = new Headers(init?.headers).get('Authorization');
       const audience = request.tokens[0]?.audience;
 
+      if (auth === 'Bearer fresh-identity') {
+        seenRecoveryAuth.push(auth);
+        return Response.json(issued(request, audience === 'web' ? 'fresh-retry' : 'fresh'));
+      }
       if (audience === 'web') {
         webCalls += 1;
         if (webCalls === 1) return Response.json(issued(request, 'initial'));
-        if (webCalls === 2) {
-          webRenewalStarted.resolve();
-          await webRefusal.promise;
-          return Response.json({ status: 'identity_rejected' }, { status: 401 });
-        }
-        return Response.json(issued(request, 'fresh-retry'));
+        webRenewalStarted.resolve();
+        await webRefusal.promise;
+        return Response.json({ status: 'identity_rejected' }, { status: 401 });
       }
       if (audience === 'usage-ingest') {
         return Response.json(issued(request, 'initial'));
       }
       o11yCalls += 1;
-      if (o11yCalls === 1) {
-        o11yStarted.resolve();
-        await o11yStaleAnswer.promise;
-        return Response.json(issued(request, 'stale-higher-id'));
-      }
-      return Response.json(issued(request, 'fresh-o11y'));
+      o11yStarted.resolve();
+      await o11yStaleAnswer.promise;
+      return Response.json(issued(request, 'stale-higher-id'));
     });
 
     const tokens = createHttpServiceTokens({
@@ -262,10 +262,15 @@ describe('identity generation fencing', () => {
         status: 'token',
         token: 'web:sts.canary#fresh-retry',
       });
+      expect(tokens.getHeld(INGEST)).toEqual({
+        status: 'token',
+        token: 'usage-ingest:sts.canary#fresh',
+      });
       expect(tokens.getHeld(O11Y)).toEqual({
         status: 'token',
-        token: 'o11y:sts.canary#fresh-o11y',
+        token: 'o11y:sts.canary#fresh',
       });
+      expect(seenRecoveryAuth).toEqual(['Bearer fresh-identity', 'Bearer fresh-identity']);
     } finally {
       webRefusal.resolve();
       o11yStaleAnswer.resolve();

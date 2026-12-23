@@ -757,6 +757,9 @@ async function requestBundle(
     case 'denied':
       return { outcome: { kind: 'denied', reason: result.reason }, generation };
     case 'unavailable':
-      return { outcome: { kind: 'unavailable', result, httpStatus: answer.httpStatus }, generation };
+      return {
+        outcome: { kind: 'unavailable', result, httpStatus: answer.httpStatus },
+        generation,
+      };
   }
 }

@@ -2,8 +2,9 @@ import { agent_configs } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY } from '@/lib/code-reviews/action-required-shared';
+import type { Owner } from '@/lib/owner';
 
-export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
+export type AgentConfigOwner = Owner;
 
 /**
  * The canonical per-owner agent-config advisory lock key. Every writer that

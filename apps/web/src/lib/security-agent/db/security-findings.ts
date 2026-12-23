@@ -38,10 +38,9 @@ import type {
   SecuritySeverity,
   ParsedSecurityFinding,
 } from '../core/types';
+import type { Owner } from '@/lib/owner';
 
 type SecurityFindingStatusFilter = SecurityFindingStatus | 'closed';
-
-type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
 function toOwner(owner: SecurityReviewOwner): Owner {
   if ('organizationId' in owner && owner.organizationId) {

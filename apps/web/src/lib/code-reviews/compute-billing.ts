@@ -10,8 +10,9 @@ import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ } from '@kilocode/sts-contracts';
 import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
+import type { Owner } from '@/lib/owner';
 
-type BillingOwner = { type: 'user' | 'org'; id: string };
+type BillingOwner = Owner;
 
 const codeReviewBillingStatusSchema = z.object({
   enabled: z.boolean(),

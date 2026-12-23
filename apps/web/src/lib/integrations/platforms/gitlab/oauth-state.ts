@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { createOwnerSchema } from '@/lib/owner';
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 
@@ -17,10 +18,10 @@ function isHttpsInstanceUrl(value: string): boolean {
 }
 
 const GitLabOAuthStatePayloadSchema = z.object({
-  owner: z.discriminatedUnion('type', [
-    z.object({ type: z.literal('user'), id: z.string().min(1) }),
-    z.object({ type: z.literal('org'), id: z.string().min(1) }),
-  ]),
+  owner: createOwnerSchema({
+    userId: z.string().min(1),
+    orgId: z.string().min(1),
+  }),
   instanceUrl: z.string().url().refine(isHttpsInstanceUrl).optional(),
   customCredentialsRef: z.string().min(1).optional(),
   returnTo: z

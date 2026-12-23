@@ -79,6 +79,7 @@ import {
   countEligibleForAutoDismiss,
 } from '@/lib/security-agent/services/auto-dismiss-service';
 import type { SecurityReviewOwner } from '@/lib/security-agent/core/types';
+import type { Owner as CanonicalOwner } from '@/lib/owner';
 import {
   operation_ledgers,
   organizations,
@@ -167,7 +168,7 @@ import {
   type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 
-type Owner = { type: 'user' | 'org'; id: string; userId: string };
+type Owner = CanonicalOwner & { userId: string };
 
 type Integration = Awaited<ReturnType<typeof getIntegrationForOwner>> | null;
 

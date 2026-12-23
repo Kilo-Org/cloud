@@ -1,4 +1,6 @@
+import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { resolveEffectiveModel, selectedModelFromReviewSources } from './model-selection';
+import { DEFAULT_CODE_REVIEW_MODEL } from './constants';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 
 const FALLBACK = 'anthropic/claude-sonnet-4.6';
@@ -121,6 +123,16 @@ describe('resolveEffectiveModel', () => {
 });
 
 describe('selectedModelFromReviewSources', () => {
+  it('falls back to the canonical default model when the config has no model', () => {
+    expect(
+      selectedModelFromReviewSources({
+        persistedModel: null,
+        repoFullName: 'acme/api',
+        config: baseConfig(undefined, { model_slug: '' }),
+      })
+    ).toBe(PRIMARY_DEFAULT_MODEL);
+    expect(DEFAULT_CODE_REVIEW_MODEL).toBe(PRIMARY_DEFAULT_MODEL);
+  });
   it('prefers a persisted review model', () => {
     expect(
       selectedModelFromReviewSources({

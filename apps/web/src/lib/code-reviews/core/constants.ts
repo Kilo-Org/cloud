@@ -1,4 +1,6 @@
-export const DEFAULT_CODE_REVIEW_MODEL = 'anthropic/claude-sonnet-4.6';
+import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
+
+export const DEFAULT_CODE_REVIEW_MODEL = PRIMARY_DEFAULT_MODEL;
 
 export const DEFAULT_CODE_REVIEW_MODE = 'code' as const;
 

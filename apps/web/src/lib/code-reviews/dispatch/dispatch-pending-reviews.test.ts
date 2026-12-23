@@ -3372,8 +3372,15 @@ describe('tryDispatchPendingReviews', () => {
     const timestamp = minutesAgo(1);
     const owner = { type: 'org', id: testOrganizationId } satisfies ReviewOwner;
     // A funded organization proves the reconnect requirement decides the review,
-    // not the balance.
+    // not the balance. The review explicitly uses a Claude model so the default
+    // model choice cannot bypass the Claude billing check.
     await setTestOrganizationBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      id: 'test-claude-reconnect-config',
+      config: { model_slug: 'anthropic/claude-sonnet-4.6' },
+      is_enabled: true,
+      runtime_state: {},
+    });
     mockGetIntegrationById.mockResolvedValue({
       id: organizationIntegrationId,
       platform: 'github',

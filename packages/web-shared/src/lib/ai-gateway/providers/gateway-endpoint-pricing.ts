@@ -79,6 +79,13 @@ export async function getVercelModelForPricing(
   resolvedModelId: string
 ): Promise<GatewayModelWithEndpoints | undefined> {
   if (await isFreeModel(resolvedModelId)) return undefined;
+  return getMappedVercelModel(vercel, resolvedModelId);
+}
+
+export function getMappedVercelModel(
+  vercel: VercelPricingMetadata,
+  resolvedModelId: string
+): GatewayModelWithEndpoints | undefined {
   const vercelModelId = mapResolvedModelIdToVercel(resolvedModelId, vercel.overrides);
   return Object.hasOwn(vercel.models, vercelModelId) ? vercel.models[vercelModelId] : undefined;
 }

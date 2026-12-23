@@ -67,6 +67,7 @@ import {
   retirementDate,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import {
+  getMappedVercelModel,
   getProviderDisplayPricing,
   getVercelModelForPricing,
   isVercelEndpointOfProvider,
@@ -197,7 +198,7 @@ export async function pickerModelPricing(
 
 type PickerModelDetails = {
   pricing: OpenRouterCatalogModel['pricing'];
-  defaultVercel?: GatewayModelWithEndpoints;
+  limits?: Pick<Endpoint, 'context_length' | 'max_completion_tokens'>;
 };
 
 async function pickerModelDetails(
@@ -208,23 +209,32 @@ async function pickerModelDetails(
   mode: PricingMode
 ): Promise<PickerModelDetails> {
   const preferred = resolvePreferredProviderOrder(preferredProviderOrderConfig, model.id);
-  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const openRouterModel = endpointsMetadata[model.id];
   const endpoints = openRouterModel?.endpoints ?? [];
   if (mode === 'shortContext') {
     // Vercel may only quote token rates. Keep the catalog's prices for omitted fields.
     const catalogPricing = getEndpointPricing(model.pricing, mode) ?? model.pricing;
-    const [routing, ignored] = await Promise.all([
+    const vercelModel = getMappedVercelModel(vercel, model.id);
+    const [routing, ignored, free] = await Promise.all([
       getRuntimeGatewayRoutingConfig(),
       getByokOnlyProviders(model.id, false),
+      isFreeModel(model.id),
     ]);
-    const defaultVercel =
+    const eligibleVercel =
       vercelModel?.type === 'language' &&
       (!openRouterModel || !routing.vercelOptOutModels.has(model.id)) &&
       (!ignored.length ||
         vercelModel.endpoints.some(e => !ignored.some(id => isVercelEndpointOfProvider(e, id))))
         ? vercelModel
         : undefined;
+    // Free IDs can route to a paid Vercel model without inheriting its prices.
+    const limits = pickerModelLimits(
+      endpoints,
+      eligibleVercel,
+      ignored,
+      model.supported_parameters?.includes('tools') ?? false
+    );
+    const defaultVercel = free ? undefined : eligibleVercel;
     for (const provider of preferred) {
       if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
       const vercelEndpoint = defaultVercel?.endpoints.find(e =>
@@ -239,21 +249,20 @@ async function pickerModelDetails(
         getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
         getEndpointPricing(servingEndpoint.pricing, mode) ??
         servingEndpoint.pricing;
-      return defaultVercel
-        ? { pricing: { ...catalogPricing, ...pricing }, defaultVercel }
-        : { pricing };
+      return { pricing: defaultVercel ? { ...catalogPricing, ...pricing } : pricing, limits };
     }
     if (defaultVercel?.pricing) {
       return {
         pricing: { ...catalogPricing, ...vercelCatalogPricing(defaultVercel.pricing) },
-        defaultVercel,
+        limits,
       };
     }
-    return { pricing: catalogPricing, defaultVercel };
+    return { pricing: catalogPricing, limits };
   }
 
   // Bounded requests use OpenRouter and need the original route's long-context rates, not
   // the default gateway's advertised price. Keep their admission and max_price policy separate.
+  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const preferredProvider = preferred.at(0);
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
@@ -274,14 +283,58 @@ async function pickerModelDetails(
   return { pricing };
 }
 
-// Clients use these as request budgets. OpenRouter's top endpoint can have a much
-// smaller limit than the gateway that actually serves the model.
-function pickerModelLimits(vercel?: GatewayModelWithEndpoints) {
-  const context = vercel?.context_window;
-  const output = vercel?.max_tokens;
+function endpointMaxima(
+  endpoints: readonly Endpoint[],
+  gateway: 'openrouter' | 'vercel',
+  requiresTools: boolean,
+  isIgnored: (endpoint: Endpoint) => boolean
+) {
+  let context = 0;
+  let output = 0;
+  for (const endpoint of endpoints) {
+    // Vercel still routes status 1 endpoints with a scheduled deprecation.
+    if (
+      endpoint.status !== undefined &&
+      endpoint.status !== 0 &&
+      !(gateway === 'vercel' && endpoint.status === 1)
+    )
+      continue;
+    if (
+      gateway === 'openrouter' &&
+      (endpoint.tag?.endsWith('/flex') || endpoint.tag?.endsWith('/priority'))
+    )
+      continue;
+    if ((requiresTools && endpoint.supports_tools === false) || isIgnored(endpoint)) continue;
+    context = Math.max(context, endpoint.context_length ?? 0);
+    output = Math.max(output, endpoint.max_completion_tokens ?? 0);
+  }
+  return { context, output };
+}
+
+// A single small endpoint shouldn't cap its gateway, and one gateway alone shouldn't
+// raise the budget above what the other can serve. Zero means no usable observation.
+function sharedLimit(openRouter: number, vercel = 0) {
+  if (openRouter > 0 && vercel > 0) return Math.min(openRouter, vercel);
+  return Math.max(openRouter, vercel);
+}
+
+function pickerModelLimits(
+  endpoints: readonly Endpoint[],
+  vercel: GatewayModelWithEndpoints | undefined,
+  ignored: readonly string[],
+  requiresTools: boolean
+) {
+  const openRouterMax = endpointMaxima(endpoints, 'openrouter', requiresTools, endpoint =>
+    ignored.includes(normalizeInferenceProviderId(endpoint.tag ?? endpoint.provider_name ?? ''))
+  );
+  const vercelMax = endpointMaxima(vercel?.endpoints ?? [], 'vercel', requiresTools, endpoint =>
+    ignored.some(id => isVercelEndpointOfProvider(endpoint, id))
+  );
+  const context = sharedLimit(openRouterMax.context, vercelMax.context || vercel?.context_window);
+  const output = sharedLimit(openRouterMax.output, vercelMax.output || vercel?.max_tokens);
   return {
-    ...(context && context > 0 && { context_length: context }),
-    ...(output && output > 0 && { max_completion_tokens: output }),
+    ...(context > 0 && { context_length: context }),
+    ...(output > 0 && { max_completion_tokens: output }),
   };
 }
 
@@ -420,12 +473,18 @@ async function listCatalogModels(
     .map((model): OpenRouterCatalogModel => {
       const target = model.alias_target ? detailsById.get(model.alias_target) : undefined;
       const details = target ?? detailsById.get(model.id);
-      const limits = pickerModelLimits(details?.defaultVercel);
+      const limits = details?.limits;
+      const context = limits?.context_length ?? model.context_length;
+      const topProvider = { ...model.top_provider, ...limits };
+      // The two limits can come from different gateways or model-level fallbacks.
+      if (context > 0 && topProvider.max_completion_tokens != null) {
+        topProvider.max_completion_tokens = Math.min(topProvider.max_completion_tokens, context);
+      }
       return {
         ...model,
         pricing: details?.pricing ?? model.pricing,
-        context_length: limits.context_length ?? model.context_length,
-        top_provider: { ...model.top_provider, ...limits },
+        context_length: context,
+        top_provider: topProvider,
       };
     })
     .concat(autoModels)

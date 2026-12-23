@@ -47,7 +47,7 @@ export function ModelDetailsDialog({
   infoModel: ModelRow | null;
   infoBaseModel: {
     description: string;
-    context_length: number;
+    context_length: number | null;
     author: string;
     input_modalities: string[];
     output_modalities: string[];
@@ -93,7 +93,7 @@ export function ModelDetailsDialog({
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">Context length</span>
                   <span className="font-medium">
-                    {infoBaseModel.context_length.toLocaleString()}
+                    {infoBaseModel.context_length?.toLocaleString() ?? '—'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-3">

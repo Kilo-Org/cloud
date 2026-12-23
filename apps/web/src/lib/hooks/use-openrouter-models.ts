@@ -16,9 +16,10 @@ import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 const NO_PROVIDERS: NormalizedProvider[] = [];
 
-export function useOpenRouterModels() {
+export function useOpenRouterModels(enabled = true) {
   return useQuery<OpenRouterModelsResponse>({
     queryKey: ['openrouter-models'],
+    enabled,
     queryFn: async (): Promise<OpenRouterModelsResponse> => {
       const response = await fetch('/api/openrouter/models');
       if (!response.ok) {

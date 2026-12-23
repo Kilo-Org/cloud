@@ -10,6 +10,7 @@ const mockUseOrganizationWithMembers = jest.fn();
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockActiveTab = 'models';
+let mockCatalog: { id: string; context_length: number }[] | undefined;
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
@@ -26,8 +27,11 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useUpdateOrganizationSettings: () => ({ isPending: false, mutateAsync: jest.fn() }),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
+  useOpenRouterModels: (enabled: boolean) => ({
+    data: enabled ? { data: mockCatalog } : undefined,
+  }),
   useOpenRouterModelsAndProviders: () => ({
-    models: [],
+    models: mockCatalog ? [{ slug: 'vendor/model', name: 'Model', context_length: 4096 }] : [],
     providers: [],
     isLoading: false,
     refetch: jest.fn(),
@@ -46,7 +50,7 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       initialProviderAllowList: [],
       modelSearch: '',
       modelSelectedOnly: false,
-      infoModelId: null,
+      infoModelId: mockCatalog ? 'vendor/model' : null,
       providerSearch: '',
       enabledProvidersOnly: false,
       providerTrainsFilter: 'all',
@@ -175,8 +179,18 @@ jest.mock('./ProvidersTab', () => ({
     createElement('output', { 'data-tab': 'providers', 'data-canedit': String(canEdit) }),
 }));
 jest.mock('./ModelDetailsDialog', () => ({
-  ModelDetailsDialog: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-dialog': 'model', 'data-canedit': String(canEdit) }),
+  ModelDetailsDialog: ({
+    canEdit,
+    infoBaseModel,
+  }: {
+    canEdit: boolean;
+    infoBaseModel: { context_length: number | null } | null;
+  }) =>
+    createElement('output', {
+      'data-dialog': 'model',
+      'data-canedit': String(canEdit),
+      'data-context': infoBaseModel?.context_length ?? 'unknown',
+    }),
 }));
 jest.mock('./ProviderDetailsDialog', () => ({
   ProviderDetailsDialog: ({ canEdit }: { canEdit: boolean }) =>
@@ -235,6 +249,7 @@ beforeEach(() => {
   mockIsKiloAdmin = false;
   mockAssumedRole = null;
   mockActiveTab = 'models';
+  mockCatalog = undefined;
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
@@ -254,6 +269,22 @@ function renderPage(
     })
   );
 }
+
+describe('model details context window', () => {
+  const free = { id: 'vendor/model:free', context_length: 32_000 };
+  const standard = { id: 'vendor/model', context_length: 128_000 };
+  const other = { id: 'vendor/model:exacto', context_length: 64_000 };
+
+  it.each([
+    { catalog: [free, standard], expected: '128000' },
+    { catalog: [free], expected: '32000' },
+    { catalog: [free, other], expected: 'unknown' },
+    { catalog: [], expected: 'unknown' },
+  ])('uses catalog limits instead of the first provider for $catalog', ({ catalog, expected }) => {
+    mockCatalog = catalog;
+    expect(renderPage()).toContain(`data-context="${expected}"`);
+  });
+});
 
 describe('OrganizationProvidersAndModelsPage effective role gates', () => {
   it.each([

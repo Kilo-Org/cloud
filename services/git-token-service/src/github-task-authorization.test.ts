@@ -212,6 +212,35 @@ describe('connected identity isolation for organization worktrees', () => {
     }
   );
 
+  it('does not mint an installation-wide token for owner-read or granted-repository checks', async () => {
+    const identity = {
+      ...auth,
+      source: 'installation' as const,
+      githubToken: 'current-repository-token',
+    };
+    const requests: GitHubTaskRequest[] = [
+      { method: 'GET', url: 'https://api.github.com/orgs/acme/repos' },
+      { method: 'GET', url: 'https://api.github.com/users/acme/repos' },
+      {
+        method: 'POST',
+        url: 'https://api.github.com/graphql',
+        contentType: 'application/json',
+        body: new TextEncoder().encode(
+          JSON.stringify({
+            query:
+              'query { organization(login:"acme") { repositories(first:10) { nodes { name } } } repository(owner:"acme",name:"current") { object(expression:"HEAD:file") { ... on Blob { text } } } }',
+          })
+        ),
+      },
+      { method: 'GET', url: 'https://api.github.com/repos/acme/current/contents/file' },
+    ];
+    for (const request of requests) {
+      expect(await credential(request, identity)).toBe('current-repository-token');
+    }
+    expect(tokens.getToken).not.toHaveBeenCalled();
+    expect(tokens.getTokenForRepositoryIds).not.toHaveBeenCalled();
+  });
+
   it('uses the same installation for sibling reads and narrows the forwarded credential by IDs', async () => {
     const identity = {
       ...auth,

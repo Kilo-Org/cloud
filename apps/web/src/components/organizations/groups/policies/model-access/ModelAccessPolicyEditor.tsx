@@ -10,6 +10,10 @@ import {
   buildModelProvidersIndex,
   sortUniqueStrings,
 } from '@/components/organizations/providers-and-models/allowLists.domain';
+import {
+  kiloByokOnlyOfferings,
+  NO_KILO_BYOK_ONLY_OFFERINGS,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import {
   providerLocations,
@@ -38,6 +42,12 @@ export function ModelAccessPolicyEditor({
       organizationId,
       policyType: 'model_access',
     })
+  );
+  const { data: gateway } = useQuery(
+    trpc.organizations.settings.getGatewaySettings.queryOptions({ organizationId })
+  );
+  const { data: byokRules } = useQuery(
+    trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
   const editorData =
     editorDataQuery.data?.policyType === 'model_access' ? editorDataQuery.data : undefined;
@@ -96,7 +106,15 @@ export function ModelAccessPolicyEditor({
     });
   }, [modelRows, modelSearch, selectedModels, selectedModelsOnly]);
 
-  const providerRows = useMemo(() => buildProviderRows(providers), [providers]);
+  const providerRows = useMemo(
+    () =>
+      buildProviderRows(
+        providers,
+        undefined,
+        byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS
+      ),
+    [byokRules, providers]
+  );
 
   const locationOptions = useMemo(
     () => sortedCountries(providerRows.flatMap(providerLocations)),
@@ -204,6 +222,7 @@ export function ModelAccessPolicyEditor({
           </TabsContent>
           <TabsContent value="providers" className="mt-4">
             <ProvidersTab
+              showOpenRouterRequired={gateway?.available === true}
               scope="group"
               showDetails={false}
               isLoading={false}

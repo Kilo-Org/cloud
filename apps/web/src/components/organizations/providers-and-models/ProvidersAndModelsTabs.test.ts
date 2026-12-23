@@ -13,16 +13,26 @@ import type { ModelRow, ProviderRow } from './providersAndModels.types';
 jest.mock('@/components/organizations/LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/models/CollapsibleFilterSection', () => ({
-  CollapsibleFilterSection: ({ children }: { children: React.ReactNode }) => children,
+jest.mock('@/components/ui/popover', () => ({
+  Popover: ({ children }: { children: React.ReactNode }) => children,
+  PopoverContent: ({ children }: { children: React.ReactNode }) => children,
+  PopoverTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/ui/select', () => ({
-  Select: ({ children }: { children: React.ReactNode }) => children,
-  SelectContent: ({ children }: { children: React.ReactNode }) => children,
-  SelectItem: ({ children }: { children: React.ReactNode }) => children,
-  SelectTrigger: ({ children }: { children: React.ReactNode }) => children,
-  SelectValue: () => null,
-}));
+jest.mock('@/components/ui/select', () => {
+  const { createContext, createElement, useContext } = jest.requireActual<typeof React>('react');
+  const Change = createContext<(value: string) => void>(() => undefined);
+  return {
+    Select: (props: { children: React.ReactNode; onValueChange: (value: string) => void }) =>
+      createElement(Change.Provider, { value: props.onValueChange }, props.children),
+    SelectContent: ({ children }: { children: React.ReactNode }) => children,
+    SelectItem: function SelectItem(props: { children: React.ReactNode; value: string }) {
+      const change = useContext(Change);
+      return createElement('button', { onClick: () => change(props.value) }, props.children);
+    },
+    SelectTrigger: ({ children }: { children: React.ReactNode }) => children,
+    SelectValue: () => null,
+  };
+});
 jest.mock('@/components/ui/tabs', () => ({
   Tabs: ({ children }: { children: React.ReactNode }) => children,
   TabsContent: ({ children }: { children: React.ReactNode }) => children,
@@ -30,10 +40,14 @@ jest.mock('@/components/ui/tabs', () => ({
   TabsTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({
+  useQuery: ({ query }: { query: string }) => ({
     isLoading: false,
     isError: false,
-    data: { policyType: 'model_access', catalog: { providers: mockProviders } },
+    data: {
+      editor: { policyType: 'model_access', catalog: { providers: mockProviders } },
+      gateway: { available: true },
+      byokRules: { rules: [] },
+    }[query],
   }),
 }));
 
@@ -48,7 +62,13 @@ const defaultProviders = [
 let mockProviders = defaultProviders;
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
-    organizations: { groups: { getPolicyEditorData: { queryOptions: () => ({}) } } },
+    organizations: {
+      groups: { getPolicyEditorData: { queryOptions: () => ({ query: 'editor' }) } },
+      settings: {
+        getGatewaySettings: { queryOptions: () => ({ query: 'gateway' }) },
+        getKiloByokOnlyProviderRules: { queryOptions: () => ({ query: 'byokRules' }) },
+      },
+    },
   }),
 }));
 
@@ -264,7 +284,11 @@ describe('providers and models tabs', () => {
     expect(labels.map(label => label.textContent)).toEqual(
       expect.arrayContaining(['Global', 'Unknown'])
     );
-    click(china);
+    const checkbox = china.querySelector('input');
+    if (!checkbox) throw new Error('China checkbox missing');
+    // linkedom does not toggle a clicked checkbox.
+    checkbox.setAttribute('checked', '');
+    click(checkbox);
     expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith(['CN']);
   });
 
@@ -320,6 +344,44 @@ describe('providers and models tabs', () => {
     expect(rows[1].querySelector('[aria-label="OpenRouter required"]')).toBeNull();
     expect(rows[0].textContent).not.toContain('no enabled provider offers this model');
     expect(rows[1].textContent).toContain('no enabled provider offers this model');
+  });
+
+  it('clears every provider filter, and offers it only while one is active', () => {
+    const props = providerProps({ providerLocationsFilter: ['CN'] });
+    const container = mount(createElement(ProvidersTab, props));
+    click(button(container, 'Clear filters'));
+    expect(props.onProviderTrainsFilterChange).toHaveBeenCalledWith('all');
+    expect(props.onProviderRetainsPromptsFilterChange).toHaveBeenCalledWith('all');
+    expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith([]);
+    act(() => root?.render(createElement(ProvidersTab, providerProps())));
+    expect(container.textContent).not.toContain('Clear filters');
+  });
+
+  it('shows the OpenRouter requirement in the group policy provider list', () => {
+    const model = defaultProviders[0].models[0];
+    mockProviders = [
+      {
+        ...defaultProviders[0],
+        models: [{ ...model, endpoint: { openrouter_required: true } }],
+      },
+    ];
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+        },
+        onSave: jest.fn(),
+        onCancel: jest.fn(),
+      })
+    );
+    expect(
+      container.querySelectorAll('[aria-label="Providers"] [aria-label="OpenRouter required"]')
+    ).toHaveLength(1);
+    expect(
+      container.querySelector('[aria-label="Models"] [aria-label="OpenRouter required"]')
+    ).toBeNull();
   });
 
   it('does not show safety-only retention as ZDR', () => {

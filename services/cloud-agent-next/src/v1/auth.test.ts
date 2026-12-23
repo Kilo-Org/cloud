@@ -106,4 +106,50 @@ describe('the /v1 UTS trust sources', () => {
     expect(asked.some(call => call.method === 'jwks')).toBe(true);
     for (const call of asked) expect(call.options).toEqual(ASKED);
   });
+
+  it('preserves the gate invalid_token challenge on explicit 401 refusals', async () => {
+    const legacy = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.e30.c2ln`;
+    const resourceOrigin = resourceOriginOf(fixture.environment, 'cloud-agent-next');
+    expect(resourceOrigin).not.toBeNull();
+    const expectedChallenge = `Bearer error="invalid_token", resource_metadata="${resourceOrigin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}"`;
+    const cases = [
+      {
+        name: 'organization bot key',
+        authorization: `Bearer kilo_bot_${'a'.repeat(49)}`,
+        message: 'Organization bot keys are not accepted by the sandbox API',
+      },
+      {
+        name: 'legacy token',
+        authorization: `Bearer ${legacy}`,
+        message: 'Only UTS access tokens and personal access tokens are accepted',
+      },
+      {
+        name: 'PAT without a client address',
+        authorization: `Bearer ${createPatString()}`,
+        message: 'The request has no client address',
+      },
+      {
+        name: 'malformed authorization',
+        authorization: 'Basic not-a-bearer',
+        message: 'The credential is malformed',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const request = new Request('https://example.test/v1/me', {
+        headers: { authorization: testCase.authorization },
+      });
+      const failure = await authenticateV1(env, request, 'GET /v1/me').catch(
+        (error: unknown) => error
+      );
+      expect(failure, testCase.name).toBeInstanceOf(V1Failure);
+      if (!(failure instanceof V1Failure)) continue;
+      expect(failure.status, testCase.name).toBe(401);
+      expect(failure.code, testCase.name).toBe('unauthorized');
+      expect(failure.message, testCase.name).toBe(testCase.message);
+      expect(failure.response().headers.get('www-authenticate'), testCase.name).toBe(
+        expectedChallenge
+      );
+    }
+  });
 });

@@ -746,6 +746,78 @@ describe('worktreeGrant query and admission optimization', () => {
       worktreeGrant(store, environment, input, destination, source, null, undefined)
     ).resolves.toBeNull();
   });
+
+  it.each([
+    { name: 'exact', sid: (grantId: string) => grantId },
+    { name: 'uppercase', sid: (grantId: string) => grantId.toUpperCase() },
+  ])(
+    'refuses a worktree grant issue whose admission sid matches grantId ($name) without persisting or auditing',
+    async ({ sid }) => {
+      const { destination, input } = worktreeFixture();
+      const source = { id: sid(destination.grantId), issuedAt, kid };
+      state.source = source;
+      state.browserRow = browserRow();
+
+      const result = await worktreeGrant(
+        store,
+        environment,
+        input,
+        destination,
+        source,
+        null,
+        undefined
+      );
+
+      expect(result).toBeNull();
+      expect(state.worktreeStored).toBeUndefined();
+      expect(countQueries('insert', 'worktree_runtime_grants')).toBe(0);
+      expect(
+        state.queries.some(
+          query => query.kind === 'execute' && query.sqlText.includes('audit_events')
+        )
+      ).toBe(false);
+    }
+  );
+
+  it.each([
+    { name: 'exact', sid: (grantId: string) => grantId },
+    { name: 'uppercase', sid: (grantId: string) => grantId.toUpperCase() },
+  ])(
+    'refuses a worktree grant renew whose stored browser session matches grantId ($name) without auditing',
+    async ({ sid }) => {
+      const { destination, input } = worktreeFixture();
+      const source = { id: sid(destination.grantId), issuedAt, kid };
+      state.source = source;
+      state.browserRow = browserRow();
+      state.worktreeStored = {
+        browser_session_id: source.id,
+        accountId: ownerId,
+        orgId: null,
+        subjectIssuedAt: issuedAt.toISOString(),
+        subjectKid: kid,
+        destination,
+        live: true,
+        issued_at: 1000,
+        deadline: 5000,
+      };
+
+      const result = await worktreeGrant(
+        store,
+        environment,
+        { action: 'renew', binding: input.binding },
+        destination,
+        null,
+        null
+      );
+
+      expect(result).toBeNull();
+      expect(
+        state.queries.some(
+          query => query.kind === 'execute' && query.sqlText.includes('audit_events')
+        )
+      ).toBe(false);
+    }
+  );
 });
 
 describe('sidebarGrant query and admission optimization', () => {

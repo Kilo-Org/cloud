@@ -285,6 +285,13 @@ export function worktreeGrant(
   return store.transaction(async tx => {
     const { action, binding } = input;
     const { grantId, ownerId, organizationId } = destination;
+    if (
+      action === 'issue' &&
+      source !== null &&
+      source.id.toLowerCase() === grantId.toLowerCase()
+    ) {
+      return null;
+    }
     const key = eq(worktrees.id, grantId);
     const match = sql`${worktrees.binding} = ${JSON.stringify(binding)}::jsonb`;
     const subjectLock = advisoryLockSql('subject', sql`${ownerId}::text`, 'shared');
@@ -437,6 +444,9 @@ export function worktreeGrant(
       stored = row;
     }
     const storedDestination = WorktreeGrantDestinationSchema.parse(stored.destination);
+    if (storedDestination.grantId.toLowerCase() === stored.browser_session_id.toLowerCase()) {
+      return null;
+    }
     await writeAuditEvent(tx, {
       environment,
       type: 'ai.kilo.uts.token.issued',

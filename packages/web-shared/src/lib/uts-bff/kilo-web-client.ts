@@ -11,6 +11,7 @@ import {
   BrowserSessionMethodAddSchema,
   type BrowserSessionMethodAdd,
   BrowserSessionReadSchema,
+  type BrowserSessionRead,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
   type BrowserSessionTicket,
@@ -84,17 +85,7 @@ const OAuthErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/
 const SECONDS_PATTERN = /^\d{1,7}$/;
 
 /** The session fields every exchange and read answer carries. */
-export type BrowserSession = {
-  session_id: string;
-  subject: string;
-  auth_time: number;
-  amr: string[];
-  sso_connection?: string;
-  sso_organization?: string;
-  issued_at: number;
-  idle_expires_at: number;
-  expires_at: number;
-};
+export type BrowserSession = Omit<BrowserSessionRead, 'status'>;
 
 /**
  * Every answer of a call. Only `ok` holds a handle or a session; every other outcome carries codes,
@@ -261,19 +252,13 @@ function isUsableSession(session: BrowserSession): boolean {
 }
 
 function sessionOf(answer: BrowserSession): BrowserSession {
-  const { session_id, subject, auth_time, amr, sso_connection, sso_organization } = answer;
-  const { issued_at, idle_expires_at, expires_at } = answer;
-  return {
-    session_id,
-    subject,
-    auth_time,
-    amr,
-    ...(sso_connection === undefined ? {} : { sso_connection }),
-    ...(sso_organization === undefined ? {} : { sso_organization }),
-    issued_at,
-    idle_expires_at,
-    expires_at,
-  };
+  const session: Record<string, unknown> = {};
+  for (const key of Object.keys(BrowserSessionReadSchema.shape)) {
+    if (key === 'status') continue;
+    const value = answer[key as keyof BrowserSession];
+    if (value !== undefined) session[key] = value;
+  }
+  return session as unknown as BrowserSession;
 }
 
 /** The body as UTF-8 text, or null past `limit` bytes; the rest is never read. */

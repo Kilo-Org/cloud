@@ -517,42 +517,30 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
   // prompt, and a code-review session rejects every prompt, so a utility whose
   // only permitted forms cannot be written as a rule keeps no allow rule.
   // `sort` writes the file named by its output option, so that option is refused
-  // at each position it can take. The option is named with its separator, because
-  // a bare `-o` inside a file name is not an option.
-  'sort -o *',
-  'sort * -o *',
-  'sort -o\t*',
-  'sort * -o\t*',
-  // The option may take its file attached, as `-oconfig` and `-o\tconfig`.
-  'sort -o?*',
-  'sort * -o?*',
-  'sort --output*',
-  'sort * --output*',
+  // at each position it can take, with either separator. The option may take
+  // its file attached or separated, as `-oconfig`, `-o file`, and `-o\tconfig`.
+  // A rule ending in `*` already matches every attached and separated spelling.
+  'sort -o*',
+  'sort * -o*',
+  'sort -*o',
+  'sort * -*o',
+  'sort*\t-o*',
   // The only long option of `sort` that starts with `o` is `--output`, so the
   // abbreviation has exactly one meaning and a prefix is refused here.
-  'sort --o*',
-  'sort * --o*',
+  'sort* --o*',
+  'sort*\t--o*',
   'find *-exec*',
   'find *-ok*',
   'find *-delete*',
   'find *-fprint*',
   'find *-fls*',
-  'sort -o',
-  'sort -o*',
-  'sort -*o',
-  'sort --output',
-  'sort --output*',
-  'sort * -o',
-  'sort * -o*',
-  'sort * -*o',
-  'sort * --output',
-  'sort * --output*',
-  'sort*\t-o*',
-  'sort*\t--o*',
-  'sort*\t--output*',
   ...CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES.map(flag => `sort*${flag}$'*`),
   'sort *--compress-program*',
   'sort *--co*',
+  // A `--co`-prefixed option (`--compress-program` and its abbreviations) is
+  // refused after either separator, including a separator run after `sort`.
+  'sort* --co*',
+  'sort*\t--co*',
   ...[' ', '\t'].flatMap(sep => [
     ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `sort*${sep}${prefix}`),
     ...CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES.flatMap(flag => [
@@ -573,9 +561,7 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
     `sort*${sep}-*''*`,
     `sort*${sep}-*""*`,
     `sort*${sep}$*`,
-    ...optionSplitPrefixes(['--compress-program', '--output']).map(
-      prefix => `sort*${sep}${prefix}`
-    ),
+    ...["'", '"', '/', '$', '{'].map(suffix => `sort*${sep}--c${suffix}*`),
     ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `find*${sep}${prefix}`),
     ...["'-e*", '"-e*', "'-o*", '"-o*', "'-d*", '"-d*', "'-f*", '"-f*'].map(
       prefix => `find*${sep}${prefix}`
@@ -678,6 +664,17 @@ const CODE_REVIEW_GIT_READ_SUBCOMMANDS = [
 // `ext::` remote helper runs the command carried in its URL locally, and that
 // URL carries no option, so each read subcommand that takes a remote denies it.
 const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
+  // Every read subcommand shares the shell-expansion, brace-expansion,
+  // obfuscated-flag, and split-option denials. The `git` head already denies
+  // any command outside these read subcommands, so naming the shared forms
+  // once covers each read subcommand without duplicating them per subcommand.
+  ...embeddedExpansionDenies('git'),
+  ...[' ', '\t'].flatMap(sep => [
+    ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
+    ...optionSplitPrefixes(['--ext-diff', '--output', '--text', '--upload-pack']).map(
+      prefix => `git*${sep}${prefix}`
+    ),
+  ]),
   ...['fetch', 'pull'].flatMap(subcommand => [
     `git ${subcommand} *--upl*`,
     `git ${subcommand} *ext::*`,
@@ -691,25 +688,12 @@ const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
     `git ${subcommand} *{*:*,*}*`,
     `git ${subcommand} *{*,*:*}*`,
     `git ${subcommand} *$*`,
-    `git ${subcommand} *\`*`,
-    ...braceExpansionFlagDenies(`git ${subcommand}`),
-    ...[' ', '\t'].flatMap(sep => [
-      ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git ${subcommand}*${sep}${prefix}`),
-      ...optionSplitPrefixes(['--upload-pack']).map(prefix => `git ${subcommand}*${sep}${prefix}`),
-    ]),
   ]),
   ...['diff', 'log', 'show'].flatMap(subcommand => [
     `git ${subcommand} *--output*`,
     `git ${subcommand} *--ext-diff*`,
     `git ${subcommand} *--text*`,
-    ...embeddedExpansionDenies(`git ${subcommand}`),
-    ...[' ', '\t'].flatMap(sep => [
-      ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git ${subcommand}*${sep}${prefix}`),
-      `git ${subcommand}*${sep}$*`,
-      ...optionSplitPrefixes(['--ext-diff', '--output', '--text']).map(
-        prefix => `git ${subcommand}*${sep}${prefix}`
-      ),
-    ]),
+    ...[' ', '\t'].flatMap(sep => [`git ${subcommand}*${sep}$*`]),
   ]),
   ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}*/\n*`),
 ];
@@ -1355,28 +1339,25 @@ export function buildCommandGuardBashPermissions(
   if (commandGuardPolicy.defaultDeny) {
     bashPermissions['*'] = 'deny';
   }
-  for (const cmd of commandGuardPolicy.allowed) {
-    bashPermissions[cmd] = 'allow';
-    bashPermissions[`${cmd} *`] = 'allow';
-  }
+  // A rule ending in `*` already matches every command its optional-argument
+  // ` *` variant matches: the matcher compiles a trailing ` *` as `( .*)?`,
+  // which a trailing `*` already absorbs. Skipping the redundant entry halves
+  // the serialized map and keeps it below Linux's per-argument MAX_ARG_STRLEN
+  // limit when the permission JSON is passed through KILO_CONFIG_CONTENT.
+  const applyRule = (cmd: string, action: 'allow' | 'deny') => {
+    bashPermissions[cmd] = action;
+    if (!cmd.endsWith('*')) bashPermissions[`${cmd} *`] = action;
+  };
+  for (const cmd of commandGuardPolicy.allowed) applyRule(cmd, 'allow');
   for (const cmd of commandGuardPolicy.exactAllowed ?? []) {
     bashPermissions[cmd] = 'allow';
   }
-  for (const cmd of commandGuardPolicy.denied) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
+  for (const cmd of commandGuardPolicy.denied) applyRule(cmd, 'deny');
   for (const cmd of commandGuardPolicy.allowedAfterDenied ?? []) {
     bashPermissions[cmd] = 'allow';
   }
-  for (const cmd of commandGuardPolicy.deniedAfterAllowedOverrides ?? []) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
-  for (const cmd of commandGuardPolicy.terminalDenied ?? []) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
+  for (const cmd of commandGuardPolicy.deniedAfterAllowedOverrides ?? []) applyRule(cmd, 'deny');
+  for (const cmd of commandGuardPolicy.terminalDenied ?? []) applyRule(cmd, 'deny');
   return bashPermissions;
 }
 

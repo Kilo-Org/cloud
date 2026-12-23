@@ -66,8 +66,23 @@ describe('SharedSessionPage', () => {
         info: { id: 'ses_1' },
         messages: [
           {
-            info: { id: 'msg_1', role: 'user', time: { created: 1 } },
-            parts: [{ id: 'p1', type: 'text', text: 'hello' }],
+            info: {
+              id: 'msg_1',
+              sessionID: 'ses_1',
+              role: 'user',
+              time: { created: 1 },
+              agent: 'build',
+              model: { providerID: 'anthropic', modelID: 'claude' },
+            },
+            parts: [
+              {
+                id: 'prt_1',
+                sessionID: 'ses_1',
+                messageID: 'msg_1',
+                type: 'text',
+                text: 'hello',
+              },
+            ],
           },
         ],
       },

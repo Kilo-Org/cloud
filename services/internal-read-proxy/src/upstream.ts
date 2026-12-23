@@ -886,8 +886,9 @@ const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 /**
  * An audit-safe preview of a request (APL, SQL, a path): secrets redacted, single/double-quoted
  * string literals and numeric literals replaced with `?`, whitespace collapsed, and truncated to
- * `maxChars`. Dollar-quoted SQL literals (`$tag$...$tag$`) are not matched as literals and are only
- * subject to secret redaction.
+ * `maxChars`. Dollar-quoted SQL literals (`$tag$...$tag$`) are not matched as a single literal by
+ * `STRING_LITERAL_RE`: their contents remain subject to secret redaction, quoted-substring
+ * matching, and numeric literal replacement.
  */
 export function redactLiteralPreview(
   text: string,

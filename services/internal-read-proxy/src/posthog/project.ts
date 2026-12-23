@@ -21,8 +21,9 @@ function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
 
 /**
  * Free-text PostHog fields (names, tags, contexts, payload keys, variant keys) can hold emails or
- * pasted credentials: fields passed through `sanitizeText` are redacted and capped; identifier
- * `key` fields are passed through unchanged.
+ * pasted credentials: fields passed through `sanitizeText` are redacted and capped. Only the
+ * top-level flag `key` and dependent flag `key` are passed through unchanged; multivariate variant
+ * keys are passed through `sanitizeText`.
  */
 function sanitizeText(raw: string): string {
   return redactSensitive(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
@@ -35,9 +36,9 @@ function sanitizeList(raw: readonly string[]): string[] {
 /**
  * Upstream PostHog response schemas that project straight to the privacy-preserving contract
  * shapes. `z.object` drops every undeclared upstream key, and the transforms retain only counts,
- * keys, booleans, bounded redacted text, timestamps, and normalized status: property filter
- * values, payload values, creator/person data, and the free-text status reason never leave this
- * module.
+ * keys, booleans, bounded redacted text, timestamps, normalized status, and the unredacted
+ * `evaluationRuntime` text: property filter values, payload values, creator/person data, and the
+ * free-text status reason never leave this module.
  */
 
 const NullableText = z

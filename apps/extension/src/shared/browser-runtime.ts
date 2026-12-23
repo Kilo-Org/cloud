@@ -4891,7 +4891,7 @@ export const createBrowserRuntime = ({
       });
       const session = tabSession;
 
-      // One frame read per call: the grant check, the tool (a screenshot masks from the same tree) and the withheld report share it.
+      // The grant check and the tool's own frame reads share one inventory; screenshots mask and the withheld report reads fresh trees.
       const readFrames = createAgentFrameReader(session);
 
       /** The tab interceptor this call armed, so an exception before its settle still drops this call's ledger. */
@@ -6404,9 +6404,8 @@ export const createBrowserRuntime = ({
           return lateIntercepted;
         }
 
-        // A read never navigates, so its tree is the one the preflight saw; an act or navigate call may have replaced it, and a stale list would under-report.
-        const withheldReader =
-          preflight?.class === 'read' ? readFrames : createAgentFrameReader(runSession);
+        // Frames can attach or navigate while any tool runs, so the withheld report reads the tree fresh after the call.
+        const withheldReader = createAgentFrameReader(runSession);
 
         return {
           kind: 'result',

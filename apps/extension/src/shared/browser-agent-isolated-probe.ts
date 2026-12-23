@@ -356,6 +356,12 @@ interface FrameMask {
   readonly hasHidden: boolean;
 }
 
+/** The viewport regions one isolated screenshot probe must black out, and its CSS viewport. */
+export interface IsolatedScreenshotGeometry {
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}
+
 /**
  * The viewport regions an agent's screenshot must black out: every frame
  * element whose document is not readable (or was never seen), and every
@@ -365,17 +371,11 @@ interface FrameMask {
  * present and readable, and a readable frame that answered no geometry fails
  * the whole capture closed.
  */
-const readIsolatedScreenshotGeometry = async (
+export const readIsolatedScreenshotGeometry = async (
   probe: IsolatedAgentProbe,
   frames: readonly IsolatedAgentFrame[],
   readableOrigins: readonly string[]
-): Promise<
-  | {
-      readonly boxes: readonly ScreenshotBox[];
-      readonly viewport: { readonly height: number; readonly width: number } | undefined;
-    }
-  | { readonly error: string }
-> => {
+): Promise<IsolatedScreenshotGeometry | { readonly error: string }> => {
   const mainFrame = frames.find(frame => frame.parentId === undefined);
   const isReadableOrigin = (origin: string): boolean =>
     readableOrigins.some(pattern => originPatternMatches(pattern, origin));
@@ -493,6 +493,36 @@ export const readIsolatedScreenshotMask = async (
   return 'error' in geometry ? geometry : { boxes: geometry.boxes };
 };
 
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+export const mergeIsolatedScreenshotBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
+};
+
 /**
  * Derives the screenshot's device-pixel scale from its PNG dimensions and the
  * main frame's CSS viewport. Returns undefined when either is missing or the
@@ -536,6 +566,51 @@ const deriveScreenshotScale = (
 };
 
 /**
+ * An agent's screenshot on the scripting backend, with the supplied mask boxes
+ * blacked out. The mask scale comes from the captured PNG's dimensions and the
+ * main frame's CSS viewport, so CSS-pixel captures stay 1:1 while HiDPI or
+ * zoomed captures align. Anything that cannot be masked returns no image at all.
+ */
+export const maskIsolatedScreenshotData = async (input: {
+  readonly capture: EvalTabResult;
+  readonly boxes: readonly ScreenshotBox[];
+  readonly viewport: { readonly height: number; readonly width: number } | undefined;
+}): Promise<EvalTabResult> => {
+  if (!input.capture.ok) {
+    return input.capture;
+  }
+
+  const captured = capturedScreenshotSchema.safeParse(input.capture.value);
+
+  if (!captured.success) {
+    return { error: MASK_FAILED_ERROR, ok: false };
+  }
+
+  let scale = 1;
+
+  if (input.boxes.length > 0) {
+    const derived = deriveScreenshotScale(captured.data.dataUrl, input.viewport);
+
+    if (derived === undefined) {
+      return { error: MASK_FAILED_ERROR, ok: false };
+    }
+
+    scale = derived;
+  }
+
+  const masked = await maskScreenshotDataUrl({
+    boxes: input.boxes,
+    dataUrl: captured.data.dataUrl,
+    mediaType: 'image/png',
+    scale,
+  });
+
+  return masked.ok
+    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
+    : { error: masked.error, ok: false };
+};
+
+/**
  * An agent's screenshot on the scripting backend, with every region it may not
  * see blacked out. The mask scale comes from the captured PNG's dimensions and
  * the main frame's CSS viewport, so CSS-pixel captures stay 1:1 while HiDPI or
@@ -567,26 +642,9 @@ export const maskIsolatedAgentScreenshot = async (input: {
     return { error: mask.error, ok: false };
   }
 
-  let scale = 1;
-
-  if (mask.boxes.length > 0) {
-    const derived = deriveScreenshotScale(captured.data.dataUrl, mask.viewport);
-
-    if (derived === undefined) {
-      return { error: MASK_FAILED_ERROR, ok: false };
-    }
-
-    scale = derived;
-  }
-
-  const masked = await maskScreenshotDataUrl({
+  return maskIsolatedScreenshotData({
     boxes: mask.boxes,
-    dataUrl: captured.data.dataUrl,
-    mediaType: 'image/png',
-    scale,
+    capture: input.capture,
+    viewport: mask.viewport,
   });
-
-  return masked.ok
-    ? { ok: true, value: { ...captured.data, dataUrl: masked.dataUrl, mediaType: 'image/png' } }
-    : { error: masked.error, ok: false };
 };

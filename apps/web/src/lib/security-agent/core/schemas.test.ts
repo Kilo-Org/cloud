@@ -1,9 +1,31 @@
 import { parseSecurityAgentConfig } from './constants';
 import {
+  AnalysisModeSchema,
+  AnalysisResponseSchema,
+  AutoDismissConfidenceThresholdSchema,
   ListFindingsInputSchema,
+  RepositorySelectionModeSchema,
+  SandboxSuggestedActionSchema,
   SaveSecurityConfigInputSchema,
+  SecurityFindingSandboxAnalysisSchema,
+  SecurityFindingTriageSchema,
   SetEnabledInputSchema,
+  TriageConfidenceSchema,
+  TriageSuggestedActionSchema,
 } from './schemas';
+import {
+  AnalysisModeSchema as CanonicalAnalysisModeSchema,
+  AutoDismissConfidenceThresholdSchema as CanonicalAutoDismissConfidenceThresholdSchema,
+  RepositorySelectionModeSchema as CanonicalRepositorySelectionModeSchema,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  SandboxSuggestedActionSchema as CanonicalSandboxSuggestedActionSchema,
+  SecurityFindingAnalysisSchema as CanonicalSecurityFindingAnalysisSchema,
+  SecurityFindingSandboxAnalysisSchema as CanonicalSecurityFindingSandboxAnalysisSchema,
+  SecurityFindingTriageSchema as CanonicalSecurityFindingTriageSchema,
+  TriageConfidenceSchema as CanonicalTriageConfidenceSchema,
+  TriageSuggestedActionSchema as CanonicalTriageSuggestedActionSchema,
+} from '@kilocode/db/schema-types';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
 
@@ -13,6 +35,78 @@ const STORED_SLA_FIELDS = {
   slaMediumDays: 'sla_medium_days',
   slaLowDays: 'sla_low_days',
 } as const;
+
+describe('canonical security-agent schema identity', () => {
+  it('reuses the canonical config enum schemas by reference', () => {
+    expect(RepositorySelectionModeSchema).toBe(CanonicalRepositorySelectionModeSchema);
+    expect(AutoDismissConfidenceThresholdSchema).toBe(
+      CanonicalAutoDismissConfidenceThresholdSchema
+    );
+    expect(AnalysisModeSchema).toBe(CanonicalAnalysisModeSchema);
+  });
+
+  it('reuses the canonical stored analysis schemas by reference', () => {
+    expect(SecurityFindingTriageSchema).toBe(CanonicalSecurityFindingTriageSchema);
+    expect(SecurityFindingSandboxAnalysisSchema).toBe(
+      CanonicalSecurityFindingSandboxAnalysisSchema
+    );
+    expect(TriageSuggestedActionSchema).toBe(CanonicalTriageSuggestedActionSchema);
+    expect(TriageConfidenceSchema).toBe(CanonicalTriageConfidenceSchema);
+    expect(SandboxSuggestedActionSchema).toBe(CanonicalSandboxSuggestedActionSchema);
+    expect(AnalysisResponseSchema).toBe(CanonicalSecurityFindingAnalysisSchema);
+  });
+
+  it('preserves optional stored analysis fields when parsing responses', () => {
+    const stored = {
+      triage: {
+        needsSandboxAnalysis: false,
+        needsSandboxReasoning: 'dev only',
+        suggestedAction: 'dismiss' as const,
+        confidence: 'high' as const,
+        triageAt: '2026-01-01T00:00:00.000Z',
+      },
+      sandboxAnalysis: {
+        isExploitable: false as const,
+        extractionStatus: 'succeeded' as const,
+        exploitabilityReasoning: 'unused',
+        usageLocations: [],
+        suggestedFix: 'remove',
+        suggestedAction: 'dismiss' as const,
+        summary: 'summary',
+        rawMarkdown: '# report',
+        analysisAt: '2026-01-01T00:00:00.000Z',
+        modelUsed: 'model',
+      },
+      findingDataSnapshot: {
+        schemaVersion: 1 as const,
+        source: 'dependabot',
+        sourceId: 'source-id',
+        sourceUpdatedAt: null,
+        repoFullName: 'org/repo',
+        status: 'open',
+        severity: 'low',
+        packageName: 'pkg',
+        packageEcosystem: 'npm',
+        dependencyScope: 'development',
+        cveId: null,
+        ghsaId: 'GHSA-1',
+        cweIds: [],
+        cvssScore: null,
+        title: 'title',
+        description: null,
+        vulnerableVersionRange: '<2.0.0',
+        patchedVersion: '2.0.0',
+        manifestPath: 'package.json',
+      },
+      analyzedAt: '2026-01-01T00:00:00.000Z',
+      manualTriageCommandId: 'command-id',
+      resultReadAuth: 'sts' as const,
+      correlationId: 'correlation-id',
+    };
+
+    expect(AnalysisResponseSchema.parse(stored)).toEqual(stored);
+  });
+});
 
 describe('SaveSecurityConfigInputSchema SLA days', () => {
   it.each(SLA_FIELDS)('rejects a fractional %s with the field path', field => {

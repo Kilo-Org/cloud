@@ -2166,6 +2166,25 @@ secrets: [APP_TWO_SECRET]
     expect(await first.hash('production')).not.toBe(await second.hash('production'));
   });
 
+  it('keeps an environment snapshot and hash independent of policies served only elsewhere', async () => {
+    const productionOnly = loadPolicies({ 'app-one.yaml': valid });
+    const withDevelopment = loadPolicies({
+      'app-one.yaml': valid,
+      'app-two.yaml': `
+workload: app-two
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [APP_TWO_SECRET]
+`,
+    });
+    expect(withDevelopment.snapshot('production')).toEqual(productionOnly.snapshot('production'));
+    expect(await withDevelopment.hash('production')).toBe(await productionOnly.hash('production'));
+    expect(withDevelopment.snapshot('development').map(entry => entry.workload)).toEqual([
+      'app-two',
+    ]);
+  });
+
   it('loads the shipped policies for the workloads STS serves', () => {
     const o11y = policyIndex.get('production', 'o11y');
     expect(o11y?.identity.kind).toBe('worker-binding');

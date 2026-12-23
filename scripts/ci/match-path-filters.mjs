@@ -120,7 +120,7 @@ export function evaluateFilters({
 
 if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
-  const mainReused = process.env.MAIN_REUSED === 'true';
+  const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';
 
   let baseValid = false;

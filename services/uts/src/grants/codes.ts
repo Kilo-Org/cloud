@@ -40,6 +40,7 @@ import {
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { servesIdTokenAlg, signedResponseAlgOfDocument } from '../third-party/metadata';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -640,6 +641,8 @@ export async function exchangeCode(
       .select({
         id: consent.id,
         refreshToken: allowsRefreshGrant,
+        document: client.document,
+        idTokenAlg: sql<unknown>`${client.document} -> 'id_token_signed_response_alg'`,
       })
       .from(consent)
       .innerJoin(client, eq(client.clientId, consent.clientId))
@@ -655,11 +658,20 @@ export async function exchangeCode(
       // re-reads the blocked status, so no family survives under a blocked client.
       .for('share', { of: [consent, client] });
     if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+    // The document can change after `/authorize` admitted the scope. The family keeps every scope
+    // of the code, so an exchange that narrows an OIDC scope away is refused too.
+    if (code.scopes.some(isOidcScope) && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
+      return { outcome: 'invalid_scope', feedEntries: [] };
+    }
     if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
       return { outcome: 'grant_limit', feedEntries: [] };
     }
     if (!(await consumeFreshCode(tx, key, grantId))) {
       return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+    const signedResponseAlg = signedResponseAlgOfDocument(activeConsent.document);
+    if (oidc !== undefined && signedResponseAlg !== undefined) {
+      oidc = { ...oidc, signedResponseAlg };
     }
     const hasSelectedSso =
       code.browserSessionId !== null &&

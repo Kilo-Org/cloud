@@ -20,6 +20,7 @@ import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
+import type { IdTokenSigningAlg } from '../keys/ed25519';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
@@ -47,6 +48,7 @@ import {
   accessTokenClaims,
   idTokenBaseClaims,
   idTokenClaims,
+  logLegacyAlgUsed,
   signingAlgOfJwt,
   tokenResponseBody,
 } from '../token/mint';
@@ -811,7 +813,7 @@ export async function completeMint(
       ...(flow === 'authorization_code'
         ? { flow, refreshKey: grantId, attemptId: minted.tokenIds[0] }
         : { flow }),
-      scopes: body.issued_tokens.map(token => token.scope),
+      scopes: signed.claims.map(claims => claims.scope),
       returnedRefresh: body.refresh_token !== undefined,
       time: new Date().toISOString(),
     });
@@ -878,11 +880,14 @@ async function signMintedWithIdToken(
     );
     return { status: 'error', response: oauthError('server_error', 500) };
   }
-  const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims);
+  const requestedAlg = minted.oidc?.signedResponseAlg;
+  const options = requestedAlg === undefined ? undefined : { alg: requestedAlg };
+  const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims, options);
   if (result.status === 'unavailable') return { status: 'unavailable' };
   if (result.status === 'misconfigured') {
     return { status: 'error', response: oauthError('server_error', 500) };
   }
+  if (requestedAlg === 'ES384') logLegacyAlgUsed('id_token', client.clientId);
   return {
     status: 'signed',
     signed: { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs },
@@ -906,8 +911,12 @@ async function signIdToken(
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
   const mintedWithSid: Minted = withMintedSid(minted, grantId);
   const nowSeconds = Math.floor(signed.nowMs / 1000);
-  const expectedAlg = signingAlgOfJwt(signed.tokens[0]);
-  const buildClaims = (alg: 'ML-DSA-87' | 'EdDSA') =>
+  // A client whose metadata document names an algorithm gets that one or no token; every other
+  // client gets the signer's current token key, whose algorithm the access token just signed names.
+  const requestedAlg = minted.oidc?.signedResponseAlg;
+  const options = requestedAlg === undefined ? undefined : { alg: requestedAlg };
+  const expectedAlg = requestedAlg ?? signingAlgOfJwt(signed.tokens[0]);
+  const buildClaims = (alg: IdTokenSigningAlg) =>
     idTokenClaims(deps.config, clientId, mintedWithSid, signed.tokens[0], nowSeconds, alg).catch(
       (error: unknown) => {
         console.error(
@@ -918,9 +927,13 @@ async function signIdToken(
     );
   const claims = await buildClaims(expectedAlg);
   if (claims === null) return oauthError('server_error', 500);
-  const result = await deps.signIdToken(grantId, claims);
+  const result = await deps.signIdToken(grantId, claims, options);
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  if (requestedAlg !== undefined) {
+    if (requestedAlg === 'ES384') logLegacyAlgUsed('id_token', clientId);
+    return result.token;
+  }
   // If the signer rotated between `signMany` (access token) and `signIdToken` (EdDSA ↔ ML-DSA-87),
   // recompute `at_hash` for the ID Token's actual signing algorithm and re-sign once.
   const actualAlg = signingAlgOfJwt(result.token);

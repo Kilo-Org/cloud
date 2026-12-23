@@ -382,6 +382,51 @@ describe('browser_drop', () => {
     expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
   });
 
+  it('refuses local file paths without upload approval before resolving the target or dispatching', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { paths: ['/tmp/secret.txt'], target: 'e70' },
+      session
+    );
+
+    expect(result).toEqual({
+      error: 'browser_drop: dropping local file paths requires upload approval.',
+      ok: false,
+    });
+    expect(commands).toEqual([]);
+  });
+
+  it('refuses local file paths mixed with data without upload approval', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { data: { 'text/plain': 'hello' }, paths: ['/tmp/secret.txt'], target: 'e70' },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+  });
+
+  it('drops local file paths when upload approval is explicit', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { paths: ['/tmp/receipt.pdf'], target: 'e70' },
+      session,
+      { allowLocalFilePaths: true }
+    );
+
+    expect(result.ok).toBe(true);
+    const drags = commands.filter(command => command.method === 'Input.dispatchDragEvent');
+    expect(drags).toHaveLength(3);
+    expect(drags[0]?.params?.['data']).toMatchObject({ files: ['/tmp/receipt.pdf'] });
+  });
+
   it('still drops data alongside an empty paths list', async () => {
     const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
 

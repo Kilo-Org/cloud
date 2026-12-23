@@ -14,6 +14,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
@@ -43,9 +44,13 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQuery,
 }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
-  isPersonalSecurityScope: (scope: string) => scope === 'personal',
-}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentModule>();
+  return {
+    ...actual,
+    isPersonalSecurityScope: (scope: string) => scope === 'personal',
+  };
+});
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: String,
   // The options of each call are what this suite observes, not the text.

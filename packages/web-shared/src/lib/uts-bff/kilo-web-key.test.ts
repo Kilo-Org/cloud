@@ -1,6 +1,9 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
-import { generateKiloWebTestKey } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
+import {
+  generateKiloWebEs384TestKey,
+  generateKiloWebTestKey,
+} from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import {
   KILO_WEB_CLIENT_KEY_SECRET,
   importKiloWebSigningKey,
@@ -36,6 +39,46 @@ describe('importKiloWebSigningKey', () => {
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(60);
     expect(payload.jti).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  test('imports a P-384 JWK and signs ES384 assertions UTS verifies', async () => {
+    const key = await generateKiloWebEs384TestKey();
+    const imported = await importKiloWebSigningKey(key.privateJwk);
+    if (imported.status !== 'ready') throw new Error('expected ready');
+    expect(imported.key.kid).toBe(key.kid);
+    expect(imported.key.alg).toBe('ES384');
+    expect(imported.key.privateKey.extractable).toBe(false);
+
+    const issuer = 'http://localhost:8800';
+    const assertion = await signClientAssertion(imported.key, issuer);
+    await jwtVerify(assertion, key.publicKey, {
+      issuer: 'kilo-web',
+      subject: 'kilo-web',
+      audience: issuer,
+      algorithms: ['ES384'],
+    });
+    expect(decodeProtectedHeader(assertion)).toEqual({
+      alg: 'ES384',
+      kid: key.kid,
+      typ: 'client-authentication+jwt',
+    });
+  });
+
+  test('refuses P-384 keys with a wrong thumbprint kid, wrong curve, short coordinate or mismatched pair', async () => {
+    const key = await generateKiloWebEs384TestKey();
+    const other = await generateKiloWebEs384TestKey();
+    const jwk = JSON.parse(key.privateJwk) as Record<string, string>;
+    const otherJwk = JSON.parse(other.privateJwk) as Record<string, string>;
+    for (const value of [
+      JSON.stringify({ ...jwk, kid: other.kid }),
+      JSON.stringify({ ...jwk, crv: 'P-256' }),
+      JSON.stringify({ ...jwk, x: jwk.x.slice(0, 63) }),
+      JSON.stringify({ ...jwk, y: `${jwk.y}=` }),
+      JSON.stringify({ ...jwk, d: otherJwk.d }),
+      JSON.stringify({ ...jwk, y: otherJwk.y }),
+    ]) {
+      expect(await importKiloWebSigningKey(value)).toEqual({ status: 'invalid' });
+    }
   });
 
   test('refuses a wrong kid, extra members, a mismatched pair and non-JSON', async () => {

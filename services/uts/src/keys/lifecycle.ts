@@ -1,13 +1,16 @@
 import {
+  Es384PublicJwkSchema,
   FEED_MAX_FUTURE_MS,
+  signerOfOidcKid,
   UTS_SIGNER_KEYS_HOLD_MS,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { UTS_MAX_TOKEN_LIFETIME_SECONDS } from './claims';
-import { PrivateJwkSchema, type KeyMaterial } from './ed25519';
+import { Es384PrivateJwkSchema, PrivateJwkSchema, type KeyMaterial } from './ed25519';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -62,8 +65,7 @@ export function removalReceiptUntil(removal: KidRemoval): number {
   return removal.removedAt + KID_REMOVAL_RECEIPT_MS;
 }
 
-/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
-export const SignerStateSchema = z.strictObject({
+const BaseSignerStateSchema = z.strictObject({
   signer: UtsSignerIndexSchema,
   /** The key that signs now. */
   current: z.strictObject({ ...KeyMaterialShape, activatedAt: TimestampSchema }),
@@ -89,6 +91,30 @@ export const SignerStateSchema = z.strictObject({
    * without a removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
+});
+
+/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
+export const SignerStateSchema = BaseSignerStateSchema.superRefine((state, ctx) => {
+  const rejectOidcKey = (
+    path: (string | number)[],
+    entry: { kid: string; publicJwk: UtsPublicJwk; privateJwk?: { kty: string } }
+  ) => {
+    if (
+      signerOfOidcKid(entry.kid) !== null ||
+      signerOfOidcKid(entry.publicJwk.kid) !== null ||
+      entry.publicJwk.alg === 'ES384' ||
+      entry.privateJwk?.kty === 'EC'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'token/feed key ring must not hold an ES384 OIDC key',
+      });
+    }
+  };
+  rejectOidcKey(['current'], state.current);
+  rejectOidcKey(['next'], state.next);
+  state.retired.forEach((entry, index) => rejectOidcKey(['retired', index], entry));
 });
 
 /** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose
@@ -122,6 +148,50 @@ export function storedSignerState(state: SignerState): StoredSignerState {
     removed: state.removed,
   };
 }
+
+/**
+ * KV key of a signer's `ES384` OIDC key state. It is a record of its own, so `signer-state` keeps
+ * the shape every earlier release parses and a rollback only stops using this one.
+ */
+export const OIDC_ES384_STATE_KEY = 'oidc-es384-state';
+
+const OidcKeyMaterialShape = {
+  kid: UtsOidcKidSchema,
+  publicJwk: Es384PublicJwkSchema,
+  privateJwk: Es384PrivateJwkSchema,
+};
+
+/**
+ * The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. Every
+ * key is a P-384 key under an OIDC kid of this signer, never a token key.
+ */
+export const OidcEs384StateSchema = BaseSignerStateSchema.extend({
+  current: z.strictObject({ ...OidcKeyMaterialShape, activatedAt: TimestampSchema }),
+  next: z.strictObject({
+    ...OidcKeyMaterialShape,
+    publishedAt: TimestampSchema,
+    activatesAt: TimestampSchema,
+  }),
+  retired: z.array(
+    z.strictObject({
+      kid: UtsOidcKidSchema,
+      publicJwk: Es384PublicJwkSchema,
+      retiredAt: TimestampSchema,
+      publishedUntil: TimestampSchema,
+    })
+  ),
+  removed: z.array(KidRemovalSchema.extend({ kid: UtsOidcKidSchema })).default([]),
+  forgotten: z.array(ForgottenKidSchema.extend({ kid: UtsOidcKidSchema })),
+}).refine(
+  state =>
+    [state.current, state.next, ...state.retired].every(
+      key => key.publicJwk.kid === key.kid && signerOfOidcKid(key.kid) === state.signer
+    ) &&
+    [state.current, state.next].every(
+      ({ publicJwk, privateJwk }) => publicJwk.x === privateJwk.x && publicJwk.y === privateJwk.y
+    ),
+  'every key must match its kid, its signer and its private half'
+);
 
 export type GenerateKey = () => Promise<KeyMaterial>;
 

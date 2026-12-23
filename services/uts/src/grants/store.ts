@@ -8,6 +8,7 @@ import {
 import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
+import type { ClientIdTokenAlg } from '../keys/ed25519';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -185,6 +186,8 @@ export type Minted = {
     nonce: string | null;
     email: { address: string; verified: boolean } | null;
     sid?: string;
+    /** The algorithm the client document asks for (`id_token_signed_response_alg`). */
+    signedResponseAlg?: ClientIdTokenAlg;
     /** When the user proved who they are, where the sign-in did; else `authTime` stands. */
     provenAuthTime?: Date;
   };

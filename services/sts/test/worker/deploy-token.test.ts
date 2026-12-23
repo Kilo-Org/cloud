@@ -1114,13 +1114,13 @@ describe('mint', () => {
           ttlSeconds: 900,
         };
       });
-    const issue = (workload: string, jobWorkflowRef: string) =>
+    const issue = (workload: string, jobWorkflowRef: string, request: { script?: string } = {}) =>
       serveDeployToken(
         env,
         { ...config, environment: 'production' },
         {
           caller: { workload, identity: 'github', run: { jobWorkflowRef, runId: '1' }, claims: {} },
-          request: {},
+          request,
           policies: policyIndex,
           waitUntil: promise => pending.push(promise),
         }
@@ -1134,8 +1134,9 @@ describe('mint', () => {
     ).toMatchObject({ status: 'unavailable' });
     expect(
       await issue(
-        'ci-deploy-kilo-bench',
-        'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main'
+        'ci-deploy-sts',
+        'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+        { script: 'sts' }
       )
     ).toMatchObject({ status: 'ok' });
     expect(oldMint.mock.calls[0]?.[0].grant.allowAllScripts).toBe(true);
@@ -1442,8 +1443,7 @@ describe('mint', () => {
       ).toEqual({ status: 'refused', reason: 'script_not_allowed' });
       expect(cloudflare.calls).toEqual([]);
       expect(cloudflare.manager.reads).toEqual([]);
-      // The sole `allowsAccountWideScripts` exceptions keep minting account-wide: the same
-      // grant under an allowlisted workload name is not a reserved-tag violation.
+      // No workload is exempt: even formerly allowlisted workloads fail closed without scriptTags.
       const bouncer = authority.policies.get('development', 'ci-deploy-bouncer');
       if (bouncer === null) throw new Error('no bouncer policy');
       DeployTokenDO.policyIndexOverride = {
@@ -1460,8 +1460,8 @@ describe('mint', () => {
           grant: accountWide,
           requestedAt: Date.now(),
         })
-      ).toMatchObject({ status: 'minted' });
-      expect(cloudflare.creates()).toHaveLength(1);
+      ).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+      expect(cloudflare.creates()).toHaveLength(0);
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }

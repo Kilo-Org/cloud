@@ -178,6 +178,9 @@ function buildTextPosition(
 const GITLAB_INLINE_PARTIAL_APPLY_REASON =
   'GitLab applied part of this review before the request failed. Check the merge request before retrying.';
 
+/** How many inline discussions one review submission keeps in flight at once. */
+const GITLAB_INLINE_DISCUSSION_CONCURRENCY = 4;
+
 /**
  * Classify one submitReview failure. A position outside the diff (400) is a
  * clean deterministic refusal only while nothing has committed: the failed
@@ -208,21 +211,45 @@ async function createInlineDiscussions(
   mrIid: number,
   anchored: Array<{ anchor: ProviderReviewInlineAnchor; body: string }>
 ): Promise<void> {
+  if (anchored.length === 0) return;
   const refs = await fetchMrDiffRefs(access, mrIid);
+  let nextIndex = 0;
   let committed = false;
-  for (const item of anchored) {
-    try {
-      await requestGitLabJson(access, `${mrPath(access, mrIid)}/discussions`, {
-        method: 'POST',
-        body: { body: item.body, position: buildTextPosition(refs, item.anchor) },
-      });
-    } catch (error) {
-      throw committed
-        ? new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON)
-        : error;
+  let failed = false;
+  const errors: unknown[] = [];
+  const worker = async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= anchored.length) return;
+      const item = anchored[index];
+      try {
+        await requestGitLabJson(access, `${mrPath(access, mrIid)}/discussions`, {
+          method: 'POST',
+          body: { body: item.body, position: buildTextPosition(refs, item.anchor) },
+        });
+        committed = true;
+      } catch (error) {
+        failed = true;
+        errors.push(error);
+        return;
+      }
     }
-    committed = true;
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(GITLAB_INLINE_DISCUSSION_CONCURRENCY, anchored.length) }, () =>
+      worker()
+    )
+  );
+  if (!failed) return;
+  if (committed) {
+    throw new GitLabReviewError('retryable', GITLAB_INLINE_PARTIAL_APPLY_REASON);
   }
+  // A sibling's deterministic refusal must not mask an ambiguous failure from
+  // another in-flight POST: the ambiguous one may have committed, so a fresh
+  // key retry could duplicate it. Prefer the retryable outcome whenever any
+  // request failed ambiguously.
+  const classified = errors.map(error => classifyGitLabError(error));
+  throw classified.find(error => error.retryable) ?? classified[0];
 }
 
 /**

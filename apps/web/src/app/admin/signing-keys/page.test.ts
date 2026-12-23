@@ -228,7 +228,9 @@ describe('AdminSigningKeysPage', () => {
       submitForm(container);
 
       expect(mockRevoke).not.toHaveBeenCalled();
-      expect(container.textContent).toContain('Enter the full UTS token signing-key id.');
+      expect(container.textContent).toContain(
+        'Enter the full id of a UTS token or OIDC signing key.'
+      );
     });
   });
 
@@ -249,10 +251,34 @@ describe('AdminSigningKeysPage', () => {
 
       expect(mockRevoke).toHaveBeenCalledWith({ kid: KID, reason: 'INC-123' });
       expect(container.textContent).toContain('Signing key revoked');
-      expect(container.textContent).toContain(KID);
+      expect(container.textContent).toContain(
+        `Removed ${KID} from signer 3. Verifiers reject tokens it signed until `
+      );
       expect(kidInput(container).value).toBe('');
       expect(reasonInput(container).value).toBe('');
       expect(mockToast.success).toHaveBeenCalledWith(`Signing key ${KID} revoked.`);
+    });
+  });
+
+  it('says that OIDC clients drop a removed OIDC key at their next key set fetch, not until a time', async () => {
+    const oidcKid = `uts-oidc-03-${'A'.repeat(43)}`;
+    mockRevoke.mockResolvedValue({
+      outcome: 'revoked',
+      kid: oidcKid,
+      signer: 3,
+      revokeUntil: 4_102_444_800_000,
+    });
+    await withPage(async container => {
+      setInputValue(kidInput(container), oidcKid);
+      setInputValue(reasonInput(container), 'INC-123');
+      submitForm(container);
+      await flush();
+
+      expect(mockRevoke).toHaveBeenCalledWith({ kid: oidcKid, reason: 'INC-123' });
+      expect(container.textContent).toContain(
+        `Removed ${oidcKid} from signer 3 and the key set. OIDC clients stop trusting it when they next fetch the key set.`
+      );
+      expect(container.textContent).not.toContain('Verifiers reject tokens it signed until');
     });
   });
 

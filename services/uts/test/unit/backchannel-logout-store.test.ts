@@ -415,6 +415,32 @@ describe('backchannel logout session revocation', () => {
     ).toEqual(['revokedBefore', 'updatedAt']);
   });
 
+  it.each([
+    ['session', { sub: 'openai-subject' }],
+    ['user', { sub: 'openai-subject', sid: undefined }],
+  ])('consumes parked sign-ups before any account read on %s logout', async (_scope, claims) => {
+    state.selects.push({ match: /sign_in_methods/, rows: [] });
+    const { tx } = fakeTx();
+
+    await applyBackchannelLogout(tx, 'development', token(claims));
+
+    // The marker comes first: a sign-up parked after it was written sees it.
+    const marked = state.statements.findIndex(statement =>
+      statement.params?.some(param => typeof param === 'string' && param.startsWith('uts:bcl-'))
+    );
+    // A sign-up completion locks its parked row, then the account: the reverse order deadlocks.
+    const consumed = state.statements.findIndex(
+      statement => statement.kind === 'update' && statement.table === 'sign_in_pending_signups'
+    );
+    const accountRead = state.statements.findIndex(
+      statement => statement.kind === 'select' && statement.table === 'sign_in_methods'
+    );
+    expect(state.statements[consumed]?.setColumns).toEqual(['consumedAt']);
+    expect(marked).toBeGreaterThan(-1);
+    expect(consumed).toBeGreaterThan(marked);
+    expect(accountRead).toBeGreaterThan(consumed);
+  });
+
   it('does not widen an unknown sub with a sid to user logout', async () => {
     state.selects.push({ match: /sign_in_methods/, rows: [] });
     const { tx } = fakeTx();

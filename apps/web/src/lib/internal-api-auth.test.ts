@@ -146,45 +146,36 @@ describe('KiloClaw receivers outside production', () => {
   });
 });
 
-describe('a dual-phase edge keeps its legacy credential in production', () => {
-  const edges = [
-    ['uptime_probe', 'UPTIME_PROBE_RECEIVER_AUTH'],
-    ['code_review_health', 'CODE_REVIEW_HEALTH_RECEIVER_AUTH'],
-  ] as const;
+describe('a dual-phase edge keeps its Infisical-backed external bearer in production', () => {
+  const edges = ['uptime_probe', 'code_review_health'] as const;
 
   beforeEach(() => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    for (const [, selector] of edges) delete process.env[selector];
   });
 
   afterEach(() => {
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    for (const [, selector] of edges) delete process.env[selector];
+  });
+
+  it.each(edges)('admits the external bearer on %s in production', async edge => {
+    const legacy = jest.fn(async () => null);
+
+    expect(
+      await authorizeInternalServiceRequest(
+        request({ authorization: 'Bearer legacy-secret' }),
+        edge,
+        edge,
+        legacy
+      )
+    ).toEqual({ credential: 'legacy' });
+    expect(legacy).toHaveBeenCalledTimes(1);
   });
 
   it.each(edges)(
-    'admits the legacy bearer on %s whatever its switch says',
-    async (edge, selector) => {
-      process.env[selector] = 'legacy';
-      const legacy = jest.fn(async () => null);
-
-      expect(
-        await authorizeInternalServiceRequest(
-          request({ authorization: 'Bearer legacy-secret' }),
-          edge,
-          edge,
-          legacy
-        )
-      ).toEqual({ credential: 'legacy' });
-      expect(legacy).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  it.each(edges)(
     'answers a bearer that cannot be an STS token on %s with the legacy refusal',
-    async (edge, selector) => {
+    async edge => {
       const legacy = jest.fn(
         async () =>
           new Response(JSON.stringify({ error: 'Unauthorized' }), {
@@ -194,7 +185,7 @@ describe('a dual-phase edge keeps its legacy credential in production', () => {
       );
 
       const refusal = await authorizeInternalServiceRequest(
-        request({ authorization: `Bearer not-${selector}` }),
+        request({ authorization: `Bearer not-${edge}` }),
         edge,
         edge,
         legacy

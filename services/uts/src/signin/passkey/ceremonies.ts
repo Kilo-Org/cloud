@@ -34,7 +34,6 @@ import {
   signInWithPasskeyAssertion,
   verifyStepUpAssertion,
 } from './assertion';
-import { stepUpPasskeyFilter } from './hardware';
 import { isStaffStepUpPurpose } from './step-up-purpose';
 
 /**
@@ -228,7 +227,6 @@ export async function handlePasskeyOptions(
         ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
           ? { expectedSessionId: body.expectedSessionId }
           : {}),
-        ...(ceremony === 'step_up' ? stepUpPasskeyFilter(deps.config) : {}),
       })
     );
     // A step-up for an account without a passkey names what the device page can offer: only a

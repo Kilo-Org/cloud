@@ -155,10 +155,7 @@ export type ChallengeInput = {
   newUserHandle: Uint8Array | null;
   /** The session the page was rendered for, checked against the live session it reads. */
   expectedSessionId?: string;
-  /**
-   * A step-up that admits only device-bound passkeys (`UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY`,
-   * src/signin/passkey/hardware.ts).
-   */
+  /** Restricts the challenge to device-bound passkeys only. */
   deviceBoundOnly?: true;
 };
 

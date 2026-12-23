@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -1493,6 +1494,136 @@ describe('native sign-in token', () => {
     open();
     expect(await first).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(provider.calls.map(call => call.method)).toEqual(['readFlow']);
+  });
+
+  it.each([
+    ['a 503', '503', () => new Response('down', { status: 503 })],
+    ['a 429', '429', () => new Response('slow down', { status: 429 })],
+    ['truncated JSON', 'truncated', () => new Response('{"keys":[', { status: 200 })],
+  ])(
+    'answers 503 when Google keys answer %s, and keeps the challenge',
+    async (_name, slug, jwks) => {
+      const flow = {
+        intent: 'sign_in' as const,
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      };
+      const origin = 'http://127.0.0.1:9005';
+      const provider = fakeProviderStore({ readFlow: async () => flow });
+      const deps = nativeDeps({
+        providerStore: provider.store,
+        settings: readSignInConfig(
+          signInInput({
+            SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+            SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+            SIGNIN_DEV_ENDPOINTS: JSON.stringify({
+              oidc: {
+                google: {
+                  issuers: [origin],
+                  authorization: `${origin}/authorize`,
+                  token: `${origin}/token`,
+                  jwks: `${origin}/native-outage-${slug}`,
+                },
+              },
+            }),
+          }),
+          config
+        ),
+      });
+      const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const idToken = `${part({ alg: 'RS256', kid: 'k1' })}.${part({ sub: 'user-1' })}.c2ln`;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jwks());
+      try {
+        const response = await handleNativeSignInRequest(
+          jsonRequest(
+            UTS_NATIVE_SIGNIN_TOKEN_PATH,
+            tokenBody({
+              method: 'google',
+              id_token: idToken,
+              challenge_id: 'E'.repeat(43),
+              challenge: 'F'.repeat(43),
+            })
+          ),
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          deps
+        );
+        expect(response?.status).toBe(503);
+        expect(response?.headers.get('Retry-After')).toBe('1');
+        expect(await response?.json()).toMatchObject({ error: 'temporarily_unavailable' });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      expect(provider.calls.map(entry => entry.method)).toEqual(['readFlow']);
+    }
+  );
+
+  it('asks for the cooldown wait when a new key id arrives just after a key set fetch', async () => {
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    };
+    // Its own key set URL: the isolate keeps each key set, and other tests read Google's.
+    const origin = 'http://127.0.0.1:9004';
+    const deps = nativeDeps({
+      providerStore: fakeProviderStore({ readFlow: async () => flow }).store,
+      settings: readSignInConfig(
+        signInInput({
+          SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+          SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+          SIGNIN_DEV_ENDPOINTS: JSON.stringify({
+            oidc: {
+              google: {
+                issuers: [origin],
+                authorization: `${origin}/authorize`,
+                token: `${origin}/token`,
+                jwks: `${origin}/native-cooldown-jwks`,
+              },
+            },
+          }),
+        }),
+        config
+      ),
+    });
+    const { publicKey } = await generateKeyPair('RS256', { extractable: true });
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const settle = (kid: string) =>
+      handleNativeSignInRequest(
+        jsonRequest(
+          UTS_NATIVE_SIGNIN_TOKEN_PATH,
+          tokenBody({
+            method: 'google',
+            id_token: `${part({ alg: 'RS256', kid })}.${part({ sub: 'user-1' })}.c2ln`,
+            challenge_id: 'G'.repeat(43),
+            challenge: 'H'.repeat(43),
+          })
+        ),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        deps
+      );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ keys: [jwk] }));
+    try {
+      // A bad signature under a known key is refused, and leaves the key set warm.
+      const refused = await settle('k1');
+      expect(refused?.status).toBe(400);
+      expect(await refused?.json()).toMatchObject({ error: 'invalid_grant' });
+
+      const response = await settle('k2');
+      expect(response?.status).toBe(503);
+      expect(response?.headers.get('Retry-After')).toBe('30');
+      expect(await response?.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('limits token settlements per writer before any statement runs (B3-11)', async () => {

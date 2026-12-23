@@ -2830,13 +2830,53 @@ describe('the shipped KWF security workload policies', () => {
           grant: 'github-app-token',
           installation: 'kwf-readonly',
           repositories: ['Kilo-Org/cloud'],
-          permissions: { contents: 'read' },
+          permissions: { contents: 'read', deployments: 'read' },
           maxPerHour: 60,
         },
       ],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();
+  });
+
+  it('limits kwf-e2e-runner to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-e2e-runner')).toEqual({
+      workload: 'kwf-e2e-runner',
+      environments: ['production'],
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-e2e-runner@kilocode.iam.gserviceaccount.com',
+        subject: '109949975672859945241',
+      },
+      secrets: [
+        'KWF_E2E_WEB_PASSKEY_JSON',
+        'KWF_E2E_EXT_PASSKEY_JSON',
+        'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+      ],
+      localOnlySecrets: [
+        'KWF_E2E_WEB_PASSKEY_JSON',
+        'KWF_E2E_EXT_PASSKEY_JSON',
+        'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+      ],
+      audiences: ['uts'],
+      scopes: ['uts:bot-token.mint'],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: {
+            actions: 'read',
+            contents: 'read',
+            deployments: 'read',
+            pull_requests: 'read',
+          },
+          maxPerHour: 30,
+        },
+      ],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-e2e-runner')).toBeNull();
   });
 
   it('limits ci-kwf-infra-drift to its own production identity and grants', () => {

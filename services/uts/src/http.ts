@@ -63,10 +63,10 @@ import {
   UTS_TOKEN_PATH,
   UTS_USERINFO_PATH,
   resourceOriginOf,
-  signerOfTokenKid,
+  signerOfSignerKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './signer-keys';
+import { evictOidcKidFromShards, shardAccessTokenKeys } from './signer-keys';
 import {
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
@@ -1315,7 +1315,7 @@ async function handleMintRequest(
       callers: mintOf().serviceTokens,
       staff: setup.staff,
       removeKid: async kid => {
-        const signer = signerOfTokenKid(kid);
+        const signer = signerOfSignerKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
         // A signer object that never answers must not hold the emergency route open: after
         // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
@@ -1342,6 +1342,7 @@ async function handleMintRequest(
           clearTimeout(timer);
         }
       },
+      evictOidcKid: kid => evictOidcKidFromShards(env, config, ctx, kid),
       record: (kid, removal, staff) =>
         withIdentityStore(
           setup.operatorConnectionString,

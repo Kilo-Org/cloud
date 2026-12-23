@@ -225,6 +225,16 @@ describe('buildSlackMessage — automation framing', () => {
       backlogBytes: 1,
       thresholdCount: 50_000,
     },
+    {
+      alertType: 'pages_health',
+      severity: 'page',
+      state: 'down',
+      name: 'pages',
+      url: 'https://pages.kiloapps.io/health',
+      status: 500,
+      code: 'server_misconfigured',
+      consecutiveFailures: 2,
+    },
   ];
 
   it('starts every page payload with bot: and carries entity, action and runbook', () => {

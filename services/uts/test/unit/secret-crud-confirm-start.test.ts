@@ -159,10 +159,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function depsFor(
-  current: FakeState,
-  options: { stepUpRequireHardwarePasskey?: boolean } = {}
-): {
+function depsFor(_current: FakeState): {
   deps: SignInDeps;
   ssoCalls: () => number;
 } {
@@ -184,13 +181,9 @@ function depsFor(
     ...real,
     readSession: async () => session,
   };
-  const testConfig: UtsConfig =
-    options.stepUpRequireHardwarePasskey === true
-      ? { ...config, stepUpRequireHardwarePasskey: true as const }
-      : config;
   const methods: SignInMethods = {
-    config: testConfig,
-    settings: readSignInConfig(signInInput({}), testConfig),
+    config,
+    settings: readSignInConfig(signInInput({}), config),
     store: async () => {
       throw new Error('unexpected sign-in method store call');
     },
@@ -198,7 +191,7 @@ function depsFor(
   };
   return {
     deps: {
-      config: testConfig,
+      config,
       signIn: work => work(store),
       methods,
       secretCrudChallenge: async () => CANONICAL,
@@ -276,26 +269,6 @@ describe('secret-CRUD confirmation start store work', () => {
     const response = await handleSecretCrudConfirmStart(startRequest(), deps);
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'no_passkey' });
-
-    expect(
-      current.queries.some(
-        text =>
-          text.includes('"webauthn_challenges"') &&
-          (text.startsWith('update ') || text.startsWith('insert '))
-      )
-    ).toBe(false);
-    expect(
-      current.queries.some(text => text.startsWith('insert into "uts"."secret_crud_confirmations"'))
-    ).toBe(false);
-  });
-
-  it('refuses hardware_passkey_required without superseding challenges or inserting rows', async () => {
-    const current = state({}, [passkeyRow(true)]);
-    mockPg(current);
-    const { deps } = depsFor(current, { stepUpRequireHardwarePasskey: true });
-    const response = await handleSecretCrudConfirmStart(startRequest(), deps);
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
 
     expect(
       current.queries.some(

@@ -152,6 +152,7 @@ const SESSION_HOST = {
 function sessionHostKey(knownFingerprintSha256: string | null) {
   return {
     requestId: 'fixture-request',
+    connectAttemptId: 'fixture-attempt',
     hostPattern: '[fixture-web-1.kilo.test]:2222',
     algorithm: 'ssh-ed25519',
     publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIFixtureSessionKey',

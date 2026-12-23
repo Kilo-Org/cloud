@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   rehydrateSshSessions: vi.fn(() =>
     Promise.resolve({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 })
   ),
+  sessionsRehydrated: true,
   setActiveSshAccountUserId: vi.fn(),
   startSshReconnectTriggers: vi.fn(() => () => undefined),
   startSshBackgroundSessions: vi.fn(() => () => undefined),
@@ -24,6 +25,9 @@ vi.mock('@/lib/auth/auth-context', () => ({
 }));
 vi.mock('@/lib/ssh/session/rehydrate', () => ({
   rehydrateSshSessions: state.rehydrateSshSessions,
+}));
+vi.mock('@/lib/ssh/session/session-store', () => ({
+  sessionsRehydrated: () => state.sessionsRehydrated,
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: state.setActiveSshAccountUserId,
@@ -38,6 +42,7 @@ vi.mock('@/lib/ssh/background', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: false };
+  state.sessionsRehydrated = true;
 });
 
 describe('SshSessionRuntime', () => {
@@ -77,6 +82,111 @@ describe('SshSessionRuntime', () => {
       act(() => {
         renderer.unmount();
       });
+    }
+  });
+
+  it('retries incomplete rehydration a bounded number of times', async () => {
+    vi.useFakeTimers();
+    try {
+      state.sessionsRehydrated = false;
+      const held: { renderer?: ReactTestRenderer } = {};
+      await act(async () => {
+        held.renderer = TestRenderer.create(createElement(SshSessionRuntime));
+        await Promise.resolve();
+      });
+      const renderer = held.renderer;
+      if (renderer === undefined) {
+        throw new Error('SshSessionRuntime did not mount');
+      }
+      try {
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(3);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4000);
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(4);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(4);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        act(() => {
+          renderer.unmount();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a pending rehydration retry on sign-out and account change', async () => {
+    vi.useFakeTimers();
+    try {
+      state.sessionsRehydrated = false;
+      const held: { renderer?: ReactTestRenderer } = {};
+      await act(async () => {
+        held.renderer = TestRenderer.create(createElement(SshSessionRuntime));
+        await Promise.resolve();
+      });
+      const renderer = held.renderer;
+      if (renderer === undefined) {
+        throw new Error('SshSessionRuntime did not mount');
+      }
+      try {
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(1);
+
+        state.auth = { utsUserId: 'user-a', authEpoch: 1, isSigningOut: true };
+        await act(async () => {
+          renderer.update(createElement(SshSessionRuntime));
+          await Promise.resolve();
+        });
+        expect(vi.getTimerCount()).toBe(0);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(1);
+
+        state.sessionsRehydrated = false;
+        state.auth = { utsUserId: 'user-b', authEpoch: 2, isSigningOut: false };
+        await act(async () => {
+          renderer.update(createElement(SshSessionRuntime));
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(1);
+
+        state.sessionsRehydrated = true;
+        state.auth = { utsUserId: 'user-b', authEpoch: 3, isSigningOut: false };
+        await act(async () => {
+          renderer.update(createElement(SshSessionRuntime));
+          await Promise.resolve();
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(3);
+        expect(vi.getTimerCount()).toBe(0);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(state.rehydrateSshSessions).toHaveBeenCalledTimes(3);
+      } finally {
+        act(() => {
+          renderer.unmount();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 

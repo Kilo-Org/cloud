@@ -29,6 +29,7 @@ export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOp
   }
   failing.add(entry);
   try {
+    clearTimer(entry);
     const origin = options.origin ?? 'connect';
     entry.attemptAbort?.abort();
     releaseShell(entry);

@@ -47,8 +47,8 @@ function forgetOpeningIds(opened: readonly string[]): void {
   }
 }
 
-function failIfInterrupted(entry: LiveSession): void {
-  if (stillOpen(entry) && isSignOutActive()) {
+function failIfInterrupted(entry: LiveSession, interrupted = false): void {
+  if (stillOpen(entry) && (interrupted || isSignOutActive())) {
     fail(entry, 'disconnected', { skipReconnect: true });
   }
 }
@@ -77,8 +77,9 @@ async function openChain(
   }
   const auth = await authFor(entry, db, hop);
   if (auth === null) {
+    const interrupted = isSignOutActive();
     await abandonOpened(entry, opened);
-    failIfInterrupted(entry);
+    failIfInterrupted(entry, interrupted);
     return false;
   }
   entry.connectAttemptId = newId();
@@ -103,8 +104,9 @@ async function openChain(
       authEpoch: entry.authEpoch,
     });
     if (!canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
       await abandonOpened(entry, opened);
-      failIfInterrupted(entry);
+      failIfInterrupted(entry, interrupted);
       return false;
     }
     return await openChain(opening, hops.slice(1), nativeSessionId);
@@ -182,17 +184,19 @@ export async function attempt(entry: LiveSession): Promise<void> {
     forgetOpeningIds(opened);
     patchSession(entry.id, { nativeSessionId: targetSessionId });
     if (!canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
       await abandonOpened(entry, opened);
-      failIfInterrupted(entry);
+      failIfInterrupted(entry, interrupted);
       return;
     }
 
     const shellId = await ssh.openShell(targetSessionId, { term: TERMINAL_TYPE });
     if (isAborted() || !canProceedWithSessionWork(entry)) {
+      const interrupted = isSignOutActive();
       closeShellQuietlySync(ssh, shellId);
       await abandonOpened(entry, opened);
       if (!isAborted()) {
-        failIfInterrupted(entry);
+        failIfInterrupted(entry, interrupted);
       }
       return;
     }

@@ -99,6 +99,7 @@ export function handlePrompts(request: KeyboardInteractiveRequest): void {
 async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Promise<void> {
   const awaiting: SshHostKeyAwaiting = {
     requestId: request.requestId,
+    connectAttemptId: request.attemptId,
     hostPattern: hostPattern(request.host, request.port),
     algorithm: request.algorithm,
     publicKeyBase64: request.publicKeyBase64,
@@ -140,14 +141,19 @@ async function recordDecision(
   pending: SshHostKeyAwaiting,
   decision: SshHostKeyDecision
 ): Promise<void> {
-  if (decision === 'cancel' || !canProceedWithSessionWork(entry)) {
+  const capturedAttemptId = pending.connectAttemptId;
+  if (
+    decision === 'cancel' ||
+    entry.connectAttemptId !== capturedAttemptId ||
+    !canProceedWithSessionWork(entry)
+  ) {
     await answerHostKey(pending.requestId, false);
     return;
   }
   if (decision === 'save') {
     try {
       const db = await sshDatabase();
-      if (!canProceedWithSessionWork(entry)) {
+      if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
         await answerHostKey(pending.requestId, false);
         return;
       }
@@ -164,7 +170,7 @@ async function recordDecision(
       // again because nothing was stored.
     }
   }
-  if (!canProceedWithSessionWork(entry)) {
+  if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
     await answerHostKey(pending.requestId, false);
     return;
   }

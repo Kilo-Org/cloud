@@ -858,6 +858,7 @@ describe('clearSessionScopedState', () => {
         timer,
         hostKey: {
           requestId: 'hk-req-1',
+          connectAttemptId: 'attempt-1',
           hostPattern: 'prod.test',
           algorithm: 'ssh-ed25519',
           publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
@@ -1025,6 +1026,7 @@ describe('clearSessionScopedState', () => {
     if (first !== undefined) {
       first.hostKey = {
         requestId: 'hk-failing',
+        connectAttemptId: 'attempt-1',
         hostPattern: 's1.test',
         algorithm: 'ssh-ed25519',
         publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',

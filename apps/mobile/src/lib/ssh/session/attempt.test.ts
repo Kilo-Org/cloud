@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- one suite covers attempt lifecycle, backoff cancellation, and sign-out interruption. */
 import { SSH_RECONNECT_EVENT } from '@kilocode/app-shared/analytics';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { captureEvent } from '@/lib/analytics/posthog';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { type SshHost } from '../hosts';
 import type * as Biometric from './biometric';
@@ -80,6 +82,7 @@ vi.mock('../native', () => ({
 let entry = createLiveSession(state.host);
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
   state.app.currentState = 'active';
   state.app.addEventListener.mockImplementation(() => ({ remove: state.remove }));
   live.clear();
@@ -303,6 +306,53 @@ it.each(['close', 'failure'])(
     }
   }
 );
+
+it('clears a pending reconnect timer when a later failure closes the session', () => {
+  vi.useFakeTimers();
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.attempt = 0;
+  fail(entry, 'disconnected');
+  expect(entry.timer).not.toBeNull();
+
+  fail(entry, 'AuthFailed');
+
+  expect(entry.timer).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'AuthFailed',
+    retryable: false,
+  });
+});
+
+it('fails the attempt when sign-out rolls back while abandoning an opened connection', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  const disconnectGate = Promise.withResolvers<undefined>();
+  const disconnectStarted = Promise.withResolvers<undefined>();
+  state.disconnect.mockImplementationOnce(async () => {
+    disconnectStarted.resolve(undefined);
+    await disconnectGate.promise;
+  });
+  state.connect.mockImplementationOnce(() => {
+    setSignOutActive(true);
+    return Promise.resolve('new-target');
+  });
+
+  const pending = attempt(entry);
+  await disconnectStarted.promise;
+  setSignOutActive(false);
+  disconnectGate.resolve(undefined);
+  await pending;
+
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'disconnected',
+    retryable: true,
+  });
+  expect(entry.connecting).toBe(false);
+});
 
 it('reports a failed reconnect when the last retry ends with a session disconnect', () => {
   entry.attempt = MAX_RECONNECT_ATTEMPTS;

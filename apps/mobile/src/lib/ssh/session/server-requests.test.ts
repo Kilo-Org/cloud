@@ -6,6 +6,7 @@ import {
 } from '../../../../modules/kilo-ssh/src';
 import { fail } from './fail';
 import { type LiveSession } from './live';
+import { type SshHostKeyAwaiting } from './types';
 import {
   handleDisconnect,
   handleHostKey,
@@ -31,7 +32,9 @@ const state = vi.hoisted(() => ({
   answerPrompts: vi.fn(),
   setPhase: vi.fn(),
   sshDatabase: vi.fn(),
-  stillOpen: vi.fn(),
+  stillOpen: vi.fn<() => boolean>(),
+  signOutActive: false,
+  canProceedWithSessionWork: vi.fn<() => boolean>(),
   sessionById: vi.fn(),
 }));
 
@@ -54,7 +57,7 @@ vi.mock('./live', () => ({
   live: state.live,
   setPhase: state.setPhase,
   stillOpen: state.stillOpen,
-  canProceedWithSessionWork: state.stillOpen,
+  canProceedWithSessionWork: state.canProceedWithSessionWork,
 }));
 
 function connect(attemptId: string): ConnectingSession {
@@ -95,11 +98,25 @@ const hostKey = (attemptId: string): HostKeyRequest => ({
   fingerprintSha256: `SHA256:${attemptId}`,
 });
 
+const awaitingHostKey = (requestId: string): SshHostKeyAwaiting => ({
+  requestId,
+  connectAttemptId: 'attempt-1',
+  hostPattern: 'prod.test',
+  algorithm: 'ssh-ed25519',
+  publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+  fingerprintSha256: 'SHA256:test',
+  knownFingerprintSha256: null,
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.live.clear();
+  state.signOutActive = false;
   state.sshDatabase.mockResolvedValue({});
   state.stillOpen.mockReturnValue(true);
+  state.canProceedWithSessionWork.mockImplementation(
+    () => state.stillOpen() && !state.signOutActive
+  );
 });
 
 describe('host-key requests', () => {
@@ -116,7 +133,22 @@ describe('host-key requests', () => {
     });
     expect(second.hostKey?.fingerprintSha256).toBe('SHA256:second');
     expect(first.hostKey?.fingerprintSha256).toBe('SHA256:first');
+    expect(second.hostKey?.connectAttemptId).toBe('second');
+    expect(first.hostKey?.connectAttemptId).toBe('first');
     expect(state.answerHostKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses a host-key offer during sign-out even while the attempt is still open', async () => {
+    const entry = connect('attempt-1');
+    state.signOutActive = true;
+
+    handleHostKey(hostKey('attempt-1'));
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('key-attempt-1', false);
+    });
+    expect(entry.hostKey).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
   });
 
   it.each(['', 'previous-attempt'])('refuses an unowned request token %j', async attemptId => {
@@ -248,23 +280,45 @@ describe('host-key decision teardown safety', () => {
     state.sshDatabase.mockReturnValueOnce(dbGate.promise);
     state.stillOpen.mockReturnValueOnce(true).mockReturnValue(false);
 
-    respondToHostKey(
-      entry,
-      {
-        requestId: 'hk-race',
-        hostPattern: 'prod.test',
-        algorithm: 'ssh-ed25519',
-        publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
-        fingerprintSha256: 'SHA256:test',
-        knownFingerprintSha256: null,
-      },
-      'save'
-    );
+    respondToHostKey(entry, awaitingHostKey('hk-race'), 'save');
     dbGate.resolve({});
 
     await vi.waitFor(() => {
       expect(state.answerHostKey).toHaveBeenCalledWith('hk-race', false);
     });
     expect(trustHostKey).not.toHaveBeenCalled();
+  });
+
+  it('rejects a host-key decision during sign-out even while the session is still open', async () => {
+    const { trustHostKey } = await import('../known-hosts');
+    const entry = connect('attempt-1') as LiveSession;
+    state.signOutActive = true;
+
+    respondToHostKey(entry, awaitingHostKey('hk-signout'), 'save');
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-signout', false);
+    });
+    expect(state.answerHostKey).not.toHaveBeenCalledWith('hk-signout', true);
+    expect(trustHostKey).not.toHaveBeenCalled();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it('rejects a host-key decision whose attempt changed while opening sshDatabase', async () => {
+    const { trustHostKey } = await import('../known-hosts');
+    const entry = connect('attempt-1') as LiveSession;
+    const dbGate = Promise.withResolvers<Record<string, never>>();
+    state.sshDatabase.mockReturnValueOnce(dbGate.promise);
+
+    respondToHostKey(entry, awaitingHostKey('hk-stale-attempt'), 'save');
+    entry.connectAttemptId = 'attempt-2';
+    dbGate.resolve({});
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('hk-stale-attempt', false);
+    });
+    expect(state.answerHostKey).not.toHaveBeenCalledWith('hk-stale-attempt', true);
+    expect(trustHostKey).not.toHaveBeenCalled();
+    expect(state.setPhase).not.toHaveBeenCalled();
   });
 });

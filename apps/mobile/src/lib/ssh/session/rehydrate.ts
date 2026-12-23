@@ -266,13 +266,6 @@ async function adoptRegistrySessions(
     }
   }
   const plan = planSessions(registry.sessions, hosts, tracked);
-  if (plan.adopt.length > 0 && ownerUserId !== null) {
-    await recordSshSessionOwner(ownerUserId);
-  }
-  await markPreRuntimeSshOwnerVerified();
-  if (!isRehydrationCurrent(authEpoch)) {
-    return null;
-  }
   const adoptedTargets = new Map<string, ForwardTarget>();
 
   for (const item of plan.adopt) {
@@ -312,6 +305,14 @@ async function adoptRegistrySessions(
       sessionId: id,
       forwards: listForwardsForHost(db, item.host.id),
     });
+  }
+
+  if (plan.adopt.length > 0 && ownerUserId !== null) {
+    await recordSshSessionOwner(ownerUserId);
+  }
+  await markPreRuntimeSshOwnerVerified();
+  if (!isRehydrationCurrent(authEpoch)) {
+    return null;
   }
 
   for (const entry of live.values()) {

@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
 import { type SshHost } from '../hosts';
-import { closeSession, endShell, openSession, resumeSshSessions } from './manager';
+import {
+  closeSession,
+  decideHostKey,
+  endShell,
+  openSession,
+  resumeSshSessions,
+  submitPrompts,
+} from './manager';
 import { clearSshSessionOwner, setActiveSshAccountUserId } from './owner';
 import { handleDisconnect } from './server-requests';
 import { clearSessions, patchSession, sessionById, writeSession } from './session-store';
@@ -13,7 +20,10 @@ const state = vi.hoisted(() => ({
   live: new Map<string, LiveSession>(),
   attempt: vi.fn(),
   fail: vi.fn(),
-  stillOpen: vi.fn(),
+  stillOpen: vi.fn<() => boolean>(),
+  signOutActive: false,
+  canProceedWithSessionWork: vi.fn<() => boolean>(),
+  setPhase: vi.fn(),
   openingNativeSessionIds: new Map<string, { appSessionId: string; authEpoch: number }>(),
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -58,9 +68,9 @@ vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./live', () => ({
   live: state.live,
   clearTimer: vi.fn(),
-  setPhase: vi.fn(),
+  setPhase: state.setPhase,
   stillOpen: state.stillOpen,
-  canProceedWithSessionWork: state.stillOpen,
+  canProceedWithSessionWork: state.canProceedWithSessionWork,
   openingNativeSessionIds: state.openingNativeSessionIds,
 }));
 
@@ -82,9 +92,18 @@ const HOST: SshHost = {
   lastConnectedAt: null,
 };
 
+function sessionEntry(): LiveSession {
+  const entry = state.live.get('session');
+  if (entry === undefined) {
+    throw new Error('session fixture missing');
+  }
+  return entry;
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  state.signOutActive = false;
   setActiveSshAccountUserId('user-a');
   await clearSshSessionOwner();
   state.secureStore.clear();
@@ -92,6 +111,9 @@ beforeEach(async () => {
   clearSessions();
   state.openingNativeSessionIds.clear();
   state.stillOpen.mockReturnValue(true);
+  state.canProceedWithSessionWork.mockImplementation(
+    () => state.stillOpen() && !state.signOutActive
+  );
   state.answerHostKey.mockReturnValue(true);
   state.answerPrompts.mockReturnValue(true);
   state.disconnect.mockResolvedValue(undefined);
@@ -179,16 +201,14 @@ describe('account boundary guards in SSH session manager', () => {
   it('clears credentials, disconnects jump hops when target disconnect rejects, and drops owner on last close', async () => {
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     const abortController = new AbortController();
-    const entry = state.live.get('session');
-    if (entry === undefined) {
-      throw new Error('session fixture missing');
-    }
+    const entry = sessionEntry();
     entry.jumpSessionIds = ['hop-outer', 'hop-inner'];
     entry.passwords.set('host', 'pw');
     entry.passphrase = 'secret';
     entry.attemptAbort = abortController;
     entry.hostKey = {
       requestId: 'close-hk-1',
+      connectAttemptId: 'attempt-1',
       hostPattern: 'fixture',
       algorithm: 'ssh-ed25519',
       publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
@@ -237,6 +257,52 @@ describe('account boundary guards in SSH session manager', () => {
     expect(state.openingNativeSessionIds.has('opening-hop-2')).toBe(false);
     expect(state.openingNativeSessionIds.has('other-hop')).toBe(true);
     expect(state.disconnect.mock.calls).toEqual([['native'], ['opening-hop-2'], ['opening-hop-1']]);
+  });
+
+  it('cancels a host-key decision during sign-out even while the session is still open', async () => {
+    const entry = sessionEntry();
+    entry.connectAttemptId = 'attempt-1';
+    entry.hostKey = {
+      requestId: 'decision-hk',
+      connectAttemptId: 'attempt-1',
+      hostPattern: 'fixture',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:test',
+      knownFingerprintSha256: null,
+    };
+    setSignOutActive(true);
+    state.signOutActive = true;
+
+    decideHostKey('session', 'save');
+
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('decision-hk', false);
+    });
+    expect(state.answerHostKey).not.toHaveBeenCalledWith('decision-hk', true);
+    expect(entry.hostKey).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
+  });
+
+  it('cancels keyboard-interactive answers during sign-out even while the session is still open', async () => {
+    const entry = sessionEntry();
+    entry.prompts = {
+      requestId: 'decision-prompts',
+      name: '',
+      instructions: '',
+      prompts: [{ text: 'Token:', echo: false }],
+    };
+    setSignOutActive(true);
+    state.signOutActive = true;
+
+    submitPrompts('session', ['1234']);
+
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('decision-prompts', null);
+    });
+    expect(state.answerPrompts).not.toHaveBeenCalledWith('decision-prompts', ['1234']);
+    expect(entry.prompts).toBeNull();
+    expect(state.setPhase).not.toHaveBeenCalled();
   });
 
   it('does not resume reconnecting sessions during sign-out or after epoch change', () => {

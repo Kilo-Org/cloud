@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite pins ownership races and clear-barrier serialization for rehydration. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
@@ -42,6 +43,8 @@ const state = vi.hoisted(() => ({
   failNextGetItem: false,
   getItemGate: null as Promise<string | null> | null,
   onGetItem: null as (() => void) | null,
+  setItemGate: null as Promise<undefined> | null,
+  onSetItem: null as (() => void) | null,
   listSessionsGate: null as Promise<SessionInfo[]> | null,
   disconnect: vi.fn<(sessionId: string) => Promise<void>>(),
   closeShell: vi.fn<(shellId: string) => void>(),
@@ -65,9 +68,14 @@ vi.mock('expo-secure-store', () => ({
     }
     return Promise.resolve(state.secureStore.get(key) ?? null);
   }),
-  setItemAsync: vi.fn((key: string, value: string) => {
+  setItemAsync: vi.fn(async (key: string, value: string) => {
+    state.onSetItem?.();
+    if (state.setItemGate !== null) {
+      const gate = state.setItemGate;
+      state.setItemGate = null;
+      await gate;
+    }
     state.secureStore.set(key, value);
-    return Promise.resolve();
   }),
   deleteItemAsync: vi.fn((key: string) => {
     state.secureStore.delete(key);
@@ -110,6 +118,8 @@ beforeEach(() => {
   state.failNextGetItem = false;
   state.getItemGate = null;
   state.onGetItem = null;
+  state.setItemGate = null;
+  state.onSetItem = null;
   state.listSessionsGate = null;
   state.disconnect.mockImplementation(sessionId => {
     state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
@@ -193,7 +203,10 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     state.sessions = [nativeSession({ sessionId: 'foreign-native', appSessionId: 'foreign-app' })];
     const disconnectGate = Promise.withResolvers<undefined>();
-    state.disconnect.mockReturnValueOnce(disconnectGate.promise);
+    state.disconnect.mockImplementationOnce(async sessionId => {
+      await disconnectGate.promise;
+      state.sessions = state.sessions.filter(session => session.sessionId !== sessionId);
+    });
     const { bumpAuthEpoch, currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
     const store = await import('./session-store');
     const { live } = await import('./live');
@@ -243,8 +256,10 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
     const result = await pending;
 
     expect(result.adopted).toBe(0);
+    expect(state.sessions).toEqual([]);
     expect(store.sessionById('user-c-app')?.phase).toEqual({ kind: 'connected' });
     expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
   });
 
   it('does not pin pre-runtime owner lookup when called while protected data is unavailable', async () => {
@@ -327,5 +342,58 @@ describe('SSH rehydration ownership races and clear barrier serialization', () =
 
     expect(state.disconnect).toHaveBeenCalledWith('user-a-native');
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-b');
+  });
+
+  it('keeps the owner mirror when the last pre-existing session closes while owner flush awaits SecureStore', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [
+      nativeSession({ sessionId: 'preexisting-native', appSessionId: 'preexisting-app' }),
+      nativeSession({ sessionId: 'adopt-native', appSessionId: 'adopt-app' }),
+    ];
+    const setGate = Promise.withResolvers<undefined>();
+    const setStarted = Promise.withResolvers<undefined>();
+    state.setItemGate = setGate.promise;
+    state.onSetItem = () => {
+      setStarted.resolve(undefined);
+    };
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { clearCurrentSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { live } = await import('./live');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    const authEpoch = currentAuthEpoch();
+    live.set('preexisting-app', {
+      id: 'preexisting-app',
+      authEpoch,
+      host: HOST,
+      nativeSessionId: 'preexisting-native',
+      attempt: 1,
+      reconnecting: false,
+      timer: null,
+      hostKey: null,
+      prompts: null,
+      passwords: new Map(),
+      authHostId: null,
+      jumpSessionIds: [],
+      passphrase: null,
+      connecting: false,
+      attemptAbort: null,
+      connectAttemptId: null,
+    });
+
+    const pending = rehydrateSshSessions({ ownerUserId: 'user-a', authEpoch });
+    await setStarted.promise;
+
+    expect(live.has('adopt-app')).toBe(true);
+    live.delete('preexisting-app');
+    if (live.size === 0) {
+      await clearCurrentSshSessionOwner();
+    }
+    setGate.resolve(undefined);
+    await pending;
+
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(live.has('adopt-app')).toBe(true);
+    expect(store.sessionById('adopt-app')).not.toBeNull();
   });
 });

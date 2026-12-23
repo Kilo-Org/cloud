@@ -2,9 +2,13 @@ import { useEffect } from 'react';
 
 import { useAuth } from '@/lib/auth/auth-context';
 import { startSshBackgroundSessions } from '@/lib/ssh/background';
+import { reconnectDelayMs } from '@/lib/ssh/session/backoff';
 import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { rehydrateSshSessions } from '@/lib/ssh/session/rehydrate';
 import { startSshReconnectTriggers } from '@/lib/ssh/session/reconnect-triggers';
+import { sessionsRehydrated } from '@/lib/ssh/session/session-store';
+
+const MAX_REHYDRATION_RETRIES = 3;
 
 /**
  * Brings a dropped session back when the app returns to the foreground or the
@@ -21,10 +25,33 @@ export function SshSessionRuntime() {
   useEffect(() => startSshBackgroundSessions(), []);
   useEffect(() => {
     if (isSigningOut || !utsUserId) {
-      return;
+      return undefined;
     }
     setActiveSshAccountUserId(utsUserId);
-    void rehydrateSshSessions({ ownerUserId: utsUserId, authEpoch });
+    let cancelled = false;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = async (): Promise<void> => {
+      await rehydrateSshSessions({ ownerUserId: utsUserId, authEpoch });
+      if (cancelled || sessionsRehydrated()) {
+        return;
+      }
+      if (retries >= MAX_REHYDRATION_RETRIES) {
+        return;
+      }
+      retries += 1;
+      timer = setTimeout(() => {
+        void run();
+      }, reconnectDelayMs(retries));
+    };
+    void run();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
   }, [utsUserId, authEpoch, isSigningOut]);
   return null;
 }

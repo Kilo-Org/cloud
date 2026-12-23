@@ -637,15 +637,17 @@ describe('durable Web authority hold', () => {
     'does not run guarded work when heartbeat returns %s',
     async result => {
       const guarded = jest.fn(async () => 'ran');
+      const heartbeat = jest.fn(async () => result);
       await expect(
         withWebAuthorityReadiness(
           AbortSignal.timeout(5000),
           guarded,
           undefined,
           async () => undefined,
-          async () => result
+          heartbeat
         )
       ).resolves.toBeUndefined();
+      expect(heartbeat).toHaveBeenCalledTimes(1);
       expect(guarded).not.toHaveBeenCalled();
     }
   );

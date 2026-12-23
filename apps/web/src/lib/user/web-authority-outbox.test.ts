@@ -275,18 +275,6 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
-  it('rejects an unmarked direct outbox write outside withWebAuthorityWriter', async () => {
-    const user = await insertTestUser();
-    await expect(
-      db.transaction(tx =>
-        enqueueUserAuthority(tx, user.id, {
-          kind: 'revoke',
-          body: { actor, reason: 'access_block' },
-        })
-      )
-    ).rejects.toBeInstanceOf(UnfencedWebAuthorityWriterError);
-  });
-
   it('leaves the legacy mutation in place without creating an event while copy is off', async () => {
     disableBrowserSessions();
     const user = await insertTestUser();

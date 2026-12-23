@@ -120,6 +120,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'service_account_id',
       'nonce',
       'authorization_details',
+      'proven_auth_time',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },
@@ -139,6 +140,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'provider_issuer',
       'provider_client_id',
       'provider_sid',
+      'proven_auth_time',
     ],
     UPDATE: ['last_seen_at'],
   },
@@ -209,7 +211,13 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'authorization_details',
       'issuer_browser_session_id',
     ],
-    UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
+    UPDATE: [
+      'status',
+      'revoked_at',
+      'revoke_reason',
+      'denied_audited_at',
+      'issuer_browser_session_id',
+    ],
   },
   third_party_refresh_tokens: {
     INSERT: ['family_id', 'token_hash', 'idle_expires_at'],
@@ -1077,6 +1085,7 @@ describe('relation privileges', () => {
           'approval_source',
           'denied_at',
           'auth_time',
+          'proven_auth_time',
           'amr',
           'consumed_at',
           'grant_id',
@@ -1219,6 +1228,7 @@ describe('relation privileges', () => {
           'vercel_ja4',
           'provider_issuer',
           'provider_sid',
+          'proven_auth_time',
         ],
         sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
@@ -1294,6 +1304,7 @@ describe('relation privileges', () => {
         'selected_sso_activation',
         'cleanup_kept_at',
         'handle_step_up_purpose',
+        'replaced_by_session_id',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
         'account_id',
@@ -1316,6 +1327,7 @@ describe('relation privileges', () => {
         'provider_issuer',
         'provider_client_id',
         'provider_sid',
+        'proven_auth_time',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
       ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>

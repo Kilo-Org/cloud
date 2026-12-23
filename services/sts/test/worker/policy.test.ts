@@ -281,12 +281,14 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:byoc.aws-setup',
   'cloud-agent-next:streams.close',
   'cloud-agent-next:widget-approval-key.read',
+  'cloud-agent-next:org-pending-interactions.forward',
   'uts:accounts.import',
   'uts:accounts.read',
   'uts:ci-bot-account.provision',
   'uts:token-exchange',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
+  'uts:selected-organization-grants.current',
   'uts:workflow-token.mint',
   'uts:keys.revoke-kid',
   'uts:recovery.clear',
@@ -2483,12 +2485,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.instance-ready.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.scheduled-actions.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'cloud-agent-next:org-pending-interactions.forward':
+      'org pending-interactions read receiver; granted to web in production',
+    'uts:selected-organization-grants.current':
+      'org pending-interactions grant lookup; granted to web in production',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
-  const UNGRANTED: Readonly<Record<string, string>> = {
-    'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
-    'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-  };
+  const UNGRANTED: Readonly<Record<string, string>> = {};
 
   it('grants Security Sync Web dispatch, GitHub egress, and Git Token Service audiences', () => {
     const policy = policyIndex.get('production', 'cloudflare-security-sync');
@@ -2517,11 +2520,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
   });
 
-  it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {
+  it.each([
+    'cloud-agent-next:org-pending-interactions.forward',
+    'uts:selected-organization-grants.current',
+  ])('grants %s exclusively to web in production and to no policy in development', scope => {
     for (const environment of STS_ENVIRONMENTS) {
-      expect(
-        policyIndex.forEnvironment(environment).filter(policy => policy.scopes.includes(scope))
-      ).toEqual([]);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(environment === 'production' ? ['web'] : []);
     }
   });
 
@@ -2939,6 +2947,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:token-exchange',
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
+      'uts:selected-organization-grants.current',
       'uts:workflow-token.mint',
       'uts:keys.revoke-kid',
       STS_UTS_RECOVERY_CLEAR.scope,

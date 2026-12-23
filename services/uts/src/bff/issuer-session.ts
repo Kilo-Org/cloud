@@ -62,9 +62,12 @@ export async function touchLiveSession(
  * How a read treats the session beyond finding it. `renew: false` is for a passive read (a
  * cross-site top-level GET of a page): it never extends the idle deadline, which only an
  * origin-checked request may do. `sessionSso` is the live authority of the WorkOS connection the
- * session signed in through, resolved before the transaction; a
- * session whose stored proof no longer names it reads as ended, so a disabled or rotated
- * connection stops admitting its sessions. A caller that did not resolve it leaves it out.
+ * session signed in through, resolved before the transaction; a session whose stored proof no
+ * longer names it reads as ended, so a disabled or rotated connection stops admitting its
+ * sessions. A caller that did not resolve it leaves it out, which skips the stored-proof
+ * connection check. Passing `null` or an authority with `kind: 'unavailable'` instead means the
+ * connection's live authority was not proven: an SSO-backed browser session then rejects with a
+ * retryable `IdentityStoreError` rather than reading as absent or ended, so the caller retries.
  */
 export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
 
@@ -73,6 +76,7 @@ type IssuerSessionRow = {
   accountId: string;
   primaryEmail: string;
   authTime: string;
+  provenAuthTime: string | null;
   amr: typeof browserSessions.$inferSelect.amr;
   ssoConnectionId: string | null;
   ssoOrganizationId: string | null;
@@ -86,6 +90,7 @@ type SelectedIssuerSessionRow = {
   account_id: string | null;
   primary_email: string | null;
   auth_time: string | null;
+  proven_auth_time: string | null;
   amr: typeof browserSessions.$inferSelect.amr | null;
   sso_connection_id: string | null;
   sso_organization_id: string | null;
@@ -117,6 +122,7 @@ const selectedSnapshotBody = `
         live.account_id,
         live.primary_email,
         live.auth_time,
+        live.proven_auth_time,
         live.amr,
         live.sso_connection_id,
         live.sso_organization_id,
@@ -129,6 +135,7 @@ const selectedSnapshotBody = `
           uts.browser_sessions.account_id AS account_id,
           uts.accounts.primary_email AS primary_email,
           uts.browser_sessions.auth_time::text AS auth_time,
+          uts.browser_sessions.proven_auth_time::text AS proven_auth_time,
           uts.browser_sessions.amr::text[] AS amr,
           uts.browser_sessions.sso_connection_id AS sso_connection_id,
           uts.browser_sessions.sso_organization_id AS sso_organization_id,
@@ -191,6 +198,7 @@ export async function readIssuerBrowserSession(
       accountId: row.account_id,
       primaryEmail: row.primary_email,
       authTime: row.auth_time,
+      provenAuthTime: row.proven_auth_time,
       amr: row.amr,
       ssoConnectionId: row.sso_connection_id,
       ssoOrganizationId: row.sso_organization_id,
@@ -204,6 +212,7 @@ export async function readIssuerBrowserSession(
         accountId: browserSessions.accountId,
         primaryEmail: accounts.primaryEmail,
         authTime: browserSessions.authTime,
+        provenAuthTime: browserSessions.provenAuthTime,
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
@@ -244,6 +253,7 @@ export async function readIssuerBrowserSession(
     accountId: live.accountId,
     primaryEmail: live.primaryEmail,
     authTime,
+    provenAuthTime: live.provenAuthTime === null ? null : new Date(live.provenAuthTime),
     amr: live.amr,
     hasHandle: live.hasHandle,
     ssoConnectionId: live.ssoConnectionId,

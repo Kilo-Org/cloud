@@ -1,8 +1,9 @@
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
+import { AUTO_ROUTING_CLASSIFIER_METRICS_DATASET } from '@kilocode/sts-contracts';
 import { ClassifierRunError } from './model-classifier';
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
-export const CLASSIFIER_ANALYTICS_DATASET = 'auto_routing_classifier_metrics_v2';
+export const CLASSIFIER_ANALYTICS_DATASET = AUTO_ROUTING_CLASSIFIER_METRICS_DATASET;
 
 // Ordered Analytics Engine v2 blob slots. The writer builds its blob buffer
 // from CLASSIFIER_ANALYTICS_BLOB_ORDER and the admin SQL reader addresses

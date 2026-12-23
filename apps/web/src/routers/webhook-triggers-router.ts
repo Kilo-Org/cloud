@@ -857,18 +857,22 @@ export const webhookTriggersRouter = createTRPCRouter({
 
       // One row shape for every branch: a caller's type must not depend on the
       // scope or the flag, or a cache write of one list cannot accept another.
+      type ProjectedTriggerListRow = (typeof rows)[number] & {
+        canEdit: boolean | null;
+        canEditReason: WebhookTriggerEditRestriction | null;
+      };
       const projectRow = (
         row: (typeof rows)[number],
         canEdit: boolean | null,
         canEditReason: WebhookTriggerEditRestriction | null
-      ) => ({ ...row, canEdit, canEditReason });
+      ): ProjectedTriggerListRow => ({ ...row, canEdit, canEditReason });
 
       const organizationId = input.organizationId;
       const readsEditability = organizationId !== undefined && input.withEditability === true;
       const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
-      return Promise.all(
+      const projectedRows: Promise<ProjectedTriggerListRow[]> = Promise.all(
         rows.map(row =>
-          limit(async () => {
+          limit(async (): Promise<ProjectedTriggerListRow> => {
             if (organizationId === undefined) {
               return projectRow(row, true, null);
             }
@@ -895,6 +899,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           })
         )
       );
+      return projectedRows;
     }),
 
   /**

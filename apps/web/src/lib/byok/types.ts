@@ -61,6 +61,8 @@ export type BYOKApiKeyResponse = z.infer<typeof BYOKApiKeyResponseSchema>;
 export const CreateBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   provider_id: UserByokProviderIdSchema,
   api_key: BYOKApiKeySchema,
+  /** Starts the key in catalog mode. Organization keys need an owner or admin. */
+  serve_catalog_models: z.boolean().optional(),
 });
 
 export const UpdateBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
@@ -98,6 +100,11 @@ export const TestBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   id: BYOKKeyIdSchema,
   /** For private provider keys, the model to test; the first model when omitted. */
   modelId: z.string().min(1).max(200).optional(),
+});
+
+export const TestUnsavedBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
+  provider_id: UserByokProviderIdSchema,
+  api_key: BYOKApiKeySchema,
 });
 
 const OrganizationIdSchema = z.object({

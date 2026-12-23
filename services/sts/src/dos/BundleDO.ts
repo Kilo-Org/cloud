@@ -340,7 +340,7 @@ export class BundleDO extends DurableObject<Env> {
   #cachedRetainedSince: RetainedSinceMap | null | undefined = undefined;
   /** The decrypted row above, with its delivery precomputation; null until first opened. */
   #cachedOpened: CachedOpened | null = null;
-  /** Bumped inside `#writeBundle`'s transaction whenever the stored row's content changes. */
+  /** Bumped after `#writeBundle`'s transaction commits whenever the stored row's content changes. */
   #writeGeneration = 0;
   /** The workload this instance's id was proven to address, so repeat reads skip the id check. */
   #verifiedWorkload: string | null = null;

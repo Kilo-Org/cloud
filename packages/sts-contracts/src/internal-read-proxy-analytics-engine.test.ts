@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { INTERNAL_READ_PROXY_MAX_RESULT_ROWS } from './internal-read-proxy';
 import type * as InternalReadProxyModule from './internal-read-proxy';
 import {
+  AUTO_ROUTING_CLASSIFIER_METRICS_DATASET,
   INTERNAL_AUTH_ANALYTICS_DATASET,
   INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS,
   InternalReadProxyAeSqlRequestSchema,
@@ -14,6 +15,13 @@ describe('Analytics Engine SQL contracts', () => {
   it('allows the shared internal-auth counter dataset in the query allowlist', () => {
     expect(INTERNAL_AUTH_ANALYTICS_DATASET).toBe('kilo_internal_auth');
     expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(INTERNAL_AUTH_ANALYTICS_DATASET);
+  });
+
+  it('allows the shared auto-routing classifier dataset in the query allowlist', () => {
+    expect(AUTO_ROUTING_CLASSIFIER_METRICS_DATASET).toBe('auto_routing_classifier_metrics_v2');
+    expect(INTERNAL_READ_PROXY_AE_ALLOWED_DATASETS).toContain(
+      AUTO_ROUTING_CLASSIFIER_METRICS_DATASET
+    );
   });
 
   it('trims SQL and accepts omitted options or the allowed option endpoints', () => {

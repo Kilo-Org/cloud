@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { triggerNameProblem } from '@kilocode/app-shared/utils';
 
@@ -8,6 +8,7 @@ import {
   buildCreateInput,
   buildUpdateInput,
   type CloudTriggerDetail,
+  type CloudTriggerListRow,
   createTriggerDraft,
   defaultPrompt,
   readBodySchema,
@@ -53,6 +54,17 @@ function detail(overrides: Partial<CloudTriggerDetail> = {}): CloudTriggerDetail
     ...overrides,
   };
 }
+
+describe('CloudTriggerListRow', () => {
+  it('keeps the list row fields the triggers screen renders', () => {
+    expectTypeOf<CloudTriggerListRow['triggerId']>().toEqualTypeOf<string>();
+    expectTypeOf<CloudTriggerListRow['activationMode']>().toEqualTypeOf<string>();
+    expectTypeOf<CloudTriggerListRow['githubRepo']>().toEqualTypeOf<string | null>();
+    expectTypeOf<CloudTriggerListRow['isActive']>().toEqualTypeOf<boolean>();
+    expectTypeOf<CloudTriggerListRow['canEdit']>().toEqualTypeOf<boolean | null>();
+    expectTypeOf<CloudTriggerListRow['inboundUrl']>().toEqualTypeOf<string>();
+  });
+});
 
 describe('withRunAsCreator', () => {
   it('clears a profile picked for the other owner and requires auth for a creator run', () => {

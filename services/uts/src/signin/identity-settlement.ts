@@ -16,7 +16,9 @@ import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, requiresSsoAuthority, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
+import { replaceIssuerBrowserSession } from '../bff/session-end';
 import { browserSessionAbsoluteInterval, browserSessionIdleInterval } from '../bff/session-queries';
+import type { ReplacedSession } from './session';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -38,11 +40,16 @@ export type ProviderSessionBinding = {
   sid: string;
 };
 
-type SessionInput = {
+type SessionInput = ReplacedSession & {
   environment: UtsEnvironment;
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
   providerSession?: ProviderSessionBinding;
+  /**
+   * When the user proved who they are, where that was not this sign-in's own request. Without it a
+   * passkey or email method proves it now, and a provider or SSO sign-in proves nothing.
+   */
+  provenAuthTime?: Date;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
 
@@ -280,6 +287,13 @@ export async function openBrowserSession(
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
   const providerSession = input.providerSession;
+  let provenAuthTime = sql`now()`;
+  if (input.provenAuthTime !== undefined) {
+    provenAuthTime = sql`least(${input.provenAuthTime.toISOString()}::timestamptz, now())`;
+  } else if (method === 'oauth' || method === 'sso') {
+    // The provider can answer from its own old session without asking the user.
+    provenAuthTime = sql`null::timestamptz`;
+  }
   const auditRow = auditInsertRow(
     crypto.randomUUID(),
     {
@@ -325,10 +339,11 @@ export async function openBrowserSession(
       insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
         ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
         ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
-        ${col(b.providerClientId)}, ${col(b.providerSid)})
+        ${col(b.providerClientId)}, ${col(b.providerSid)}, ${col(b.provenAuthTime)})
       select ${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
         now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
-        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null}
+        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null},
+        ${provenAuthTime}
       from ${accounts} as a
       where a.${col(accounts.id)} = ${accountId}
         and (a.${col(accounts.revokedBefore)} is null or a.${col(accounts.revokedBefore)} < now())
@@ -353,6 +368,12 @@ export async function openBrowserSession(
   `);
   if (rows[0] === undefined) throw authorityUnavailable();
   await pruneSignIns(tx, accountId);
+  if (input.replacedSessionTokenHash !== undefined) {
+    await replaceIssuerBrowserSession(tx, input.environment, input.replacedSessionTokenHash, {
+      id: rows[0].id,
+      accountId,
+    });
+  }
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 

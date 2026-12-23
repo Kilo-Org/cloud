@@ -5,6 +5,7 @@ import {
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  tokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
@@ -12,6 +13,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createPat } from '../../src/account/credential-writes';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
@@ -131,13 +133,14 @@ async function eventsText(accountId: string): Promise<string> {
   return result.rows[0].text;
 }
 
-/** A browser session of another sign-in method, `authMinutesAgo` after its sign-in. */
+/** A browser session of another, proven sign-in method, `authMinutesAgo` after its sign-in. */
 async function browserSession(accountId: string, authMinutesAgo = 0) {
   const value = token();
   const result = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, proven_auth_time)
      VALUES ($1, $2, now() - make_interval(mins => $3), '{oauth}', now() + interval '14 days',
-             now() + interval '29 days')
+             now() + interval '29 days', now() - make_interval(mins => $3))
      RETURNING id`,
     [accountId, sha256(value), authMinutesAgo]
   );
@@ -286,18 +289,24 @@ describe('browser sessions', () => {
     };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
-    const feed = await signIn.endSession(environment, session.hash);
-    expect(feed).toEqual([
-      expect.objectContaining({ kind: 'session', id: session.id, revokedBefore: null }),
-    ]);
+    const ended = await signIn.endSession(environment, session.hash);
+    expect(ended).toEqual({
+      feedEntries: [
+        expect.objectContaining({ kind: 'session', id: session.id, revokedBefore: null }),
+      ],
+      targets: [],
+    });
     expect(await signIn.readSession(session.hash)).toBeNull();
     expect(await signIn.readDeviceCode(entry)).toEqual({ outcome: 'no_session' });
     expect(
       await signIn.decideDeviceCode({ ...entry, environment, source: 'typed', approve: true })
     ).toBe('no_session');
     expect(await signIn.readSession(other.hash)).toMatchObject({ sessionId: other.id });
-    expect(await signIn.endSession(environment, session.hash)).toEqual(feed);
-    expect(await signIn.endSession(environment, randomBytes(32))).toEqual([]);
+    expect(await signIn.endSession(environment, session.hash)).toEqual(ended);
+    expect(await signIn.endSession(environment, randomBytes(32))).toEqual({
+      feedEntries: [],
+      targets: [],
+    });
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.session.revoked']);
   });
 });
@@ -538,17 +547,28 @@ describe('passkey registration', () => {
        VALUES ('tier_a', $1, 'current', $2, $3, now() + interval '10 minutes')`,
       [accountId, emailHash, codeHash]
     );
-    const gate = await new IdentityStore(app).transaction(tx =>
-      openBrowserTierAGatePass(tx, {
-        environment,
-        sessionTokenHash: session.hash,
-        action: 'passkey_add',
-        emailHash,
-        codeHash,
-        newEmailHash: null,
-        newCodeHash: null,
-      })
-    );
+    const openGate = () =>
+      new IdentityStore(app).transaction(tx =>
+        openBrowserTierAGatePass(tx, {
+          environment,
+          sessionTokenHash: session.hash,
+          action: 'passkey_add',
+          emailHash,
+          codeHash,
+          newEmailHash: null,
+          newCodeHash: null,
+        })
+      );
+    // A silent provider sign-in is recent, but proves no one: the right code does not help it, and
+    // stays unspent.
+    const setProven = (value: string) =>
+      owner.query(`UPDATE uts.browser_sessions SET proven_auth_time = ${value} WHERE id = $1`, [
+        session.id,
+      ]);
+    await setProven('NULL');
+    expect(await openGate()).toEqual({ outcome: 'gate_required' });
+    await setProven('auth_time');
+    const gate = await openGate();
     if (gate.outcome !== 'opened') throw new Error(`expected a passkey gate, got ${gate.outcome}`);
     const { hash, result } = await challenge('registration', session.hash);
     if (result.outcome !== 'created' || result.registration === null) {
@@ -1361,6 +1381,74 @@ function exchangeInput(
 }
 
 describe('device grant', () => {
+  it.each(['device', 'authorization'] as const)(
+    'requires a proven sign-in to create a PAT from a CLI grant redeemed from a %s code',
+    async kind => {
+      const accountId = await insertAccount(owner);
+      const session = await browserSession(accountId);
+      const observedAt = new Date(Date.now() - 120_000);
+      for (const provenAuthTime of [null, observedAt]) {
+        const {
+          rows: [browser],
+        } = await owner.query<{ auth_time: Date }>(
+          'UPDATE uts.browser_sessions SET proven_auth_time = $2 WHERE id = $1 RETURNING auth_time',
+          [session.id, provenAuthTime]
+        );
+        let grantId: string;
+        if (kind === 'device') {
+          const { code, userCodeHash, deviceCodeId } = await deviceCode();
+          expect(
+            await signIn.decideDeviceCode({
+              environment,
+              userCodeHash,
+              deviceCodeId,
+              sessionTokenHash: session.hash,
+              clientIp: network.clientIp,
+              source: 'typed',
+              approve: true,
+            })
+          ).toBe('approved');
+          grantId = randomUUID();
+          expect((await signIn.exchangeDeviceCode(exchangeInput(code, { grantId }))).outcome).toBe(
+            'issued'
+          );
+        } else {
+          const issued = await firstPartyGrant(accountId, undefined, null, {
+            browserSessionId: session.id,
+            authTime: browser.auth_time,
+          });
+          grantId = issued.grantId;
+        }
+        const { rows } = await owner.query<{ proven_auth_time: Date | null }>(
+          `SELECT session.proven_auth_time FROM uts.refresh_grants AS grant_row
+           JOIN uts.device_sessions AS session ON session.id = grant_row.device_session_id
+           WHERE grant_row.id = $1`,
+          [grantId]
+        );
+        expect(rows[0]?.proven_auth_time).toEqual(provenAuthTime);
+        const pat = await new IdentityStore(app).transaction(tx =>
+          createPat(
+            tx,
+            {
+              environment,
+              accountId,
+              grantId,
+              kid: tokenKid(3, 'A'.repeat(43)),
+              name: 'CLI credential',
+              tokenHash: randomBytes(32),
+              lastFour: 'test',
+              scope: 'uts:probe.read',
+              orgId: null,
+              lifetimeDays: 30,
+            },
+            null
+          )
+        );
+        expect(pat.outcome).toBe(provenAuthTime === null ? 'gate_required' : 'created');
+      }
+    }
+  );
+
   it('only renews expired account and network failure windows', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -3407,7 +3495,8 @@ describe('device organization eligibility', () => {
 async function firstPartyGrant(
   accountId: string,
   scopes = ['gateway:models.read', 'kilo-chat:messages.read'],
-  orgId: string | null = null
+  orgId: string | null = null,
+  browser?: { browserSessionId: string; authTime: Date }
 ) {
   const code = token();
   const verifier = token();
@@ -3419,14 +3508,14 @@ async function firstPartyGrant(
       codeHash: sha256(code),
       client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
       accountId,
-      browserSessionId: null,
+      browserSessionId: browser?.browserSessionId ?? null,
       redirectUri: 'http://127.0.0.1:4100/callback',
       audiences: [...new Set(scopes.map(scope => scope.split(':')[0]))],
       scopes,
       orgId,
       codeChallenge: challengeValue,
-      authTime: new Date(),
-      amr: ['passkey'],
+      authTime: browser?.authTime ?? new Date(),
+      amr: browser === undefined ? ['passkey'] : ['oauth'],
     })
   ).toEqual({ outcome: 'issued', orgRole: orgId === null ? null : expect.any(String) });
   const refreshToken = `kilo_rt_${token()}`;

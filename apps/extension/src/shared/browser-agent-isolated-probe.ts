@@ -16,9 +16,12 @@ import type { EvalTabResult } from './tab-debugger';
  * (`browser-agent-isolated-probe-script.ts`) in the tab's content-script world.
  */
 
-/** What one probe run asks the page; `selector` names a `target` probe's element. */
+/**
+ * What one probe run asks the page; `selector` names a `target` probe's
+ * element, and carries the JSON candidate array for a `hidden-text` probe.
+ */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'presence' | 'target';
+  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
   readonly selector?: string;
 }
 
@@ -100,6 +103,8 @@ const boxesPayloadSchema = z.object({
   ),
   viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
+const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
+const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
 const parsePayload = <Payload>(value: unknown, schema: z.ZodType<Payload>): Payload | undefined => {
@@ -240,6 +245,61 @@ export const readIsolatedSensitivePresence = async (
   }
 
   return payload.closed ? 'unknown' : 'absent';
+};
+
+/** The hidden text and sensitive field values one or more readable frames report. */
+export interface IsolatedSnapshotProbes {
+  readonly hiddenText: ReadonlySet<string>;
+  readonly sensitiveValues: readonly string[];
+}
+
+/**
+ * The hidden text among `candidates` and the sensitive field values across
+ * `frameIds`, read in the content-script world: the two probe kinds run
+ * concurrently per listed frame, and an unreadable or malformed answer yields
+ * nothing instead of failing the snapshot.
+ */
+export const readIsolatedSnapshotProbes = async (
+  probe: IsolatedAgentProbe,
+  frameIds: readonly number[],
+  candidates: readonly string[]
+): Promise<IsolatedSnapshotProbes> => {
+  const ids = [...new Set(frameIds)];
+
+  if (ids.length === 0) {
+    return { hiddenText: new Set(), sensitiveValues: [] };
+  }
+
+  const hiddenPromise =
+    candidates.length === 0
+      ? Promise.resolve<readonly IsolatedProbeResult[]>([])
+      : runProbe(probe, { kind: 'hidden-text', selector: JSON.stringify(candidates) }, ids);
+  const valuesPromise = runProbe(probe, { kind: 'values' }, ids);
+  const [hiddenResults, valueResults] = await Promise.all([hiddenPromise, valuesPromise]);
+  const hiddenText = new Set<string>();
+  const sensitiveValues = new Set<string>();
+
+  for (const { result } of hiddenResults) {
+    const payload = parsePayload(result, hiddenTextPayloadSchema);
+
+    for (const text of payload?.hidden ?? []) {
+      if (text !== '') {
+        hiddenText.add(text);
+      }
+    }
+  }
+
+  for (const { result } of valueResults) {
+    const payload = parsePayload(result, sensitiveValuesPayloadSchema);
+
+    for (const value of payload?.values ?? []) {
+      if (value !== '') {
+        sensitiveValues.add(value);
+      }
+    }
+  }
+
+  return { hiddenText, sensitiveValues: [...sensitiveValues] };
 };
 
 const translate = (box: ScreenshotBox, offset: { left: number; top: number }): ScreenshotBox => ({

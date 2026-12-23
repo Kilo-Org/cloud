@@ -415,6 +415,8 @@ export const deviceSessions = uts.table(
     providerIssuer: text('provider_issuer'),
     providerClientId: text('provider_client_id'),
     providerSid: text('provider_sid'),
+    /** The approving browser session's `proven_auth_time`: the Tier B gate reads it. */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
   },
   table => [
     index('device_sessions_account_idx')
@@ -1549,6 +1551,8 @@ export const authorizationCodes = uts.table(
     nonce: text('nonce'),
     /** The RFC 9396 details of a third-party request (`UtsAuthorizationDetailsSchema`). */
     authorizationDetails: jsonb('authorization_details'),
+    /** The approving browser session's `proven_auth_time`. */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
   },
   table => [
     check(
@@ -1788,6 +1792,8 @@ export const deviceCodes = uts.table(
     selectedSsoActivation: uuid('selected_sso_activation'),
     resources: text().array(),
     authorizationDetails: jsonb('authorization_details'),
+    /** When the user last proved who they are before approving, a passkey step-up included. */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
   },
   table => [
     index('device_codes_approved_account_idx')
@@ -2106,6 +2112,8 @@ export const signInPendingSignups = uts.table(
     vercelJa4: text('vercel_ja4'),
     providerIssuer: text('provider_issuer'),
     providerSid: text('provider_sid'),
+    /** When the provider proved the user, or null when it could have answered silently. */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('sign_in_pending_signups_admission_key').on(table.admissionId),
@@ -2188,6 +2196,13 @@ export const browserSessions = uts.table(
     providerIssuer: text('provider_issuer'),
     providerClientId: text('provider_client_id'),
     providerSid: text('provider_sid'),
+    /**
+     * When the user proved who they are for this session; null for a provider sign-in that could
+     * have been silent. `auth_time` is only when the session was created.
+     */
+    provenAuthTime: timestamp('proven_auth_time', { withTimezone: true, mode: 'string' }),
+    /** The session that took over this one's OIDC families (src/bff/session-end.ts). */
+    replacedBySessionId: uuid('replaced_by_session_id'),
   },
   table => [
     index('browser_sessions_account_idx')
@@ -2643,7 +2658,7 @@ export const networkEmailStartAttestations = uts.table(
  * (migration `email_start_play_decode_budget`): Google's default 10,000 decodes a day are shared
  * with `POST /token`'s own, so the start is held to at most half of them, whatever isolates serve
  * it. `budget_day` is the Pacific calendar day Google's quota resets on (enforced by migration
- * `0161_email_start_pacific_calendar`).
+ * `0162_email_start_pacific_calendar`).
  */
 export const emailStartPlayDecodeBudget = uts.table(
   'email_start_play_decode_budget',

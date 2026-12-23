@@ -16,7 +16,7 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 ## App (apps/web)
 
-STS-backed secrets live in Infisical under the service's workload folder and are read through STS only when the target environment grants the name, the runtime enrolls it, and the reader uses STS; a credential that has not been migrated stays in its existing source. Non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
+Infisical is the sole source of truth for all secrets: store them in Infisical Cloud EU under the service's workload folder (or `/shared`) and deliver them through STS or an Infisical Secret Sync. This repository is the sole source of truth for all non-secret environment variables: declare them in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`), validated by `@kilocode/env-config` and reconciled to remote platforms by `.github/workflows/reconcile-env-vars.yml`. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
 
 ### Personal access tokens and organization bot keys
 
@@ -453,7 +453,7 @@ admission responses within the same slot and deadline.
 - `CODE_REVIEW_WORKER_URL` - URL for the code review worker. In Vercel production the STS sender requires `https://kilo-code-review-worker.engineering-e11.workers.dev`, with or without one trailing slash. [SERVER]
 - `KILOCLAW_API_URL` - Base URL for KiloClaw API; used heavily by `apps/web/src/routers/kiloclaw-router.ts` and tests. It is also the legacy host in the dashboard's KiloClaw Open link (`workerUrl`). In the production Vercel deployment an unset value there means `https://claw.kilo.ai`. Anywhere else the link uses only an explicit `http(s)` value off the production KiloClaw hosts; otherwise the dashboard shows no Open link. [SERVER]
 - `CLOUD_AGENT_NEXT_API_URL` - URL for the Cloud Agent Next API. [SERVER]
-- Organization pending-interactions rollout also requires a separate STS broker policy change granting the `web` workload exactly `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Both scopes are registered but ungranted. Keep the selectors off until the grants and both receivers are deployed and verified. [SERVER]
+- Organization pending-interactions rollout uses the `web` workload production STS grants `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Keep the selectors off until the STS policy and both receivers are deployed and verified. [SERVER]
 - `KILO_MCP_ORG_PENDING_INTERACTIONS` - `on`, with `KILO_MCP_AUTHORIZATION_SERVER=uts`, offers the separate consent and requires it to read pending questions and permissions in the selected organization. Enable the issuer and both receivers first. A scoped refusal does not fall back to legacy. [SERVER]
 - `NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` - WebSocket URL for Cloud Agent Next from the browser. [PUBLIC]
 - `CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` - R2 bucket for cloud agent file attachments. [SERVER]
@@ -740,6 +740,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 - `POSTHOG_API_KEY` - PostHog public project key for the mobile app's analytics and feature-flag evaluation, read as `posthogApiKey` in `apps/mobile/src/lib/env-keys.js` and required at startup by `apps/mobile/src/lib/config.ts`. Use the same PostHog project as the web app's `NEXT_PUBLIC_POSTHOG_KEY`: one person's flag then evaluates identically on both clients. [PUBLIC]
 - `GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER` - Google Cloud project number for Play Integrity, read only by the mobile build (`apps/mobile/app.config.ts` and `apps/mobile/src/lib/env-keys.js`); it ships in the bundle and is an identifier, not a secret. The web app's Play Integrity verifier does not read it. Required for a production mobile build, and an EAS production environment without it fails the release workflow check. [PUBLIC]
 - `EXPO_PUBLIC_POSTHOG_DEV_HOST` - Development-only PostHog API host for flag evaluation, such as a local mock. A development build contacts no PostHog project and resolves every flag to its default unless this is set; a release build ignores it. Read in `apps/mobile/src/lib/analytics/posthog.ts`, inlined into the bundle. [PUBLIC]
+- `EXPO_PUBLIC_ARTIFACT_DEV_ORIGIN` - Development-only exact origin for artifact fixture downloads. A development build accepts this origin alongside the artifact storage origin family; a release build ignores it and accepts only the storage origin family. Read in `apps/mobile/src/lib/url-authority.ts`, inlined into the bundle. [PUBLIC]
 - `MOBILE_DEV_HOST` - LAN host override for mobile dev (replaces `localhost` on physical devices); read in `dev/local/mobile-env.ts`. [SERVER]
 
 ## Tests / Dev
@@ -1251,6 +1252,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
 | `UTS_BROWSER_SESSIONS` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config for UTS_BROWSER_SESSIONS. |
+| `UTS_EMIT_SSO_ORG_CLAIM` | `worker:uts` | — | `on` | Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_MAILGUN_DOMAIN` | `worker:uts` | — | `app.kilocode.ai` | Cloudflare Worker Wrangler non-secret variable `UTS_MAILGUN_DOMAIN`. |

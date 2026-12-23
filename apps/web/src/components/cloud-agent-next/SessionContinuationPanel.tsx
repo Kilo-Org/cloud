@@ -6,6 +6,7 @@ import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button'
 import { Button } from '@/components/ui/button';
 import type { ReadOnlyForkSettings } from './cloud-session-fork';
 import { useCloudSessionFork } from './use-cloud-session-fork';
+import { CloudForkCliHint } from './CloudForkCliHint';
 
 type SessionContinuationPanelProps = {
   sessionId: string;
@@ -74,6 +75,7 @@ function SessionContinuationPanel({
                 )}
               </button>
             </div>
+            <CloudForkCliHint organizationId={organizationId} />
           </div>
 
           {cloudSettings && (

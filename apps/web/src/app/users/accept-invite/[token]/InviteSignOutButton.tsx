@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
-import { Button } from '@/components/ui/button';
+import { Button, type ButtonProps } from '@/components/ui/button';
 import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-in-navigation';
 
 type InviteSignOutButtonProps = {
@@ -10,19 +10,28 @@ type InviteSignOutButtonProps = {
   requireSso: boolean;
   /** The account this card rendered, so a newer sign-in is refused rather than revoked. */
   expectedUserId?: string;
+  variant?: ButtonProps['variant'];
+  disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 };
 
 export function InviteSignOutButton({
   callbackPath,
   requireSso,
   expectedUserId,
+  variant,
+  disabled = false,
+  onBusyChange,
 }: InviteSignOutButtonProps) {
   const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  const isDisabled = isSigningOut || disabled;
 
   async function handleSignOut() {
+    if (isDisabled) return;
     setIsSigningOut(true);
+    onBusyChange?.(true);
     setSignOutFailed(false);
     try {
       const searchParams = { callbackPath };
@@ -35,6 +44,7 @@ export function InviteSignOutButton({
       });
     } catch {
       setIsSigningOut(false);
+      onBusyChange?.(false);
       setSignOutFailed(true);
     }
   }
@@ -42,7 +52,12 @@ export function InviteSignOutButton({
   return (
     <div className="mt-4">
       <p className="mb-3 text-sm text-red-700">This signs you out of Kilo in this browser.</p>
-      <Button onClick={handleSignOut} disabled={isSigningOut} aria-busy={isSigningOut || undefined}>
+      <Button
+        variant={variant}
+        onClick={handleSignOut}
+        disabled={isDisabled}
+        aria-busy={isSigningOut || undefined}
+      >
         {isSigningOut
           ? 'Signing out…'
           : requireSso

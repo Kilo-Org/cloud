@@ -4,6 +4,7 @@ import {
   CloudAgentQueueReportSchema,
   type CloudAgentQueueReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import { withTimeout } from '@kilocode/worker-utils';
 import { inArray } from 'drizzle-orm';
 
 import { getPgDb } from '../db/pg.js';
@@ -56,6 +57,8 @@ function parseReportWithoutInvalidDiagnostic(body: unknown) {
 }
 
 const REPORT_BATCH_CONCURRENCY = 4;
+
+export const GLANCEABLE_REFRESH_TIMEOUT_MS = 5_000;
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const ERROR_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
@@ -242,13 +245,21 @@ export async function consumeCloudAgentReportBatch(
   }
   try {
     // Run liveness can change independently of session status. Refresh only after commit.
-    const rows = await refreshDb
-      .select({
-        userId: cli_sessions_v2.kilo_user_id,
-        cliSessionId: cli_sessions_v2.session_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, kiloSessionIds));
+    // The lookup and every per-user refresh share one best-effort timeout budget so a
+    // stalled downstream RPC cannot hang queue consumption after messages are committed.
+    const refreshDeadline = Date.now() + GLANCEABLE_REFRESH_TIMEOUT_MS;
+    const remainingRefreshMs = () => Math.max(0, refreshDeadline - Date.now());
+    const rows = await withTimeout(
+      refreshDb
+        .select({
+          userId: cli_sessions_v2.kilo_user_id,
+          cliSessionId: cli_sessions_v2.session_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, kiloSessionIds)),
+      remainingRefreshMs(),
+      'Cloud Agent glanceable refresh lookup timed out'
+    );
     const byUser = new Map<string, { cliSessionIds: Set<string>; cloudAgentSessionId: string }>();
     for (const row of rows) {
       const cloudAgentSessionId = cloudAgentSessionIdByKiloSessionId.get(row.cliSessionId);
@@ -263,10 +274,18 @@ export async function consumeCloudAgentReportBatch(
     await Promise.all(
       [...byUser].map(async ([userId, entry]) => {
         try {
-          await notifications.refreshGlanceableSessions({
-            userId,
-            cliSessionIds: [...entry.cliSessionIds],
-          });
+          const timeoutMs = remainingRefreshMs();
+          if (timeoutMs <= 0) {
+            throw new Error('Cloud Agent glanceable refresh budget exhausted');
+          }
+          await withTimeout(
+            notifications.refreshGlanceableSessions({
+              userId,
+              cliSessionIds: [...entry.cliSessionIds],
+            }),
+            timeoutMs,
+            'Cloud Agent glanceable refresh timed out'
+          );
         } catch {
           console.warn('Cloud Agent glanceable refresh failed', {
             cloudAgentSessionId: entry.cloudAgentSessionId,

@@ -12,7 +12,11 @@ vi.mock('./report-store.js', () => ({
 
 import { getPgDb } from '../db/pg.js';
 import { createCloudAgentReportStore } from './report-store.js';
-import { CLOUD_AGENT_REPORT_QUEUE_NAMES, consumeCloudAgentReportBatch } from './report-consumer.js';
+import {
+  CLOUD_AGENT_REPORT_QUEUE_NAMES,
+  GLANCEABLE_REFRESH_TIMEOUT_MS,
+  consumeCloudAgentReportBatch,
+} from './report-consumer.js';
 
 const report = {
   version: 1,
@@ -775,5 +779,245 @@ describe('Cloud Agent report consumer', () => {
     expect(secondA.ack).toHaveBeenCalledOnce();
     expect(firstB.ack).toHaveBeenCalledOnce();
     expect(vi.mocked(getPgDb)).toHaveBeenCalledTimes(2);
+  });
+
+  function stubSessionLookup(
+    where: () => Promise<Array<{ userId: string; cliSessionId: string }>>
+  ) {
+    vi.mocked(getPgDb).mockReturnValue({
+      select() {
+        return {
+          from() {
+            return { where };
+          },
+        };
+      },
+    } as never);
+  }
+
+  it('bounds a stalled glanceable refresh RPC and keeps committed messages acknowledged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
+    const stalled = Promise.withResolvers<void>();
+    const refresh = vi.fn(() => stalled.promise);
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.useFakeTimers();
+    try {
+      const consuming = consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        envWithNotifications
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        cloudAgentSessionId,
+      });
+      await consuming;
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(message.retry).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      stalled.reject(new Error('late upstream rejection with secret detail'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('isolates mixed per-user refresh failures and timeouts within one shared budget', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const firstSessionId = 'workspace_session_a';
+    const secondSessionId = 'workspace_session_b';
+    const thirdSessionId = 'workspace_session_c';
+    const firstKiloId = 'ses_11111111111111111111111111';
+    const secondKiloId = 'ses_22222222222222222222222222';
+    const thirdKiloId = 'ses_33333333333333333333333333';
+    const kiloIdBySession = new Map([
+      [firstSessionId, firstKiloId],
+      [secondSessionId, secondKiloId],
+      [thirdSessionId, thirdKiloId],
+    ]);
+    const saveReport = vi.fn(async (incoming: { session: { cloudAgentSessionId: string } }) => ({
+      outcome: 'applied' as const,
+      kiloSessionId: kiloIdBySession.get(incoming.session.cloudAgentSessionId) ?? null,
+    }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(async () => [
+      { userId: 'user-a', cliSessionId: firstKiloId },
+      { userId: 'user-b', cliSessionId: secondKiloId },
+      { userId: 'user-c', cliSessionId: thirdKiloId },
+    ]);
+    const refresh = vi.fn((params: { userId: string }) => {
+      if (params.userId === 'user-a') {
+        return Promise.reject(new Error('upstream 502 with secret detail'));
+      }
+      if (params.userId === 'user-b') {
+        return new Promise<void>(() => undefined);
+      }
+      return Promise.resolve();
+    });
+    const messages = [
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: firstSessionId },
+        run: { ...report.run, messageId: 'msg_a1' },
+      }),
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: secondSessionId },
+        run: { ...report.run, messageId: 'msg_b1' },
+      }),
+      makeMessage({
+        ...report,
+        session: { cloudAgentSessionId: thirdSessionId },
+        run: { ...report.run, messageId: 'msg_c1' },
+      }),
+    ];
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.useFakeTimers();
+    try {
+      const consuming = consumeCloudAgentReportBatch(
+        { messages } as unknown as MessageBatch<unknown>,
+        envWithNotifications
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls).toEqual([
+        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: firstSessionId }],
+      ]);
+
+      await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
+      expect(warn.mock.calls).toEqual([
+        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: firstSessionId }],
+        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: secondSessionId }],
+      ]);
+      await consuming;
+      for (const message of messages) {
+        expect(message.ack).toHaveBeenCalledOnce();
+        expect(message.retry).not.toHaveBeenCalled();
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares the refresh deadline with a slow session lookup', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(
+      () =>
+        new Promise(resolve => {
+          setTimeout(() => resolve([{ userId: 'user-a', cliSessionId: kiloSessionId }]), 3_000);
+        })
+    );
+    const refresh = vi.fn(() => new Promise<void>(() => undefined));
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.useFakeTimers();
+    try {
+      const consuming = consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        envWithNotifications
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS - 3_001);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        cloudAgentSessionId,
+      });
+      await consuming;
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds a stalled post-commit session lookup without invoking refresh RPCs', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(() => new Promise(() => undefined));
+    const refresh = vi.fn(async () => undefined);
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.useFakeTimers();
+    try {
+      const consuming = consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        envWithNotifications
+      );
+      await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        cloudAgentSessionId,
+      });
+      await consuming;
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(message.retry).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears refresh timers immediately after fast completions', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
+    const refresh = vi.fn(async () => undefined);
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.useFakeTimers();
+    try {
+      await consumeCloudAgentReportBatch(
+        { messages: [message] } as unknown as MessageBatch<unknown>,
+        envWithNotifications
+      );
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

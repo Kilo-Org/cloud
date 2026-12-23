@@ -152,6 +152,13 @@ describe('getAllowedClassifiers', () => {
     expect(Object.keys(allowed ?? {})).toEqual([JEV, CLEF]);
   });
 
+  it('permits no classifier instead of failing the request when the evaluation fails', async () => {
+    jest.mocked(getProviderSlugsForModels).mockRejectedValue(new Error('replica unavailable'));
+    await expect(
+      getAllowedClassifiers({ policy: policy(), privacy: undefined, openRouterDisabled: false })
+    ).resolves.toEqual({});
+  });
+
   it('permits no classifier for a restricted organization while the catalog is empty', async () => {
     jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());
     await expect(

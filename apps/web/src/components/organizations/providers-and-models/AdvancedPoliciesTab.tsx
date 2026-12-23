@@ -246,7 +246,8 @@ function GatewayPoliciesCard({
           <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
           <p className="text-muted-foreground text-sm">
             To choose a model, these send the start of prompts to a classifier through OpenRouter.
-            If your policies don&apos;t allow that, they use a fallback model instead.
+            If your policies don&apos;t allow that, they skip this step and may use a fallback
+            model.
           </p>
         </div>
 

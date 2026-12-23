@@ -22,6 +22,7 @@ import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/a
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   getEffectiveModelDecision,
   type EffectiveModelDecision,
@@ -30,21 +31,37 @@ import {
 
 const UNRESTRICTED: EffectiveModelDecision = { allowed: true };
 
-/**
- * The classifiers the caller's policies permit, or undefined when they restrict none. Only
- * the auto-routing Worker knows which classifier it is configured to use, so this answers for every
- * System One model instead of adding a lookup between the two on each request.
- */
-export async function getAllowedClassifiers({
-  policy,
-  privacy,
-  openRouterDisabled,
-}: {
+type ClassifierPolicyInput = {
   policy: EffectiveOrganizationModelPolicy | null;
   /** The data policy the classifier request will carry. */
   privacy: ClassifierProvider | undefined;
   openRouterDisabled: boolean;
-}): Promise<AllowedClassifiers | undefined> {
+};
+
+/**
+ * The classifiers the caller's policies permit, or undefined when they restrict none. Only
+ * the auto-routing Worker knows which classifier it is configured to use, so this answers for every
+ * System One model instead of adding a lookup between the two on each request. A failed evaluation
+ * permits none, so the request still gets a model without classification.
+ */
+export async function getAllowedClassifiers(
+  input: ClassifierPolicyInput
+): Promise<AllowedClassifiers | undefined> {
+  try {
+    return await evaluateClassifiers(input);
+  } catch (error) {
+    warnExceptInTest('Auto routing classifier policy unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
+}
+
+async function evaluateClassifiers({
+  policy,
+  privacy,
+  openRouterDisabled,
+}: ClassifierPolicyInput): Promise<AllowedClassifiers | undefined> {
   // Every classifier runs on Kilo's OpenRouter account, which cannot pin a region either.
   if (openRouterDisabled) return {};
   const modelPolicy = policy && policyNeedsCandidateEvaluation(policy) ? policy : null;

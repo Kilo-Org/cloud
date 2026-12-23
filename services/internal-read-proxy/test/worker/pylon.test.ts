@@ -287,6 +287,73 @@ describe('Pylon HTML-to-text projection', () => {
     );
   });
 
+  it('keeps sensitive tokens straddling the projection cap fully redacted', () => {
+    expect(projectPylonHtml(`${'a'.repeat(8)} jane@customer.example.com`, 10)).toBe('aaaaaaaa [');
+  });
+
+  it('keeps visible text before a trailing `<` and after removed blocks', () => {
+    expect(htmlToText('Hello world <')).toBe('Hello world <');
+    expect(projectPylonHtml('Hello world <', 300)).toBe('Hello world <');
+    expect(projectPylonHtml('Hello <script>x()</script> trailing <', 300)).toBe('Hello trailing <');
+  });
+
+  it('stops scanning tag-heavy HTML once the visual prefix is complete', () => {
+    const html = `<p>${'success <b>ok</b> '.repeat(4_000)}`;
+    let indexOfCalls = 0;
+    const originalIndexOf = String.prototype.indexOf;
+    String.prototype.indexOf = function (
+      this: string,
+      searchString: string,
+      position?: number
+    ): number {
+      if (this === html) indexOfCalls += 1;
+      return originalIndexOf.call(this, searchString, position);
+    };
+    let projected: string;
+    try {
+      projected = projectPylonHtml(html, 300);
+    } finally {
+      String.prototype.indexOf = originalIndexOf;
+    }
+    expect(projected).toBe('success ok '.repeat(100).slice(0, 300));
+    expect(indexOfCalls).toBeLessThan(400);
+  });
+
+  it('preserves space-less text and leading hidden content up to the cap', () => {
+    expect(projectPylonHtml('T'.repeat(1_000), 300)).toBe('T'.repeat(300));
+    const prefix =
+      '<script>alert(1)</script><style>x{}</style><div>   </div><!-- c -->&nbsp;\u200b    ';
+    const html = `${prefix}${'T'.repeat(1_000)}`;
+    expect(projectPylonHtml(html, 300)).toBe('T'.repeat(300));
+  });
+
+  it('never splits a UTF-16 surrogate pair at the projection cap', () => {
+    expect(projectPylonHtml('😀'.repeat(100), 5)).toBe('😀😀');
+  });
+
+  it('bounds HTML conversion and scrubbing work to the projection cap plus margin', () => {
+    const originalReplace = RegExp.prototype[Symbol.replace] as (
+      this: RegExp,
+      input: string,
+      ...args: unknown[]
+    ) => string;
+    let scannedChars = 0;
+    const countingReplace = function (this: RegExp, input: string, ...args: unknown[]): string {
+      scannedChars += input.length;
+      return Reflect.apply(originalReplace, this, [input, ...args]);
+    };
+    (RegExp.prototype as unknown as Record<PropertyKey, unknown>)[Symbol.replace] = countingReplace;
+    let projected: string;
+    try {
+      projected = projectPylonHtml('word '.repeat(12_000), 300);
+    } finally {
+      (RegExp.prototype as unknown as Record<PropertyKey, unknown>)[Symbol.replace] =
+        originalReplace;
+    }
+    expect(projected).toBe('word '.repeat(60));
+    expect(scannedChars).toBeLessThan(30_000);
+  });
+
   it.each([
     ['zero-width space entity', 'john&#8203;@corp.com'],
     ['word joiner', 'john\u2060@corp.com'],

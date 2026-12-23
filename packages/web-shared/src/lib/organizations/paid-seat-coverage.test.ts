@@ -1,5 +1,7 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import type Stripe from 'stripe';
+import type * as RefundAllocationModule from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import type * as PaidSeatCoverageModule from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
 import {
   SEAT_PRICE_IDS,
   SEAT_PRODUCT_IDS,
@@ -8,7 +10,10 @@ import {
   SERVICE_FEE_METADATA_TYPE,
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
-import { buildServiceFeeRefundAllocationMetadata } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import {
+  buildServiceFeeRefundAllocationMetadata,
+  isCountedRefund,
+} from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 import {
   evaluatePaidSeatCoverage,
   getSeatServicePeriodSeconds,
@@ -1010,6 +1015,49 @@ describe('evaluatePaidSeatCoverage', () => {
       ],
     });
     expect(result).toMatchObject({ status: 'active', netPaidAmountCents: 3_400 });
+  });
+
+  test.each([
+    ['succeeded', true],
+    ['pending', true],
+    ['failed', false],
+    ['canceled', false],
+    ['requires_action', false],
+  ] as const)(
+    'counts standalone %s refunds exactly when isCountedRefund accepts them',
+    (status, counted) => {
+      const standaloneRefund = refund(`re_${status}`, 1_000, status);
+      expect(isCountedRefund(standaloneRefund)).toBe(counted);
+      const result = evaluate({ refunds: [standaloneRefund] });
+      expect(result).toMatchObject({
+        status: 'active',
+        netPaidAmountCents: counted ? 3_900 : 4_900,
+      });
+    }
+  );
+
+  test('delegates standalone refund status filtering to isCountedRefund', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@kilocode/web-shared/lib/service-fees/refund-allocation', () => {
+        const actual = jest.requireActual<typeof RefundAllocationModule>(
+          '@kilocode/web-shared/lib/service-fees/refund-allocation'
+        );
+        return { ...actual, isCountedRefund: () => false };
+      });
+      const isolatedCoverage = jest.requireActual<typeof PaidSeatCoverageModule>(
+        '@kilocode/web-shared/lib/organizations/paid-seat-coverage'
+      );
+      const result = isolatedCoverage.evaluatePaidSeatCoverage({
+        invoice: paidInvoice(),
+        invoiceLines: [paidSeatLine()],
+        subscription: seatSubscription(),
+        refunds: [refund('re_succeeded', 1_000, 'succeeded')],
+        disputes: [],
+        creditNotes: [],
+      });
+      expect(result).toMatchObject({ status: 'active', netPaidAmountCents: 4_900 });
+    });
+    jest.dontMock('@kilocode/web-shared/lib/service-fees/refund-allocation');
   });
 
   test('excludes a verified fee-only refund from standalone seat reductions on a mixed invoice', () => {

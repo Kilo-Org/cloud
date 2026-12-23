@@ -149,6 +149,8 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
       const role = organizationId ? await ensureOrganizationAccess(ctx, organizationId) : undefined;
       const canManage = role ? canManageOrganization(role) : true;
 
+      const isOrgBoundCredential =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
       const [
         { capabilities, capabilitiesByPlatform },
         settings,
@@ -158,7 +160,13 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
-        getCloudAgentUserSettings(db, ctx.user.id),
+        isOrgBoundCredential
+          ? Promise.resolve({
+              builtinAgents: {},
+              modelContextLimits: {},
+              autoGit: { autoCommit: true, autoBranch: true },
+            })
+          : getCloudAgentUserSettings(db, ctx.user.id),
       ]);
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();

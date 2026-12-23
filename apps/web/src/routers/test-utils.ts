@@ -77,6 +77,8 @@ export async function createUtsBearerCallerForUser(
     userBearerClientId?: string;
     utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
     signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
   }
 ) {
   const user = await findUserById(userId);
@@ -94,6 +96,12 @@ export async function createUtsBearerCallerForUser(
     ...(opts?.utsInteractiveSso !== undefined && { utsInteractiveSso: opts.utsInteractiveSso }),
     ...(opts?.signedOrganizationId !== undefined && {
       signedOrganizationId: opts.signedOrganizationId,
+    }),
+    ...(opts?.utsSignedOrganizationId !== undefined && {
+      utsSignedOrganizationId: opts.utsSignedOrganizationId,
+    }),
+    ...(opts?.utsPersonalScopeOnly !== undefined && {
+      utsPersonalScopeOnly: opts.utsPersonalScopeOnly,
     }),
     headersList: new Headers(
       opts?.headers ?? {

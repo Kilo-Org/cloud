@@ -1033,5 +1033,42 @@ describe('cloud-agent-settings router', () => {
         await db.delete(organizations).where(eq(organizations.id, otherOrg.id));
       }
     });
+
+    it.each([
+      ['signedOrganizationId', (id: string) => ({ signedOrganizationId: id })],
+      ['utsSignedOrganizationId', (id: string) => ({ utsSignedOrganizationId: id })],
+    ] as const)(
+      'omits personal user settings when %s org-bound credential calls get({ organizationId })',
+      async (_label, scopeFor) => {
+        const personalCaller = await createCallerForUser(ownerUser.id);
+        await personalCaller.cloudAgentSettings.setAutoGit({
+          autoCommit: false,
+          autoBranch: false,
+        });
+
+        const orgCaller = await createUtsBearerCallerForUser(
+          ownerUser.id,
+          scopeFor(organization.id)
+        );
+        const result = await orgCaller.cloudAgentSettings.get({
+          organizationId: organization.id,
+        });
+        expect(result.builtinAgents).toEqual({});
+        expect(result.modelContextLimits).toEqual({});
+        expect(result.autoGit).toEqual({ autoCommit: true, autoBranch: true });
+      }
+    );
+
+    it('rejects organization targets for utsPersonalScopeOnly credentials', async () => {
+      const personalOnlyCaller = await createUtsBearerCallerForUser(ownerUser.id, {
+        utsPersonalScopeOnly: true,
+      });
+      await expect(
+        personalOnlyCaller.cloudAgentSettings.get({ organizationId: organization.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
   });
 });

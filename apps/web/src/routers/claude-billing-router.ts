@@ -134,7 +134,16 @@ async function statusOf(
   };
 }
 
+function isTenantScopedCredential(ctx: TRPCContext): boolean {
+  return (
+    ctx.signedOrganizationId !== undefined ||
+    ctx.utsSignedOrganizationId !== undefined ||
+    ctx.utsPersonalScopeOnly === true
+  );
+}
+
 async function buildScopeStatus(
+  ctx: TRPCContext,
   userId: string,
   owner: ClaudeBillingOwner,
   canManage: boolean
@@ -142,7 +151,9 @@ async function buildScopeStatus(
   const granted = await getGrantedClaudeBillingConnection(owner);
   const current = granted ? claudeBillingEffectiveConnection(granted) : null;
   const [sharing, state] = await Promise.all([
-    describeClaudeBillingSharing(userId, owner, canManage, current),
+    isTenantScopedCredential(ctx)
+      ? Promise.resolve<ClaudeBillingScopeSharing>({ shareableLinks: [], sharedWith: [] })
+      : describeClaudeBillingSharing(userId, owner, canManage, current),
     claudeBillingConnectionState(owner, granted?.connection ?? null, granted?.connector),
   ]);
   return statusOf(current, canManage, state, sharing);
@@ -159,6 +170,8 @@ async function executeShare(
   sourceInput: z.infer<typeof ClaudeBillingOwnerInputSchema>,
   targetInput: z.infer<typeof ClaudeBillingOwnerInputSchema>
 ): Promise<ClaudeBillingStatus> {
+  assertSignedOrganizationScope(ctx, sourceInput.organizationId);
+  assertSignedOrganizationScope(ctx, targetInput.organizationId);
   const targetResolved = await resolveOwner(ctx, targetInput.organizationId);
   if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
     throw new TRPCError({
@@ -188,6 +201,7 @@ async function executeShare(
       targetResolved.userId
     );
     return await buildScopeStatus(
+      ctx,
       targetResolved.userId,
       targetResolved.owner,
       targetResolved.canManage
@@ -218,7 +232,7 @@ export const claudeBillingRouter = createTRPCRouter({
     .output(ClaudeBillingStatusSchema)
     .query(async ({ ctx, input }): Promise<ClaudeBillingStatus> => {
       const { userId, owner, canManage } = await resolveOwner(ctx, input.organizationId);
-      return await buildScopeStatus(userId, owner, canManage);
+      return await buildScopeStatus(ctx, userId, owner, canManage);
     }),
 
   share: baseProcedure
@@ -278,6 +292,6 @@ export const claudeBillingRouter = createTRPCRouter({
           }
         );
       }
-      return await buildScopeStatus(userId, owner, canManage);
+      return await buildScopeStatus(ctx, userId, owner, canManage);
     }),
 });

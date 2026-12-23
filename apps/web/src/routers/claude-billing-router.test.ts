@@ -635,6 +635,15 @@ describe('claudeBillingRouter organization scope enforcement', () => {
 
       await expect(orgCaller.status({ organizationId: org.id })).resolves.toMatchObject({
         state: 'connected',
+        canSharePersonal: false,
+        shareableLinks: [],
+        sharedWith: [],
+      });
+      await expect(
+        orgCaller.share({ source: {}, target: { organizationId: org.id } })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
       });
     }
   );
@@ -672,6 +681,15 @@ describe('claudeBillingRouter organization scope enforcement', () => {
     });
     await expect(personalOnlyCaller.status({})).resolves.toMatchObject({
       state: 'connected',
+      canSharePersonal: false,
+      shareableLinks: [],
+      sharedWith: [],
+    });
+    await expect(
+      personalOnlyCaller.share({ source: { organizationId: org.id }, target: {} })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
     });
   });
 });

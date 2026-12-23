@@ -139,6 +139,168 @@ export function contentSecurityPolicy(meta: Readonly<Record<string, unknown>> | 
   ].join('; ');
 }
 
+/** The non-public host suffixes a view may never send a link to. */
+const PRIVATE_HOST_SUFFIXES = [
+  'localhost',
+  'local',
+  'internal',
+  'home.arpa',
+  'localdomain',
+] as const;
+
+/** Whether an IPv4 address is one the public internet can route to. */
+function isPublicIPv4(parts: readonly number[]): boolean {
+  const [a, b, c] = parts;
+  if (a === undefined || b === undefined || c === undefined) {
+    return false;
+  }
+  if (a === 0 || a === 10 || a === 127 || a >= 224) {
+    return false;
+  }
+  if (a === 100 && b >= 64 && b <= 127) {
+    return false;
+  }
+  if (a === 169 && b === 254) {
+    return false;
+  }
+  if (a === 172 && b >= 16 && b <= 31) {
+    return false;
+  }
+  if (a === 192 && b === 0 && c === 0) {
+    return false;
+  }
+  if (a === 192 && b === 0 && c === 2) {
+    return false;
+  }
+  if (a === 192 && b === 88 && c === 99) {
+    return false;
+  }
+  if (a === 192 && b === 168) {
+    return false;
+  }
+  if (a === 198 && (b === 18 || b === 19)) {
+    return false;
+  }
+  if (a === 198 && b === 51 && c === 100) {
+    return false;
+  }
+  if (a === 203 && b === 0 && c === 113) {
+    return false;
+  }
+  return true;
+}
+
+/** Whether an IPv6 address is one the public internet can route to. */
+function isPublicIPv6(value: string): boolean {
+  const address = value.replaceAll(/^\[|\]$/gu, '').toLowerCase();
+  const halves = address.split('::');
+  if (halves.length > 2) {
+    return false;
+  }
+  const parseSide = (side: string): number[] | undefined =>
+    side === ''
+      ? []
+      : side.split(':').map(group => {
+          if (!/^[0-9a-f]{1,4}$/u.test(group)) {
+            return Number.NaN;
+          }
+          return Number.parseInt(group, 16);
+        });
+  const left = parseSide(halves[0] ?? '');
+  const right = halves.length === 2 ? parseSide(halves[1] ?? '') : [];
+  if (
+    left === undefined ||
+    right === undefined ||
+    left.some(group => Number.isNaN(group)) ||
+    right.some(group => Number.isNaN(group))
+  ) {
+    return false;
+  }
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 2 ? missing < 0 : missing !== 0) {
+    return false;
+  }
+  const groups = [...left, ...Array.from({ length: Math.max(0, missing) }, () => 0), ...right];
+  const [first, second] = groups;
+  if (first === undefined || second === undefined) {
+    return false;
+  }
+  // Only global unicast (2000::/3) is publicly routable; loopback, link-local,
+  // unique-local, multicast, IPv4-mapped and NAT64 addresses are not.
+  if (first < 8192 || first > 16383) {
+    return false;
+  }
+  if (first === 8193 && second <= 511) {
+    return false;
+  }
+  if (first === 8193 && second === 3512) {
+    return false;
+  }
+  if (first === 8194) {
+    return false;
+  }
+  if (first === 16383 && second <= 4095) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * The public HTTPS destination an MCP Apps view may ask the app to open, or
+ * nothing when the request is not one the app will act on. A view's HTML is
+ * untrusted, so only an https URL without credentials, a public multi-label
+ * host, and a publicly routable IP literal are accepted.
+ */
+export function viewExternalLink(
+  raw: string
+): { readonly href: string; readonly host: string } | undefined {
+  const url = (() => {
+    try {
+      return new URL(raw);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (url === undefined) {
+    return undefined;
+  }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    return undefined;
+  }
+  const hostWithDot = url.hostname.toLowerCase();
+  const host = hostWithDot.endsWith('.') ? hostWithDot.slice(0, -1) : hostWithDot;
+  if (host === '') {
+    return undefined;
+  }
+  if (host.startsWith('[')) {
+    if (!isPublicIPv6(host)) {
+      return undefined;
+    }
+  } else if (/^\d+\.\d+\.\d+\.\d+$/u.test(host)) {
+    const parts = host.split('.').map(Number);
+    if (parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
+      return undefined;
+    }
+    if (!isPublicIPv4(parts)) {
+      return undefined;
+    }
+  } else {
+    const labels = host.split('.');
+    if (
+      labels.length < 2 ||
+      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)) ||
+      !/[a-z]/u.test(labels.at(-1) ?? '')
+    ) {
+      return undefined;
+    }
+    if (PRIVATE_HOST_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))) {
+      return undefined;
+    }
+  }
+  const displayHost = url.port === '' ? host : `${host}:${url.port}`;
+  return { href: url.href, host: displayHost };
+}
+
 /** A document may start with a byte-order mark, which the parser drops. */
 const BYTE_ORDER_MARK = '\uFEFF';
 

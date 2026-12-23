@@ -9,13 +9,13 @@ import {
   VIEW_HOST_PAGE,
   viewArguments,
   viewDocument,
+  viewExternalLink,
   viewHeightOf,
 } from './remote-mcp-app';
 
 /** The policy the CSP metadata a resource declared produces. */
-function policyOf(csp: Readonly<Record<string, unknown>>): string {
-  return contentSecurityPolicy({ ui: { csp } });
-}
+const policyOf = (csp: Readonly<Record<string, unknown>>): string =>
+  contentSecurityPolicy({ ui: { csp } });
 
 describe('the policy a view runs under', () => {
   it('is nothing at all when the resource declared nothing', () => {
@@ -217,23 +217,14 @@ const runPage = () => {
   const delivered: { data: unknown; targetOrigin: string }[] = [];
   const listeners: ((event: RelayEvent) => void)[] = [];
   const frameWindow: FrameWindow = {
-    postMessage: (data, targetOrigin) => {
-      delivered.push({ data, targetOrigin });
-    },
+    postMessage: (data, targetOrigin) => void delivered.push({ data, targetOrigin }),
   };
   const frame: Frame = { contentWindow: frameWindow, srcdoc: '' };
   const sandbox: Record<string, unknown> = {
     document: { getElementById: (id: string) => (id === 'view' ? frame : null) },
-    ReactNativeWebView: {
-      postMessage: (text: string) => {
-        posted.push(text);
-      },
-    },
-    addEventListener: (type: string, listener: (event: RelayEvent) => void) => {
-      if (type === 'message') {
-        listeners.push(listener);
-      }
-    },
+    ReactNativeWebView: { postMessage: (text: string) => posted.push(text) },
+    addEventListener: (type: string, listener: (event: RelayEvent) => void) =>
+      type === 'message' && listeners.push(listener),
   };
   const context = createContext(sandbox);
   // The page reads `window` as itself, the way a webview's global object is.
@@ -255,13 +246,9 @@ const runPage = () => {
 describe('the page a view is drawn in', () => {
   it('runs the view in a sandbox that can script and nothing else', () => {
     expect(VIEW_HOST_PAGE).toContain('sandbox="allow-scripts"');
-    for (const widened of [
-      'allow-same-origin',
-      'allow-top-navigation',
-      'allow-popups',
-      'allow-forms',
-      'allow-modals',
-    ]) {
+    for (const widened of 'allow-same-origin allow-top-navigation allow-popups allow-forms allow-modals'.split(
+      ' '
+    )) {
       expect(VIEW_HOST_PAGE).not.toContain(widened);
     }
   });
@@ -335,5 +322,27 @@ describe('the arguments a view is handed', () => {
   it('are the model’s, without the field the harness adds to every call', () => {
     expect(viewArguments({ wait: true, city: 'Oslo' })).toEqual({ city: 'Oslo' });
     expect(viewArguments({})).toEqual({});
+  });
+});
+
+describe('the external links a view may open', () => {
+  it('opens only public HTTPS destinations and rejects the rest', () => {
+    const v6 = 'https://[2606:4700:4700::1111]/dns';
+    const ok = (r: string, href: string, host: string): void => {
+      expect(viewExternalLink(r)).toEqual({ href, host });
+    };
+    ok('https://Example.COM/path?q=1', 'https://example.com/path?q=1', 'example.com');
+    ok('https://example.com.:8443/x', 'https://example.com.:8443/x', 'example.com:8443');
+    ok(v6, v6, '[2606:4700:4700::1111]');
+    const badUrls =
+      'http://example.com/ tel:+15551234567 mailto:hello@example.com file:///tmp/example data:text/html,hi custom://example.com/ not-a-url https:// https://user@example.com/ https://user:secret@example.com/';
+    const badHosts =
+      'localhost localhost. api.localhost local printer.local service.internal home.arpa router.home.arpa localdomain host.localdomain intranet 127.0.0.1 127.1 10.0.0.1 169.254.169.254 172.16.0.1 192.168.1.1 192.0.2.1 198.51.100.1 203.0.113.1 [::1] [::] [fe80::1] [fc00::1] [fd12::1] [ff02::1] [2001:db8::1] [::ffff:127.0.0.1] [64:ff9b::808:808] [2002:7f00:1::] [2001:2::]';
+    const rejected = [
+      ...badUrls.split(' '),
+      ['java', 'script:void(0)'].join(''),
+      ...badHosts.split(' ').map(host => `https://${host}/`),
+    ];
+    expect(rejected.filter(raw => viewExternalLink(raw) !== undefined)).toEqual([]);
   });
 });

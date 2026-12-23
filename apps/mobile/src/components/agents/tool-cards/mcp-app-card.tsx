@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useColorScheme, View } from 'react-native';
+import { Alert, useColorScheme, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
@@ -17,6 +17,7 @@ import {
   MAX_VIEW_HEIGHT,
   VIEW_HOST_PAGE,
   viewArguments,
+  viewExternalLink,
   viewHeightOf,
   viewSizeLimit,
 } from '@/lib/chat/remote-mcp-app';
@@ -81,6 +82,18 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
 
   const webView = useRef<WebView<unknown> | null>(null);
   const bridge = useRef<RemoteMcpApp | null>(null);
+  const linkOwner = useRef<symbol | null>(null);
+  const linkConfirmation = useRef<symbol | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      linkOwner.current = null;
+      linkConfirmation.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -117,6 +130,8 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
     () => () => {
       const held = bridge.current;
       bridge.current = null;
+      linkOwner.current = null;
+      linkConfirmation.current = null;
       void held?.close();
     },
     [attempt]
@@ -131,6 +146,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
     }
     let active = true;
     const html = documentState.html;
+    const owner = Symbol('mcp-view-link');
     const open = async () => {
       const app = openRemoteMcpApp(view, {
         context: {
@@ -139,7 +155,55 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
           timeZone: deviceZone(),
           maxHeight: MAX_VIEW_HEIGHT,
         },
-        openLink: uri => void openExternalUrl(uri),
+        openLink: uri => {
+          if (
+            !mounted.current ||
+            linkOwner.current !== owner ||
+            linkConfirmation.current !== null
+          ) {
+            return;
+          }
+          const destination = viewExternalLink(uri);
+          if (destination === undefined) {
+            return;
+          }
+          const token = Symbol('link-confirmation');
+          linkConfirmation.current = token;
+          const release = (confirmed: boolean) => {
+            if (linkConfirmation.current !== token) {
+              return;
+            }
+            linkConfirmation.current = null;
+            if (confirmed && mounted.current && linkOwner.current === owner) {
+              void openExternalUrl(destination.href);
+            }
+          };
+          Alert.alert(
+            t('modelChat.markdownLink.hostConfirmTitle'),
+            t('modelChat.markdownLink.hostConfirmMessage', { host: destination.host }),
+            [
+              {
+                text: t('common.cancel'),
+                style: 'cancel',
+                onPress: () => {
+                  release(false);
+                },
+              },
+              {
+                text: t('modelChat.markdownLink.open'),
+                onPress: () => {
+                  release(true);
+                },
+              },
+            ],
+            {
+              cancelable: true,
+              onDismiss: () => {
+                release(false);
+              },
+            }
+          );
+        },
       });
       if (app === undefined) {
         if (active) {
@@ -147,6 +211,7 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
         }
         return;
       }
+      linkOwner.current = owner;
       bridge.current = app;
       app.onSizeChanged(size => {
         const reported = viewHeightOf(size.height);

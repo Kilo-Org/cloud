@@ -1580,7 +1580,12 @@ describe('resolveOrgUsers', () => {
 
     await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
 
-    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
+    // A child of a soft-deleted parent has an unresolved policy, so the live policy
+    // refuses the credential instead of resolving the former member's labels.
+    await expect(callerFor().resolveOrgUsers(input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
   });
 
   test.each(['admin', 'member'] as const)(

@@ -12,13 +12,18 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 Object.assign(globalThis, { React });
 
 let mockChoices: EnvironmentRepositoryChoice[] = [];
-const mockUseEnvironmentRepositoryChoices = jest.fn(
-  (_organizationId: string | undefined) => mockChoices
-);
+let mockChoicesLoading = false;
+let mockChoicesError = false;
+const mockUseEnvironmentRepositoryChoicesState = jest.fn((_organizationId: string | undefined) => ({
+  choices: mockChoices,
+  isLoading: mockChoicesLoading,
+  isError: mockChoicesError,
+}));
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
-  useEnvironmentRepositoryChoices: (organizationId: string | undefined) =>
-    mockUseEnvironmentRepositoryChoices(organizationId),
+  useEnvironmentRepositoryChoicesState: (organizationId: string | undefined) =>
+    mockUseEnvironmentRepositoryChoicesState(organizationId),
+  useEnvironmentRepositoryChoices: () => mockChoices,
 }));
 
 jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
@@ -232,7 +237,9 @@ let mounted: ReturnType<typeof mount> | undefined;
 
 beforeEach(() => {
   mockChoices = choices;
-  mockUseEnvironmentRepositoryChoices.mockClear();
+  mockChoicesLoading = false;
+  mockChoicesError = false;
+  mockUseEnvironmentRepositoryChoicesState.mockClear();
 });
 
 afterEach(() => {
@@ -250,7 +257,7 @@ describe('AddRepositoryPicker', () => {
         onChange,
       })
     );
-    expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+    expect(mockUseEnvironmentRepositoryChoicesState).not.toHaveBeenCalled();
     expect(mounted.container.querySelector('[data-testid="popover-content"]')).toBeNull();
     expect(findButton(mounted.container, 'group/tool')).toBeUndefined();
 
@@ -261,7 +268,7 @@ describe('AddRepositoryPicker', () => {
         onChange,
       })
     );
-    expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+    expect(mockUseEnvironmentRepositoryChoicesState).not.toHaveBeenCalled();
     expect(mounted.container.querySelector('[data-testid="popover-content"]')).toBeNull();
   });
 
@@ -276,8 +283,8 @@ describe('AddRepositoryPicker', () => {
     );
 
     click(findButton(mounted.container, 'Add repository'));
-    expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
-    expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledWith('org-1');
+    expect(mockUseEnvironmentRepositoryChoicesState).toHaveBeenCalledTimes(1);
+    expect(mockUseEnvironmentRepositoryChoicesState).toHaveBeenCalledWith('org-1');
 
     // The selected GitHub repository (case-insensitive path) and Bitbucket repository
     // (case-insensitive UUID pair) are excluded; the unselected GitLab choice remains.
@@ -300,12 +307,44 @@ describe('AddRepositoryPicker', () => {
         onChange,
       })
     );
-    expect(mockUseEnvironmentRepositoryChoices).not.toHaveBeenCalled();
+    expect(mockUseEnvironmentRepositoryChoicesState).not.toHaveBeenCalled();
 
     click(findButton(mounted.container, 'Add repository'));
-    expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledTimes(1);
-    expect(mockUseEnvironmentRepositoryChoices).toHaveBeenCalledWith(undefined);
+    expect(mockUseEnvironmentRepositoryChoicesState).toHaveBeenCalledTimes(1);
+    expect(mockUseEnvironmentRepositoryChoicesState).toHaveBeenCalledWith(undefined);
     expect(findButton(mounted.container, 'acme/web')).toBeUndefined();
     expect(findButton(mounted.container, 'group/tool')).toBeDefined();
+  });
+
+  test('shows a loading row and withholds the empty message while choices load', () => {
+    mockChoices = [];
+    mockChoicesLoading = true;
+    mounted = mount(
+      React.createElement(EnvironmentRepositoriesField, {
+        organizationId: 'org-1',
+        repositories,
+        onChange: jest.fn(),
+      })
+    );
+
+    click(findButton(mounted.container, 'Add repository'));
+    expect(mounted.container.textContent).toContain('Loading repositories...');
+    expect(mounted.container.textContent).not.toContain('No repositories match your search');
+  });
+
+  test('shows an error row instead of the empty message when choices fail to load', () => {
+    mockChoices = [];
+    mockChoicesError = true;
+    mounted = mount(
+      React.createElement(EnvironmentRepositoriesField, {
+        organizationId: 'org-1',
+        repositories,
+        onChange: jest.fn(),
+      })
+    );
+
+    click(findButton(mounted.container, 'Add repository'));
+    expect(mounted.container.textContent).toContain('Failed to load repositories');
+    expect(mounted.container.textContent).not.toContain('No repositories match your search');
   });
 });

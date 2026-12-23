@@ -115,7 +115,8 @@ class StatefulAuthorizationStore implements BitbucketWorkspaceAccessTokenAuthori
 
   async markUsed(
     authorizationFence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-    at: string
+    at: string,
+    _requireCurrent?: boolean
   ): Promise<boolean> {
     if (
       !this.current ||
@@ -573,27 +574,20 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     expect(store.invalidations).toEqual([]);
   });
 
-  it('allows an in-flight resolution to finish when a fenced last-use update loses rotation', async () => {
+  it('fails closed when a fenced last-use update loses rotation or concurrent invalidation', async () => {
     const original = candidate();
     const store = new StatefulAuthorizationStore(original);
-    store.markUsed = async authorizationFence => {
+    let sawRequireCurrent: boolean | undefined;
+    store.markUsed = async (authorizationFence, _at, requireCurrent) => {
+      sawRequireCurrent = requireCurrent;
       store.current = candidate({ credentialVersion: original.credentialVersion + 1 });
       return JSON.stringify(authorizationFence) === JSON.stringify(fence(store.current));
     };
 
     await expect(
       service(store).getAuthorization({ userId: 'member-1', orgId: organizationId })
-    ).resolves.toEqual({
-      status: 'available',
-      token: 'ATCT-runtime-token',
-      userId: 'member-1',
-      organizationId,
-      integrationId,
-      credentialId,
-      credentialVersion: original.credentialVersion,
-      providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
-      workspace: { uuid: workspaceUuid, slug: 'acme' },
-    });
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    expect(sawRequireCurrent).toBe(true);
   });
 
   it('releases a replaced connection only for the manager whose consent the row records', async () => {

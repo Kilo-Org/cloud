@@ -589,9 +589,9 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       const current = await store.markUsed(
         authorizationFence(candidate, input.userId),
         currentTime.toISOString(),
-        workflow !== undefined
+        true
       );
-      if (workflow && !current) return { status: 'reconnect_required' };
+      if (!current) return { status: 'reconnect_required' };
     } catch {
       return temporarilyUnavailable('mark_used_failed');
     }

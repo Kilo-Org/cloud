@@ -3,6 +3,8 @@ import {
   DEFAULT_FACTORY_WORKFLOW_DEFINITION,
   factoryWorkflowDefinitionSchema,
   MAX_FACTORY_WORKFLOW_BYTES,
+  MAX_FACTORY_WORKFLOW_MACHINE_VERSION,
+  MAX_FACTORY_WORKFLOW_TRANSITION_PRIORITY,
   resolveFactoryWorkflowDefinition,
   type FactoryWorkflowDefinition,
 } from './workflows';
@@ -621,6 +623,39 @@ describe('Factory workflow definitions', () => {
       true
     );
     expect(parse(manualAssertionAttempt).success).toBe(false);
+  });
+
+  it('enforces integer and upper bounds for machine versions and transition priorities', () => {
+    for (const machine of ['taskMachine', 'unitMachine'] as const) {
+      const validVersion = cloneWorkflow(quickFixWorkflow);
+      validVersion[machine].version = MAX_FACTORY_WORKFLOW_MACHINE_VERSION;
+      expect(parse(validVersion).success).toBe(true);
+
+      const tooLargeVersion = cloneWorkflow(quickFixWorkflow);
+      tooLargeVersion[machine].version = MAX_FACTORY_WORKFLOW_MACHINE_VERSION + 1;
+      expectIssuePaths(tooLargeVersion, [`${machine}.version`]);
+
+      for (const version of [1.5, -1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const invalidVersion = cloneWorkflow(quickFixWorkflow);
+        invalidVersion[machine].version = version;
+        expectIssuePaths(invalidVersion, [`${machine}.version`]);
+      }
+
+      const validPriority = cloneWorkflow(quickFixWorkflow);
+      validPriority[machine].transitions[0].priority = MAX_FACTORY_WORKFLOW_TRANSITION_PRIORITY;
+      expect(parse(validPriority).success).toBe(true);
+
+      const tooLargePriority = cloneWorkflow(quickFixWorkflow);
+      tooLargePriority[machine].transitions[0].priority =
+        MAX_FACTORY_WORKFLOW_TRANSITION_PRIORITY + 1;
+      expectIssuePaths(tooLargePriority, [`${machine}.transitions.0.priority`]);
+
+      for (const priority of [1.5, -1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const invalidPriority = cloneWorkflow(quickFixWorkflow);
+        invalidPriority[machine].transitions[0].priority = priority;
+        expectIssuePaths(invalidPriority, [`${machine}.transitions.0.priority`]);
+      }
+    }
   });
 
   it('rejects unsupported schema versions, strategies, policies and selectors', () => {

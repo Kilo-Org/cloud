@@ -18,6 +18,7 @@ import {
   loadAuthorizedCliSession,
   readCliSessionMessagesPageForSession,
   readCliSessionRuntimeState,
+  type AuthorizedCliSessionLoader,
   type AuthorizedCliSessionRow,
 } from '@/routers/cli-sessions-v2-router';
 import { readCloudAgentSessionMessagesPageForSession } from '@/routers/cloud-agent-next-router';
@@ -55,8 +56,11 @@ export async function PrefetchedCloudChat({
 }: {
   sessionId: string;
   organizationId: string | null;
-  /** Undefined when not prefetched by the page; null when the page knows the session is missing. */
-  prefetchedSession?: AuthorizedCliSessionRow | null;
+  /**
+   * Lazy loader for the page's scope-checked session row; null when the page
+   * knows the session is missing; undefined when the page did not prefetch it.
+   */
+  prefetchedSession?: AuthorizedCliSessionLoader | null;
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
@@ -186,17 +190,14 @@ async function seedCachedTranscript(
   sessionId: KiloSessionId,
   organizationId: string | null,
   signal: AbortSignal,
-  prefetchedSession?: AuthorizedCliSessionRow | null
+  prefetchedSession?: AuthorizedCliSessionLoader | null
 ): Promise<void> {
   if (signal.aborted || prefetchedSession === null) return;
   const context = await createTRPCContext();
   if (signal.aborted) return;
-  const loaded = await loadAuthorizedCliSession(
-    context,
-    sessionId,
-    organizationId,
-    prefetchedSession
-  );
+  const preloaded = prefetchedSession ? await prefetchedSession() : undefined;
+  if (signal.aborted || preloaded === null) return;
+  const loaded = await loadAuthorizedCliSession(context, sessionId, organizationId, preloaded);
   if (signal.aborted || !loaded) return;
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;

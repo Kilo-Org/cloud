@@ -6,9 +6,14 @@ const mockRedirect = jest.fn((url: string) => {
 });
 const mockGetAuthorizedOrgContext =
   jest.fn<(...args: unknown[]) => Promise<{ success: boolean }>>();
-const mockEnsureOrganizationAccess = jest.fn();
+const mockEnsureOrganizationAccess = jest.fn<(...args: unknown[]) => Promise<void>>();
+const mockCaptureException = jest.fn();
 
 jest.mock('next/navigation', () => ({ redirect: (url: string) => mockRedirect(url) }));
+jest.mock('@sentry/nextjs', () => ({
+  ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/drizzle'
@@ -118,15 +123,63 @@ function loadedRow(overrides: Record<string, unknown> = {}): AuthorizedCliSessio
   return { session: sessionRow(overrides) } as unknown as AuthorizedCliSessionRow;
 }
 
-function installSessionRows(...rows: (ReturnType<typeof loadedRow> | undefined)[]) {
-  const present = rows.filter((row): row is ReturnType<typeof loadedRow> => row !== undefined);
-  mockSelect.mockImplementation(() => {
-    const limit = jest.fn(async () => present);
-    const where = jest.fn(() => ({ limit }));
-    const leftJoinLateral = jest.fn(() => ({ where }));
-    const from = jest.fn(() => ({ leftJoinLateral, where }));
-    return { from };
+function scopeRow(overrides: Record<string, unknown> = {}) {
+  return {
+    session_id: kiloSessionId,
+    organization_id: null,
+    ...overrides,
+  };
+}
+
+function isScopeSelection(selection: unknown): boolean {
+  return typeof selection === 'object' && selection !== null && 'session_id' in selection;
+}
+
+function selectChain(rows: unknown[]) {
+  const limit = async () => rows;
+  const where = () => ({ limit });
+  return {
+    from: () => ({
+      leftJoinLateral: () => ({ where }),
+      where,
+    }),
+  };
+}
+
+function installRows({
+  scope,
+  metadata,
+  metadataError,
+}: {
+  scope?: ReturnType<typeof scopeRow>;
+  metadata?: ReturnType<typeof loadedRow>;
+  metadataError?: unknown;
+} = {}) {
+  mockSelect.mockImplementation((selection?: unknown) => {
+    if (isScopeSelection(selection)) return selectChain(scope ? [scope] : []);
+    if (metadataError !== undefined) {
+      return {
+        from: () => ({
+          leftJoinLateral: () => ({
+            where: () => ({
+              limit: async () => {
+                throw metadataError;
+              },
+            }),
+          }),
+        }),
+      };
+    }
+    return selectChain(metadata ? [metadata] : []);
   });
+}
+
+function scopeSelectCount() {
+  return mockSelect.mock.calls.filter(([selection]) => isScopeSelection(selection)).length;
+}
+
+function metadataSelectCount() {
+  return mockSelect.mock.calls.filter(([selection]) => !isScopeSelection(selection)).length;
 }
 
 beforeEach(() => {
@@ -134,57 +187,65 @@ beforeEach(() => {
   mockRedirect.mockClear();
   mockGetAuthorizedOrgContext.mockReset();
   mockEnsureOrganizationAccess.mockReset();
+  mockCaptureException.mockClear();
 });
 
 it('shares the redirect scope lookup with prefetch on same-scope navigation', async () => {
-  installSessionRows(loadedRow());
+  installRows({ scope: scopeRow(), metadata: loadedRow() });
 
-  const loaded = await redirectToSessionScope({
+  const loader = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loaded?.session.session_id).toBe(kiloSessionId);
-  expect(mockSelect).toHaveBeenCalledTimes(1);
+  expect(loader).not.toBeNull();
+  expect(scopeSelectCount()).toBe(1);
+  expect(metadataSelectCount()).toBe(0);
   expect(mockRedirect).not.toHaveBeenCalled();
 
   await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: null,
-    prefetchedSession: loaded,
+    prefetchedSession: loader,
     children: null,
   });
 
-  expect(mockSelect).toHaveBeenCalledTimes(1);
+  expect(scopeSelectCount()).toBe(1);
+  expect(metadataSelectCount()).toBe(1);
 });
 
 it('does not query again during prefetch when the session is missing', async () => {
-  installSessionRows();
+  installRows();
 
-  const loaded = await redirectToSessionScope({
+  const loader = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loaded).toBeNull();
-  expect(mockSelect).toHaveBeenCalledTimes(1);
+  expect(loader).toBeNull();
+  expect(scopeSelectCount()).toBe(1);
+  expect(metadataSelectCount()).toBe(0);
 
   await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: null,
-    prefetchedSession: null,
+    prefetchedSession: loader,
     children: null,
   });
 
-  expect(mockSelect).toHaveBeenCalledTimes(1);
+  expect(scopeSelectCount()).toBe(1);
+  expect(metadataSelectCount()).toBe(0);
 });
 
 it('redirects a cross-scope session to its owning organization with the anchor', async () => {
-  installSessionRows(loadedRow({ organization_id: organizationId }));
+  installRows({
+    scope: scopeRow({ organization_id: organizationId }),
+    metadata: loadedRow({ organization_id: organizationId }),
+  });
   mockGetAuthorizedOrgContext.mockResolvedValue({ success: true });
 
   await expect(
@@ -197,24 +258,71 @@ it('redirects a cross-scope session to its owning organization with the anchor',
   ).rejects.toThrow(
     `NEXT_REDIRECT:/organizations/${organizationId}/cloud/chat?sessionId=${kiloSessionId}&at=msg_42`
   );
+  expect(scopeSelectCount()).toBe(1);
+  expect(metadataSelectCount()).toBe(0);
   expect(mockGetAuthorizedOrgContext).toHaveBeenCalledWith(organizationId, undefined, {
     surface: 'server-component',
   });
 });
 
 it('stays without seeding when the user cannot open the owning organization', async () => {
-  installSessionRows(loadedRow({ organization_id: organizationId }));
+  installRows({
+    scope: scopeRow({ organization_id: organizationId }),
+    metadata: loadedRow({ organization_id: organizationId }),
+  });
   mockGetAuthorizedOrgContext.mockResolvedValue({ success: false });
 
-  const loaded = await redirectToSessionScope({
+  const loader = await redirectToSessionScope({
     sessionId: kiloSessionId,
     userId,
     organizationId: null,
     anchorMessageId: null,
   });
 
-  expect(loaded).toBeNull();
+  expect(loader).toBeNull();
   expect(mockRedirect).not.toHaveBeenCalled();
+  expect(metadataSelectCount()).toBe(0);
+});
+
+it('stays without seeding when the scope lookup fails', async () => {
+  mockSelect.mockImplementation(() => {
+    throw new Error('database unavailable');
+  });
+
+  const loader = await redirectToSessionScope({
+    sessionId: kiloSessionId,
+    userId,
+    organizationId: null,
+    anchorMessageId: null,
+  });
+
+  expect(loader).toBeNull();
+  expect(mockRedirect).not.toHaveBeenCalled();
+});
+
+it('keeps the page rendered and skips seeding when metadata loading fails', async () => {
+  const failure = new Error('metadata join failed');
+  installRows({ scope: scopeRow(), metadataError: failure });
+
+  const loader = await redirectToSessionScope({
+    sessionId: kiloSessionId,
+    userId,
+    organizationId: null,
+    anchorMessageId: null,
+  });
+
+  expect(loader).not.toBeNull();
+  expect(metadataSelectCount()).toBe(0);
+
+  await expect(
+    PrefetchedCloudChat({
+      sessionId: kiloSessionId,
+      organizationId: null,
+      prefetchedSession: loader,
+      children: null,
+    })
+  ).resolves.toBeDefined();
+  expect(mockCaptureException).toHaveBeenCalledWith(failure);
 });
 
 it('still enforces tenant authorization when reusing a preloaded organization row', async () => {
@@ -229,15 +337,42 @@ it('still enforces tenant authorization when reusing a preloaded organization ro
   expect(loaded).toBe(preloaded);
   expect(mockSelect).not.toHaveBeenCalled();
   expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
+  expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), organizationId);
+});
+
+it('does not reuse a preloaded organization row when tenant authorization fails', async () => {
+  const preloaded = loadedRow({ organization_id: organizationId });
+  const ctx = {
+    user: { id: userId },
+    signedOrganizationId: organizationId,
+  } as Parameters<typeof loadAuthorizedCliSession>[0];
+  const denied = new Error('organization access denied');
+  mockEnsureOrganizationAccess.mockRejectedValue(denied);
+
+  await expect(
+    loadAuthorizedCliSession(ctx, kiloSessionId, organizationId, preloaded)
+  ).rejects.toBe(denied);
+  expect(mockSelect).not.toHaveBeenCalled();
 });
 
 it('falls back to a database lookup when the preloaded row is for another session', async () => {
   const mismatched = loadedRow({ session_id: 'ses_other' });
-  installSessionRows(loadedRow());
+  installRows({ metadata: loadedRow() });
   const ctx = { user: { id: userId } } as Parameters<typeof loadAuthorizedCliSession>[0];
 
   const loaded = await loadAuthorizedCliSession(ctx, kiloSessionId, null, mismatched);
 
-  expect(mockSelect).toHaveBeenCalledTimes(1);
+  expect(metadataSelectCount()).toBe(1);
   expect(loaded?.session.session_id).toBe(kiloSessionId);
+});
+
+it('falls back to a database lookup when the preloaded row is for another user', async () => {
+  const mismatched = loadedRow({ kilo_user_id: 'oauth/other' });
+  installRows({ metadata: loadedRow() });
+  const ctx = { user: { id: userId } } as Parameters<typeof loadAuthorizedCliSession>[0];
+
+  const loaded = await loadAuthorizedCliSession(ctx, kiloSessionId, null, mismatched);
+
+  expect(metadataSelectCount()).toBe(1);
+  expect(loaded?.session.kilo_user_id).toBe(userId);
 });

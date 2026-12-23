@@ -49,6 +49,7 @@ import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/provid
 import { getCodingPlanManagedKeyLabel } from '@/components/subscriptions/coding-plans/coding-plan-provider';
 import { BYOKRoutingPreview } from '@/components/organizations/byok/BYOKRoutingPreview';
 import { formatByokDate } from '@/lib/byok/format-date';
+import { getRequiredByokModelCatalogs } from '@/lib/byok/model-catalog-demand';
 import {
   BYOK_PROVIDERS,
   DIRECT_BYOK_PROVIDERS_LIST,
@@ -416,17 +417,33 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const keysErrorCode = keysError?.data?.code;
   const keysErrorNonRetryable = keysErrorCode === 'UNAUTHORIZED' || keysErrorCode === 'FORBIDDEN';
 
-  const { data: supportedModels } = useQuery(
-    trpc.byok.listModelDetails.queryOptions({ catalogMode: false })
-  );
+  const editingKey = keys?.find(key => key.id === editingKeyId);
+  const requiredModelCatalogs = getRequiredByokModelCatalogs(keys);
+  const dialogNeedsProviderModels =
+    isDialogOpen &&
+    (editingKeyId === null || editingKey === undefined || !editingKey.serve_catalog_models);
+  // The dialog always offers catalog-mode context, including when updating an
+  // existing provider-mode key that can be switched to catalog mode.
+  const dialogNeedsCatalogModels = isDialogOpen;
+  const providerModelsEnabled = requiredModelCatalogs.providerMode || dialogNeedsProviderModels;
+  const catalogModelsEnabled = requiredModelCatalogs.catalogMode || dialogNeedsCatalogModels;
+
+  const { data: supportedModels } = useQuery({
+    ...trpc.byok.listModelDetails.queryOptions({ catalogMode: false }),
+    enabled: providerModelsEnabled,
+  });
   const {
     data: catalogModeSupportedModels,
     isError: catalogModeModelsFailed,
     refetch: refetchCatalogModeModels,
-  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: true }));
-  const { data: privateProvidersEnabled = false } = useQuery(
-    trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
-  );
+  } = useQuery({
+    ...trpc.byok.listModelDetails.queryOptions({ catalogMode: true }),
+    enabled: catalogModelsEnabled,
+  });
+  const { data: privateProvidersEnabled = false } = useQuery({
+    ...trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput),
+    enabled: !!organizationId,
+  });
   const showsCodingPlanKey =
     !organizationId && (keys?.some(key => key.management_source === 'coding_plan') ?? false);
 
@@ -602,7 +619,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     changeProvider('');
   };
 
-  const editingKey = keys?.find(key => key.id === editingKeyId);
   const canChooseCatalogMode = !organizationId || canManageOrganization(userRole);
   const catalogModeOffered = !!catalogModeSupportedModels?.[selectedProvider]?.length;
   // New keys default to catalog mode, so they work with the models users already select. Updating a

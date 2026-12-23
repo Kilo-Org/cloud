@@ -11,6 +11,9 @@ type Children = { children?: ReactNode };
 let mockSelectProvider: (providerId: string) => void;
 let mockInput: { value: string; type: string; onChange: (event: unknown) => void };
 let mockCatalogModels: () => Promise<Record<string, unknown[]>>;
+let mockListKeys: Record<string, unknown>[] = [];
+let mockModelDetailsCalls: { catalogMode?: boolean }[] = [];
+let mockPrivateProvidersEnabledCalls = 0;
 const mockCreate = jest.fn(async (_input: object) => ({}));
 const mockTestUnsaved = jest.fn(async (_input: object): Promise<object> => ({}));
 
@@ -27,14 +30,30 @@ jest.mock('@/lib/trpc/utils', () => {
   });
   const trpc = {
     byok: {
-      list: query('list', () => []),
-      listModelDetails: query('models', ({ catalogMode }) =>
-        catalogMode
-          ? mockCatalogModels()
-          : { 'opencode-go': [{ id: 'opencode-go/glm', name: 'GLM', costTracking: false }] }
-      ),
+      list: query('list', () => mockListKeys),
+      listModelDetails: {
+        queryKey: (input: object) => ['models', input],
+        queryOptions: (input: { catalogMode?: boolean }) => ({
+          queryKey: ['models', input],
+          queryFn: async () => {
+            mockModelDetailsCalls.push(input);
+            return input.catalogMode
+              ? mockCatalogModels()
+              : { 'opencode-go': [{ id: 'opencode-go/glm', name: 'GLM', costTracking: false }] };
+          },
+        }),
+      },
       listPrivateProviderCatalogModelIds: query('private-models', () => []),
-      privateProvidersEnabled: query('private-enabled', () => false),
+      privateProvidersEnabled: {
+        queryKey: (input: object) => ['private-enabled', input],
+        queryOptions: (input: object) => ({
+          queryKey: ['private-enabled', input],
+          queryFn: async () => {
+            mockPrivateProvidersEnabledCalls++;
+            return false;
+          },
+        }),
+      },
       previewRouting: { pathFilter: () => ({ queryKey: ['preview'] }) },
       create: mutation(input => mockCreate(input)),
       update: mutation(),
@@ -82,6 +101,7 @@ jest.mock('@/components/ui/input', () => ({
 jest.mock('@/components/ui/switch', () => ({ Switch: () => null }));
 jest.mock('@/components/ui/confirm', () => ({ useConfirm: () => jest.fn() }));
 jest.mock('@/components/shared/usePreferredModels', () => ({ usePreferredModels: () => [] }));
+jest.mock('./BYOKRoutingPreview', () => ({ BYOKRoutingPreview: () => null }));
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
 const TEST_OK = { outcome: 'ok', provider: 'p', model: 'm', success: true, message: '' };
@@ -108,6 +128,9 @@ describe('BYOK key dialog', () => {
 
   beforeEach(async () => {
     mockCatalogModels = async () => CATALOG_MODELS;
+    mockListKeys = [];
+    mockModelDetailsCalls = [];
+    mockPrivateProvidersEnabledCalls = 0;
     mockCreate.mockClear();
     mockTestUnsaved.mockReset().mockResolvedValue(TEST_OK);
     jest.mocked(toast.success).mockClear();
@@ -146,6 +169,77 @@ describe('BYOK key dialog', () => {
     await flush();
     await click('Add Key');
   }
+
+  it('loads no model catalogs on initial render and both when the Add Key dialog opens', async () => {
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager)))
+    );
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([]);
+    expect(mockPrivateProvidersEnabledCalls).toBe(0);
+    await click('Add Key');
+    expect(mockModelDetailsCalls.map(call => call.catalogMode).sort()).toEqual([false, true]);
+    expect(mockPrivateProvidersEnabledCalls).toBe(0);
+  });
+
+  it('editing a catalog-mode key does not load provider-mode model details', async () => {
+    mockListKeys = [
+      {
+        id: 'catalog-key',
+        provider_id: 'opencode-go',
+        provider_name: 'OpenCode Go',
+        management_source: 'user',
+        is_enabled: true,
+        serve_catalog_models: true,
+        supports_catalog_mode: true,
+        can_change_catalog_mode: true,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        created_by: 'user-1',
+        private_provider: null,
+      },
+    ];
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager)))
+    );
+    await flush();
+    mockModelDetailsCalls = [];
+    const update = container.querySelector<HTMLButtonElement>('button[aria-label^="Update "]');
+    if (!update) throw new Error('Update button missing');
+    await act(async () => update.click());
+    await flush();
+    expect(mockModelDetailsCalls.filter(call => call.catalogMode === false)).toEqual([]);
+  });
+
+  it('editing a provider-mode key still loads catalog-mode model details', async () => {
+    mockListKeys = [
+      {
+        id: 'provider-key',
+        provider_id: 'opencode-go',
+        provider_name: 'OpenCode Go',
+        management_source: 'user',
+        is_enabled: true,
+        serve_catalog_models: false,
+        supports_catalog_mode: true,
+        can_change_catalog_mode: true,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        created_by: 'user-1',
+        private_provider: null,
+      },
+    ];
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(BYOKKeysManager)))
+    );
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([{ catalogMode: false }]);
+    mockModelDetailsCalls = [];
+    const update = container.querySelector<HTMLButtonElement>('button[aria-label^="Update "]');
+    if (!update) throw new Error('Update button missing');
+    await act(async () => update.click());
+    await flush();
+    expect(mockModelDetailsCalls).toContainEqual({ catalogMode: true });
+  });
 
   it('creates keys in catalog mode by default', async () => {
     await openDialog();

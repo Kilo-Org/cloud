@@ -194,6 +194,8 @@ describe('OrganizationBYOKPage prefetch', () => {
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokListQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith(scopedInput);
+    expect(mockByokSupportedModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: false });
+    expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(content, ['openAiChatGpt', 'status', scopedInput])).toEqual(
       OPENAI_STATUS_DATA
     );
@@ -212,14 +214,28 @@ describe('OrganizationBYOKPage prefetch', () => {
     );
     expect(hydratedQueryData(content, ['byok', 'list', scopedInput])).toEqual(LIST_DATA);
     expect(hydratedQueryData(content, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
-    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toEqual(
-      CATALOG_MODELS_DATA
-    );
+    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
     expect(hydratedQueryData(content, ['byok', 'private-providers-enabled', scopedInput])).toBe(
       PRIVATE_PROVIDERS_ENABLED_DATA
     );
     const rendered = collectElements(content).find(element => element.type === mockBYOKContent);
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
+  });
+
+  it('prefetches only the catalog mode demanded by listed catalog-mode keys', async () => {
+    mockByokListQueryOptions.mockImplementationOnce((input: unknown) => ({
+      queryKey: ['byok', 'list', input],
+      queryFn: () =>
+        Promise.resolve(LIST_DATA.map(key => ({ ...key, serve_catalog_models: true }))),
+    }));
+    const content = await resolvePage();
+
+    expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+    expect(mockByokCatalogModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: true });
+    expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toEqual(
+      CATALOG_MODELS_DATA
+    );
+    expect(hydratedQueryData(content, ['byok', 'supported-models'])).toBeUndefined();
   });
 
   it('seeds only member-visible connection and fallback queries for members', async () => {

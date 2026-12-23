@@ -7,6 +7,8 @@ import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { rootRouter } from '@/routers/root-router';
+import { getRequiredByokModelCatalogs } from '@/lib/byok/model-catalog-demand';
+import type { BYOKApiKeyResponse } from '@/lib/byok/types';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { BYOKContent } from '@/components/organizations/BYOKContent';
 
@@ -48,7 +50,10 @@ async function OrganizationBYOKPageContent({
         queryClient.query(trpc.claudeBilling.status.queryOptions(scopedInput)),
         queryClient.query(trpc.byok.getKiloCreditsFallback.queryOptions(scopedInput)),
       ];
-      if (canManageOrganization(role)) {
+      const managesKeys = canManageOrganization(role);
+      let listQuery: Promise<BYOKApiKeyResponse[]> | undefined;
+      if (managesKeys) {
+        listQuery = queryClient.query(trpc.byok.list.queryOptions(scopedInput));
         queries.push(
           queryClient.query(
             trpc.openAiChatGpt.status.queryOptions({
@@ -56,13 +61,31 @@ async function OrganizationBYOKPageContent({
               scope: 'shared_services' as const,
             })
           ),
-          queryClient.query(trpc.byok.list.queryOptions(scopedInput)),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: false })),
-          queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: true })),
+          listQuery,
           queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(scopedInput))
         );
       }
-      const results = await Promise.allSettled(queries);
+      const settledQueries = Promise.allSettled(queries);
+      if (listQuery) {
+        const keys = await listQuery.catch(() => undefined);
+        const required = getRequiredByokModelCatalogs(keys);
+        const catalogQueries: Promise<unknown>[] = [];
+        if (!timedOut && required.providerMode) {
+          catalogQueries.push(
+            queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: false }))
+          );
+        }
+        if (!timedOut && required.catalogMode) {
+          catalogQueries.push(
+            queryClient.query(trpc.byok.listModelDetails.queryOptions({ catalogMode: true }))
+          );
+        }
+        const catalogResults = await Promise.allSettled(catalogQueries);
+        for (const result of catalogResults) {
+          if (result.status === 'rejected') reportPrefetchError(result.reason);
+        }
+      }
+      const results = await settledQueries;
       for (const result of results) {
         if (result.status === 'rejected') reportPrefetchError(result.reason);
       }

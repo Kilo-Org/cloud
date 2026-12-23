@@ -132,18 +132,16 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
     expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
-    expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith({});
+    expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
+    expect(mockByokSupportedModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: false });
+    expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
     expect(hydratedQueryData(page, ['byok', 'list', {}])).toEqual(LIST_DATA);
     expect(hydratedQueryData(page, ['byok', 'supported-models'])).toEqual(SUPPORTED_MODELS_DATA);
-    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toEqual(
-      CATALOG_MODELS_DATA
-    );
-    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBe(
-      PRIVATE_PROVIDERS_ENABLED_DATA
-    );
+    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['byok', 'private-providers-enabled', {}])).toBeUndefined();
     expect(hydratedQueryData(page, ['openAiChatGpt', 'status', {}])).toEqual(OPENAI_STATUS_DATA);
     expect(
       hydratedQueryData(page, ['claudeBilling', 'status', { organizationId: undefined }])
@@ -154,6 +152,23 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(collectElements(page).some(element => element.type === mockPersonalBYOKPageClient)).toBe(
       true
     );
+  });
+
+  it('prefetches only the catalog mode demanded by listed catalog-mode keys', async () => {
+    mockByokListQueryOptions.mockImplementationOnce(() => ({
+      queryKey: ['byok', 'list', {}],
+      queryFn: () =>
+        Promise.resolve(LIST_DATA.map(key => ({ ...key, serve_catalog_models: true }))),
+    }));
+    const PersonalBYOKPage = await loadPage();
+    const page = await PersonalBYOKPage();
+
+    expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
+    expect(mockByokCatalogModelsQueryOptions).toHaveBeenCalledWith({ catalogMode: true });
+    expect(hydratedQueryData(page, ['byok', 'catalog-mode-supported-models'])).toEqual(
+      CATALOG_MODELS_DATA
+    );
+    expect(hydratedQueryData(page, ['byok', 'supported-models'])).toBeUndefined();
   });
 
   it('propagates the unauthenticated redirect before prefetching', async () => {

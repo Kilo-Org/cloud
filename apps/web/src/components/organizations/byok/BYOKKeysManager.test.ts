@@ -14,6 +14,8 @@ type ReorderInput = ListInput & { keyIds: string[] };
 const listKey = (input: ListInput) => ['byok', 'list', input];
 let mockKeys: BYOKApiKeyResponse[] = [];
 let mockByokPrivateProvidersEnabled = false;
+let mockModelDetailsCalls: { catalogMode: boolean }[] = [];
+let mockPrivateProvidersEnabledCalls = 0;
 let mockListError: unknown = undefined;
 let mockListPending = false;
 /** The options the screen registered for the stored-key test, so a test can run its handlers. */
@@ -48,9 +50,12 @@ jest.mock('@/lib/trpc/utils', () => ({
           }),
         },
         listModelDetails: {
-          queryOptions: (input: object) => ({
+          queryOptions: (input: { catalogMode: boolean }) => ({
             queryKey: ['byok', 'models', input],
-            queryFn: async () => ({}),
+            queryFn: async () => {
+              mockModelDetailsCalls.push(input);
+              return {};
+            },
           }),
         },
         listPrivateProviderCatalogModelIds: {
@@ -62,7 +67,10 @@ jest.mock('@/lib/trpc/utils', () => ({
         privateProvidersEnabled: {
           queryOptions: (input: ListInput) => ({
             queryKey: ['byok', 'private providers-enabled', input],
-            queryFn: async () => mockByokPrivateProvidersEnabled,
+            queryFn: async () => {
+              mockPrivateProvidersEnabledCalls++;
+              return mockByokPrivateProvidersEnabled;
+            },
           }),
         },
         previewRouting: { pathFilter: () => ({ queryKey: ['byok', 'previewRouting'] }) },
@@ -143,6 +151,11 @@ function installDom() {
 // above this key list, and the Add Key dialog offers these entries. The pasted
 // OpenAI key therefore names the credential it holds; nothing here may read as
 // the same 'OpenAI' as the ChatGPT connection card.
+afterEach(() => {
+  mockModelDetailsCalls = [];
+  mockPrivateProvidersEnabledCalls = 0;
+});
+
 describe('BYOKKeysManager provider names', () => {
   it('offers Cohere as a Vercel BYOK provider', () => {
     expect(VERCEL_BYOK_PROVIDER_NAMES.cohere).toBe('Cohere');
@@ -196,14 +209,18 @@ describe('BYOK key priorities', () => {
     mockListPending = false;
   });
 
-  async function mount(organizationId?: string, providers = ['anthropic', 'openrouter']) {
+  async function mount(
+    organizationId?: string,
+    providers = ['anthropic', 'openrouter'],
+    serveCatalogModels = false
+  ) {
     mockKeys = providers.map(provider_id => ({
       id: `${provider_id}-key`,
       provider_id,
       provider_name: provider_id,
       management_source: 'user',
       is_enabled: true,
-      serve_catalog_models: false,
+      serve_catalog_models: serveCatalogModels,
       supports_catalog_mode: false,
       can_change_catalog_mode: false,
       created_at: '2026-01-01T00:00:00.000Z',
@@ -231,6 +248,63 @@ describe('BYOK key priorities', () => {
     });
     return dom.container;
   }
+
+  const flush = () =>
+    act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+  it('loads no model catalogs for an empty key list and never checks private providers personally', async () => {
+    const container = await mount(undefined, []);
+    await flush();
+    expect(container.textContent).toContain('No BYOK keys configured');
+    expect(mockModelDetailsCalls).toEqual([]);
+    expect(mockPrivateProvidersEnabledCalls).toBe(0);
+  });
+
+  it('checks private-provider availability for organization scope', async () => {
+    await mount('test-org', []);
+    await flush();
+    expect(mockPrivateProvidersEnabledCalls).toBe(1);
+    expect(mockModelDetailsCalls).toEqual([]);
+  });
+
+  it('loads only provider-mode model details for a listed provider-mode key', async () => {
+    await mount(undefined, ['anthropic']);
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([{ catalogMode: false }]);
+  });
+
+  it('loads only catalog-mode model details for a listed catalog-mode key', async () => {
+    await mount(undefined, ['anthropic'], true);
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([{ catalogMode: true }]);
+  });
+
+  it('loads no model details for ChatGPT-only or private-provider-only lists', async () => {
+    await mount(undefined, ['openai-chatgpt']);
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([]);
+  });
+
+  it('loads no model details for a private-provider-only organization list', async () => {
+    await mount('test-org', ['private-a1b2c3d4e5']);
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([]);
+  });
+
+  it('loads both model catalogs when the Add Key dialog opens', async () => {
+    const container = await mount(undefined, []);
+    await flush();
+    expect(mockModelDetailsCalls).toEqual([]);
+    const addKey = [...container.querySelectorAll('button')].find(
+      button => button.textContent?.trim() === 'Add Key'
+    );
+    if (!addKey) throw new Error('Add Key button missing');
+    await act(async () => addKey.click());
+    await flush();
+    expect(mockModelDetailsCalls.map(call => call.catalogMode).sort()).toEqual([false, true]);
+  });
 
   it.each([undefined, 'test-org'])('shows priority controls for scope %s', async organizationId => {
     const container = await mount(organizationId);

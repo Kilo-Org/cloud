@@ -87,16 +87,23 @@ export async function issueRuntimeHandle(
     .for('update');
   if (!grant || grant.status !== 'active' || !grant.validTime) return null;
 
+  // Personal grants carry no organization authority, so the fence still takes the subject's
+  // shared advisory lock and probes prepared holds without applying organization policy. An
+  // organization-bound grant requires an answer; a missing or stale one refuses retryably here,
+  // before any mutable liveness state is read.
+  const boundAuthority = grant.orgId === null ? null : authorityForBoundRow(grant.orgId, authority);
+  await assertAuthorityFence(tx, grant.accountId, boundAuthority);
+  // Account liveness and revocations are mutable. Read them in a fresh READ COMMITTED snapshot
+  // strictly after the fence succeeds and while holding the shared subject advisory lock, so a
+  // concurrent hold or revocation cannot commit behind a stale observation.
   const [live] = await tx
     .select({ id: accounts.id })
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
   if (!live) return null;
-  authorityForBoundRow(grant.orgId, authority);
-  if (grant.orgId !== null) await assertAuthorityFence(tx, grant.accountId, authority);
-  if (!orgAuthorityIsMember(authority)) return null;
-  if (selectedOrgSsoRequirement(authority) === 'required') return null;
+  if (!orgAuthorityIsMember(boundAuthority)) return null;
+  if (selectedOrgSsoRequirement(boundAuthority) === 'required') return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
   const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;

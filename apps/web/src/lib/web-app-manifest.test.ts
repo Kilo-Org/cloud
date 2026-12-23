@@ -42,3 +42,38 @@ describe('web app manifest', () => {
     );
   });
 });
+
+describe('web app manifest Blacksmith dependency tracking', () => {
+  it('tracks the manifest so manifest-only changes select this test', async () => {
+    const previousSelection = process.env.BLACKSMITH_TEST_SELECTION;
+    let dependencies: Record<string, string[]> | undefined;
+
+    process.env.BLACKSMITH_TEST_SELECTION = '1';
+    jest.resetModules();
+    jest.doMock(
+      '@useblacksmith/jest',
+      () => ({
+        withBlacksmith: (config: unknown, options: { dependencies?: Record<string, string[]> }) => {
+          dependencies = options.dependencies;
+          return config;
+        },
+      }),
+      { virtual: true }
+    );
+
+    try {
+      await import('../../jest.config');
+    } finally {
+      if (previousSelection === undefined) {
+        delete process.env.BLACKSMITH_TEST_SELECTION;
+      } else {
+        process.env.BLACKSMITH_TEST_SELECTION = previousSelection;
+      }
+      jest.dontMock('@useblacksmith/jest');
+      jest.resetModules();
+    }
+
+    expect(dependencies).toBeDefined();
+    expect(dependencies?.['**']).toContain('apps/web/public/site.webmanifest');
+  });
+});

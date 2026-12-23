@@ -278,6 +278,24 @@ test('routes non-task reads to the general rows and task reads to the routing ro
     await usageCaller.getTable({ ...base, groupBy: ['model'] })
   );
 
+  // Hourly reads scan usage_hourly directly without the routing rollup, even
+  // when the complete day in usage_daily holds different totals.
+  await db.execute(
+    sql`UPDATE usage_daily SET request_count = request_count + 50 WHERE day = '2026-12-14'`
+  );
+  const hourly = {
+    ...base,
+    startDate: hour,
+    endDate: '2026-12-14T11:00:00.000Z',
+    granularity: 'hour' as const,
+  };
+  await expect(caller.getTimeseries({ ...hourly, metric: 'requests' })).resolves.toEqual(
+    await usageCaller.getTimeseries({ ...hourly, metric: 'requests' })
+  );
+  await expect(caller.getTable({ ...hourly, groupBy: ['model'] })).resolves.toEqual(
+    await usageCaller.getTable({ ...hourly, groupBy: ['model'] })
+  );
+
   // Empty task filter arrays do not select the task row source.
   const emptyFilters = {
     ...base,
@@ -290,20 +308,6 @@ test('routes non-task reads to the general rows and task reads to the routing ro
     caller.getBreakdown({ ...emptyFilters, dimension: 'model', metric: 'requests' })
   ).resolves.toEqual(
     await usageCaller.getBreakdown({ ...base, dimension: 'model', metric: 'requests' })
-  );
-
-  // Hourly reads scan usage_hourly directly without the routing rollup.
-  const hourly = {
-    ...base,
-    startDate: hour,
-    endDate: '2026-12-14T11:00:00.000Z',
-    granularity: 'hour' as const,
-  };
-  await expect(caller.getTimeseries({ ...hourly, metric: 'requests' })).resolves.toEqual(
-    await usageCaller.getTimeseries({ ...hourly, metric: 'requests' })
-  );
-  await expect(caller.getTable({ ...hourly, groupBy: ['model'] })).resolves.toEqual(
-    await usageCaller.getTable({ ...hourly, groupBy: ['model'] })
   );
 
   const taskBreakdown = await caller.getBreakdown({

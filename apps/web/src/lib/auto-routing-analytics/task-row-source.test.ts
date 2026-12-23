@@ -4,12 +4,16 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import type { UsageReadMode, UsageRows } from '@/lib/usage-analytics/query';
-import { AutoRoutingBreakdownDimensionSchema } from '@/routers/auto-routing-analytics-schemas';
+import {
+  AutoRoutingBreakdownDimensionSchema,
+  type AutoRoutingBreakdownDimension,
+} from '@/routers/auto-routing-analytics-schemas';
 import {
   AUTO_ROUTING_DIMENSIONS,
   hasTaskFilters,
   taskFiltersDropUnknown,
   taskRowSource,
+  usesTaskLabels,
 } from './task-row-source';
 
 const dialect = new PgDialect();
@@ -111,6 +115,53 @@ describe('taskRowSource with task filters', () => {
   ] as const)('%j drops unknown usage: %s', (filters, dropsUnknown, filtered) => {
     expect(taskFiltersDropUnknown(filters)).toBe(dropsUnknown);
     expect(hasTaskFilters(filters)).toBe(filtered);
+  });
+});
+
+describe('usesTaskLabels', () => {
+  const cases: readonly {
+    name: string;
+    dimensions: readonly (AutoRoutingBreakdownDimension | undefined)[];
+    filters: Parameters<typeof usesTaskLabels>[1];
+    expected: boolean;
+  }[] = [
+    { name: 'no dimensions or filters', dimensions: [], filters: {}, expected: false },
+    {
+      name: 'empty task filter arrays',
+      dimensions: [],
+      filters: { taskTypes: [], subtaskTypes: [], excludedTaskTypes: [] },
+      expected: false,
+    },
+    { name: 'an undefined split', dimensions: [undefined], filters: {}, expected: false },
+    {
+      name: 'a usage dimension',
+      dimensions: ['model', 'organization'],
+      filters: {},
+      expected: false,
+    },
+    {
+      name: 'a task dimension',
+      dimensions: ['model', 'taskType'],
+      filters: {},
+      expected: true,
+    },
+    { name: 'a subtask dimension', dimensions: ['subtaskType'], filters: {}, expected: true },
+    {
+      name: 'an include task filter',
+      dimensions: [],
+      filters: { taskTypes: ['implementation'] },
+      expected: true,
+    },
+    {
+      name: 'an exclude subtask filter',
+      dimensions: ['model'],
+      filters: { excludedSubtaskTypes: ['unknown'] },
+      expected: true,
+    },
+  ];
+
+  test.each(cases)('$name: $expected', ({ dimensions, filters, expected }) => {
+    expect(usesTaskLabels(dimensions, filters)).toBe(expected);
   });
 });
 

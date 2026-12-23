@@ -3,9 +3,9 @@ import {
   issueRuntimeHandle,
   verifyRuntimeHandle,
 } from '../../src/local-credentials/runtime-handle-store';
-import type { AuthorityPorts } from '../../src/sso-authority/ports';
+import type { AuthorityPorts, OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { AuthorityFixture } from '../db/sso-stub';
-import { fakeDatabase as database } from '../fake-database-support';
+import { fakeDatabase as database, type Query } from '../fake-database-support';
 
 const ACCOUNT_ID = '22222222-2222-4222-8222-222222222222';
 const ORG_ID = '33333333-3333-4333-8333-333333333333';
@@ -92,6 +92,378 @@ describe('issueRuntimeHandle sandbox session key validation', () => {
       expect(queries).toHaveLength(0);
     }
   });
+});
+
+const REQUEST_TIME = '2026-12-23T00:00:00.000Z';
+const GRANT_EXPIRY = '2027-01-15T09:00:00.000Z';
+const GRANT_EXPIRY_EPOCH = 1_800_003_600;
+
+function normalized(query: Query) {
+  return query.text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const isGrantRowLock = (query: Query) => {
+  const text = normalized(query);
+  return text.includes('from "uts"."sandbox_grants"') && text.includes('for update');
+};
+const isSubjectTryLock = (query: Query) =>
+  normalized(query).includes('pg_try_advisory_xact_lock_shared');
+const isFenceProbe = (query: Query) => {
+  const text = normalized(query);
+  return text.includes('as fenced') && text.includes('authority_holds');
+};
+const isLiveRead = (query: Query) => {
+  const text = normalized(query);
+  const fromGrant = text.includes('from "uts"."sandbox_grants"');
+  const joinedAccounts = text.includes('inner join "uts"."accounts"');
+  return fromGrant && joinedAccounts;
+};
+const isRuntimeHandleRead = (query: Query) =>
+  normalized(query).includes('from "uts"."runtime_handles"');
+const isRuntimeHandleWrite = (query: Query) =>
+  normalized(query).includes('insert into "uts"."runtime_handles"');
+const isAuditWrite = (query: Query) =>
+  normalized(query).includes('insert into "uts"."audit_events"');
+
+type HandleStubState = {
+  accountStatus: 'active' | 'blocked';
+  revoked: boolean;
+  lockContended: boolean;
+  preparedHold: boolean;
+  subjectOperationsAhead: boolean;
+};
+
+type HandleStubOptions = {
+  orgId?: string | null;
+  accountStatus?: 'active' | 'blocked';
+  revoked?: boolean;
+  lockContended?: boolean;
+  preparedHold?: boolean;
+  authorityVersion?: number;
+  subjectOperationsAhead?: boolean;
+  onTryLock?: (state: HandleStubState) => void;
+};
+
+/**
+ * Deterministic isolated fault-injection stub for runtime-handle issuance. Each scenario seeds a
+ * single concurrent failure into a local in-memory Postgres stand-in (contended subject lock,
+ * committed prepared hold, revocation racing the fence, newer subject operation); no network,
+ * production state, or external service is involved.
+ */
+function handleDatabase(options: HandleStubOptions = {}) {
+  const orgId = options.orgId ?? null;
+  const state: HandleStubState = {
+    accountStatus: options.accountStatus ?? 'active',
+    revoked: options.revoked ?? false,
+    lockContended: options.lockContended ?? false,
+    preparedHold: options.preparedHold ?? false,
+    subjectOperationsAhead: options.subjectOperationsAhead ?? false,
+  };
+  const events: string[] = [];
+  const { db, queries } = database(query => {
+    if (isGrantRowLock(query)) {
+      events.push('grant-lock');
+      return [
+        [
+          binding.grantId,
+          ACCOUNT_ID,
+          orgId,
+          'active',
+          REQUEST_TIME,
+          GRANT_EXPIRY,
+          GRANT_EXPIRY_EPOCH,
+          true,
+        ],
+      ];
+    }
+    if (isSubjectTryLock(query)) {
+      events.push('subject-lock');
+      options.onTryLock?.(state);
+      return [{ locked: !state.lockContended }];
+    }
+    if (isFenceProbe(query)) {
+      events.push('fence-probe');
+      const checksSubjectOperations = normalized(query).includes('uts.subject_operations');
+      const fenced =
+        state.preparedHold ||
+        (checksSubjectOperations &&
+          options.authorityVersion !== undefined &&
+          state.subjectOperationsAhead);
+      return [{ fenced }];
+    }
+    if (isLiveRead(query)) {
+      events.push('live-read');
+      return state.accountStatus === 'active' && !state.revoked ? [[ACCOUNT_ID]] : [];
+    }
+    if (isRuntimeHandleRead(query)) {
+      events.push('handle-read');
+      return [];
+    }
+    if (isRuntimeHandleWrite(query)) {
+      events.push('handle-write');
+      return [];
+    }
+    if (isAuditWrite(query)) {
+      events.push('audit-write');
+      return [];
+    }
+    throw new Error(`Unexpected runtime handle statement: ${query.text}`);
+  });
+  return { db, queries, events, state };
+}
+
+function memberAuthority(
+  authorityVersion: number,
+  ssoEnforcement: 'off' | 'required' = 'off'
+): OrgAuthorityAnswer {
+  return {
+    kind: 'member',
+    organization: { id: ORG_ID, name: 'Test Org', role: 'member', ssoEnforcement },
+    sso: { kind: 'not_checked' },
+    authorityVersion,
+  };
+}
+
+async function expectRetryable(promise: Promise<unknown>) {
+  await expect(promise).rejects.toMatchObject({
+    name: 'IdentityStoreError',
+    failure: 'retryable',
+    sqlState: '40001',
+  });
+}
+
+const grantCases: Array<{
+  name: string;
+  orgId: string | null;
+  authorityVersion?: number;
+  authority: OrgAuthorityAnswer | null;
+}> = [
+  { name: 'personal', orgId: null, authority: null },
+  { name: 'organization', orgId: ORG_ID, authorityVersion: 7, authority: memberAuthority(7) },
+];
+
+const refusalCases: Array<{ label: string; authority: OrgAuthorityAnswer }> = [
+  { label: 'non-member', authority: { kind: 'not_member', authorityVersion: 7 } },
+  { label: 'required-SSO', authority: memberAuthority(7, 'required') },
+];
+
+describe('issueRuntimeHandle authority-hold fence ordering', () => {
+  it.each(grantCases)(
+    'refuses a $name grant retryably while a concurrent hold prepare owns the subject lock',
+    async ({ orgId, authorityVersion, authority }) => {
+      const { db, queries, events } = handleDatabase({
+        orgId,
+        authorityVersion,
+        lockContended: true,
+      });
+
+      await expectRetryable(issueRuntimeHandle(db, 'development', HASH, null, binding, authority));
+
+      expect(events).toEqual(['grant-lock', 'subject-lock']);
+      expect(queries.some(isLiveRead)).toBe(false);
+      expect(queries.some(isRuntimeHandleWrite)).toBe(false);
+      expect(queries.some(isAuditWrite)).toBe(false);
+    }
+  );
+
+  it.each(grantCases)(
+    'refuses a $name grant retryably when a prepared hold masks the account, before reading liveness',
+    async ({ orgId, authorityVersion, authority }) => {
+      const { db, queries, events } = handleDatabase({
+        orgId,
+        authorityVersion,
+        accountStatus: 'blocked',
+        preparedHold: true,
+      });
+
+      await expectRetryable(issueRuntimeHandle(db, 'development', HASH, null, binding, authority));
+
+      expect(events).toEqual(['grant-lock', 'subject-lock', 'fence-probe']);
+      expect(queries.some(isLiveRead)).toBe(false);
+      expect(queries.some(isRuntimeHandleWrite)).toBe(false);
+      expect(queries.some(isAuditWrite)).toBe(false);
+    }
+  );
+
+  it.each(grantCases)(
+    'issues a $name grant after a prepared hold aborts and the account is restored',
+    async ({ orgId, authorityVersion, authority }) => {
+      const held = handleDatabase({
+        orgId,
+        authorityVersion,
+        accountStatus: 'blocked',
+        preparedHold: true,
+      });
+      await expectRetryable(
+        issueRuntimeHandle(held.db, 'development', HASH, null, binding, authority)
+      );
+
+      const retry = handleDatabase({ orgId, authorityVersion, accountStatus: 'active' });
+      const result = await issueRuntimeHandle(
+        retry.db,
+        'development',
+        HASH,
+        null,
+        binding,
+        authority
+      );
+
+      expect(result).not.toBeNull();
+      expect(result).toMatchObject({
+        reused: false,
+        claims: { userId: ACCOUNT_ID, grantId: binding.grantId },
+      });
+      if (orgId === null) expect(result?.claims).not.toHaveProperty('orgId');
+      else expect(result?.claims).toMatchObject({ orgId });
+      expect(retry.events).toEqual([
+        'grant-lock',
+        'subject-lock',
+        'fence-probe',
+        'live-read',
+        'handle-read',
+        'handle-write',
+        'audit-write',
+      ]);
+    }
+  );
+
+  it.each(grantCases)(
+    'does not mint a $name grant when a revocation lands before the fence completes',
+    async ({ orgId, authorityVersion, authority }) => {
+      const { db, events } = handleDatabase({
+        orgId,
+        authorityVersion,
+        onTryLock: state => {
+          state.revoked = true;
+        },
+      });
+
+      await expect(
+        issueRuntimeHandle(db, 'development', HASH, null, binding, authority)
+      ).resolves.toBeNull();
+
+      expect(events).toContain('subject-lock');
+      expect(events).toContain('live-read');
+      expect(events.indexOf('subject-lock')).toBeLessThan(events.indexOf('live-read'));
+      expect(events).not.toContain('handle-write');
+      expect(events).not.toContain('audit-write');
+    }
+  );
+
+  it('refuses an organization grant retryably when a newer subject operation fences the authority version before liveness', async () => {
+    const { db, queries, events } = handleDatabase({
+      orgId: ORG_ID,
+      authorityVersion: 7,
+      subjectOperationsAhead: true,
+    });
+
+    await expectRetryable(
+      issueRuntimeHandle(db, 'development', HASH, null, binding, memberAuthority(7))
+    );
+
+    expect(events).toEqual(['grant-lock', 'subject-lock', 'fence-probe']);
+    const probe = queries.find(isFenceProbe);
+    expect(probe).toBeDefined();
+    expect(normalized(probe!)).toContain('from uts.subject_operations');
+    expect(probe!.params).toContain('7');
+    expect(queries.some(isLiveRead)).toBe(false);
+    expect(queries.some(isRuntimeHandleWrite)).toBe(false);
+    expect(queries.some(isAuditWrite)).toBe(false);
+  });
+
+  it('fences a personal grant with no organization policy check even when an authority answer is supplied', async () => {
+    const { db, queries, events } = handleDatabase({
+      orgId: null,
+      authorityVersion: 7,
+      subjectOperationsAhead: true,
+    });
+
+    const result = await issueRuntimeHandle(
+      db,
+      'development',
+      HASH,
+      null,
+      binding,
+      memberAuthority(7)
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.claims).not.toHaveProperty('orgId');
+    expect(events).toEqual([
+      'grant-lock',
+      'subject-lock',
+      'fence-probe',
+      'live-read',
+      'handle-read',
+      'handle-write',
+      'audit-write',
+    ]);
+    const probe = queries.find(isFenceProbe);
+    expect(probe).toBeDefined();
+    expect(normalized(probe!)).not.toContain('uts.subject_operations');
+    expect(probe!.params).not.toContain('7');
+  });
+
+  it('refuses an organization grant without an authority answer before any fence or liveness read', async () => {
+    const { db, queries } = handleDatabase({ orgId: ORG_ID });
+
+    await expectRetryable(issueRuntimeHandle(db, 'development', HASH, null, binding, null));
+
+    expect(queries).toHaveLength(1);
+  });
+
+  it.each(refusalCases)(
+    'fences an organization grant before refusing a $label',
+    async ({ authority }) => {
+      const { db, events } = handleDatabase({ orgId: ORG_ID, authorityVersion: 7 });
+
+      await expect(
+        issueRuntimeHandle(db, 'development', HASH, null, binding, authority)
+      ).resolves.toBeNull();
+
+      expect(events).toEqual(['grant-lock', 'subject-lock', 'fence-probe', 'live-read']);
+      expect(events).not.toContain('handle-write');
+      expect(events).not.toContain('audit-write');
+    }
+  );
+
+  it.each(grantCases)(
+    'returns null for a genuinely blocked $name account after fencing with no hold',
+    async ({ orgId, authorityVersion, authority }) => {
+      const { db, events } = handleDatabase({
+        orgId,
+        authorityVersion,
+        accountStatus: 'blocked',
+      });
+
+      await expect(
+        issueRuntimeHandle(db, 'development', HASH, null, binding, authority)
+      ).resolves.toBeNull();
+
+      expect(events).toEqual(['grant-lock', 'subject-lock', 'fence-probe', 'live-read']);
+      expect(events).not.toContain('handle-write');
+      expect(events).not.toContain('audit-write');
+    }
+  );
+
+  it.each(grantCases)(
+    'returns null for a genuinely revoked $name account after fencing with no hold',
+    async ({ orgId, authorityVersion, authority }) => {
+      const { db, events } = handleDatabase({
+        orgId,
+        authorityVersion,
+        revoked: true,
+      });
+
+      await expect(
+        issueRuntimeHandle(db, 'development', HASH, null, binding, authority)
+      ).resolves.toBeNull();
+
+      expect(events).toEqual(['grant-lock', 'subject-lock', 'fence-probe', 'live-read']);
+      expect(events).not.toContain('handle-write');
+      expect(events).not.toContain('audit-write');
+    }
+  );
 });
 
 describe('verifyRuntimeHandle organization authority handling', () => {

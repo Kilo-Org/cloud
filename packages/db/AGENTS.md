@@ -191,10 +191,22 @@ changes. Do not use v2 as a read fallback.
   v2 leaf end the current run. A replica disabled for reads still receives WAL, so
   `replica_disabled` also ends the run. The cron rechecks every minute and resumes
   automatically when safe. Replicas supply health signals only.
-- Stop at ≥10,000 pending on `usage-ingest-processing-eu`, two consecutive minutes
-  of writer pressure (≥10 admission rejections or ≥1 persistence failure per minute),
-  stale or missing o11y observations, or unavailable Redis. After a hold or expired
-  state, require two healthy minutes below 5,000 pending to resume at the saved pace.
+- Stop immediately at ≥10,000 pending on `usage-ingest-processing-eu`. Stop for
+  ≥1% admission rejections in each of two adjacent one-minute windows, or ≥1
+  persistence failure in each. Track these streaks independently. For queue calls
+  to the usage writer, divide rejections by rejections + failed completions +
+  estimated successful completions (`recorded` and `duplicate`, each weighted by
+  `1 / sample_rate`). Do not count sampled `admitted` logs as well. Windows close
+  30 s before each UTC minute; a success in the final 15 s is required even at low traffic.
+- Retry transient o11y reads once within the shared 8 s probe (`ingest_monitor_error`).
+  If a full probe cannot fit, end the run without changing the saved observation.
+  Missing, incomplete or stale evidence (90 s),
+  unavailable Redis, or no recent writer success stops copying. Roll out o11y first
+  when possible: old web ignores `estimatedSuccesses`; new web holds until it is present.
+- After a hold or expired state, resume at the saved pace on the second healthy
+  observation in adjacent UTC minute buckets: below 5,000 pending, below 1%
+  rejections and no persistence failures. Repeat probes can interrupt recovery
+  but cannot advance it. A manual pause still requires an operator to resume.
 - Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
   WAL and vacuum progress, an admin can adjust batch size and minimum start
   interval in **Usage backfill**. A change ends the current run after any

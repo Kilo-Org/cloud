@@ -30,10 +30,11 @@ export function SshSessionRuntime() {
     }
     setActiveSshAccountUserId(utsUserId);
     const lifecycle = { cancelled: false, inFlight: false };
+    const isCancelled = () => lifecycle.cancelled;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const run = async (): Promise<void> => {
-      if (lifecycle.cancelled || lifecycle.inFlight) {
+      if (isCancelled() || lifecycle.inFlight) {
         return;
       }
       lifecycle.inFlight = true;
@@ -42,7 +43,7 @@ export function SshSessionRuntime() {
       } finally {
         lifecycle.inFlight = false;
       }
-      if (lifecycle.cancelled || sessionsRehydrated() || retries >= MAX_REHYDRATION_RETRIES) {
+      if (isCancelled() || sessionsRehydrated() || retries >= MAX_REHYDRATION_RETRIES) {
         return;
       }
       retries += 1;
@@ -52,12 +53,7 @@ export function SshSessionRuntime() {
       }, reconnectDelayMs(retries));
     };
     const appStateSub = AppState.addEventListener('change', nextState => {
-      if (
-        nextState === 'active' &&
-        !lifecycle.cancelled &&
-        !sessionsRehydrated() &&
-        timer === null
-      ) {
+      if (nextState === 'active' && !isCancelled() && !sessionsRehydrated() && timer === null) {
         retries = 0;
         void run();
       }

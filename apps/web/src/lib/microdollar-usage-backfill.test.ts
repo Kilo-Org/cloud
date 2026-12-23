@@ -712,4 +712,95 @@ describe('backfillUsageBatch', () => {
       await runFinalBatch(1);
     }
   );
+
+  test('pauses at the exact vacuum backpressure threshold and copies nothing', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    const execute = jest.spyOn(db, 'execute');
+    events.mockImplementation(event => {
+      if (event === 'replication') {
+        execute.mockImplementationOnce((async () => ({
+          rows: [
+            { partition: 'microdollar_usage_v2_leaf_a', insertsSinceVacuum: 1_500_000 },
+            { partition: 'microdollar_usage_v2_leaf_b', insertsSinceVacuum: 0 },
+          ],
+        })) as unknown as typeof db.execute);
+      }
+    });
+    try {
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'unsafe',
+        stop: 'vacuum',
+        batches: 0,
+        scanned: 0,
+        inserted: 0,
+      });
+      expect(events).toHaveBeenCalledWith(
+        'vacuum',
+        expect.objectContaining({
+          maxInsertsSinceVacuum: 1_500_000,
+          partitions: [
+            { partition: 'microdollar_usage_v2_leaf_a', insertsSinceVacuum: 1_500_000 },
+            { partition: 'microdollar_usage_v2_leaf_b', insertsSinceVacuum: 0 },
+          ],
+        })
+      );
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(0);
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { paused: true, scanned: 0, inserted: 0 },
+      ]);
+      expect(await runUsageBackfill(db)).toEqual({ status: 'paused' });
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test('continues copying just below the vacuum backpressure threshold', async () => {
+    await db.insert(microdollar_usage).values(usage());
+    for (;;) {
+      const indexing = await prepareUsageOrganizationIndex(db);
+      if (!indexing) break;
+      expect(indexing.status).toBe('indexing');
+    }
+    jest.mocked(collectReplicationHealth).mockResolvedValue(healthyReplicas());
+    const telemetry = createBackfillTelemetry();
+    const events = jest.spyOn(telemetry, 'log');
+    const execute = jest.spyOn(db, 'execute');
+    events.mockImplementation(event => {
+      if (event === 'replication') {
+        execute.mockImplementationOnce((async () => ({
+          rows: [
+            { partition: 'microdollar_usage_v2_leaf_a', insertsSinceVacuum: 1_499_999 },
+            { partition: 'microdollar_usage_v2_leaf_b', insertsSinceVacuum: 0 },
+          ],
+        })) as unknown as typeof db.execute);
+      }
+    });
+    try {
+      expect(await runUsageBackfill(db, telemetry)).toMatchObject({
+        status: 'complete',
+        batches: 1,
+        scanned: 1,
+        inserted: 1,
+      });
+      expect(events).toHaveBeenCalledWith(
+        'vacuum',
+        expect.objectContaining({
+          maxInsertsSinceVacuum: 1_499_999,
+          partitions: [
+            { partition: 'microdollar_usage_v2_leaf_a', insertsSinceVacuum: 1_499_999 },
+            { partition: 'microdollar_usage_v2_leaf_b', insertsSinceVacuum: 0 },
+          ],
+        })
+      );
+      expect(await db.select().from(microdollar_usage_v2)).toHaveLength(1);
+      expect(await db.select().from(microdollar_usage_v2_backfill)).toMatchObject([
+        { paused: false, scanned: 1, inserted: 1 },
+      ]);
+    } finally {
+      execute.mockRestore();
+    }
+  });
 });

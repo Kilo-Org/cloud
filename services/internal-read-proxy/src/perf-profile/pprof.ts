@@ -205,11 +205,10 @@ function parseFunction(bytes: Uint8Array): { id: bigint; value: FunctionRecord }
   let filename = 0;
   for (const field of fieldsOf(bytes)) {
     requireWire(field, 0);
-    const value = safeNonNegativeInt(field.varint);
     if (field.field === 1) id = field.varint;
-    else if (field.field === 2) name = value;
-    else if (field.field === 3) systemName = value;
-    else if (field.field === 4) filename = value;
+    else if (field.field === 2) name = safeNonNegativeInt(field.varint);
+    else if (field.field === 3) systemName = safeNonNegativeInt(field.varint);
+    else if (field.field === 4) filename = safeNonNegativeInt(field.varint);
   }
   return { id, value: { filename, name, systemName } };
 }
@@ -334,8 +333,8 @@ function decodeProfile(
     const strings: string[] = [];
     const sampleTypes: ValueType[] = [];
     const samples: Sample[] = [];
-    const locations = new Map<string, LocationRecord>();
-    const functions = new Map<string, FunctionRecord>();
+    const locations = new Map<bigint, LocationRecord>();
+    const functions = new Map<bigint, FunctionRecord>();
     let timeNanos = 0n;
 
     for (const field of fieldsOf(bytes)) {
@@ -349,15 +348,14 @@ function decodeProfile(
       } else if (field.field === 4) {
         requireWire(field, 2);
         const location = parseLocation(field.bytes);
-        const key = location.id.toString();
-        if (!locations.has(key) && locations.size >= MAX_LOCATIONS) return { kind: 'malformed' };
-        locations.set(key, location);
+        if (!locations.has(location.id) && locations.size >= MAX_LOCATIONS)
+          return { kind: 'malformed' };
+        locations.set(location.id, location);
       } else if (field.field === 5) {
         requireWire(field, 2);
         const fn = parseFunction(field.bytes);
-        const key = fn.id.toString();
-        if (!functions.has(key) && functions.size >= MAX_FUNCTIONS) return { kind: 'malformed' };
-        functions.set(key, fn.value);
+        if (!functions.has(fn.id) && functions.size >= MAX_FUNCTIONS) return { kind: 'malformed' };
+        functions.set(fn.id, fn.value);
       } else if (field.field === 6) {
         requireWire(field, 2);
         if (strings.length >= MAX_STRINGS) return { kind: 'malformed' };
@@ -395,16 +393,17 @@ function decodeProfile(
     type FrameAccumulator = {
       cumulativeValue: number;
       file?: string;
+      lastSeenSample: number;
       line?: number;
       selfValue: number;
       symbol: string;
     };
     type ProjectedFunction = { file?: string; symbol: string };
-    type ProjectedLocation = { file?: string; line?: number; symbol: string };
-    const functionProjections = new Map<string, ProjectedFunction>();
-    const locationProjections = new Map<string, ProjectedLocation | null>();
+    const functionProjections = new Map<bigint, ProjectedFunction>();
+    const resolvedLocations = new Map<bigint, FrameAccumulator | null>();
     const frames = new Map<string, FrameAccumulator>();
     let totalValue = 0;
+    let sampleStamp = 0;
 
     for (const sample of samples) {
       if (sample.locationIds.length === 0) continue;
@@ -416,55 +415,53 @@ function decodeProfile(
       totalValue += weight;
       if (!Number.isFinite(totalValue)) throw new PprofDecodeError('total value overflow');
 
-      const seen = new Set<string>();
+      sampleStamp += 1;
       for (let index = 0; index < sample.locationIds.length; index += 1) {
         const locationId = sample.locationIds[index];
         if (locationId === undefined) continue;
-        const locationKey = locationId.toString();
-        let projected = locationProjections.get(locationKey);
-        if (projected === undefined) {
-          const location = locations.get(locationKey);
+        let frame = resolvedLocations.get(locationId);
+        if (frame === undefined) {
+          const location = locations.get(locationId);
           const line = location?.lines[0];
-          const fn = line === undefined ? undefined : functions.get(line.functionId.toString());
+          const fn = line === undefined ? undefined : functions.get(line.functionId);
           if (location === undefined || line === undefined || fn === undefined) {
-            projected = null;
+            frame = null;
           } else {
-            const functionKey = line.functionId.toString();
-            let functionProjection = functionProjections.get(functionKey);
+            let functionProjection = functionProjections.get(line.functionId);
             if (functionProjection === undefined) {
               const rawSymbol = stringAt(fn.name) || stringAt(fn.systemName) || 'unknown';
               const symbol = truncate(redact(rawSymbol), MAX_SYMBOL_CHARS) || 'unknown';
               const rawFile = fn.filename === 0 ? '' : stringAt(fn.filename);
               const file = rawFile.length === 0 ? undefined : normalizeFile(rawFile, redact);
               functionProjection = file === undefined ? { symbol } : { file, symbol };
-              functionProjections.set(functionKey, functionProjection);
+              functionProjections.set(line.functionId, functionProjection);
             }
             const lineNumber = Number(line.line);
             const lineValue =
               Number.isInteger(lineNumber) && lineNumber > 0 && lineNumber <= MAX_LINE
                 ? lineNumber
                 : undefined;
-            projected = {
-              ...(functionProjection.file === undefined ? {} : { file: functionProjection.file }),
-              ...(lineValue === undefined ? {} : { line: lineValue }),
-              symbol: functionProjection.symbol,
-            };
+            const key = `${functionProjection.symbol}\0${functionProjection.file ?? ''}\0${String(lineValue ?? '')}`;
+            frame = frames.get(key);
+            if (frame === undefined) {
+              if (frames.size >= MAX_ACCUMULATED_FRAMES) return { kind: 'malformed' };
+              frame = {
+                cumulativeValue: 0,
+                lastSeenSample: -1,
+                selfValue: 0,
+                symbol: functionProjection.symbol,
+              };
+              if (functionProjection.file !== undefined) frame.file = functionProjection.file;
+              if (lineValue !== undefined) frame.line = lineValue;
+              frames.set(key, frame);
+            }
           }
-          locationProjections.set(locationKey, projected);
+          resolvedLocations.set(locationId, frame);
         }
-        if (projected === null) continue;
-        const key = `${projected.symbol}\0${projected.file ?? ''}\0${String(projected.line ?? '')}`;
-        let frame = frames.get(key);
-        if (frame === undefined) {
-          if (frames.size >= MAX_ACCUMULATED_FRAMES) return { kind: 'malformed' };
-          frame = { cumulativeValue: 0, selfValue: 0, symbol: projected.symbol };
-          if (projected.file !== undefined) frame.file = projected.file;
-          if (projected.line !== undefined) frame.line = projected.line;
-          frames.set(key, frame);
-        }
+        if (frame === null) continue;
         const isLeaf = index === 0;
-        if (!seen.has(key)) {
-          seen.add(key);
+        if (frame.lastSeenSample !== sampleStamp) {
+          frame.lastSeenSample = sampleStamp;
           frame.cumulativeValue += weight;
         }
         if (isLeaf) frame.selfValue += weight;

@@ -17,6 +17,7 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
@@ -721,6 +722,55 @@ describe('Analytics Engine data plane', () => {
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(413);
     expect(result.body).toEqual({ status: 'response_too_large' });
+  });
+
+  it('accepts exactly 2 MiB of UTF-8 and rejects one byte or a partial code point beyond', () => {
+    const exact = new BoundedUtf8Writer(MAX_BYTES, 1);
+    expect(exact.write('a'.repeat(MAX_BYTES))).toBe(true);
+    expect(exact.byteLength).toBe(MAX_BYTES);
+    expect(exact.finish().byteLength).toBe(MAX_BYTES);
+    expect(exact.finish()[MAX_BYTES - 1]).toBe(0x61);
+
+    const oneByteOver = new BoundedUtf8Writer(MAX_BYTES, 1);
+    expect(oneByteOver.write('a'.repeat(MAX_BYTES + 1))).toBe(false);
+    expect(oneByteOver.byteLength).toBeLessThanOrEqual(MAX_BYTES);
+
+    const oneByteAppended = new BoundedUtf8Writer(MAX_BYTES, 1024);
+    expect(oneByteAppended.write('a'.repeat(MAX_BYTES))).toBe(true);
+    expect(oneByteAppended.write('b')).toBe(false);
+    expect(oneByteAppended.byteLength).toBe(MAX_BYTES);
+
+    const exactMultiByte = new BoundedUtf8Writer(MAX_BYTES, 1);
+    expect(exactMultiByte.write('a'.repeat(MAX_BYTES - 4))).toBe(true);
+    expect(exactMultiByte.write('😀')).toBe(true);
+    expect(exactMultiByte.byteLength).toBe(MAX_BYTES);
+    expect(new TextDecoder().decode(exactMultiByte.finish().subarray(MAX_BYTES - 4))).toBe('😀');
+
+    const partialMultiByte = new BoundedUtf8Writer(MAX_BYTES, 1024);
+    expect(partialMultiByte.write('a'.repeat(MAX_BYTES - 3))).toBe(true);
+    expect(partialMultiByte.write('😀')).toBe(false);
+    expect(partialMultiByte.byteLength).toBe(MAX_BYTES - 3);
+  });
+
+  it('grows a bounded writer for multi-byte text without corrupting surrogate pairs', () => {
+    const writer = new BoundedUtf8Writer(MAX_BYTES, 4);
+    const text = 'café 😀 '.repeat(100);
+    expect(writer.write(text)).toBe(true);
+    expect(new TextDecoder().decode(writer.finish())).toBe(text);
+    expect(writer.byteLength).toBe(new TextEncoder().encode(text).byteLength);
+  });
+
+  it('keeps encoded output byte-identical for lone surrogate values', async () => {
+    const lone = 'before\ud800after';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: lone }],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ status: 'ok', rows: [[lone]], rowCount: 1 });
   });
 
   it('redacts suffixed email text in Analytics Engine dimensions without losing surrounding markers', async () => {

@@ -5,53 +5,18 @@
  * The gateway validates the header and stores it in `microdollar_usage_metadata.feature_id`.
  * No header = NULL (unattributed).
  *
- * To add a new feature: add it to FEATURE_VALUES, then have the caller send the header.
+ * The header name and allow-list are defined once in the dependency-free
+ * `feature-attribution-constants` module and re-exported here unchanged.
  */
 
 import { z } from 'zod';
+import { FEATURE_HEADER, FEATURE_VALUES } from './feature-attribution-constants';
+import type { FeatureValue } from './feature-attribution-constants';
 
-export const FEATURE_VALUES = [
-  'vscode-extension',
-  'jetbrains-extension',
-  'jetbrains-plugin',
-  'autocomplete',
-  'parallel-agent',
-  'managed-indexing',
-  'cli',
-  'desktop',
-  'daemon',
-  'cloud-agent',
-  'cloud-agent-web',
-  'code-review',
-  'code-review-memory',
-  'agent-manager',
-  'security-agent',
-  'security-remediation',
-  'slack',
-  'discord',
-  'github',
-  'linear',
-  'bot',
-  'webhook',
-  'scheduled',
-  'kiloclaw',
-  'openclaw',
-  'direct-gateway',
-  'quick-chat',
-  'mobile-chat',
-  'embeddings',
-  'kiloclaw-embedding',
-  'openclaw-embedding',
-  'gastown',
-  'mobile-voice-input',
-  'tool-summary-translation',
-] as const;
+export { FEATURE_HEADER, FEATURE_VALUES };
+export type { FeatureValue };
 
 const featureSchema = z.enum(FEATURE_VALUES);
-
-export type FeatureValue = z.infer<typeof featureSchema>;
-
-export const FEATURE_HEADER = 'x-kilocode-feature';
 
 export function validateFeatureHeader(headerValue: string | null): FeatureValue | null {
   if (!headerValue) return null;

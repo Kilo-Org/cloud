@@ -29,6 +29,24 @@ export type UserBearerEnv = {
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
+/** Only the direct workflow mint profile, never a child, targeted or runtime grant. */
+export const WORKFLOW_CLAIMS = new Set([
+  'iss',
+  'exp',
+  'aud',
+  'sub',
+  'client_id',
+  'iat',
+  'jti',
+  'scope',
+  'org',
+  'act',
+  'req',
+  'sid',
+  'env',
+  'workflow_grant',
+]);
+
 /** Shared RFC 6750 challenge: `resource_metadata` is named only when metadata is served. */
 export function bearerChallenge(metadataUrl: string | null, insufficientScope?: string) {
   const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';

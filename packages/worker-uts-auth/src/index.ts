@@ -28,6 +28,7 @@ import {
 } from '@kilocode/verify';
 import {
   RESOURCE_METADATA_PATH,
+  WORKFLOW_CLAIMS,
   bearerChallenge,
   userBearerFamily,
   utsEnvironmentOf,
@@ -416,7 +417,9 @@ export function createUtsUserGate<Route extends string>(
         result.claims.req !== actor.sub ||
         route.actorWorkloads === undefined ||
         actor.act !== undefined ||
-        !route.actorWorkloads.includes(actor.sub)
+        actor.client_id !== undefined ||
+        !route.actorWorkloads.includes(actor.sub) ||
+        Object.keys(result.claims).some(key => !WORKFLOW_CLAIMS.has(key))
       ) {
         return challenged('delegation', metadataUrl, route.scope);
       }

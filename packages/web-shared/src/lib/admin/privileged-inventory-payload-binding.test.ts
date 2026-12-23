@@ -6,6 +6,7 @@ import {
   targetIdFieldForAdminProcedure,
   targetIdFromInput,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 describe('step-up payload binding', () => {
@@ -110,7 +111,51 @@ describe('step-up payload binding', () => {
     expect(derived?.id(null)).toBeNull();
   });
 
-  test('every sensitive and support write in the inventory binds a payload or a target field', () => {
+  test('fieldless worker_admin mutations bind a canonical payload digest without leaking secret values', () => {
+    const devWrite = derivedTargetForAdminProcedure('admin.secrets.devWrite');
+    const writeBase = {
+      operation: 'update',
+      folder: '/workloads/web',
+      key: 'API_KEY',
+      value: 'super-secret-value',
+    };
+    const writeDigest = devWrite?.id(writeBase);
+    expect(devWrite?.kind).toBe('none');
+    expect(writeDigest).not.toBeNull();
+    expect(writeDigest).not.toContain('super-secret-value');
+    expect(
+      devWrite?.id({
+        value: 'super-secret-value',
+        key: 'API_KEY',
+        folder: '/workloads/web',
+        operation: 'update',
+      })
+    ).toBe(writeDigest);
+    expect(devWrite?.id({ ...writeBase, value: 'different-secret-value' })).not.toBe(writeDigest);
+    expect(devWrite?.id({ ...writeBase, key: 'OTHER_KEY' })).not.toBe(writeDigest);
+    expect(devWrite?.id({})).toBeNull();
+
+    const devDelete = derivedTargetForAdminProcedure('admin.secrets.devDelete');
+    const deleteDigest = devDelete?.id({ folder: '/workloads/web', key: 'API_KEY' });
+    expect(devDelete?.kind).toBe('none');
+    expect(deleteDigest).not.toBeNull();
+    expect(devDelete?.id({ folder: '/workloads/web', key: 'OTHER_KEY' })).not.toBe(deleteDigest);
+
+    const submitRequest = derivedTargetForAdminProcedure('admin.secrets.submitRequest');
+    const submitBase = {
+      operation: 'update',
+      folder: '/workloads/web',
+      key: 'API_KEY',
+      reasonCode: 'config_fix',
+      ticketRef: 'PR#1',
+    };
+    const submitDigest = submitRequest?.id(submitBase);
+    expect(submitRequest?.kind).toBe('none');
+    expect(submitDigest).not.toBeNull();
+    expect(submitRequest?.id({ ...submitBase, key: 'OTHER_KEY' })).not.toBe(submitDigest);
+  });
+
+  test('every operation-class write in the inventory binds a payload or a target field', () => {
     const payload = {
       userId: 'user-1',
       organizationId: 'org-1',
@@ -127,8 +172,7 @@ describe('step-up payload binding', () => {
     };
     const operationEntries = privilegedInventory.filter(
       entry =>
-        entry.surface === 'trpc' &&
-        (entry.write === 'sensitive_write' || entry.write === 'support_write')
+        entry.surface === 'trpc' && entry.write !== undefined && isOperationStepUpClass(entry.write)
     );
     expect(operationEntries.length).toBeGreaterThan(0);
 

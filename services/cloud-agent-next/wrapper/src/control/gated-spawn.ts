@@ -13,16 +13,22 @@ const POST_GATE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type GatedSpawnOptions = SpawnOptions & {
   /**
-   * Trusted environment variables injected only at `exec` time after the gate
-   * has been placed in its cgroup and released. Never exposed to `/bin/sh`.
+   * Non-secret environment variables injected only at `exec` time after the gate
+   * has been placed in its cgroup and released. Absent from the pre-gate
+   * `/bin/sh` environment and passed via positional argv (`$@` /
+   * `/proc/<pid>/cmdline`), so callers must pass only non-secret values (such as
+   * startup hook paths or flags).
    */
   postGateEnv?: Readonly<Record<string, string>>;
 };
 
 export type GatedSpawnOptionsWithoutStdio = SpawnOptionsWithoutStdio & {
   /**
-   * Trusted environment variables injected only at `exec` time after the gate
-   * has been placed in its cgroup and released. Never exposed to `/bin/sh`.
+   * Non-secret environment variables injected only at `exec` time after the gate
+   * has been placed in its cgroup and released. Absent from the pre-gate
+   * `/bin/sh` environment and passed via positional argv (`$@` /
+   * `/proc/<pid>/cmdline`), so callers must pass only non-secret values (such as
+   * startup hook paths or flags).
    */
   postGateEnv?: Readonly<Record<string, string>>;
 };
@@ -105,12 +111,16 @@ export function spawnGated(
   args: string[],
   options: GatedSpawnOptions
 ): ChildProcess {
+  if (command.length === 0 || command.startsWith('-') || command.includes('\0')) {
+    throw new Error(`Invalid gated spawn command: ${command}`);
+  }
   const { postGateEnv, ...spawnOptions } = options;
   const assignments = formatPostGateEnvAssignments(postGateEnv);
+  if (assignments.length > 0 && command.includes('=')) {
+    throw new Error(`Invalid gated spawn command with postGateEnv: ${command}`);
+  }
   const execArgs =
-    assignments.length > 0
-      ? ['/usr/bin/env', ...assignments, command, ...args]
-      : [command, ...args];
+    assignments.length > 0 ? ['/usr/bin/env', ...assignments, command, ...args] : [command, ...args];
   return spawn('/bin/sh', ['-c', GATE_SCRIPT, 'kilo-owned', ...execArgs], {
     ...spawnOptions,
     shell: false,

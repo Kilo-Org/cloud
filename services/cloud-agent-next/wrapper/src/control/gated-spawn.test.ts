@@ -198,5 +198,18 @@ describe('sanitizeGatedSpawnEnv and spawnGated', () => {
         postGateEnv: { '-u': 'PATH' },
       })
     ).toThrow('Invalid post-gate environment variable');
+
+    expect(() =>
+      spawnGated('-l', [], {
+        stdio: 'pipe',
+      })
+    ).toThrow('Invalid gated spawn command');
+
+    expect(() =>
+      spawnGated('/tmp/a=b/bin', [], {
+        stdio: 'pipe',
+        postGateEnv: { BASH_ENV: trustedBashEnv },
+      })
+    ).toThrow('Invalid gated spawn command with postGateEnv');
   });
 });

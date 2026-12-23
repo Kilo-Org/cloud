@@ -145,11 +145,6 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/kwf-explorer-ios/providers/github-explorer-ios
     targets:
       - github:repo
-  KWF_WARM_RUNNER_LABEL:
-    description: Optional warm GCE Spot 16-vCPU runner label for merge_group and main CI jobs (empty falls back to RUNNER_LARGE_LABEL).
-    production: ''
-    targets:
-      - github:repo
   PROXY_BASELINE_ORIGIN:
     description: S3 origin for BYOC proxy baseline release artifacts.
     production: https://kilo-byoc-release-442116982024.s3.us-east-1.amazonaws.com

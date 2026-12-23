@@ -1153,7 +1153,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     if (!this.schemaReady) {
       await this.ensureMigrated();
-      if (this.isDeleted()) return refuseDeleted();
+      if (
+        (withLiveWriteLock === undefined && (await this.isRetired(kiloUserId, sessionId))) ||
+        this.isDeleted()
+      ) {
+        return refuseDeleted();
+      }
     }
 
     const incomingByKey: Record<ExtractableMetaKey, string | null | undefined> = {
@@ -3172,8 +3177,12 @@ export class SessionIngestDO extends DurableObject<Env> {
         return false;
       }
     }
-    if (!this.schemaReady) await this.ensureMigrated();
-    if (this.isDeleted()) {
+    const migrated = !this.schemaReady;
+    if (migrated) await this.ensureMigrated();
+    if (
+      (migrated && (await this.isRetired(params.kiloUserId, params.sessionId))) ||
+      this.isDeleted()
+    ) {
       await cancelBody();
       return false;
     }
@@ -3667,8 +3676,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
       throw new Error('Session deleted');
     }
-    if (!this.schemaReady) await this.ensureMigrated();
-    if (this.isDeleted()) throw new Error('Session deleted');
+    const migrated = !this.schemaReady;
+    if (migrated) await this.ensureMigrated();
+    if (
+      (migrated && (await this.isRetired(kiloUserId, params.destinationSessionId))) ||
+      this.isDeleted()
+    ) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'complete') {

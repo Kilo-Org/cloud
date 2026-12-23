@@ -28,9 +28,13 @@ function allDb(sqlite: DatabaseSync): Pick<DrizzleSqliteDODatabase, 'all'> {
   } as unknown as Pick<DrizzleSqliteDODatabase, 'all'>;
 }
 
-function createJournal(sqlite: DatabaseSync, rows: Array<number | string | null>) {
+function createJournal(
+  sqlite: DatabaseSync,
+  rows: Array<number | string | null>,
+  columnType: 'numeric' | 'text' = 'numeric'
+) {
   sqlite.exec(
-    'CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash text NOT NULL, created_at numeric)'
+    `CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash text NOT NULL, created_at ${columnType})`
   );
   const insert = sqlite.prepare(
     'INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)'
@@ -76,7 +80,11 @@ describe('migrationsCurrent', () => {
   it('accepts numeric strings and newer timestamps', () => {
     const sqlite = new DatabaseSync(':memory:');
     try {
-      createJournal(sqlite, ['250']);
+      createJournal(sqlite, ['250'], 'text');
+      const [stored] = sqlite
+        .prepare('SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1')
+        .all() as Array<{ created_at: unknown }>;
+      expect(typeof stored?.created_at).toBe('string');
       const db = valuesDb(sqlite);
       expect(migrationsCurrent(db, 250)).toBe(true);
       expect(migrationsCurrent(db, 251)).toBe(false);

@@ -228,16 +228,20 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
 
   async putValidated(access: CachedSessionAccess): Promise<void> {
     if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
-    if (!this.schemaReady) {
-      await this.ensureMigrated();
-      if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
-    }
-    const now = Date.now();
     const scopeKey = scopeIdentityKey(access.sessionId);
     const expectedScope = scopeIdentity(
       access.cloudAgentSessionScopeId ?? null,
       access.organizationId ?? null
     );
+    if (!this.schemaReady) {
+      const fenceNow = Date.now();
+      const fenceScope = this.liveScopeIdentity(scopeKey, fenceNow);
+      if (fenceScope !== null && fenceScope !== expectedScope) return;
+      if (this.scopedChildConflictsWith(access, fenceNow)) return;
+      await this.ensureMigrated();
+      if (this.tombstoneExpiresAt(access.sessionId) !== null) return;
+    }
+    const now = Date.now();
     const existingScope = this.liveScopeIdentity(scopeKey, now);
     if (existingScope !== null && existingScope !== expectedScope) return;
     if (this.scopedChildConflictsWith(access, now)) return;

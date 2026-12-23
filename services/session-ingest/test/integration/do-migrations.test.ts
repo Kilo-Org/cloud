@@ -174,7 +174,7 @@ describe('SessionIngestDO lazy migrations', () => {
     });
   });
 
-  it('coalesces concurrent first writes into one migration and skips it on an up-to-date wake', async () => {
+  it('migrates once for back-to-back first writes and skips it on an up-to-date wake', async () => {
     const suffix = crypto.randomUUID().replaceAll('-', '');
     const kiloUserId = `usr_lazy_coalesce_${suffix}`;
     const sessionId = `ses_${suffix.slice(0, 26)}`;
@@ -182,6 +182,10 @@ describe('SessionIngestDO lazy migrations', () => {
     const recorder = await installSqlRecorder(helper);
     const stub = ingestStub(kiloUserId, sessionId);
     try {
+      // Real workerd SQLite runs the synchronous migration body without another
+      // request interleaving, so this proves a burst of first writes creates one
+      // journal table. In-flight single-flight is proven by the deferred-migration
+      // unit tests in SessionIngestDO.test.ts.
       await Promise.all([
         stub.markDeleted(kiloUserId, sessionId),
         stub.markDeleted(kiloUserId, sessionId),
@@ -370,7 +374,34 @@ describe('SessionAccessCacheDO lazy migrations', () => {
     });
   });
 
-  it('coalesces concurrent first writes and skips migration on an up-to-date wake', async () => {
+  it('refuses a conflicting validation from a KV scope fence without migrating', async () => {
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const stub = cacheStub(`usr_cache_fence_${suffix}`);
+    const sessionId = 'ses_scoped_fence_lazy_00000001';
+    const scopedChild = {
+      sessionId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: 'workspace_root',
+      cloudAgentWorktreeId: 'worktree_lazy',
+      memberRootKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+    };
+    await stub.putScopedChildValidated(scopedChild);
+    await expect(
+      stub.putValidated({
+        sessionId,
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        cloudAgentSessionScopeId: 'other_scope',
+      })
+    ).resolves.toBeUndefined();
+    await expect(stub.getScopedChildAccess(sessionId)).resolves.toEqual(scopedChild);
+    await expect(stub.getAccess(sessionId)).resolves.toBeNull();
+
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(userTables(state)).toEqual([]);
+    });
+  });
+
+  it('migrates once for back-to-back first writes and skips migration on an up-to-date wake', async () => {
     const suffix = crypto.randomUUID().replaceAll('-', '');
     const helper = ingestStub(`usr_cache_helper_${suffix}`, `ses_${'h'.repeat(26)}`);
     const recorder = await installSqlRecorder(helper);
@@ -386,6 +417,9 @@ describe('SessionAccessCacheDO lazy migrations', () => {
       cloudAgentSessionScopeId: null,
     };
     try {
+      // See the SessionIngestDO note above: real workerd serializes the
+      // synchronous migration body. In-flight coalescing is proven by the
+      // deferred-migration unit test in SessionAccessCacheDO.test.ts.
       await Promise.all([stub.putValidated(first), stub.putValidated(second)]);
       expect(migratedJournalCreates(recorder.statements)).toHaveLength(1);
       await expect(stub.getAccess(first.sessionId)).resolves.toEqual(first);

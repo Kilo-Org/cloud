@@ -112,6 +112,7 @@ const mockRefreshRepositories = jest.fn<(variables: unknown) => Promise<unknown>
 const mockTriggerReview = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockInvalidateQueries = jest.fn<(...args: unknown[]) => Promise<void>>();
 const mockToast = { success: jest.fn(), error: jest.fn() };
+const mockCheckboxRenders = { count: 0 };
 
 function routeQuery(options: { __query?: QueryRoute } | undefined): QueryState {
   const route = options?.__query;
@@ -305,6 +306,20 @@ jest.mock('@/components/ui/select', () => ({
 
 jest.mock('sonner', () => ({ toast: mockToast }));
 
+jest.mock('@/components/ui/checkbox', () => {
+  const actual = jest.requireActual('@/components/ui/checkbox') as {
+    Checkbox: React.ComponentType<Record<string, unknown>>;
+  };
+  return {
+    Checkbox: (props: Record<string, unknown>) => {
+      if (typeof props.id === 'string' && props.id.startsWith('repo-')) {
+        mockCheckboxRenders.count += 1;
+      }
+      return createElement(actual.Checkbox, props);
+    },
+  };
+});
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: (props: ComponentProps<'a'>) => createElement('a', props),
@@ -435,6 +450,7 @@ describe('BitbucketReviewConfigForm', () => {
   beforeEach(async () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockCheckboxRenders.count = 0;
     modelState.modelOptions = [{ id: DEFAULT_MODEL_SLUG, name: 'Claude Sonnet 4', variants: [] }];
     modelState.isLoadingModels = false;
     dom = installDom();
@@ -649,6 +665,19 @@ describe('BitbucketReviewConfigForm', () => {
     expect(saveButton().disabled).toBe(false);
     expect(alertTitles()).toEqual([]);
     expect(repositoryFooter()).toBe('1 of 1 repositories selected');
+  });
+
+  it('does not re-render repository rows for an unrelated edit', async () => {
+    await render({
+      config: { selectedRepositoryIds: [LISTED_REPOSITORY_ID] },
+    });
+    expect(mockCheckboxRenders.count).toBeGreaterThan(0);
+
+    mockCheckboxRenders.count = 0;
+    await click(reviewStyleButton('strict'));
+    await flush();
+
+    expect(mockCheckboxRenders.count).toBe(0);
   });
 
   it('marks the form dirty for an unrelated edit', async () => {

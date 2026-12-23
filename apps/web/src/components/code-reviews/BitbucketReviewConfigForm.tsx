@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertCircle, Play, RefreshCw, Save, Settings2, ShieldCheck } from 'lucide-react';
@@ -210,6 +210,33 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         full_name: repository.fullName,
       })),
     [readinessQuery.data?.repositoryCache.repositories]
+  );
+
+  const repositories = useMemo(
+    () =>
+      (readinessQuery.data?.repositoryCache.repositories ?? []).map(repository => ({
+        id: repository.id,
+        name: repository.name,
+        full_name: repository.fullName,
+        private: repository.private,
+      })),
+    [readinessQuery.data?.repositoryCache.repositories]
+  );
+
+  const handleRepositorySelectionChange = useCallback(
+    (selectedRepositoryIds: string[]) => {
+      setValidationError(null);
+      setDraft(current => ({
+        ...current,
+        selectedRepositoryIds: [
+          ...selectedRepositoryIds,
+          ...current.selectedRepositoryIds.filter(
+            repositoryId => !listedRepositoryIds.has(repositoryId)
+          ),
+        ],
+      }));
+    },
+    [listedRepositoryIds]
   );
 
   // Cards come from the saved per-repository settings plus the repositories added in
@@ -480,12 +507,6 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     !hasUnavailableRepositories &&
     !isDirty;
   const repositoryCache = readiness.repositoryCache;
-  const repositories = repositoryCache.repositories.map(repository => ({
-    id: repository.id,
-    name: repository.name,
-    full_name: repository.fullName,
-    private: repository.private,
-  }));
 
   let enableHint = 'Code Reviewer is ready to enable.';
   if (!readiness.canManage) {
@@ -739,18 +760,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
               <RepositoryMultiSelect<string>
                 repositories={repositories}
                 selectedIds={listedSelectedRepositoryIds}
-                onSelectionChange={selectedRepositoryIds => {
-                  setValidationError(null);
-                  setDraft(current => ({
-                    ...current,
-                    selectedRepositoryIds: [
-                      ...selectedRepositoryIds,
-                      ...current.selectedRepositoryIds.filter(
-                        repositoryId => !listedRepositoryIds.has(repositoryId)
-                      ),
-                    ],
-                  }));
-                }}
+                onSelectionChange={handleRepositorySelectionChange}
               />
             ) : (
               <Alert>

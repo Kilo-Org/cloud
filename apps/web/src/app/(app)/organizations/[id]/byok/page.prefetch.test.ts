@@ -32,15 +32,22 @@ const FALLBACK_DATA = { enabled: false };
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockBYOKContent = jest.fn((_props: unknown) => null);
-const mockOpenAiStatusQueryOptions = jest.fn((input: unknown) => ({
-  queryKey: ['openAiChatGpt', 'status', input],
-  queryFn: () =>
-    Promise.resolve(
-      (input as { scope?: string }).scope === 'shared_services'
-        ? SHARED_OPENAI_STATUS_DATA
-        : OPENAI_STATUS_DATA
-    ),
-}));
+const mockOpenAiStatusQueryOptions = jest.fn(
+  (
+    input: unknown
+  ): {
+    queryKey: unknown[];
+    queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
+  } => ({
+    queryKey: ['openAiChatGpt', 'status', input],
+    queryFn: () =>
+      Promise.resolve(
+        (input as { scope?: string }).scope === 'shared_services'
+          ? SHARED_OPENAI_STATUS_DATA
+          : OPENAI_STATUS_DATA
+      ),
+  })
+);
 const mockClaudeStatusQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['claudeBilling', 'status', input],
   queryFn: () => Promise.resolve(CLAUDE_STATUS_DATA),
@@ -289,6 +296,70 @@ describe('OrganizationBYOKPage prefetch', () => {
       expect(
         hydratedQueryData(content, ['openAiChatGpt', 'status', { organizationId: ORG_ID }])
       ).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels timed-out prefetches before dehydration while keeping resolved queries', async () => {
+    jest.useFakeTimers();
+    try {
+      let aborted = false;
+      mockOpenAiStatusQueryOptions.mockImplementation((input: unknown) => ({
+        queryKey: ['openAiChatGpt', 'status', input],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          }),
+      }));
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({ organizationId: ORG_ID });
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(aborted).toBe(true);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(
+        hydratedQueryData(content, ['openAiChatGpt', 'status', { organizationId: ORG_ID }])
+      ).toBeUndefined();
+      expect(
+        hydratedQueryData(content, ['claudeBilling', 'status', { organizationId: ORG_ID }])
+      ).toEqual(CLAUDE_STATUS_DATA);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a context rejection that arrives after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (error: Error) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const pageElement = await loadPageElement();
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      rejectContext(new Error('late context failure'));
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(collectElements(content).some(element => element.type === mockBYOKContent)).toBe(true);
     } finally {
       jest.useRealTimers();
     }

@@ -28,7 +28,7 @@ test('invalid base fails closed by enabling every filter and full web tests', ()
   }
   assert.equal(out.manifests, 'true');
   assert.equal(out.web_test_mode, 'full');
-  assert.equal(out.web_test_shards, '[1,2,3,4,5,6]');
+  assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12]');
 });
 
 test('docs-only PR matches zero filters', () => {
@@ -43,7 +43,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 6 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 12 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -63,7 +63,7 @@ test('scoped PR and merge_group web source changes select related web test mode 
     eventName: 'push',
   });
   assert.equal(push.web_test_mode, 'full');
-  assert.equal(push.web_test_shards, '[1,2,3,4,5,6]');
+  assert.equal(push.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12]');
 });
 
 test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
@@ -86,7 +86,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   for (const [label, changedFiles] of cases) {
     const out = evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
     assert.equal(out.web_test_mode, 'full', label);
-    assert.equal(out.web_test_shards, '[1,2,3,4,5,6]', label);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12]', label);
     assert.deepEqual(JSON.parse(out.web_test_files), [], label);
   }
 
@@ -96,7 +96,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     eventName: 'merge_group',
   });
   assert.equal(invalidBase.web_test_mode, 'full');
-  assert.equal(invalidBase.web_test_shards, '[1,2,3,4,5,6]');
+  assert.equal(invalidBase.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12]');
 
   const empty = evaluateFilters({
     changedFiles: [],
@@ -193,7 +193,7 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
-test('PR touching both web source and another workspace falls back to full 6-shard web-test', () => {
+test('PR touching both web source and another workspace falls back to full 12-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/lib/utils.ts',
@@ -204,7 +204,7 @@ test('PR touching both web source and another workspace falls back to full 6-sha
   });
   assert.equal(mixed.kilocode_backend, 'true');
   assert.equal(mixed.web_test_mode, 'full');
-  assert.equal(mixed.web_test_shards, '[1,2,3,4,5,6]');
+  assert.equal(mixed.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12]');
 
   const withDocs = evaluateFilters({
     changedFiles: ['apps/web/src/lib/utils.ts', 'docs/notes.md'],

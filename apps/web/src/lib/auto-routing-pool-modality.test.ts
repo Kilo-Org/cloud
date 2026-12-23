@@ -48,6 +48,14 @@ describe('computePoolModalityCoverage', () => {
     expect(coverage).toEqual({ status: 'missing', missing: ['image', 'audio', 'video'] });
   });
 
+  it('folds catalog synonyms such as image_url through the shared vocabulary', () => {
+    const coverage = computePoolModalityCoverage({
+      poolModelIds: ['b'],
+      catalog: [model('a', ['image_url']), model('b', ['text'])],
+    });
+    expect(coverage).toEqual({ status: 'missing', missing: ['image'] });
+  });
+
   it('ignores modalities no catalog model declares', () => {
     const coverage = computePoolModalityCoverage({
       poolModelIds: ['b'],

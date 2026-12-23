@@ -234,6 +234,23 @@ describe('getModelCapabilities', () => {
     expect(result.get('a/chat')?.contextLength).toBe(8192);
   });
 
+  it('retains canonical vocabulary modalities and ignores unknown values', async () => {
+    dbWhere.mockImplementation(() =>
+      Promise.resolve([
+        {
+          openrouterId: 'multi/chat',
+          inputModalities: ['image_url', 'text', 'audio', 'video', 'file', 'unknown'],
+          contextLength: 65536,
+        },
+      ])
+    );
+    const env = makeEnv(null);
+    const result = await getModelCapabilities(env);
+    expect(result.get('multi/chat')?.inputModalities).toEqual(
+      new Set(['text', 'image', 'file', 'audio', 'video'])
+    );
+  });
+
   it('folds confirmed real input modalities to their canonical forms', async () => {
     dbWhere.mockImplementation(() =>
       Promise.resolve([

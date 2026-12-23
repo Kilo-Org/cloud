@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalInputModality,
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
   estimateJsonLength,
   estimateRoutingTokens,
+  foldInputModalities,
+  INPUT_MODALITY_VOCABULARY,
   type ClassifierApiKind,
   normalizeClassifierInput,
   normalizeRoutingRequest,
@@ -1318,5 +1321,17 @@ describe('normalizeRoutingRequest', () => {
 describe('ENFORCED_INPUT_MODALITIES', () => {
   it('is the canonical enforced modality vocabulary shared with the worker', () => {
     expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
+  });
+});
+
+describe('input modality vocabulary', () => {
+  it('keeps the canonical ordering and folds synonyms while ignoring unknown values', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toEqual(['text', 'image', 'file', 'audio', 'video']);
+    expect(canonicalInputModality('image_url')).toBe('image');
+    expect(canonicalInputModality('toString')).toBeUndefined();
+    expect(foldInputModalities(['image_url', 'text', 'video', 'bogus'])).toEqual(
+      new Set(['text', 'image', 'video'])
+    );
+    expect(foldInputModalities(null)).toEqual(new Set());
   });
 });

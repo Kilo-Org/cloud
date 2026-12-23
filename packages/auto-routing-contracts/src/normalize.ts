@@ -1144,14 +1144,51 @@ function isUnknownArray(value: unknown): value is unknown[] {
 
 // ---------- Capability-aware routing helpers ----------
 
-export type MediaPartModality = 'image' | 'file';
+export const INPUT_MODALITY_VOCABULARY = ['text', 'image', 'file', 'audio', 'video'] as const;
+
+export type InputModality = (typeof INPUT_MODALITY_VOCABULARY)[number];
+
+const INPUT_MODALITY_SYNONYMS: Readonly<Record<string, InputModality>> = {
+  text: 'text',
+  image: 'image',
+  image_url: 'image',
+  file: 'file',
+  audio: 'audio',
+  video: 'video',
+};
+
+// Maps a raw catalog modality value to its canonical input modality, or
+// undefined when the value is outside the shared vocabulary.
+export function canonicalInputModality(value: string): InputModality | undefined {
+  return Object.hasOwn(INPUT_MODALITY_SYNONYMS, value) ? INPUT_MODALITY_SYNONYMS[value] : undefined;
+}
+
+// Folds raw modality values into the canonical vocabulary, ignoring unknown
+// values. Both the routing worker and web coverage use this helper so a
+// catalog synonym (for example image_url) cannot be recognized on one side and
+// dropped on the other.
+export function foldInputModalities(
+  raw: ReadonlyArray<string> | null | undefined
+): Set<InputModality> {
+  const out = new Set<InputModality>();
+  if (!raw) return out;
+  for (const value of raw) {
+    const canonical = canonicalInputModality(value);
+    if (canonical !== undefined) {
+      out.add(canonical);
+    }
+  }
+  return out;
+}
+
+export type MediaPartModality = Extract<InputModality, 'image' | 'file'>;
 
 // Modalities the routing worker actively enforces against
 // `model_stats.input_modalities`. Required modalities outside this set are
 // intentionally ignored: they pass the filter today even though we have no way
 // to confirm candidate support. The web pool-coverage warning reads this same
 // list so it claims fallback behavior only for modalities the worker enforces.
-export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<MediaPartModality> = ['image', 'file'];
+export const ENFORCED_INPUT_MODALITIES: ReadonlyArray<InputModality> = ['image', 'file'];
 
 // Walks OpenAI chat completions, OpenAI Responses, Anthropic Messages, and Gemini generateContent
 // bodies looking for multimodal content parts. Returns the deduped, sorted

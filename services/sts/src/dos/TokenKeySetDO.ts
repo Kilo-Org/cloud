@@ -232,7 +232,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   async #read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
-    const revokedKids = RevokedKidsSchema.parse(revokedKidsInput).join(',');
+    const callerRevokedKids = RevokedKidsSchema.parse(revokedKidsInput);
+    const revokedKids = callerRevokedKids.join(',');
     let document = this.#documents.get(revokedKids);
     const now = Date.now();
     if (!this.#serves(document, now, false)) {
@@ -265,9 +266,20 @@ export class TokenKeySetDO extends DurableObject<Env> {
       }
       await this.#alarm.scheduleAt(this.#nextRefresh(document));
     }
+    // An older isolate can ask for its old list during rollout; never return a key this object
+    // already knows is revoked, even when reusing the persisted document for that caller list.
+    const keys: TokenJwk[] = [];
+    for (const key of document.keys) {
+      if (
+        !callerRevokedKids.includes(key.kid) &&
+        !this.#config.revokedTokenKids.includes(key.kid)
+      ) {
+        keys.push({ ...key });
+      }
+    }
     return {
       status: 'ok',
-      keys: document.keys.map(key => ({ ...key })),
+      keys,
       builtAt: document.builtAt,
       // The live copy, and never `false` for a read that overlapped an invalidation, however the
       // store it waited on raced it.

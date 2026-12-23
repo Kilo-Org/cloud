@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import {
   feedOfFeedKid,
-  signerOfTokenKid,
+  signerOfPublicJwk,
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
   UtsFeedIndexSchema,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
@@ -34,7 +35,10 @@ export const UTS_KEY_SET_COPY_MS = 5 * 1000;
 /** Deadline of every `SignerKeys` entrypoint-to-shard call, retries included, and read lease. */
 export const UTS_KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
 
-/** The public keys one signer object publishes: its current key, its next key, retired keys. */
+/**
+ * The public keys one signer object publishes: its current key, its next key and retired keys,
+ * then the same of its `ES384` OIDC keys.
+ */
 export type SignerPublicKeys = { signer: number; keys: UtsPublicJwk[] };
 
 /** The public keys one feed object publishes for its signed heads, in the same order. */
@@ -57,9 +61,10 @@ export const SignerKeysEntrySchema = z.discriminatedUnion('status', [
       readAt: z.number().int().positive(),
     })
     .refine(
-      entry => entry.keys.every(key => signerOfTokenKid(key.kid) === entry.signer),
-      'every kid must be a token kid of this signer'
-    ),
+      entry => entry.keys.every(key => signerOfPublicJwk(key) === entry.signer),
+      'every kid must be a token or OIDC kid of this signer'
+    )
+    .refine(entry => entry.keys.some(key => key.kty !== 'EC'), 'at least one token key'),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('misconfigured') }),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('unavailable') }),
 ]);
@@ -118,6 +123,12 @@ export const SignerKeysAnswerSchema = z
      * Worker of an earlier release omits it and a reader of an earlier release drops it.
      */
     incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
+    /**
+     * The `ES384` OIDC kids an emergency removal took out in the last 24 hours, the longest a
+     * reader holds keys. A reader drops them from the keys it holds, also when this answer's keys
+     * for that signer are older than its own. Present only for a request with `oidcAlgs`.
+     */
+    evictedOidcKids: z.array(UtsOidcKidSchema).optional(),
     // Present only when the request asks for it (`SignerKeysRequest`): a feed Worker of the
     // release before feed objects parses the answer strictly and would refuse it. An answer
     // without it holds no feed keys; the feed Worker keeps any it holds.
@@ -153,8 +164,13 @@ export type SignerKeysRead = z.infer<typeof SignerKeysReadSchema>;
  * A feed Worker of the release before feed objects sends no request and parses the answer as an
  * object of `signers` alone, so the mint Worker leaves `feeds` out for it. A mint Worker of that
  * release ignores the request and answers without `feeds`, which the schema accepts.
+ * `oidcAlgs: true` adds each signer's `ES384` OIDC keys: a feed Worker of the release before them
+ * refuses a whole answer that lists one, so the mint Worker leaves them out unless asked.
  */
-export const SignerKeysRequestSchema = z.object({ feeds: z.literal(true).optional() });
+export const SignerKeysRequestSchema = z.object({
+  feeds: z.literal(true).optional(),
+  oidcAlgs: z.boolean().optional(),
+});
 export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
 
 /**

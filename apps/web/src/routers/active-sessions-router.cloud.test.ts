@@ -29,6 +29,20 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
+jest.mock('@/lib/session-ingest-web-request', () => ({
+  assertSessionIngestWebDestination: () => {},
+  sessionIngestWebRequest: async (path: string) => ({
+    url: `https://test-ingest.example.com${path}`,
+    init: {
+      headers: {
+        Authorization: 'Bearer test-token',
+        'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+      },
+      redirect: 'error' as const,
+    },
+  }),
+}));
+
 let regularUser: User;
 
 function mockWorkerSessions(sessions: Array<Record<string, unknown>>): jest.SpyInstance {

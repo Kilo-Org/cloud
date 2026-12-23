@@ -1,28 +1,36 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransport,
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import type { PagesAuthDeployment } from './pages-auth-clients';
 
-const PAGES_DEV_SCOPE = 'pages-dev:tools.use';
-const PAGES_DEV_MAX_LIFETIME_SECONDS = 300;
+const PAGES_UTS_MAX_LIFETIME_SECONDS = 300;
 
-let cached: { transport: UtsEnvironmentTransport; verifier: Verifier<false> } | undefined;
+let cached:
+  | { transport: UtsEnvironmentTransport; verifiers: Map<string, Verifier<false>> }
+  | undefined;
 
-function verifierFor(transport: UtsEnvironmentTransport): Verifier<false> {
-  if (cached?.transport === transport) return cached.verifier;
+function verifierFor(
+  transport: UtsEnvironmentTransport,
+  deployment: PagesAuthDeployment
+): Verifier<false> {
+  if (cached?.transport !== transport) {
+    cached = { transport, verifiers: new Map() };
+  }
+  const existing = cached.verifiers.get(deployment.audience);
+  if (existing) return existing;
   const verifier = createVerifier({
-    audience: PAGES_DEV_AUDIENCE,
+    audience: deployment.audience,
     environment: transport.environment,
-    resourceMetadataUrl: 'https://pages-dev.kiloapps.io/.well-known/oauth-protected-resource',
+    resourceMetadataUrl: `${deployment.baseUrl}/.well-known/oauth-protected-resource`,
     uts: transport,
   });
-  cached = { transport, verifier };
+  cached.verifiers.set(deployment.audience, verifier);
   return verifier;
 }
 
@@ -33,7 +41,7 @@ const DEFAULT_RETRY_AFTER_SECONDS = 60;
  * where 401 always means the Pages client secret was wrong, so a refused token is `invalid` here
  * and the route answers it as it answers any other token it refuses.
  */
-type PagesDevToken =
+type PagesUtsToken =
   | { kind: 'legacy' }
   | { kind: 'invalid' }
   | { kind: 'unavailable'; retryAfterSeconds: number }
@@ -46,20 +54,23 @@ type PagesDevToken =
       };
     };
 
-const INVALID: PagesDevToken = { kind: 'invalid' };
+const INVALID: PagesUtsToken = { kind: 'invalid' };
 
-export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevToken> {
+export async function verifyPagesUtsToken(
+  token: string,
+  deployment: PagesAuthDeployment
+): Promise<PagesUtsToken> {
   // This only routes the credential. A refused UTS credential never reaches the legacy verifier.
   if (kiloApiBearerFamily(token) === 'legacy') return { kind: 'legacy' };
 
-  const unconfigured: PagesDevToken = {
+  const unconfigured: PagesUtsToken = {
     kind: 'unavailable',
     retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
   };
   const config = utsEnvironmentTransport();
   if (config.status === 'unconfigured') return unconfigured;
   const { transport } = config;
-  // The hosted Pages-dev Worker uses production Kilo authority; Vercel previews and staging do not.
+  // The hosted Pages Workers use production Kilo authority; Vercel previews and staging do not.
   if (
     transport.environment !== 'development' &&
     !(transport.environment === 'production' && APP_URL === 'https://app.kilo.ai')
@@ -67,9 +78,9 @@ export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevTok
     return unconfigured;
   }
 
-  const result = await verifierFor(transport).verify(
+  const result = await verifierFor(transport, deployment).verify(
     `Bearer ${token}`,
-    { issuer: 'uts', scope: PAGES_DEV_SCOPE, requiresSession: true },
+    { issuer: 'uts', scope: deployment.utsScope, requiresSession: true },
     { waitUntil }
   );
   if (!result.ok) {
@@ -95,7 +106,7 @@ export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevTok
   ) {
     return INVALID;
   }
-  if (claims.exp - claims.iat > PAGES_DEV_MAX_LIFETIME_SECONDS || claims.exp <= Date.now() / 1000) {
+  if (claims.exp - claims.iat > PAGES_UTS_MAX_LIFETIME_SECONDS || claims.exp <= Date.now() / 1000) {
     return INVALID;
   }
   return {

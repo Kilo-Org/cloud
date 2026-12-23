@@ -37,7 +37,6 @@ import {
   type ReturnedTokenPolicy,
 } from '../cloudflare/client';
 import {
-  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
@@ -193,9 +192,30 @@ export function coalescedRowPruneAt(earliest: number): number {
   return Math.ceil(earliest / DEPLOY_TOKEN_PRUNE_INTERVAL_MS) * DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
 }
 
+/** The effective groups and zones for a named script, or the base grant for an unscoped mint. */
+function deployTokenScope(grant: CloudflareDeployGrant, script: string | undefined) {
+  const { permissionGroupsByScript, zonesByScript } = grant;
+  const groupIds =
+    script !== undefined &&
+    permissionGroupsByScript !== undefined &&
+    Object.hasOwn(permissionGroupsByScript, script)
+      ? permissionGroupsByScript[script]
+      : undefined;
+  const groups =
+    groupIds === undefined
+      ? grant.permissionGroups
+      : grant.permissionGroups.filter(group => groupIds.includes(group.id));
+  const zones = !groups.some(group => group.scope === 'zone')
+    ? []
+    : script !== undefined && zonesByScript !== undefined && Object.hasOwn(zonesByScript, script)
+      ? zonesByScript[script]
+      : grant.zones;
+  return { groups, zones };
+}
+
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
- * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
+ * zone-scoped groups on each effective zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
  * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
  * and the account policy omits Workers Scripts Write.
  */
@@ -205,21 +225,9 @@ export function deployTokenPolicies(
   options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins; script?: string }
 ): CloudflareTokenPolicy[] {
   const { scriptTags, pins, script } = options;
-  // Per-script narrowing: a mint naming a script the grant narrows carries only the base
-  // groups that script lists; every other mint (no script, unlisted script, no narrowing
-  // map) keeps the base set unchanged.
-  const narrowed =
-    script !== undefined &&
-    grant.permissionGroupsByScript !== undefined &&
-    Object.hasOwn(grant.permissionGroupsByScript, script)
-      ? grant.permissionGroupsByScript[script]
-      : undefined;
-  const effectiveGroups =
-    narrowed === undefined
-      ? grant.permissionGroups
-      : grant.permissionGroups.filter(group => narrowed.includes(group.id));
+  const { groups, zones } = deployTokenScope(grant, script);
   const policies: CloudflareTokenPolicy[] = [];
-  const account = effectiveGroups.filter(
+  const account = groups.filter(
     group =>
       group.scope === 'account' &&
       (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
@@ -242,13 +250,13 @@ export function deployTokenPolicies(
       },
     });
   }
-  const zone = effectiveGroups.filter(group => group.scope === 'zone');
+  const zone = groups.filter(group => group.scope === 'zone');
   if (zone.length > 0) {
     policies.push({
       effect: 'allow',
       permission_groups: zone.map(group => ({ id: group.id })),
       resources: Object.fromEntries(
-        grant.zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
+        zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
       ),
     });
   }
@@ -403,13 +411,10 @@ function selectedTagsForRow(
 
 /**
  * The script name a selected tag maps under, when it is reserved for another workload or name,
- * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
- * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
- * tags are selected, which can deploy every reserved Worker. That path is allowed only for
- * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-kilo-bench`, until T6-A2 tags its Workers) with no
- * `scriptTags` at all; with `scriptTags` declared but none selected
- * it fails closed for every workload. A grant without that group cannot write scripts
- * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ * or `*` when the grant would mint account-wide Workers Scripts Write: `deployTokenPolicies` puts
+ * `scriptsWriteGroupId` on resource `*` whenever no tags are selected, which can deploy every
+ * reserved Worker, so that path fails closed for every workload. A grant without that group cannot
+ * write scripts account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
  */
 function reservedScriptTagViolation(
   pins: CloudflareDeployPins,
@@ -422,9 +427,6 @@ function reservedScriptTagViolation(
     group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
   );
   if (hasAccountWideScripts && selectedTags === undefined) {
-    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
-      return undefined;
-    }
     return '*';
   }
   if (scriptTags === undefined || selectedTags === undefined) return undefined;
@@ -720,6 +722,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         retryAfterSeconds: retryAfterSeconds(entryHoldUntil - callStartedAt),
       };
     }
+    const { zones } = deployTokenScope(grant, script);
     const forbidden = grant.permissionGroups
       .map(group => group.id)
       .filter(id => pins.forbiddenGroupIds.includes(id));
@@ -736,6 +739,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         )
         .map(group => group.id),
       ...grant.zones.filter(zone => !pins.allowedZones[this.#config.environment].includes(zone)),
+      ...zones.filter(zone => !grant.zones.includes(zone)),
     ];
     if (forbidden.length > 0 || outside.length > 0) {
       // The loader refuses such a grant; this holds even for a grant that did not pass it.
@@ -813,7 +817,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           intendedRoutesByScript: routesByScript === null ? null : JSON.stringify(routesByScript),
           grantFingerprint,
           policyIdentityDigest: computedPolicyIdentityDigest,
-          zones: JSON.stringify(grant.zones),
+          zones: JSON.stringify(zones),
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
@@ -844,7 +848,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           slot,
           caller,
           grant,
-          { script, selectedTags },
+          { script, selectedTags, zones },
           accountId,
           deadline
         );
@@ -873,7 +877,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     slot: number,
     caller: DeployTokenAuditCaller,
     grant: CloudflareDeployGrant,
-    scope: { script?: string; selectedTags?: readonly string[] },
+    scope: { script?: string; selectedTags?: readonly string[]; zones: string[] },
     accountId: string,
     deadline: number
   ): Promise<{ result: DeployTokenMintResult; retryDelayMs: number | null }> {
@@ -1019,7 +1023,7 @@ export class DeployTokenDO extends DurableObject<Env> {
               scope.selectedTags === undefined
                 ? grant.permissionGroups.map(group => group.id)
                 : policies.flatMap(policy => policy.permission_groups.map(group => group.id)),
-            zones: grant.zones,
+            zones: scope.zones,
             intendedScripts: grant.intendedScripts,
             ...(scope.script === undefined ? {} : { script: scope.script }),
           })

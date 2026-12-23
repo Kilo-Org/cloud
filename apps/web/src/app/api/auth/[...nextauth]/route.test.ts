@@ -722,6 +722,25 @@ describe('GET /api/auth/[...nextauth]', () => {
 });
 
 describe('POST bodies NextAuth parses', () => {
+  test.each([
+    ['application/json', ' '.repeat(64 * 1024) + '{}'],
+    ['application/x-www-form-urlencoded', 'csrfToken=' + 'x'.repeat(64 * 1024)],
+  ])('refuses oversized %s bodies without dispatching', async (contentType, body) => {
+    const response = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/callback/google', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body,
+      }),
+      context(['callback', 'google'])
+    );
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
   test.each(["'{}'", '{"csrfToken":', '   '])(
     'answers 400 to a malformed JSON body %j without reaching NextAuth',
     async body => {

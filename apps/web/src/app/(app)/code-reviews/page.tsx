@@ -3,7 +3,10 @@ import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
+import {
+  IS_IN_AUTOMATED_TEST,
+  isLocalCodeReviewDevelopmentEnabled,
+} from '@kilocode/web-shared/lib/config.server';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { rootRouter } from '@/routers/root-router';
 import { ReviewAgentPageClient } from './ReviewAgentPageClient';
@@ -21,7 +24,11 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   const search = await searchParams;
   const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/code-reviews');
   const platform = search.platform === 'gitlab' ? 'gitlab' : 'github';
-  const localCodeReviewDevelopmentEnabled = isLocalCodeReviewDevelopmentEnabled();
+  // Automated browser sessions (for example UX proof captures) enable fake login through
+  // DEBUG_SHOW_DEV_UI. Keep the real disconnected onboarding visible there instead of
+  // treating the fake-login flag as a local Code Reviewer bypass.
+  const localCodeReviewDevelopmentEnabled =
+    isLocalCodeReviewDevelopmentEnabled() && !IS_IN_AUTOMATED_TEST;
 
   // Seed the connection status and configuration queries so the setup state and
   // configuration form render on the first paint instead of after a client round

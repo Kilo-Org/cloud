@@ -9,6 +9,7 @@ import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import * as turnstile from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import * as z from 'zod';
 
 const requestSchema = z.object({ token: z.string().min(1).max(2048) });
@@ -21,7 +22,16 @@ const verificationSchema = z.discriminatedUnion('success', [
 const LOCAL_TEST_SECRET = '1x0000000000000000000000000000000AA';
 
 export async function POST(request: NextRequest) {
-  const body = requestSchema.safeParse(await request.json().catch(() => undefined));
+  let payload: unknown;
+  try {
+    payload = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
+  const body = requestSchema.safeParse(payload);
   if (!body.success) {
     return NextResponse.json({ error: 'Token is required' }, { status: 400 });
   }

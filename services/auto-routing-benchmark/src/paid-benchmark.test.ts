@@ -40,6 +40,7 @@ import { completePaidCaseStatements, failPaidCasesForUnavailablePairStatements }
 import {
   SERVING_EVIDENCE_GONE_REASON,
   planSlotAt,
+  planSlotCount,
   type PaidBenchmarkPlan,
 } from './paid-benchmark-plan';
 import { computeEngineIdentity, paidRunIdForRequest } from './run';
@@ -3792,6 +3793,125 @@ describe('paid request staging liveness', () => {
     return ids;
   }
 
+  /** A tiny two-pair plan (two cases, one repetition) to observe multi-pair batching. */
+  function twoPairPlan(covered: boolean): PaidBenchmarkPlan {
+    const slots = 4;
+    const filled = btoa(String.fromCharCode(0xff));
+    const empty = btoa(String.fromCharCode(0));
+    return {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      pairs: ['vendor/one', 'vendor/two'].map(model => ({
+        model,
+        variant: '',
+        serving: false,
+        missing: filled,
+        covered: covered ? filled : empty,
+        cost: [1, 1],
+      })),
+      counts: covered
+        ? { reused: 0, covered: slots, shared: 0, exclusive: 0 }
+        : { reused: 0, covered: 0, shared: 0, exclusive: slots },
+      estimateMicrodollars: slots,
+      maximumMicrodollars: slots,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+  }
+
+  function recordingDb(captured: string[]): D1Database {
+    return new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+  }
+
+  function replaceSeededPlan(requestId: string, plan: PaidBenchmarkPlan): void {
+    const quoteId = paidRequestRow(requestId).quote_id;
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run(JSON.stringify(plan), quoteId);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET plan_cases = ? WHERE id = ?')
+      .run(planSlotCount(plan), requestId);
+  }
+
+  it('reconciles preparing plans without a length(plan) pre-read', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const captured: string[] = [];
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(recordingDb(captured)));
+    expect(summary.closed).toEqual([]);
+    expect(
+      captured.some(sql => sql.includes('length(plan)') && sql.includes('paid_benchmark_quotes'))
+    ).toBe(false);
+    expect(
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))
+    ).toHaveLength(1);
+    expect(requestState(requestId!).staged_cases).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('batches stored-draw and pending-output reads across pairs in one staging pass', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const plan = twoPairPlan(false);
+    replaceSeededPlan(requestId!, plan);
+    const captured: string[] = [];
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(recordingDb(captured)),
+      paidRequestRow(requestId!),
+      plan,
+      { budgetSlots: 4 }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 4, total: 4, complete: true });
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('pending_decider_outputs AS source'))).toHaveLength(
+      1
+    );
+  });
+
+  it('batches covered-pair run and platform-ownership reads across pairs', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    const plan = twoPairPlan(true);
+    replaceSeededPlan(requestId!, plan);
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at,
+          platform_requested, user_requested)
+      VALUES ('efficient', ?, '', ?, 1, 'pending', '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z', 1, 0)`
+    );
+    for (const model of ['vendor/one', 'vendor/two']) insertProfile.run(model, ENGINE);
+    const captured: string[] = [];
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(recordingDb(captured)),
+      paidRequestRow(requestId!),
+      plan,
+      { budgetSlots: 4 }
+    );
+    expect(staged).toEqual({ status: 'staged', staged: 4, total: 4, complete: true });
+    expect(captured.filter(sql => sql.includes('case_results AS source'))).toHaveLength(1);
+    expect(captured.filter(sql => sql.includes('pending_decider_outputs AS source'))).toHaveLength(
+      1
+    );
+    expect(
+      captured.filter(
+        sql =>
+          sql.includes('FROM json_each(?) AS wanted') && sql.includes('benchmark_case_runs AS run')
+      )
+    ).toHaveLength(1);
+    expect(captured.filter(sql => /platform_requested = 1/i.test(sql))).toHaveLength(1);
+  });
+
   it.each([1, 25, 100])(
     'keeps the tick under budget and every waiting request alive with %i preparing requests',
     async concurrent => {
@@ -4300,7 +4420,7 @@ describe('paid request staging liveness', () => {
       get(target, property) {
         if (property === 'prepare')
           return (sql: string) => {
-            if (sql.includes('PARTITION BY source.case_id')) evidenceReads.push(sql);
+            if (sql.includes('WITH ranked AS')) evidenceReads.push(sql);
             return target.prepare(sql);
           };
         if (property === 'batch')

@@ -65,14 +65,44 @@ const SCRIPT = `'use strict';
     for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte);
     return btoa(text).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
   };
-  const status = message => {
+  const status = (message, tone = 'info') => {
     const element = document.getElementById('status');
-    if (element) element.textContent = message;
+    if (!element) return;
+    element.textContent = message;
+    if (message === '') element.removeAttribute('data-tone');
+    else element.setAttribute('data-tone', tone);
   };
   // An operation that disables its controls registers how to release them: a page the browser
   // restores from its history cache runs \`pageshow\` and asks each operation, never every button.
   const restorations = [];
   const onRestore = reset => restorations.push(reset);
+  // Show ceremony progress inside the pressed button instead of duplicating it in #status.
+  const setBusy = (button, label) => {
+    if (!button) return () => {};
+    const previous = typeof button.innerHTML === 'string' ? button.innerHTML : null;
+    const previousText = button.textContent;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    if (typeof button.replaceChildren === 'function' && typeof document.createElement === 'function') {
+      const spinner = document.createElement('span');
+      spinner.className = 'spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.textContent = label;
+      button.replaceChildren(spinner, text);
+    } else {
+      button.textContent = label;
+    }
+    let released = false;
+    return (reenable = true) => {
+      if (released) return;
+      released = true;
+      button.removeAttribute('aria-busy');
+      if (previous !== null) button.innerHTML = previous;
+      else button.textContent = previousText;
+      if (reenable) button.disabled = false;
+    };
+  };
 
   // In-place swap between primary and secondary provider tiles: both views share one CSS grid
   // cell and visibility is driven by #other-providers-state:checked, so pointer clicks and
@@ -489,14 +519,18 @@ const SCRIPT = `'use strict';
     return result.data.outcome;
   };
 
-  const on = (id, handler) => {
+  const on = (id, handler, busyLabel = null) => {
     const element = document.getElementById(id);
     if (!element) return;
+    let releaseBusy = () => {};
+    onRestore(() => releaseBusy(true));
     element.addEventListener('click', async () => {
+      releaseBusy = busyLabel === null ? () => {} : setBusy(element, busyLabel);
       element.disabled = true;
       try {
-        await handler();
+        await handler(() => releaseBusy(false));
       } catch (error) {
+        releaseBusy(true);
         element.disabled = false;
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
@@ -506,7 +540,7 @@ const SCRIPT = `'use strict';
           status('');
           return;
         }
-        status('That did not work: ' + passkeyMessage(error));
+        status('That did not work: ' + passkeyMessage(error), 'error');
         if (typeof element.focus === 'function') element.focus();
       }
     });
@@ -659,14 +693,16 @@ const SCRIPT = `'use strict';
         if (error.message === 'sso_required') showSsoNotice(error.email);
         else {
           hideSsoNotice();
-          status('That did not work: ' + passkeyMessage(error));
+          status('That did not work: ' + passkeyMessage(error), 'error');
         }
       }
     } finally {
       if (autofill === controller) autofill = null;
     }
   };
+  let releaseTile = () => {};
   onRestore(() => {
+    releaseTile(false);
     if (signInOwner !== null) releaseSignIn(signInOwner);
     endAutofill();
     startAutofill();
@@ -684,13 +720,15 @@ const SCRIPT = `'use strict';
       // a press that still reaches the listener from starting a second verification.
       if (!claimSignIn(TILE)) return;
       hideSsoNotice();
+      releaseTile = setBusy(passkeyTile, 'Waiting for passkey…');
       try {
         endAutofill();
-        status('Waiting for your passkey.');
+        status('');
         await assertion('sign_in', {}, TILE);
-        status('Signed in.');
+        status('Signed in.', 'success');
         finishSignIn();
       } catch (error) {
+        releaseTile(false);
         releaseSignIn(TILE);
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
@@ -704,7 +742,7 @@ const SCRIPT = `'use strict';
           status('');
           return;
         }
-        status('That did not work: ' + passkeyMessage(error));
+        status('That did not work: ' + passkeyMessage(error), 'error');
         if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
       }
     });
@@ -735,22 +773,23 @@ const SCRIPT = `'use strict';
       const nameField = document.getElementById('passkey-name');
       const typed = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
       const name = typed === '' ? 'Passkey' : typed;
-      if (registerButton) registerButton.disabled = true;
+      const releaseRegister = setBusy(registerButton, 'Waiting for passkey…');
       try {
-        status('Waiting for your passkey.');
+        status('');
         await register(name);
-        status('Passkey added.');
+        releaseRegister(false);
+        status('Passkey added.', 'success');
       } catch (error) {
-        if (registerButton) registerButton.disabled = false;
+        releaseRegister(true);
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
         if (passkeyCancelled(error)) {
-          status('Passkey adding cancelled. Try again when you are ready.');
+          status('Passkey adding cancelled. Try again when you are ready.', 'warning');
           return;
         }
-        status('That did not work: ' + passkeyMessage(error));
+        status('That did not work: ' + passkeyMessage(error), 'error');
         if (registerButton && typeof registerButton.focus === 'function') registerButton.focus();
       }
     });
@@ -879,7 +918,8 @@ const SCRIPT = `'use strict';
       status(
         outcome === 'approved'
           ? 'Device approved. You can return to your device.'
-          : 'Device sign-in denied.'
+          : 'Device sign-in denied.',
+        outcome === 'approved' ? 'success' : 'info'
       );
     } catch (error) {
       // The passkey check found no passkey this session can approve with: the notice names the
@@ -914,7 +954,7 @@ const SCRIPT = `'use strict';
       if (error instanceof Error && error.message === UNAVAILABLE) {
         showUnavailable();
       } else {
-        status('That did not work: ' + passkeyMessage(error));
+        status('That did not work: ' + passkeyMessage(error), 'error');
         if (deviceManage && error instanceof Error && typeof error.manageUrl === 'string') {
           deviceManage.setAttribute('href', error.manageUrl);
           deviceManage.hidden = false;
@@ -1043,10 +1083,14 @@ const SCRIPT = `'use strict';
     });
   }
   if (PAGE === 'secret-crud-confirm') {
-    on('secret-crud-confirm-button', async () => {
+    on('secret-crud-confirm-button', async stopBusy => {
       const box = document.getElementById('secret-crud-confirm');
-      if (!box) return;
+      if (!box) {
+        stopBusy();
+        return;
+      }
       const refuse = data => {
+        stopBusy();
         const error = failure(data);
         // An ended issuer session does not tell us if the operator is still signed in on Web,
         // so offer both admin re-authentication and direct Web sign-in.
@@ -1105,7 +1149,7 @@ const SCRIPT = `'use strict';
         nonce: box.dataset.nonce,
       };
       await requireSupport();
-      status('Confirm with your passkey.');
+      status('');
       const started = await post(CONFIRM_START, binding);
       if (!started.ok) return refuse(started.data);
       const publicKey = started.data.options;
@@ -1119,21 +1163,22 @@ const SCRIPT = `'use strict';
       const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
       if (!finished.ok) return refuse(finished.data);
       window.location.assign(finished.data.redirect_to);
-    });
+    }, 'Waiting for passkey…');
   }
   if (PAGE === 'passkey-step-up') {
-    on('passkey-step-up-button', async () => {
+    on('passkey-step-up-button', async stopBusy => {
       const box = document.getElementById('passkey-step-up');
       const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
       const stepUpPurpose = box === null ? undefined : box.dataset.stepUpPurpose;
       const fail = () => {
+        stopBusy();
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
         if (button) button.hidden = true;
         if (failed) failed.hidden = false;
-        status('This sign-in cannot complete the passkey step-up.');
+        status('');
       };
-      status('Verify with your passkey.');
+      status('');
       let verified;
       try {
         verified = await assertion('step_up', { stepUpPurpose, expectedSessionId });
@@ -1149,15 +1194,19 @@ const SCRIPT = `'use strict';
         // No passkey of this account: asking again cannot succeed, so the button stays disabled
         // (the \`on\` helper re-enables only a thrown failure) and the status says what to do.
         if (error instanceof Error && error.message === 'no_passkey') {
+          stopBusy();
           status(
-            'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+            'This account has no passkey. Add a passkey in your Kilo account settings, then try again.',
+            'warning'
           );
           return;
         }
         // Only a device-bound passkey may answer, and asking again with the same ones cannot.
         if (error instanceof Error && error.message === 'hardware_passkey_required') {
+          stopBusy();
           status(
-            'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.'
+            'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.',
+            'warning'
           );
           return;
         }
@@ -1174,7 +1223,7 @@ const SCRIPT = `'use strict';
         return;
       }
       window.location.reload();
-    });
+    }, 'Waiting for passkey…');
   }
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {
     keepDeviceCode(null);
@@ -1431,6 +1480,79 @@ const SCRIPT = `'use strict';
     sync();
     return { fill: code => write(code, 0, false), sync };
   };
+  const setupEmailCode = () => {
+    const form = document.getElementById('email-code-form');
+    const field = document.getElementById('email-code');
+    const boxes = document.getElementById('email-code-slots');
+    if (form === null || field === null || boxes === null) return;
+    const slots = [];
+    for (let index = 1; index <= 6; index += 1) {
+      const slot = document.getElementById('email-code-' + index);
+      if (slot === null) return;
+      slots.push(slot);
+    }
+    const existing = field.value;
+    const hadFocus = document.activeElement === field;
+    field.hidden = true;
+    field.removeAttribute('required');
+    field.removeAttribute('pattern');
+    field.setAttribute('aria-hidden', 'true');
+    boxes.hidden = false;
+    const label = document.getElementById('email-code-label');
+    if (label) label.setAttribute('for', 'email-code-1');
+    const sync = () => {
+      field.value = slots.map(slot => slot.value).join('');
+    };
+    const fillFrom = (start, raw, moveFocus = true) => {
+      const digits = String(raw).replace(/[^0-9]/g, '');
+      if (digits === '') return;
+      const begin = digits.length >= slots.length ? 0 : start;
+      for (let i = 0; i < digits.length && begin + i < slots.length; i += 1) {
+        slots[begin + i].value = digits[i];
+      }
+      sync();
+      if (!moveFocus) return;
+      const next = slots[Math.min(begin + digits.length, slots.length - 1)];
+      if (next && typeof next.focus === 'function') next.focus();
+    };
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index];
+      slot.addEventListener('input', () => {
+        const digits = slot.value.replace(/[^0-9]/g, '');
+        if (digits.length > 1) {
+          fillFrom(index, digits);
+          return;
+        }
+        slot.value = digits;
+        sync();
+        if (digits !== '' && index < slots.length - 1) slots[index + 1].focus();
+      });
+      slot.addEventListener('keydown', event => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key === 'Backspace' && slot.value === '' && index > 0) {
+          event.preventDefault();
+          slots[index - 1].value = '';
+          sync();
+          slots[index - 1].focus();
+        } else if (event.key === 'ArrowLeft' && index > 0) {
+          event.preventDefault();
+          slots[index - 1].focus();
+        } else if (event.key === 'ArrowRight' && index < slots.length - 1) {
+          event.preventDefault();
+          slots[index + 1].focus();
+        }
+      });
+      slot.addEventListener('paste', event => {
+        const text = event.clipboardData ? event.clipboardData.getData('text') : '';
+        if (text === '') return;
+        event.preventDefault();
+        fillFrom(index, text);
+      });
+    }
+    if (existing.trim() !== '') fillFrom(0, existing, hadFocus);
+    else sync();
+  };
+  if (PAGE === 'email-code') setupEmailCode();
   const deviceCodeInput =
     PAGE === 'device-entry' || PAGE === 'device-retry' ? setupDeviceCode() : null;
   const linkedCode = deviceCode();
@@ -1905,7 +2027,7 @@ const SCRIPT = `'use strict';
           status('');
           return;
         }
-        status('That did not work: ' + passkeyMessage(error));
+        status('That did not work: ' + passkeyMessage(error), 'error');
         if (typeof submitter?.focus === 'function') submitter.focus();
       } finally {
         consentForm.removeEventListener('invalid', invalid, true);

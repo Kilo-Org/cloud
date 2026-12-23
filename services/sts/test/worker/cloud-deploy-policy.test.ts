@@ -194,6 +194,60 @@ describe('Kilo-Org/cloud deploy policies', () => {
           group.id === CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId && group.scope === 'account'
       )
     ).toBe(true);
+    expect(Object.keys(grant.permissionGroupsByScript ?? {}).sort()).toEqual(
+      [...grant.intendedScripts].sort()
+    );
+    expect(
+      deployTokenPolicies(ACCOUNT, grant, {
+        scriptTags: [tags['models-health-check']],
+        pins: CLOUDFLARE_DEPLOY_PINS,
+        script: 'models-health-check',
+      })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tags['models-health-check']}`]: '*',
+          },
+        },
+      },
+    ]);
+    expect(
+      deployTokenPolicies(ACCOUNT, grant, {
+        scriptTags: [tags['auto-routing-benchmark']],
+        pins: CLOUDFLARE_DEPLOY_PINS,
+        script: 'auto-routing-benchmark',
+      })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: 'bdbcd690c763475a985e8641dddc09f7' },
+          { id: '366f57075ffc42689627bcf8242a1b6d' },
+          { id: '09b2857d1c31407795e75e3fed8617a1' },
+        ],
+        resources: { [`com.cloudflare.api.account.${ACCOUNT}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tags['auto-routing-benchmark']}`]: '*',
+          },
+        },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+        ],
+        resources: { [`com.cloudflare.api.account.zone.${KILOAPPS_ZONE}`]: '*' },
+      },
+    ]);
   });
 
   it('scopes o11y to its pinned script tag and narrowed groups in the shared deploy policy', () => {
@@ -202,6 +256,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(shared.intendedScripts).toContain('o11y');
     expect(shared.scriptTags?.o11y).toBe('fa9a63ef34fa44b0b1864607e03bcb56');
     expect(shared.permissionGroupsByScript?.o11y).toEqual([
+      CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId,
       CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
       'c8fed203ed3043cba015a93ad1616f1f',
     ]);
@@ -802,7 +857,6 @@ dynamic:
     expect(policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0]).toMatchObject({
       intendedRoutesByScript: {
         'kilo-ai-attribution': ['ai-attribution.kiloapps.io/*'],
-        'kilo-ops': ['ops.kiloapps.io/*'],
         kiloclaw: ['*.kiloclaw.ai/*'],
       },
     });

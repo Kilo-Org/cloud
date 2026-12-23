@@ -16,6 +16,7 @@ import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { vi } from 'vitest';
 
+import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import '@/i18n';
 import { AuditReportScreen } from './audit-report-screen';
 
@@ -46,9 +47,13 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', () => ({ useQuery: hoisted.useQuery }));
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
-vi.mock('@kilocode/app-shared/security-agent', () => ({
-  isPersonalSecurityScope: (scope: string) => scope === 'personal',
-}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentModule>();
+  return {
+    ...actual,
+    isPersonalSecurityScope: (scope: string) => scope === 'personal',
+  };
+});
 vi.mock('@/lib/format', () => ({
   formatCalendarDate: String,
   formatDate: String,

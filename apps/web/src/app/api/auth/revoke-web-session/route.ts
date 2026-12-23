@@ -1,12 +1,6 @@
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  revokeWebSessionById,
-  revokeWebSessions,
-} from '@kilocode/web-shared/lib/web-session-revocation';
-import { revokeStepUpProofsForSession } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   existingBrowserSessionSetup,
   isAppOriginSubmission,
@@ -20,6 +14,7 @@ import {
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { revokeLocalWebSession } from '@/lib/auth/revoke-local-web-session';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import {
@@ -80,34 +75,6 @@ function revokedBrowserSessionResponse(cookieHeader: string | null): NextRespons
   response.headers.set('x-kilo-session-cleared', '1');
   response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
   return response;
-}
-
-/** A revoked legacy session id stays refused for 30 days, past any legacy JWT lifetime. */
-const WEB_SESSION_REVOCATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-
-/**
- * Revoke this one legacy session and its step-up proofs in a single
- * transaction, then bump the read epoch so this isolate stops answering the
- * session from a warm read. False when the revocation could not be written:
- * the caller answers 503 and expires no cookie, so the sign-out can retry
- * instead of leaving a copied JWT live behind a cleared cookie.
- */
-async function revokeLocalWebSession(userId: string, webSessionId: string): Promise<boolean> {
-  try {
-    await db.transaction(async tx => {
-      await revokeWebSessionById(
-        userId,
-        webSessionId,
-        new Date(Date.now() + WEB_SESSION_REVOCATION_TTL_MS),
-        tx
-      );
-      await revokeStepUpProofsForSession(userId, webSessionId, 'session_revoked', tx);
-    });
-  } catch {
-    return false;
-  }
-  bumpBrowserSessionReadEpoch();
-  return true;
 }
 
 /**

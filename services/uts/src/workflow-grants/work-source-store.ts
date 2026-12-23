@@ -18,6 +18,7 @@ import { liveHandleAuthorityTarget, workSourceChain } from '../sso-authority/pre
 import {
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
+  sessionSsoAuthority,
   ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthority,
@@ -32,6 +33,7 @@ import {
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   subjectAuthorityHeld,
 } from '../subjects/selected-sso';
@@ -153,8 +155,8 @@ function authorityAdmits(
 async function liveSource(
   tx: UtsDb,
   input: RootLookup,
-  authority: OrgAuthorityAnswer | null,
-  ancestorAuthority: OrgAuthorityAnswer | null | undefined,
+  authority: SourceAuthority,
+  ancestorAuthority?: SourceAuthority,
   exchange?: ExchangeInput
 ): Promise<LiveSource | null> {
   const { environment, grantId, actor, rule } = input;
@@ -212,12 +214,8 @@ async function liveSource(
       // The ancestor's authority was read before the transaction; a deeper chain refuses.
       if (ancestorAuthority === undefined) return null;
       if (
-        (await liveSource(
-          tx,
-          { ...input, grantId: matched.parentGrantId },
-          ancestorAuthority,
-          undefined
-        )) === null
+        (await liveSource(tx, { ...input, grantId: matched.parentGrantId }, ancestorAuthority)) ===
+        null
       )
         return null;
     }
@@ -225,18 +223,27 @@ async function liveSource(
   const [current] = await query.for('share', { of: grant });
   if (current === undefined) return null;
   if (await subjectAuthorityHeld(tx, current.authorizer)) return null;
-  if (current.orgId !== null && (await authorityAnswerFenced(tx, current.authorizer, authority)))
+  if (
+    current.orgId !== null &&
+    (await authorityAnswerFenced(tx, current.authorizer, authority.answer))
+  )
     return null;
-  return authorityAdmits(current, authority, rule, exchange !== undefined) ? current : null;
+  if (
+    !originalConnectionLive(authority.sessionSso, {
+      connection: current.ssoConnectionId,
+      organization: current.ssoOrganizationId,
+    })
+  )
+    return null;
+  return authorityAdmits(current, authority.answer, rule, exchange !== undefined) ? current : null;
 }
 
 export async function lockLiveWorkSourceRoot(
   tx: UtsDb,
   input: RootLookup,
-  authority: OrgAuthorityAnswer | null,
-  ancestorAuthority: OrgAuthorityAnswer | null | undefined
+  authority: SourceAuthority
 ): Promise<boolean> {
-  return (await liveSource(tx, input, authority, ancestorAuthority)) !== null;
+  return (await liveSource(tx, input, authority)) !== null;
 }
 
 type LiveSource = {
@@ -251,7 +258,8 @@ type LiveSource = {
   ssoOrganizationId: string | null;
 };
 
-type ChainEntry = { accountId: string; orgId: string | null; answer: OrgAuthorityAnswer | null };
+type SourceAuthority = { answer: OrgAuthorityAnswer | null; sessionSso: OrgAuthority | null };
+type ChainEntry = SourceAuthority & { accountId: string; orgId: string | null };
 
 /**
  * The authority chain a work source check walks, read on the request's connection before its
@@ -264,11 +272,13 @@ async function chainAuthorities(
 ): Promise<ChainEntry[]> {
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
   return await Promise.all(
-    chain.map(async binding => ({
-      accountId: binding.accountId,
-      orgId: binding.orgId,
-      answer: await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
-    }))
+    chain.map(async ({ accountId, orgId, ssoConnectionId }) => {
+      const [answer, sessionSso] = await Promise.all([
+        resolveOrgAuthorityOrNull(ports, accountId, orgId),
+        sessionSsoAuthority(ports.sso, ssoConnectionId),
+      ]);
+      return { accountId, orgId, answer, sessionSso };
+    })
   );
 }
 
@@ -382,11 +392,10 @@ export function workSources(
     },
     async findRoot(input) {
       return withIdentityStore(connectionString, context, async store => {
-        const chain = await chainAuthorities(store, ports, input.grantId);
-        const authority = chain[0]?.answer ?? null;
-        const ancestor = chain[1]?.answer;
+        const [authority] = await chainAuthorities(store, ports, input.grantId);
+        if (authority === undefined) return null;
         return store.transaction(async tx => {
-          const root = await liveSource(tx, input, authority, ancestor);
+          const root = await liveSource(tx, input, authority);
           return root === null ? null : { target: root.target, org_id: root.orgId };
         });
       });
@@ -422,11 +431,7 @@ export function workSources(
               )
             )
             .for('update', { of: g });
-          if (
-            root === undefined ||
-            (await liveSource(tx, input, binding.answer, parent?.answer)) === null
-          )
-            return null;
+          if (root === undefined || (await liveSource(tx, input, binding)) === null) return null;
 
           const [existing] = await tx
             .select({ id: g.id, status: g.status })
@@ -483,16 +488,10 @@ export function workSources(
     async exchange(input) {
       const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;
       return withIdentityStore(connectionString, context, async store => {
-        const chain = await chainAuthorities(store, ports, grantId);
-        const authority = chain[0]?.answer ?? null;
-        const ancestor = chain[1]?.answer;
+        const [authority, ancestor] = await chainAuthorities(store, ports, grantId);
+        if (authority === undefined) return { outcome: 'invalid_grant' };
         // The subject's live membership is read before the transaction; a failed read refuses.
-        const membership = await exchangedMembership(
-          ports,
-          chain[0]?.orgId ?? null,
-          rule,
-          resolvedSubject
-        );
+        const membership = await exchangedMembership(ports, authority.orgId, rule, resolvedSubject);
         return store.transaction<WorkSourceExchange>(async tx => {
           const source = await liveSource(tx, input, authority, ancestor, input);
           if (source === null) return { outcome: 'invalid_grant' };

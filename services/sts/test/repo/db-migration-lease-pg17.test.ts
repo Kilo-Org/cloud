@@ -1282,6 +1282,24 @@ describe.skipIf(!PG17_SUPER_URL)(
           expect(cutover).toThrow(/pgsodium\.update_mask\(oid,\s*boolean\)/);
           await admin.query('DROP FUNCTION pgsodium.update_mask(oid, boolean)');
           await admin.query('DROP SCHEMA pgsodium');
+
+          await admin.query('CREATE SCHEMA pgboss; GRANT CREATE ON SCHEMA pgboss TO PUBLIC');
+          expect(cutover).toThrow(/has CREATE on schema pgboss inherited from PUBLIC/);
+
+          // PUBLIC would fail the reporting-role check before reaching Stage 2. Grant to the
+          // implicit database-owner role to exercise Stage 2's check on the runtime login only.
+          await admin.query(`
+            REVOKE CREATE ON SCHEMA pgboss FROM PUBLIC;
+            ALTER DATABASE ${dbName} OWNER TO sts_fixture_web;
+            GRANT CREATE ON SCHEMA pgboss TO pg_database_owner;
+          `);
+          expect(cutover).toThrow(/sts_fixture_web still holds CREATE on schema pgboss/);
+
+          await admin.query(`
+            REVOKE CREATE ON SCHEMA pgboss FROM pg_database_owner;
+            ALTER DATABASE ${dbName} OWNER TO CURRENT_USER;
+            GRANT CREATE ON SCHEMA pgboss TO sts_fixture_web;
+          `);
           cutover();
 
           const { rows } = await admin.query(`
@@ -1302,6 +1320,7 @@ describe.skipIf(!PG17_SUPER_URL)(
                    has_table_privilege(oid, 'public.kilocode_users', 'TRUNCATE') AS truncate,
                    has_table_privilege(oid, 'public.kilocode_users', 'REFERENCES') AS refs,
                    has_table_privilege(oid, 'public.kilocode_users', 'TRIGGER') AS trigger,
+                   has_schema_privilege(oid, 'pgboss', 'CREATE') AS pgboss_create,
                    (SELECT count(*)::int FROM pg_auth_members WHERE member = pg_roles.oid) AS memberships
             FROM pg_roles WHERE rolname IN ('sts_fixture_web', 'sts_fixture_worker')
             ORDER BY rolname
@@ -1312,6 +1331,7 @@ describe.skipIf(!PG17_SUPER_URL)(
               truncate: false,
               refs: false,
               trigger: false,
+              pgboss_create: false,
               memberships: 0,
             },
             {
@@ -1319,6 +1339,7 @@ describe.skipIf(!PG17_SUPER_URL)(
               truncate: false,
               refs: false,
               trigger: false,
+              pgboss_create: false,
               memberships: 0,
             },
           ]);

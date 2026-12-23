@@ -6,6 +6,7 @@ const CANONICAL_REPO = 'Kilo-Org/cloud';
 const MERGE_QUEUE_BRANCH_PREFIX = 'gh-readonly-queue/main/';
 const MAX_CANDIDATES = 15;
 const REQUEST_TIMEOUT_MS = 15_000;
+const SUPPORTED_EVENTS = new Set(['merge_group']);
 
 function readLocalTreeSha(cwd) {
   try {
@@ -47,13 +48,33 @@ async function fetchJson(url, token, fetchImpl) {
   return response.json();
 }
 
+function validateRun(run, event) {
+  return (
+    run?.event === event &&
+    event === 'merge_group' &&
+    run?.status === 'completed' &&
+    run?.conclusion === 'success' &&
+    run?.repository?.full_name === CANONICAL_REPO &&
+    run?.head_repository?.full_name === CANONICAL_REPO &&
+    typeof run?.head_branch === 'string' &&
+    run.head_branch.startsWith(MERGE_QUEUE_BRANCH_PREFIX) &&
+    typeof run?.head_sha === 'string' &&
+    SHA_RE.test(run.head_sha)
+  );
+}
+
 /**
- * Verify whether a canonical `merge_group` CI run on `Kilo-Org/cloud` already
- * succeeded for the exact Git tree SHA at `HEAD^{tree}`.
+ * Verify whether a canonical `merge_group` workflow run on `Kilo-Org/cloud`
+ * already succeeded for the exact Git tree SHA at `HEAD^{tree}`.
+ *
+ * `workflowFile` selects the workflow (`ci.yml` by default). Only canonical
+ * `merge_group` runs targeting `main` can prove a main-push tree; `pull_request`
+ * runs are rejected because they can target non-main stacked branches and API
+ * `head_sha` points to the PR head rather than the tested merge commit.
  *
  * Fails closed (`{ reused: false, reason }`) on any mismatch, missing token,
- * non-main ref, non-canonical repo, or API error so direct/admin pushes and
- * transient GitHub API issues always run full CI.
+ * non-main ref, non-canonical repo, unsupported event, or API error so direct
+ * or admin pushes and transient GitHub API issues always run the full job.
  */
 export async function verifyMainTreeReuse(
   {
@@ -63,6 +84,7 @@ export async function verifyMainTreeReuse(
     token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? '',
     apiBase = process.env.GITHUB_API_URL ?? 'https://api.github.com',
     workflowFile = 'ci.yml',
+    events = ['merge_group'],
   } = {},
   {
     localTreeSha = readLocalTreeSha,
@@ -76,69 +98,96 @@ export async function verifyMainTreeReuse(
   if (!token) {
     return { reused: false, reason: 'missing-token' };
   }
+  const candidateEvents = Array.isArray(events)
+    ? events.filter(
+        (event, index) => SUPPORTED_EVENTS.has(event) && events.indexOf(event) === index
+      )
+    : [];
+  if (candidateEvents.length === 0) {
+    return { reused: false, reason: 'unsupported-reuse-event' };
+  }
   const targetTree = localTreeSha();
   if (!SHA_RE.test(targetTree)) {
     return { reused: false, reason: 'unreadable-local-tree' };
   }
 
-  let data;
-  try {
-    data = await fetchJson(
-      `${apiBase}/repos/${CANONICAL_REPO}/actions/workflows/${workflowFile}/runs?event=merge_group&status=success&per_page=30`,
-      token,
-      fetchImpl
-    );
-  } catch {
-    return { reused: false, reason: 'api-error' };
-  }
-  const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
-
   let checked = 0;
-  for (const run of runs) {
-    if (checked >= MAX_CANDIDATES) break;
-    if (
-      run?.event !== 'merge_group' ||
-      run?.status !== 'completed' ||
-      run?.conclusion !== 'success' ||
-      run?.repository?.full_name !== CANONICAL_REPO ||
-      run?.head_repository?.full_name !== CANONICAL_REPO ||
-      typeof run?.head_branch !== 'string' ||
-      !run.head_branch.startsWith(MERGE_QUEUE_BRANCH_PREFIX) ||
-      typeof run?.head_sha !== 'string' ||
-      !SHA_RE.test(run.head_sha)
-    ) {
-      continue;
+  for (const event of candidateEvents) {
+    let data;
+    try {
+      data = await fetchJson(
+        `${apiBase}/repos/${CANONICAL_REPO}/actions/workflows/${workflowFile}/runs?event=${event}&status=success&per_page=30`,
+        token,
+        fetchImpl
+      );
+    } catch {
+      return { reused: false, reason: 'api-error' };
     }
-    checked += 1;
+    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
 
-    let treeSha = localCommitTreeSha(run.head_sha);
-    if (!SHA_RE.test(treeSha)) {
-      try {
-        const commit = await fetchJson(
-          `${apiBase}/repos/${CANONICAL_REPO}/git/commits/${run.head_sha}`,
-          token,
-          fetchImpl
-        );
-        treeSha = typeof commit?.tree?.sha === 'string' ? commit.tree.sha : '';
-      } catch {
-        continue;
+    for (const run of runs) {
+      if (checked >= MAX_CANDIDATES) break;
+      if (!validateRun(run, event)) continue;
+      checked += 1;
+
+      let treeSha = localCommitTreeSha(run.head_sha);
+      if (!SHA_RE.test(treeSha)) {
+        try {
+          const commit = await fetchJson(
+            `${apiBase}/repos/${CANONICAL_REPO}/git/commits/${run.head_sha}`,
+            token,
+            fetchImpl
+          );
+          treeSha = typeof commit?.tree?.sha === 'string' ? commit.tree.sha : '';
+        } catch {
+          continue;
+        }
+      }
+      if (treeSha === targetTree) {
+        return {
+          reused: true,
+          reason:
+            event === 'merge_group' ? 'verified-merge-group-tree' : 'verified-pull-request-tree',
+          event,
+          runId: String(run.id ?? ''),
+          headSha: run.head_sha,
+          treeSha: targetTree,
+        };
       }
     }
-    if (treeSha === targetTree) {
-      return {
-        reused: true,
-        reason: 'verified-merge-group-tree',
-        runId: String(run.id ?? ''),
-        headSha: run.head_sha,
-        treeSha: targetTree,
-      };
-    }
+    if (checked >= MAX_CANDIDATES) break;
   }
 
-  return { reused: false, reason: 'no-matching-merge-group-tree' };
+  const reason =
+    candidateEvents.length === 1 && candidateEvents[0] === 'merge_group'
+      ? 'no-matching-merge-group-tree'
+      : 'no-matching-run-tree';
+  return { reused: false, reason };
+}
+
+function parseCliArgs(argv) {
+  const value = name => {
+    const prefix = `--${name}=`;
+    return argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length);
+  };
+  return {
+    workflowFile:
+      process.env.WORKFLOW_FILE ||
+      value('workflow') ||
+      argv.find(arg => !arg.startsWith('--')) ||
+      'ci.yml',
+    events: (process.env.REUSE_EVENTS || value('events') || '')
+      .split(',')
+      .map(event => event.trim())
+      .filter(Boolean),
+  };
 }
 
 if (import.meta.main) {
-  const result = await verifyMainTreeReuse();
+  const { workflowFile, events } = parseCliArgs(process.argv.slice(2));
+  const result = await verifyMainTreeReuse({
+    workflowFile,
+    events: events.length > 0 ? events : ['merge_group'],
+  });
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }

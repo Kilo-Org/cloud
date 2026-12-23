@@ -35,6 +35,9 @@ KILOCLAW_DEFAULT_PROVIDER=docker-local
 # Production default is set in wrangler.jsonc. This selects the development
 # Fly app naming prefix ("dev-") for per-user app creation.
 WORKER_ENV=development
+# `pnpm dev` runs `dev/local/auth/worker.ts`, which wires the `sts-local` binding and injects
+# `STS_ENVIRONMENT`, `STS_ISSUER`, `STS_RESOURCE_ORIGIN`, and `STS_BROKER_CALLER_HMAC_KEY`.
+# Do not declare empty `STS_*` keys here, or `.dev.vars` would shadow the injected local values.
 
 # Docker-local demo provider (wrangler dev only).
 # Expose the Docker socket over loopback first:

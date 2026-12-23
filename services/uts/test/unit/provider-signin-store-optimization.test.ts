@@ -77,6 +77,15 @@ describe('provider sign-in single-statement write paths', () => {
     expect(counts).toEqual({ drizzle: 1, transactions: 0 });
   });
 
+  it('runs an OpenAI beginSignUp in a transaction, which holds its logout check', async () => {
+    spies.beginSignUp.mockResolvedValue(null);
+    const { store, counts } = fakeStore();
+    const providerSignIn = identityStoreProviderSignIn(store, null);
+
+    await expect(providerSignIn.beginSignUp({ provider: 'openai' } as never)).resolves.toBeNull();
+    expect(counts).toEqual({ drizzle: 0, transactions: 1 });
+  });
+
   it('runs consumeSignUp without a transaction and resolves void', async () => {
     spies.consumeSignUp.mockResolvedValue(undefined);
     const { store, counts } = fakeStore();

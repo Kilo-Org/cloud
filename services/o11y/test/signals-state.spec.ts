@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { AxiomClient, AxiomQuery, AxiomQueryResult } from '../src/signals/axiom';
 import { routeAggregateKey } from '../src/signals/detectors';
+import { MONITORED_JOBS, stuckJobFingerprint } from '../src/signals/invariants';
+import { MAX_FINDINGS_PER_RUN, parseSignalConfig, runSignalRunner } from '../src/signals/runner';
 import {
   getSignalStateDOStub,
   REFUSAL_KEY_RETENTION_MS,
@@ -35,7 +37,12 @@ function emptyCommit(runId: string, nowMs: number): SignalRunCommit {
   return {
     runId,
     nowMs,
-    baseline: { startedAtMs: nowMs, backfilledFromMs: nowMs, backfillFailures: 0 },
+    baseline: {
+      startedAtMs: nowMs,
+      backfilledFromMs: nowMs,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    },
     episodes: [],
     servedSightings: [],
     refusalSightings: [],
@@ -56,12 +63,17 @@ async function commitOnce(commit: (runId: string) => SignalRunCommit): Promise<s
  */
 function fakeClient(args: {
   routeFailures?: Array<Record<string, unknown>>;
+  jobCompletions?: Array<Record<string, unknown>>;
   backfill?: 'ok' | 'unavailable';
 }): AxiomClient {
   return async <Row>(query: AxiomQuery<Row>): Promise<AxiomQueryResult<Row>> => {
     if (query.apl.includes('okCount = countif(status < 300) by surface, method, route, status')) {
       if (args.backfill === 'unavailable') return { status: 'unavailable', reason: 'partial' };
       return { status: 'ok', rows: [] };
+    }
+    if (query.apl.includes('scheduled_job.completed')) {
+      const rows = args.jobCompletions ?? [];
+      return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
     }
     const rows = query.apl.includes('failingActors') ? (args.routeFailures ?? []) : [];
     return { status: 'ok', rows: rows.map(row => query.rowSchema.parse(row)) };
@@ -70,7 +82,12 @@ function fakeClient(args: {
 
 function snapshot(overrides: Partial<SignalStateSnapshot> = {}): SignalStateSnapshot {
   return {
-    baseline: { startedAtMs: T0 - 30 * DAY, backfilledFromMs: T0 - 60 * DAY, backfillFailures: 0 },
+    baseline: {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 60 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    },
     episodes: [],
     servedRoutes: [],
     refusalKeys: [],
@@ -156,6 +173,43 @@ describe('SignalStateDO history retention', () => {
   });
 });
 
+describe('SignalStateDO per-source baselines', () => {
+  it('stores additional source baselines in existing signal_baseline rows 2-5', async () => {
+    const sourceBaselines = {
+      kilo_audit: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 1,
+      },
+      vercel_events: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 0,
+      },
+      cloudflare_logpush: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 2,
+      },
+      cloudflare_workers_uts: {
+        startedAtMs: T0 - 2 * DAY,
+        backfilledFromMs: T0 - 3 * DAY,
+        backfillFailures: 0,
+      },
+    };
+    await commitOnce(runId => ({
+      ...emptyCommit(runId, T0),
+      sourceBaselines,
+    }));
+    const loaded = await getSignalStateDOStub(env).loadSignalState();
+    expect(loaded.sourceBaselines).toEqual(sourceBaselines);
+    const rows = await runInDurableObject(getSignalStateDOStub(env), (_instance, state) =>
+      state.storage.sql.exec<{ id: number }>('SELECT id FROM signal_baseline ORDER BY id').toArray()
+    );
+    expect(rows.map(row => row.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
 describe('signal tick evaluation', () => {
   it('takes a new deployment start from its first busy minute, not the detection tick', () => {
     const [changed] = nextDeployments(
@@ -234,7 +288,12 @@ describe('signal tick evaluation', () => {
 
   it('skips a backfill slice as a logged gap after repeated failures', async () => {
     const client = fakeClient({ backfill: 'unavailable' });
-    const baseline = { startedAtMs: T0 - DAY, backfilledFromMs: T0 - 2 * DAY, backfillFailures: 0 };
+    const baseline = {
+      startedAtMs: T0 - DAY,
+      backfilledFromMs: T0 - 2 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
 
     const first = await evaluateSignals(client, snapshot({ baseline }), T0);
     expect(first.baseline).toEqual({ ...baseline, backfillFailures: 1 });
@@ -255,5 +314,57 @@ describe('signal tick evaluation', () => {
       endMs: T0 - 2 * DAY,
       reason: 'partial',
     });
+  });
+
+  it('keeps invariant findings ahead of telemetry bursts past the per-run cap', async () => {
+    // Emit 50 zero-success findings per project (100 telemetry findings total,
+    // saturating MAX_FINDINGS_PER_RUN) alongside one stuck monitored job.
+    const projects = ['kilocode-app', 'kilocode-ai-gateway'] as const;
+    const routeFailures = projects.flatMap(project =>
+      Array.from({ length: 50 }, (_, index) => ({
+        project,
+        surface: 'api',
+        method: 'POST',
+        // Alphabetic suffix so route normalization keeps every route distinct.
+        route: `/api/broken-${String.fromCharCode(97 + Math.floor(index / 26))}${String.fromCharCode(97 + (index % 26))}`,
+        okCount: 0,
+        failCount: 10,
+        failingActors: 5,
+      }))
+    );
+    const servedRoutes = routeFailures.map(row => ({
+      routeKey: routeAggregateKey(row),
+      firstSeenAtMs: T0 - 5 * DAY,
+      lastOkAtMs: T0 - DAY,
+    }));
+    const stuckJob = 'web.expire_credits';
+    const jobCompletions = MONITORED_JOBS.filter(job => job.jobName !== stuckJob).map(job => ({
+      jobName: job.jobName,
+      lastCompletedMs: T0 - MINUTE,
+    }));
+
+    const evaluation = await evaluateSignals(
+      fakeClient({ routeFailures, jobCompletions }),
+      snapshot({ servedRoutes }),
+      T0,
+      { invariantsEnabled: true }
+    );
+
+    expect(evaluation.findings.length).toBeGreaterThan(MAX_FINDINGS_PER_RUN);
+    const stuckFingerprint = stuckJobFingerprint(stuckJob);
+    expect(evaluation.findings[0]?.fingerprint).toBe(stuckFingerprint);
+
+    const summary = await runSignalRunner(
+      {
+        findings: evaluation.findings,
+        observedDetectors: evaluation.observedDetectors,
+        baselineDetectors: new Set(),
+        episodes: new Map(),
+      },
+      parseSignalConfig({ O11Y_SIGNALS_ENABLED: 'true', SIGNALS_DISPATCH_MODE: 'shadow' }),
+      { log: () => undefined, nowMs: T0 }
+    );
+    expect(summary.evaluated).toBe(MAX_FINDINGS_PER_RUN);
+    expect(summary.changed.get(stuckFingerprint)?.episode.state).toBe('open');
   });
 });

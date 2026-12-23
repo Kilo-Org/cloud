@@ -411,7 +411,9 @@ export async function POST(request: NextRequest): Promise<Response> {
         return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));
       const settledLookup = await findUserByAuthProvider(provider, account.provider_account_id);
       const user = settledLookup?.user ?? null;
-      if (!user || isBlockedAccount(user)) return refused(409, 'fresh_sign_in_required');
+      if (!user) return refused(409, 'fresh_sign_in_required');
+      failedSignIn.userId = user.id;
+      if (isBlockedAccount(user)) return refused(409, 'fresh_sign_in_required');
       const primaryDomain = getLowerDomainFromEmail(user.google_user_email);
       if (!primaryDomain) return refused(409, 'fresh_sign_in_required');
       const sso = await resolveSsoAuthorityForDomain(primaryDomain);
@@ -494,6 +496,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
       return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
     }
+    failedSignIn.userId = result.user.id;
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
     if (expectedRecoveryBinding !== null) {
       // Compare the retained binding (captured at proof-read time for an

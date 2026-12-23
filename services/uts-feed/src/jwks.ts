@@ -119,6 +119,7 @@ type FeedIsolate = {
   environment: UtsEnvironment;
   signers: ReadonlyArray<HeldSigner | null>;
   feeds: ReadonlyArray<HeldSigner | null>;
+  evictedOidcKids: Map<string, number>;
   /** The signers the latest read carried no fresh keys for, plus those whose hold has ended. */
   incomplete: ReadonlySet<number>;
   /** `startedAt` of the newest read that wrote `incomplete`, so a late older read never clobbers it. */
@@ -139,14 +140,15 @@ type MintRead =
  * Reads every signer's and both feed objects' keys from the mint Worker's `SignerKeys`
  * entrypoint over the service binding. A call that has not answered after the read guard is a
  * failed read; its result, if it still lands while this context lives, is disposed. Feed keys
- * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
+ * carry `uts-feed-` kids, token keys `uts-token-` kids, and the `ES384` keys of relying parties that
+ * opted in `uts-oidc-` kids, in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promise<MintRead> {
   if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const timed = await timedRpcCall(
     () =>
       callWithFeedRpcProof(config, { entrypoint: 'SignerKeys', method: 'jwks' }, (...auth) =>
-        mint.signerKeys({ feeds: true }, ...auth)
+        mint.signerKeys({ feeds: true, oidcAlgs: true }, ...auth)
       ),
     SignerKeysReadSchema,
     KEY_SET_READ_GUARD_MS,
@@ -244,6 +246,19 @@ function merge<Entry extends SignerKeysEntry | FeedKeysEntry>(
   return held;
 }
 
+/** `held` without the evicted kids; every entry keeps its token keys and its read time. */
+function withoutEvicted(
+  held: ReadonlyArray<HeldSigner | null>,
+  evicted: ReadonlyMap<string, number>
+): ReadonlyArray<HeldSigner | null> {
+  if (evicted.size === 0) return held;
+  return held.map(entry =>
+    entry?.keys.some(key => evicted.has(key.kid)) === true
+      ? { ...entry, keys: entry.keys.filter(key => !evicted.has(key.kid)) }
+      : entry
+  );
+}
+
 /**
  * Runs one read and records its outcome. Keys newer than those held replace them signer by
  * signer, so a read that finishes late changes nothing a newer read brought. A cold isolate holds
@@ -260,7 +275,18 @@ async function runRead(
   const result = await readFromMint(mint, config);
   let outcome: ReadState;
   if (result.status === 'answered') {
-    state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
+    // An overlapping read or a shard that has not confirmed eviction can still list the key.
+    const { evictedOidcKids } = state;
+    for (const [kid, until] of evictedOidcKids) {
+      if (until <= result.receivedAt) evictedOidcKids.delete(kid);
+    }
+    for (const kid of result.answer.evictedOidcKids ?? []) {
+      evictedOidcKids.set(kid, result.receivedAt + UTS_SIGNER_KEYS_HOLD_MS);
+    }
+    state.signers = withoutEvicted(
+      merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt),
+      evictedOidcKids
+    );
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
     // Every signer whose keys this answer does not carry from its own read: the answer's own
     // `incompleteSigners`, the signers whose keys it held from an earlier read, and every signer
@@ -346,6 +372,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       environment,
       signers: Array.from({ length: UTS_SIGNER_COUNT }, () => null),
       feeds: Array.from({ length: UTS_FEED_COUNT }, () => null),
+      evictedOidcKids: new Map(),
       incomplete: new Set(),
       incompleteStartedAt: -1,
       served: null,

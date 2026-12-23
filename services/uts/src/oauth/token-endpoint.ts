@@ -20,6 +20,7 @@ import { type AttestationService, attestCodeExchange } from '../attest/gate';
 import type { UtsConfig } from '../env';
 import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint';
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
+import type { IdTokenSigningAlg } from '../keys/ed25519';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
@@ -47,6 +48,7 @@ import {
   accessTokenClaims,
   idTokenBaseClaims,
   idTokenClaims,
+  logLegacyAlgUsed,
   signingAlgOfJwt,
   tokenResponseBody,
 } from '../token/mint';
@@ -103,11 +105,15 @@ export type DeviceGrantState =
   | { status: 'served'; grant: DeviceCodeGrant }
   | { status: 'off' | 'misconfigured' | 'unavailable' };
 
-/** The token endpoint of `kilo-web`, which the BFF slice provides. */
+/**
+ * The token endpoint of `kilo-web`, which the BFF slice provides. It calls `authenticated` once
+ * the client assertion verified.
+ */
 export type WebClientGrant = (
   request: Request,
   grantType: string,
-  params: Params
+  params: Params,
+  authenticated: () => void
 ) => Promise<Response | null>;
 
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
@@ -811,7 +817,7 @@ export async function completeMint(
       ...(flow === 'authorization_code'
         ? { flow, refreshKey: grantId, attemptId: minted.tokenIds[0] }
         : { flow }),
-      scopes: body.issued_tokens.map(token => token.scope),
+      scopes: signed.claims.map(claims => claims.scope),
       returnedRefresh: body.refresh_token !== undefined,
       time: new Date().toISOString(),
     });
@@ -878,11 +884,14 @@ async function signMintedWithIdToken(
     );
     return { status: 'error', response: oauthError('server_error', 500) };
   }
-  const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims);
+  const requestedAlg = minted.oidc?.signedResponseAlg;
+  const options = requestedAlg === undefined ? undefined : { alg: requestedAlg };
+  const result = await deps.signWithIdToken(grantId, prepared.claims, baseClaims, options);
   if (result.status === 'unavailable') return { status: 'unavailable' };
   if (result.status === 'misconfigured') {
     return { status: 'error', response: oauthError('server_error', 500) };
   }
+  if (requestedAlg === 'ES384') logLegacyAlgUsed('id_token', client.clientId);
   return {
     status: 'signed',
     signed: { claims: prepared.claims, tokens: result.tokens, nowMs: prepared.nowMs },
@@ -906,8 +915,12 @@ async function signIdToken(
   if (deps.signIdToken === undefined) return oauthError('server_error', 500);
   const mintedWithSid: Minted = withMintedSid(minted, grantId);
   const nowSeconds = Math.floor(signed.nowMs / 1000);
-  const expectedAlg = signingAlgOfJwt(signed.tokens[0]);
-  const buildClaims = (alg: 'ML-DSA-87' | 'EdDSA') =>
+  // A client whose metadata document names an algorithm gets that one or no token; every other
+  // client gets the signer's current token key, whose algorithm the access token just signed names.
+  const requestedAlg = minted.oidc?.signedResponseAlg;
+  const options = requestedAlg === undefined ? undefined : { alg: requestedAlg };
+  const expectedAlg = requestedAlg ?? signingAlgOfJwt(signed.tokens[0]);
+  const buildClaims = (alg: IdTokenSigningAlg) =>
     idTokenClaims(deps.config, clientId, mintedWithSid, signed.tokens[0], nowSeconds, alg).catch(
       (error: unknown) => {
         console.error(
@@ -918,9 +931,13 @@ async function signIdToken(
     );
   const claims = await buildClaims(expectedAlg);
   if (claims === null) return oauthError('server_error', 500);
-  const result = await deps.signIdToken(grantId, claims);
+  const result = await deps.signIdToken(grantId, claims, options);
   if (result.status === 'unavailable') return temporarilyUnavailable();
   if (result.status === 'misconfigured') return oauthError('server_error', 500);
+  if (requestedAlg !== undefined) {
+    if (requestedAlg === 'ES384') logLegacyAlgUsed('id_token', clientId);
+    return result.token;
+  }
   // If the signer rotated between `signMany` (access token) and `signIdToken` (EdDSA ↔ ML-DSA-87),
   // recompute `at_hash` for the ID Token's actual signing algorithm and re-sign once.
   const actualAlg = signingAlgOfJwt(result.token);
@@ -1196,6 +1213,12 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       'Retry-After': String(reservation.retryAfterSeconds),
     });
   }
+  // The slot bounds anonymous callers only: Web and the STS brokers forward many users' requests
+  // from one address, so one user's refused grant must never refuse the others.
+  let callerAuthenticated = false;
+  const onCallerAuthenticated = () => {
+    callerAuthenticated = true;
+  };
   let response: Response;
   try {
     const mixed = mixedClientAttestation(request, form.params);
@@ -1216,7 +1239,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       mixed ??
       (isWorkloadClientCredentials || !hasClientAssertion
         ? null
-        : await deps.webClient(request, grantType.value, form.params));
+        : await deps.webClient(request, grantType.value, form.params, onCallerAuthenticated));
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
@@ -1295,6 +1318,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             response = await handleTokenExchange(request, form.params, {
               ...deps,
               exchange: deps.exchange,
+              onCallerAuthenticated,
               ...(deps.workloadOidcExchange !== undefined
                 ? { workloadOidcExchange: deps.workloadOidcExchange }
                 : {}),
@@ -1323,7 +1347,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
   // DPoP nonce challenge release it and never spend the writer's refusal window. Every other 4xx
   // keeps it, including refusals a grant statement already ran for (`access_denied` from an
-  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
+  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`). An
+  // authenticated caller's refusal releases it too, except `invalid_client`: a replayed client
+  // assertion verifies but does not authenticate.
   let refusal = false;
   if (response.status >= 400 && response.status < 500) {
     const error = await response
@@ -1333,7 +1359,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
       )
       .catch(() => undefined);
-    refusal = tokenErrorKeepsRefusalSlot(response.status, error);
+    refusal =
+      tokenErrorKeepsRefusalSlot(response.status, error) &&
+      (!callerAuthenticated || error === 'invalid_client');
   }
   if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
   return response;

@@ -53,8 +53,8 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 
-/** The retired production deployment; no longer a client. */
-const PAGES_RETIRED = 'pages';
+/** The production Pages deployment. */
+const PAGES_PROD = 'pages';
 const PAGES_DEV = 'pages-dev';
 /** A bearer credential STS does not verify. */
 const WRONG_BEARER = 'p'.repeat(40);
@@ -74,9 +74,9 @@ const STS_GRANT = {
 /** Accepts only the scoped token, so a wrong bearer is the verifier's refusal. */
 function acceptSts() {
   jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
-  jest.mocked(verifyServiceToken).mockImplementation(async request =>
+  jest.mocked(verifyServiceToken).mockImplementation(async (request, _deployment, grants) =>
     request.headers.get('authorization') === `Bearer ${STS_BEARER}`
-      ? { ok: true, grant: STS_GRANT }
+      ? { ok: true, grant: grants[0] ?? STS_GRANT }
       : {
           ok: false,
           response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
@@ -110,11 +110,12 @@ let searcher: User;
 let colleague: User;
 
 async function searchBody(overrides: Record<string, unknown> = {}) {
+  const audience = typeof overrides.audience === 'string' ? overrides.audience : PAGES_DEV;
   return {
     audience: PAGES_DEV,
     searcher_id: searcher.id,
     organization_id: organization.id,
-    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
+    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience }),
     query: 'jes',
     ...overrides,
   };
@@ -278,7 +279,6 @@ describe('POST /api/pages-auth/organization-members', () => {
 
   test.each([
     ['no credential', null, PAGES_DEV],
-    ['the retired production deployment', STS_BEARER, PAGES_RETIRED],
     ['an unknown audience', STS_BEARER, 'pages-other'],
   ])(
     'refuses %s with 401 invalid_client before any rate limit',
@@ -324,6 +324,23 @@ describe('POST /api/pages-auth/organization-members', () => {
       );
     });
 
+    test('accepts a scoped STS token for the production Pages deployment workload', async () => {
+      const response = await call(await searchBody({ audience: PAGES_PROD }), STS_BEARER);
+
+      expect(response.status).toBe(200);
+      expect(verifyServiceToken).toHaveBeenCalledWith(
+        expect.anything(),
+        STS_DEPLOYMENT,
+        [
+          expect.objectContaining({
+            scope: 'web:pages-auth.organization-members.read',
+            workload: 'pages',
+          }),
+        ],
+        expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
+      );
+    });
+
     test('fails closed with 503 when the STS deployment is not configured', async () => {
       jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
 
@@ -338,7 +355,7 @@ describe('POST /api/pages-auth/organization-members', () => {
   test('refuses a proof for another person, another deployment, or another purpose', async () => {
     const proofs = [
       await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES_DEV }),
-      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_RETIRED }),
+      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_PROD }),
       await createPagesAuthCode({
         userId: searcher.id,
         audience: PAGES_DEV,

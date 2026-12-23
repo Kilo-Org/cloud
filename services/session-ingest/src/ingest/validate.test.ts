@@ -1,18 +1,165 @@
-import { describe, expect, it } from 'vitest';
-import { MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES } from '@kilocode/session-ingest-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  jsonEscapedStringUtf8ByteLength,
+  MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES,
+} from '@kilocode/session-ingest-contracts';
 
 import {
   INGEST_CHUNK_MAX_BYTES,
   INGEST_CHUNK_MAX_ITEMS,
   MAX_SINGLE_ITEM_BYTES,
 } from '../util/ingest-limits';
-import { validateAndParseIngestPayload } from './validate';
+import { serializedJsonUtf8ByteLength, validateAndParseIngestPayload } from './validate';
 
 const encoder = new TextEncoder();
 
 function validate(value: unknown) {
   return validateAndParseIngestPayload(encoder.encode(JSON.stringify(value)));
 }
+
+function expectedJsonEscapedBytes(value: string): number {
+  return encoder.encode(JSON.stringify(value).slice(1, -1)).byteLength;
+}
+
+describe('jsonEscapedStringUtf8ByteLength', () => {
+  it('matches JSON.stringify for isolated escape and code point boundaries', () => {
+    const probes = [
+      '',
+      ...Array.from({ length: 0x80 }, (_, code) => String.fromCharCode(code)),
+      '\u0080',
+      '\u07ff',
+      '\u0800',
+      '\uffff',
+      '\ud800',
+      '\udbff',
+      '\udc00',
+      '\udfff',
+      '\ud800\udc00',
+      '\udbff\udfff',
+      '\ud800a',
+      'a\udc00',
+      '\ud800\ud800',
+      '\udc00\ud800',
+    ];
+
+    for (const probe of probes) {
+      expect(jsonEscapedStringUtf8ByteLength(probe), `probe ${JSON.stringify(probe)}`).toBe(
+        expectedJsonEscapedBytes(probe)
+      );
+    }
+  });
+
+  it('matches JSON.stringify for mixed escaped and multi-byte text', () => {
+    const probes = [
+      'quote"slash\\ back\b tab\t line\n form\f return\r nul\u0000 unit\u001f',
+      'héllo 世界 😀🚀',
+      'ключ\u0007',
+      'a\ud800b\udfff c\ud83d\ude00d',
+    ];
+
+    for (const probe of probes) {
+      expect(jsonEscapedStringUtf8ByteLength(probe)).toBe(expectedJsonEscapedBytes(probe));
+    }
+  });
+});
+
+describe('JSON value byte lengths', () => {
+  it('matches JSON.stringify for scalar, array, and object data values', () => {
+    const payloads: unknown[] = [
+      null,
+      true,
+      false,
+      0,
+      -0,
+      1,
+      -1,
+      12.5,
+      1e21,
+      1e-7,
+      Number.MAX_VALUE,
+      Number.MIN_VALUE,
+      '',
+      'plain',
+      'héllo',
+      'quote"slash\\',
+      '😀🚀',
+      '\ud800',
+      [],
+      [null],
+      [1, 2, 3],
+      [[1], [2, [3]]],
+      {},
+      { a: 1 },
+      { a: 1, b: 'x', c: null, d: true, e: [1, 2] },
+      { 'ключ\u0007': { '😀key': 'value' } },
+      { nested: { deep: { unicode: 'é😀' } } },
+      { b: 1, 2: 'two', 1: 'one' },
+      { control: '\u0000\u001f\u007f\u2028\u2029' },
+    ];
+    const items = payloads.map((payload, index) => ({
+      type: 'message',
+      data: { id: `msg_${index}`, payload },
+    }));
+
+    const result = validate({ data: items });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const expected = result.items.map(item => encoder.encode(JSON.stringify(item.data)).byteLength);
+    expect(result.validItemCount).toBe(items.length);
+    expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
+    expect(result.maxValidItemBytes).toBe(Math.max(...expected));
+  });
+
+  it('matches JSON.stringify when JSON numbers overflow to Infinity', () => {
+    const payload = encoder.encode(
+      '{"data":[{"type":"message","data":{"id":"msg_overflow","big":1e400,"neg":-1e400,"nested":[1e400]}}]}'
+    );
+
+    const result = validateAndParseIngestPayload(payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const [item] = result.items;
+    expect(item).toBeDefined();
+    if (item === undefined) return;
+
+    expect(JSON.stringify(item.data)).toContain('"big":null');
+    expect(result.totalValidItemBytes).toBe(encoder.encode(JSON.stringify(item.data)).byteLength);
+  });
+
+  it('computes byte lengths for deeply nested arrays and objects without stack overflow', () => {
+    const depth = 15_000;
+    let nestedArray: unknown = 1;
+    let nestedObject: unknown = 1;
+    for (let i = 0; i < depth; i += 1) {
+      nestedArray = [nestedArray];
+      nestedObject = { a: nestedObject };
+    }
+
+    expect(serializedJsonUtf8ByteLength(nestedArray)).toBe(depth * 2 + 1);
+    expect(serializedJsonUtf8ByteLength(nestedObject)).toBe(depth * 6 + 1);
+  });
+
+  it('validates deeply nested payloads and reports their serialized byte lengths', () => {
+    const depth = 15_000;
+    const nestedArrayJson = `{"nested":${'['.repeat(depth)}1${']'.repeat(depth)}}`;
+    const nestedObjectJson = `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+    const payload = encoder.encode(
+      `{"data":[{"type":"session","data":${nestedArrayJson}},{"type":"session","data":${nestedObjectJson}}]}`
+    );
+
+    const result = validateAndParseIngestPayload(payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const expectedArrayBytes = nestedArrayJson.length;
+    const expectedObjectBytes = nestedObjectJson.length;
+    expect(result.validItemCount).toBe(2);
+    expect(result.totalValidItemBytes).toBe(expectedArrayBytes + expectedObjectBytes);
+    expect(result.maxValidItemBytes).toBe(Math.max(expectedArrayBytes, expectedObjectBytes));
+  });
+});
 
 describe('validateAndParseIngestPayload', () => {
   it('returns parsed valid items and their serialized data sizes', () => {
@@ -35,6 +182,97 @@ describe('validateAndParseIngestPayload', () => {
         encoder.encode(JSON.stringify(items[1].data)).byteLength,
       maxValidItemBytes: encoder.encode(JSON.stringify(items[1].data)).byteLength,
     });
+  });
+
+  it('matches JSON.stringify UTF-8 byte lengths for escaped and multi-byte data', () => {
+    const items = [
+      {
+        type: 'message',
+        data: {
+          id: 'msg_escapes',
+          text: 'quote"slash\\ back\b tab\t line\n form\f return\r nul\u0000 unit\u001f',
+          del: 'del\u007f',
+          separators: 'sep\u2028\u2029',
+          nested: { array: [null, true, false, 0, -12.5, 1e21, '', 'x'] },
+        },
+      },
+      {
+        type: 'message',
+        data: {
+          id: 'msg_unicode',
+          latin: 'héllo',
+          cjk: '世界',
+          emoji: '😀🚀',
+          boundaries: '\u007f\u0080\u07ff\u0800\uffff',
+          'ключ\u0007': { '😀key': 'value' },
+        },
+      },
+      {
+        type: 'message',
+        data: { id: 'msg_surrogates', lone: 'a\ud800b\udfff' + 'c\ud83d\ude00d' },
+      },
+      {
+        type: 'agent_notification',
+        data: { id: 'notif_1', message: '  trimmed message  ' },
+      },
+      {
+        type: 'model',
+        data: [{ id: '  model_1  ', extra: { unicode: 'é😀' } }],
+      },
+      {
+        type: 'session_close',
+        data: {
+          reason: 'completed',
+          turnId: 123,
+          requestedModel: { providerID: 'provider', modelID: 'bad\u0001' },
+          isAuto: 'yes',
+          continuationIds: ['not/valid'],
+        },
+      },
+    ];
+
+    const result = validate({ data: items });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const expected = result.items.map(item => encoder.encode(JSON.stringify(item.data)).byteLength);
+    expect(result.validItemCount).toBe(items.length);
+    expect(result.totalValidItemBytes).toBe(expected.reduce((sum, bytes) => sum + bytes, 0));
+    expect(result.maxValidItemBytes).toBe(Math.max(...expected));
+  });
+
+  it('does not serialize with JSON.stringify or encode with TextEncoder while validating', () => {
+    const payload = encoder.encode(
+      JSON.stringify({
+        data: [
+          { type: 'message', data: { id: 'msg_1', text: 'héllo "world" 😀' } },
+          { type: 'session', data: { nested: [1, true, null, { key: 'value' }] } },
+        ],
+      })
+    );
+    // Zod compiles each object shape parser on first use, which serializes the
+    // shape's keys. Warm the schemas before spying so the check measures only
+    // validation work and does not depend on test order.
+    expect(validateAndParseIngestPayload(payload).ok).toBe(true);
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+    let stringifyCalls = 0;
+    let encodeCalls = 0;
+    let ok = false;
+    try {
+      const result = validateAndParseIngestPayload(payload);
+      stringifyCalls = stringifySpy.mock.calls.length;
+      encodeCalls = encodeSpy.mock.calls.length;
+      ok = result.ok;
+    } finally {
+      stringifySpy.mockRestore();
+      encodeSpy.mockRestore();
+    }
+
+    expect(ok).toBe(true);
+    expect(stringifyCalls).toBe(0);
+    expect(encodeCalls).toBe(0);
   });
 
   it.each([

@@ -1642,4 +1642,37 @@ describe('org bot key routes', () => {
     expect(response.status).toBe(204);
     expect(feed.batches).toEqual([[entry]]);
   });
+
+  it('revokes an OIDC policy via revokeResponse: returns 503 on unpublished and 204 on already_revoked retry', async () => {
+    const policyId = crypto.randomUUID();
+    const entry = credentialEntry('grant', policyId);
+    const first = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'revoked', feedEntries: [entry] }),
+    });
+    const unpublished = recordingPublisher('unpublished');
+    const failedPublish = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(first.access, { publish: unpublished.publish })
+    );
+    expect(failedPublish.status).toBe(503);
+    expect(failedPublish.headers.get('Retry-After')).toBe('2');
+    expect(unpublished.batches).toEqual([[entry]]);
+
+    const retry = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'already_revoked', feedEntries: [entry] }),
+    });
+    const published = recordingPublisher();
+    const succeeded = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(retry.access, { publish: published.publish })
+    );
+    expect(succeeded.status).toBe(204);
+    expect(published.batches).toEqual([[entry]]);
+  });
 });

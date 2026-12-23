@@ -893,6 +893,93 @@ ${narrowing}    maxActive: 2
     ).toThrow(/permissionGroupsByScript names web, which scriptTags does not list/);
   });
 
+  it('accepts zonesByScript narrowing zones per script, moves the policy hash, and refuses invalid entries', async () => {
+    const kiloapps = '9f7103cbcadbe93a052c120f231e8507';
+    const kilosessions = '947a49e543b03ac79e48ac4d37159165';
+    const kiloclaw = '3edc43fcb932d0f7678af035a2dc1faf';
+    const deploy = (extra: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+      - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
+    zones: ['${kiloapps}', '${kilosessions}']
+    intendedScripts: [web, worker]
+    scriptTags:
+      web: '${'a'.repeat(32)}'
+      worker: '${'b'.repeat(32)}'
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy('') });
+    const narrowed = loadPolicies({
+      'ci-deploy-x.yaml': deploy(
+        `    permissionGroupsByScript:
+      web: ['bdbcd690c763475a985e8641dddc09f7', '28f4b596e7d643029c524985477ae49a']
+      worker: ['bdbcd690c763475a985e8641dddc09f7']
+    zonesByScript:
+      web: ['${kiloapps}']
+`
+      ),
+    });
+    expect(narrowed.get('production', 'ci-deploy-x')).not.toBeNull();
+    expect(await base.hash('production')).not.toBe(await narrowed.hash('production'));
+
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    zonesByScript:\n      other: ['${kiloapps}']\n`),
+      })
+    ).toThrow(/zonesByScript names other, which scriptTags does not list/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: ['${kiloclaw}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript for web names zone .* which zones does not list/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: ['${kiloapps}', '${kiloapps}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript for web lists a zone twice/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: []\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow();
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    permissionGroupsByScript:\n      web: ['bdbcd690c763475a985e8641dddc09f7']\n      worker: ['bdbcd690c763475a985e8641dddc09f7', '28f4b596e7d643029c524985477ae49a']\n    zonesByScript:\n      web: ['${kiloapps}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript must map web only if it has a zone-scoped permission group/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    zonesByScript:\n      web: ['${kiloapps}']\n`),
+      })
+    ).toThrow(/zonesByScript must map worker only if it has a zone-scoped permission group/);
+  });
+
   it('rejects more than 256 distinct merged secrets at load time', () => {
     const secret = (index: number) => `SECRET_${index}`;
     const base = Array.from({ length: 256 }, (_unused, index) => secret(index));
@@ -1478,6 +1565,7 @@ identity:
   legacySubject: true
   environment: automation
   refs: [refs/heads/v2]
+  requireRefProtected: true
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
 secrets: []
@@ -1505,6 +1593,7 @@ ${GRANT}
         ['another owner id', "repositoryOwnerId: '201822503'", "repositoryOwnerId: '1'"],
         ['another repository', 'repository: Kilo-Org/kilocode', 'repository: Kilo-Org/bouncer'],
         ['another environment', 'environment: automation', 'environment: release'],
+        ['unprotected ref', '  requireRefProtected: true\n', ''],
         ['another ref', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v3]'],
         ['main as well', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v2, refs/heads/main]'],
         [
@@ -1583,6 +1672,41 @@ ${GRANT}
         expectThrow({ [`${workload}.yaml`]: source }, REFUSED);
       });
 
+      it('refuses a production kilocode or kilocode-landing policy without requireRefProtected', () => {
+        for (const [repo, id, workflow] of [
+          [
+            'Kilo-Org/kilocode',
+            '946087422',
+            'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+          ],
+          [
+            'Kilo-Org/kilocode-landing',
+            '1033243276',
+            'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main',
+          ],
+        ] as const) {
+          expectThrow(
+            {
+              'ci-kilocode-check.yaml': `
+workload: ci-kilocode-check
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: ${repo}
+  repositoryId: '${id}'
+  repositoryOwnerId: '201822503'
+  environment: release-keys
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${workflow}]
+  events: [workflow_dispatch]
+secrets: [KILOCODE_AUR_KEY]
+`,
+            },
+            'a kilocode GitHub policy that grants production requires identity.requireRefProtected: true'
+          );
+        }
+      });
+
       it('refuses it with a token grant', () => {
         expect(() =>
           loadPolicies(
@@ -1619,7 +1743,7 @@ ${GRANT}
         github({
           repository,
           workflows: `[${repository}/.github/workflows/publish.yml@refs/heads/main]`,
-          identity: '\n  legacySubject: true',
+          identity: '\n  requireRefProtected: true\n  legacySubject: true',
         })
           .replace("repositoryId: '123'", `repositoryId: '${repositoryId}'`)
           .replace("repositoryOwnerId: '456'", `repositoryOwnerId: '${ownerId}'`);

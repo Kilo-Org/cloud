@@ -270,6 +270,18 @@ describe('dedicated Home widget credential', () => {
     expect(effectiveMembership).toHaveBeenCalledWith(user.id, organizationId);
   });
 
+  it.each(['BLOCKED', 'SSO_ERROR'])(
+    'rejects organization receipt when the account domain becomes ineligible (%s)',
+    async errorCode => {
+      const issued = await issueHomeWidgetCredential(user, organizationId);
+      mockEligibility.mockResolvedValue({ ok: false, status: 403, errorCode });
+
+      await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    }
+  );
+
   it('rejects receipt when the live organization SSO policy requires SSO', async () => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
     mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });

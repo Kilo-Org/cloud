@@ -2520,6 +2520,7 @@ export async function POST(
             owner: ownerResolution.owner,
             platform: parseCodeReviewPlatform(review.platform),
             reviewId,
+            platformProjectId: review.platform_project_id,
             reason: actionRequiredReason,
             errorMessage: errorMessage ?? actionRequiredReason,
           });

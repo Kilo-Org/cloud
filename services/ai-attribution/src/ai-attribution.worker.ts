@@ -197,7 +197,7 @@ app.use('/admin/*', adminAuthMiddleware);
 app.get(adminReceiver.metadataPath, async c => {
   const metadata = await attributionProtectedResourceMetadata(
     c.env,
-    adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env))
+    adminReceiver.stsProtectedResourceMetadata(adminReceiverEnv(c.env))
   );
   if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
   return metadata;

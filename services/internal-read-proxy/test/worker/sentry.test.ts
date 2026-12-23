@@ -1,6 +1,7 @@
 import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxySentryResultSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
@@ -226,6 +227,7 @@ describe('Sentry internal read proxy', () => {
       limit: '25',
       collapse: 'unhandled',
     });
+    expect(url.searchParams.getAll('project')).toEqual([body.project]);
     expect(url.hash).toBe('');
     const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
     expect(otherResult.status).toBe(200);
@@ -365,17 +367,19 @@ describe('Sentry internal read proxy', () => {
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
-  it('keeps only allowlisted-project issues from a mixed page without leaking other slugs', async () => {
+  it('scopes an omitted project to the upstream allowlist and still filters a mixed page', async () => {
     const credentialSlug = ['app', 'sntrys', 'q'.repeat(20)].join('-');
     const upstream = Response.json([
       ISSUE,
       { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
-    const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, {
-      project: 'kilocode-web',
-      query: EVENT_ID,
-    });
+    const fetchUpstream = stubFetch(upstream);
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesList, { query: EVENT_ID });
+    const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+    expect(url.searchParams.getAll('project')).toEqual(
+      INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS
+    );
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
     expect(result.text).not.toContain(credentialSlug);

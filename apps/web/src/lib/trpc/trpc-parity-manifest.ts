@@ -317,6 +317,36 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale:
       'Owner-scoped immutable Factory configuration revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
+  '/api/factory/tasks': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory task create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory task read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/journal': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory task journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/preview': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory task preview API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable Factory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',
@@ -760,13 +790,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     status: 'excluded',
     reason: 'internal_or_infra',
     rationale: 'The Kilo MCP server gateway itself.',
-  },
-  'kilo-ops/grafana': {
-    service: 'kilo-ops',
-    routes: ['ALL /*'],
-    status: 'excluded',
-    reason: 'internal_or_infra',
-    rationale: 'Staff-only Grafana operational dashboard proxy.',
   },
   'kiloclaw/control-api': {
     service: 'kiloclaw',

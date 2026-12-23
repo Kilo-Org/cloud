@@ -386,7 +386,9 @@ describe('SsoAccountMismatchNotice account binding', () => {
     }
   });
 
-  test('an unbound switch signs this browser out without revoking any session', async () => {
+  test('an unbound switch requests local-only revocation and signs this browser out', async () => {
+    const fetchMock = jest.mocked(global.fetch);
+    fetchMock.mockResolvedValueOnce(Response.json({ revoked: false }));
     const mounted = mountNotice();
     try {
       await act(async () => {
@@ -394,7 +396,9 @@ describe('SsoAccountMismatchNotice account binding', () => {
       });
       await flush();
 
-      expect(global.fetch).not.toHaveBeenCalled();
+      const [path, init] = fetchMock.mock.calls[0] ?? [];
+      expect(path).toBe('/api/auth/revoke-web-session');
+      expect(JSON.parse(String(init?.body))).toEqual({ localOnly: true });
       expect(mockedSignOut).toHaveBeenCalledTimes(1);
     } finally {
       mounted.cleanup();

@@ -295,9 +295,19 @@ export function identityStoreWebSessions(
     },
 
     end: input => store.transaction(tx => endWebSession(tx, input)),
-    endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
+    async endAll(input) {
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => endAllWebSessions(tx, input, sessionSso));
+    },
 
-    revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
+    async revokeDevice(input) {
+      const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+      if (target !== null && target.connection !== null) release?.();
+      const sessionSso = await sessionSsoOf(ports, target);
+      return store.transaction(tx => revokeWebDevice(tx, input, sessionSso));
+    },
     listDevices: async input => {
       const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
       if (target !== null && target.connection !== null) release?.();

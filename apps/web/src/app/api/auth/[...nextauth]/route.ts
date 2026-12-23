@@ -46,6 +46,9 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 import { LINKING_COOKIE_NAME, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { NextRequest, NextResponse } from 'next/server';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+
+const MAX_POST_BODY_BYTES = 64 * 1024;
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
 // their OAuth callback URL (per RFC 9207). NextAuth v4's openid-client sees
@@ -462,6 +465,32 @@ async function handleRequest(
   ) {
     return new Response('Bad Request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
+  let response: Response | undefined;
+  let boundedPostBytes: Uint8Array | null = null;
+  if (request.method === 'POST') {
+    const contentLength = request.headers.get('content-length');
+    if (
+      contentLength !== null &&
+      /^\d+$/.test(contentLength) &&
+      Number(contentLength) > MAX_POST_BODY_BYTES
+    ) {
+      response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
+    } else if (request.body !== null) {
+      const clonedBody = request.clone().body;
+      const read =
+        clonedBody === null
+          ? { ok: true as const, bytes: new Uint8Array(0) }
+          : await readBoundedStream(clonedBody, MAX_POST_BODY_BYTES).catch(() => null);
+      if (read === null) {
+        response = browserSessionResponse({ status: 400, json: { error: 'Invalid request body' } });
+      } else if (!read.ok) {
+        response = browserSessionResponse({ status: 413, json: { error: 'PAYLOAD_TOO_LARGE' } });
+      } else {
+        boundedPostBytes = read.bytes;
+      }
+    }
+  }
+
   const cookie = request.headers.get('cookie');
   let authorityRead: Promise<BrowserAuthorityRead> | undefined;
   const browserAuthority = () =>
@@ -478,8 +507,8 @@ async function handleRequest(
   // would otherwise meet. The client that exchanges it expects JSON `url`. The old signup bridge
   // admitted an `ended` authority, and an orphan authority cookie reads as `unbound`; both are
   // signed out, like no authority at all.
-  let response: Response | undefined;
   if (
+    response === undefined &&
     provider === 'email' &&
     (action === 'signin' || action === 'callback') &&
     servesUtsBrowserSignIn()
@@ -514,7 +543,7 @@ async function handleRequest(
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (!response && (await isMalformedJsonPost(request))) {
+  if (!response && (await isMalformedJsonPost(request, boundedPostBytes))) {
     response = NextResponse.json(
       { error: 'Invalid JSON' },
       { status: 400, headers: { 'Cache-Control': 'no-store' } }
@@ -543,11 +572,16 @@ async function handleRequest(
  * so a malformed or empty body would surface as a 500. A body that is not valid JSON is the
  * client's error.
  */
-async function isMalformedJsonPost(request: NextRequest): Promise<boolean> {
+async function isMalformedJsonPost(
+  request: NextRequest,
+  boundedBytes: Uint8Array | null = null
+): Promise<boolean> {
   if (request.method !== 'POST') return false;
   if (!request.headers.get('content-type')?.includes('application/json')) return false;
   try {
-    JSON.parse(await request.clone().text());
+    const text =
+      boundedBytes !== null ? new TextDecoder().decode(boundedBytes) : await request.clone().text();
+    JSON.parse(text);
     return false;
   } catch {
     return true;

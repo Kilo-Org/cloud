@@ -30,7 +30,11 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   isWebSessionCurrent: (pepper: string | null, user: { web_session_pepper: string | null }) =>
     pepper === user.web_session_pepper,
+  revokeWebSessionById: jest.fn(),
   revokeWebSessions: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => ({
+  revokeStepUpProofsForSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {

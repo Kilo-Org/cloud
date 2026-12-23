@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { PERSONAL_RESOURCE_SCOPES, isPersonalResourceScope } from '@/lib/auth/resource-delegation';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   isSameOriginRequest,
   resourceTokenRefusal as refusal,
@@ -19,7 +20,15 @@ const UtsPersonalResourceTokenBodySchema = z.strictObject({
  * HS256 mint is retired; a refusal never falls back to it.
  */
 export async function POST(request: NextRequest) {
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 1024);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   return issueUtsPersonalResourceToken(request, body);
 }
 

@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { send as sendEmail } from '@kilocode/web-shared/lib/email';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { enqueueAffiliateEventForUser } from '@/lib/impact/affiliate-events';
@@ -45,6 +45,13 @@ jest.mock('@/lib/kiloclaw/commit-retirement', () => ({
   enforceKiloClawCommitRetirementGuard: jest.fn(),
 }));
 
+const mockAuthorize = jest.fn();
+// The route's admission is STS-only; `internal-api-auth.sts.test.ts` proves its token checks
+// against a real verifier. These tests cover the route's own work after admission.
+jest.mock('@/lib/internal-api-auth', () => ({
+  authorizeInternalStsOnlyRequest: (...args: unknown[]) => mockAuthorize(...args),
+}));
+
 import { POST } from './route';
 
 const mockSendEmail = jest.mocked(sendEmail);
@@ -60,7 +67,6 @@ function createRequest(body: unknown, headers: Record<string, string> = {}) {
     body: JSON.stringify(body),
     headers: {
       'content-type': 'application/json',
-      'x-internal-api-key': 'internal-secret',
       ...headers,
     },
   });
@@ -73,15 +79,6 @@ function findJsonLog(spy: ConsoleSpy, message: string): Record<string, unknown> 
     .map(value => JSON.parse(value) as Record<string, unknown>)
     .find(record => record.message === message);
 }
-
-beforeEach(() => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    INTERNAL_API_SECRET: 'internal-secret',
-    VERCEL_ENV: 'preview',
-    VERCEL_TARGET_ENV: 'preview',
-  });
-});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -96,9 +93,29 @@ describe('POST /api/internal/kiloclaw/billing-side-effects', () => {
     consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
+    mockAuthorize.mockResolvedValue({
+      credential: 'sts',
+      scope: 'web:kiloclaw.billing-side-effects.write',
+    });
     mockSendEmail.mockResolvedValue({ sent: true });
     mockMaybePerformAutoTopUp.mockResolvedValue(undefined);
     mockEnforceKiloClawCommitRetirementGuard.mockResolvedValue({ guarded: true });
+  });
+
+  it('returns the STS admission refusal before reading the body', async () => {
+    mockAuthorize.mockResolvedValueOnce(
+      NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    );
+
+    const response = await POST(createRequest({ action: 'send_email' }));
+
+    expect(response.status).toBe(401);
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      expect.any(NextRequest),
+      'kiloclaw_billing_side_effects',
+      'kiloclaw_billing_side_effects'
+    );
+    expect(mockSendEmail).not.toHaveBeenCalled();
   });
 
   it('logs started and completed side effects with billing correlation and no email recipient', async () => {

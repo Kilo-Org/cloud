@@ -1571,3 +1571,59 @@ it('keeps an absent reservation when a newer ordinary sync keeps its address', a
   ).toEqual([{ primary_email: fixture.primary_email, source_version: 3n }]);
   expect(await receive({ ...fixture, source_version: 5 })).toEqual({ outcome: 'imported' });
 });
+
+it('quarantines an unconfirmed changed mailbox move when only old and destination email methods exist', async () => {
+  const oldEmail = `old-${randomUUID()}@example.test`;
+  const newEmail = `new-${randomUUID()}@example.test`;
+  const fixture = snapshot();
+  fixture.primary_email = oldEmail;
+  fixture.verified_identities = [
+    {
+      provider: 'email',
+      provider_subject: oldEmail,
+      verified_email: oldEmail,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    },
+    {
+      provider: 'email',
+      provider_subject: newEmail,
+      verified_email: newEmail,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    },
+  ];
+  expect(await receive(fixture)).toEqual({ outcome: 'imported' });
+
+  const result = await subjects.syncPrimaryEmail({
+    ...caller,
+    actor,
+    subject: fixture.app_user_id,
+    operationId: randomUUID(),
+    sourceVersion: 2,
+    primaryEmail: newEmail,
+    move: 'unconfirmed',
+  });
+  expect(result).toMatchObject({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+    mailboxMove: 'unconfirmed',
+    mailboxAction: 'assisted_recovery',
+  });
+  expect(
+    (
+      await owner.query<{ status: string; credential_recovery_required: boolean }>(
+        'SELECT status::text, credential_recovery_required FROM uts.accounts WHERE id = $1',
+        [fixture.app_user_id]
+      )
+    ).rows
+  ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+  expect(
+    (
+      await owner.query(
+        `SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'`,
+        [fixture.app_user_id]
+      )
+    ).rowCount
+  ).toBe(0);
+});

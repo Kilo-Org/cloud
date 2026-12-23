@@ -213,6 +213,73 @@ describe('recheckGitLabCandidate', () => {
       reason: 'root_edited',
     });
   });
+
+  it('starts the discussion read alongside the merge request read', async () => {
+    let resolveMr!: (value: unknown) => void;
+    let resolveDiscussion!: (value: unknown) => void;
+    mockFetchMergeRequest.mockReturnValue(
+      new Promise(resolve => {
+        resolveMr = resolve;
+      })
+    );
+    mockRequestGitLabJson.mockReturnValue(
+      new Promise(resolve => {
+        resolveDiscussion = resolve;
+      })
+    );
+
+    const pending = recheckGitLabCandidate(params);
+
+    expect(mockRequestGitLabJson).toHaveBeenCalledTimes(1);
+    expect(mockFetchMergeRequest).toHaveBeenCalledTimes(1);
+    resolveMr(mergeRequest());
+    resolveDiscussion(discussion([note()]));
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      threadId: 'disc-1',
+      rootCommentId: '900',
+    });
+  });
+
+  it('keeps merge-request rejection ahead of a discussion failure', async () => {
+    mockFetchMergeRequest.mockResolvedValue(mergeRequest({ state: 'merged' }));
+    mockRequestGitLabJson.mockRejectedValue(new Error('discussion read failed'));
+    await expect(recheckGitLabCandidate(params)).resolves.toEqual({
+      ok: false,
+      reason: 'mr_not_open',
+    });
+
+    mockFetchMergeRequest.mockResolvedValue(mergeRequest({ sha: 'd'.repeat(40) }));
+    await expect(recheckGitLabCandidate(params)).resolves.toEqual({
+      ok: false,
+      reason: 'head_moved',
+    });
+  });
+
+  it('reads the merge request fence fresh on each recheck', async () => {
+    mockRequestGitLabJson.mockResolvedValue(discussion([note()]));
+    mockFetchMergeRequest
+      .mockResolvedValueOnce(mergeRequest())
+      .mockResolvedValueOnce(mergeRequest({ sha: 'd'.repeat(40) }));
+
+    await expect(recheckGitLabCandidate(params)).resolves.toMatchObject({ ok: true });
+    await expect(recheckGitLabCandidate(params)).resolves.toEqual({
+      ok: false,
+      reason: 'head_moved',
+    });
+    expect(mockFetchMergeRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a rejected merge request read across rechecks', async () => {
+    mockRequestGitLabJson.mockResolvedValue(discussion([note()]));
+    mockFetchMergeRequest.mockRejectedValueOnce(new Error('transient MR read failed'));
+
+    await expect(recheckGitLabCandidate(params)).rejects.toThrow('transient MR read failed');
+
+    mockFetchMergeRequest.mockResolvedValueOnce(mergeRequest());
+    await expect(recheckGitLabCandidate(params)).resolves.toMatchObject({ ok: true });
+    expect(mockFetchMergeRequest).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('readGitLabChangedPaths', () => {

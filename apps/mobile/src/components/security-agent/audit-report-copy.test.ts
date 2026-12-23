@@ -1,8 +1,14 @@
+import { SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
 import { type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { eventEvidenceLines, summaryCountLabel } from './audit-report-copy';
+import {
+  eventEvidenceLines,
+  SEVERITY_LABEL_KEYS,
+  SEVERITY_ORDER,
+  summaryCountLabel,
+} from './audit-report-copy';
 
 const t = i18n.t as TFunction;
 
@@ -14,6 +20,16 @@ function auditEvent(overrides: {
 }) {
   return { beforeState: null, afterState: null, metadata: null, ...overrides };
 }
+
+describe('severity contract', () => {
+  it('renders the severities in the shared contract order', () => {
+    expect(SEVERITY_ORDER).toBe(SECURITY_SEVERITIES);
+  });
+
+  it('keeps a label key for every shared severity and the unknown fallback', () => {
+    expect(Object.keys(SEVERITY_LABEL_KEYS)).toEqual([...SECURITY_SEVERITIES, 'unknown']);
+  });
+});
 
 describe('eventEvidenceLines', () => {
   it('names the reason a dismissal recorded in its after-state', () => {

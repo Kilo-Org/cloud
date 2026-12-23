@@ -100,6 +100,6 @@ resource "cloudflare_zero_trust_access_application" "all" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [policies, allowed_idps, session_duration]
+    ignore_changes  = all
   }
 }

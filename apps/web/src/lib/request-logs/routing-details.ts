@@ -10,7 +10,7 @@ import {
   RoutingDecisionByokCandidateSchema,
   RoutingDecisionResultSchema,
   RoutingDecisionStepSchema,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision-schemas';
 
 /**
  * Reads AI provider metadata objects (see `KiloRoutingDecisionRecordSchema`) for display. Older

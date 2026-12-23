@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
 import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
+import { AUTH_REFUSAL_CODES } from './refusal-codes';
 
 /**
  * A limiter that cannot answer affects every request an instance serves, so
@@ -198,7 +199,7 @@ export function firewallRateLimitRefusal(
 ): NextResponse | null {
   if (limit === 'limited') {
     return NextResponse.json(
-      { error: 'RATE_LIMITED' },
+      { error: AUTH_REFUSAL_CODES.rateLimited },
       {
         status: 429,
         ...(retryAfterSeconds === undefined
@@ -208,7 +209,7 @@ export function firewallRateLimitRefusal(
     );
   }
   if (limit === 'unavailable') {
-    return NextResponse.json({ error: 'RATE_LIMIT_UNAVAILABLE' }, { status: 503 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimitUnavailable }, { status: 503 });
   }
   return null;
 }

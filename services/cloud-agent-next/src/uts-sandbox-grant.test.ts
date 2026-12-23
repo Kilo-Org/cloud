@@ -769,6 +769,43 @@ describe('retireSandboxGrants resilience', () => {
     });
   });
 
+  it('resets a stale future retryAt when teardown checkpoints a confirmed end', async () => {
+    const storage = memory();
+    const backlog = bindings(2);
+    const future = NOW + 500_000;
+    await seeded(storage, backlog, future);
+    let calls = 0;
+    request.mockImplementation(async () => {
+      calls++;
+      if (calls === 1) return { status: 'ok', body: null };
+      throw new Error('simulated crash after teardown checkpoint');
+    });
+    await expect(retireSandboxGrants({ env, storage, all: true, now: NOW })).rejects.toThrow(
+      'simulated crash after teardown checkpoint'
+    );
+    const afterCrash = await storage.get<{ retiring: unknown[]; retryAt: number | null }>(
+      UTS_SANDBOX_GRANT_KEY
+    );
+    expect(afterCrash?.retiring).toEqual([backlog[1]]);
+    expect(afterCrash?.retryAt).toBe(NOW);
+  });
+
+  it('continues past per-end refusals and confirms the ends that still retire', async () => {
+    const storage = memory();
+    const backlog = bindings(3);
+    await seeded(storage, backlog, null);
+    request.mockResolvedValueOnce({ status: 'unconfirmed' });
+    request.mockResolvedValueOnce({ status: 'ok', body: null });
+    request.mockResolvedValueOnce({ status: 'unconfirmed' });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(await storage.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
+      retiring: [backlog[0], backlog[2]],
+      retryAt: NOW + 60_000,
+      retryFailures: 1,
+    });
+  });
+
   it('resets failure progression after confirmed progress', async () => {
     const storage = memory();
     const backlog = bindings(2);

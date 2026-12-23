@@ -49,6 +49,7 @@ export async function inspectUtsPreviewEntry(
     { ticket, target: { targetId, port: match.port } },
     ctx
   );
+  if (result.status === 'unconfirmed') return { status: 'unavailable' };
   if (result.status !== 'ok') return result;
   const owner = PreviewSessionOwnerSchema.safeParse(result.body);
   if (!owner.success) return { status: 'unavailable' };
@@ -86,6 +87,7 @@ export async function issueUtsPreviewSession(
     ctx
   );
   if (result.status === 'unavailable' && result.dispatched) return { status: 'reopen' } as const;
+  if (result.status === 'unconfirmed') return { status: 'unavailable' } as const;
   if (result.status !== 'ok') return result;
   const parsed = PreviewSessionIssueResultSchema.safeParse(result.body);
   return parsed.success
@@ -380,6 +382,7 @@ async function verifyUtsPreviewSessionLive(
     { credential, host },
     ctx
   );
+  if (result.status === 'unconfirmed') return { status: 'unavailable' };
   if (result.status !== 'ok') return result;
   const parsed = PreviewSessionClaimsSchema.safeParse(result.body);
   if (!parsed.success) return { status: 'unavailable' };

@@ -36,6 +36,30 @@ function canMint(binding: Partial<MintBinding> | undefined): binding is MintBind
  * One deadline signal over a whole local credential request, clearable so a finished request
  * leaves neither a timer nor a listener on the caller's signal.
  */
+function requestDeadline(
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else if (timeoutMs <= 0) {
+    controller.abort();
+  } else {
+    timer = setTimeout(onAbort, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    clear: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 type RetryHint = { retryAfterMs?: number; retryAfterAt?: number };
 
 const IMF_FIXDATE =
@@ -78,28 +102,9 @@ function retryAfterHint(response: Response): RetryHint {
   return { retryAfterAt: epoch };
 }
 
-function requestDeadline(
-  signal: AbortSignal | undefined,
-  timeoutMs: number
-): { signal: AbortSignal; clear: () => void } {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal?.reason);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  if (signal?.aborted) {
-    controller.abort(signal.reason);
-  } else if (timeoutMs <= 0) {
-    controller.abort();
-  } else {
-    timer = setTimeout(onAbort, timeoutMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  }
-  return {
-    signal: controller.signal,
-    clear: () => {
-      if (timer !== undefined) clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-    },
-  };
+/** Whether an answer says the whole service is unavailable rather than refusing one request. */
+function isOutageStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
 export async function requestUtsLocalCredential(
@@ -119,6 +124,7 @@ export async function requestUtsLocalCredential(
       retryAfterMs?: number;
       retryAfterAt?: number;
     }
+  | { status: 'unconfirmed' }
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
@@ -184,11 +190,13 @@ export async function requestUtsLocalCredential(
             }
           : { status: 'denied', error: null, description: null };
       }
-      // An end is confirmed by 204 alone; any other success answer leaves it unconfirmed.
+      // An end is confirmed by 204 alone; any other per-end answer leaves it queued without
+      // stopping the rest of the pass. Only an outage stops the pass.
       if (method === 'DELETE') {
-        return response.status === 204
-          ? { status: 'ok', body: null }
-          : { status: 'unavailable', dispatched: true, ...hint };
+        if (response.status === 204) return { status: 'ok', body: null };
+        return isOutageStatus(response.status)
+          ? { status: 'unavailable', dispatched: true, ...hint }
+          : { status: 'unconfirmed' };
       }
       if (response.status === 204) return { status: 'ok', body: null };
       if (!response.ok || !response.body) {

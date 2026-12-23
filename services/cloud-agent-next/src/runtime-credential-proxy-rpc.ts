@@ -285,7 +285,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
         input.ctx
       );
       if (answer.status === 'denied') return { type: 'denied', reason: 'issuer_refused' } as const;
-      if (answer.status === 'unavailable') return null;
+      if (answer.status !== 'ok') return null;
       const response = RuntimeHandleIssueResultSchema.safeParse(answer.body);
       if (!response.success) return null;
       const { credential } = response.data;

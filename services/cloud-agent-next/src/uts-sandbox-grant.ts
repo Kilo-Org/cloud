@@ -322,8 +322,13 @@ export async function retireSandboxGrants(input: {
 }): Promise<number | null> {
   const now = input.now ?? Date.now();
   let state = await readState(input.storage);
-  if (input.all && state.current !== null) {
-    state = { ...state, current: null, retiring: [...state.retiring, state.current], retryAt: now };
+  if (input.all && (state.current !== null || state.retiring.length > 0)) {
+    state = {
+      ...state,
+      current: null,
+      retiring: state.current === null ? state.retiring : [...state.retiring, state.current],
+      retryAt: now,
+    };
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
   }
   if (state.retiring.length === 0) return null;
@@ -366,7 +371,7 @@ export async function retireSandboxGrants(input: {
         const checkpoint: State = {
           ...withoutRetryFailures(state),
           retiring: remaining,
-          retryAt: remaining.length === 0 ? null : (state.retryAt ?? now),
+          retryAt: remaining.length === 0 ? null : input.all ? now : (state.retryAt ?? now),
         };
         await input.storage.put(UTS_SANDBOX_GRANT_KEY, checkpoint);
         continue;
@@ -384,7 +389,8 @@ export async function retireSandboxGrants(input: {
         left.push(binding, ...originalRetiring.slice(index + 1));
         break;
       }
-      // Only 204 confirms the key is retired. Every other refusal keeps the end queued for a retry.
+      // Only 204 confirms the key is retired. Every other per-end refusal keeps the end queued
+      // for a retry while later ends are still attempted in this pass.
       left.push(binding);
     }
   } finally {

@@ -150,8 +150,23 @@ describe('requestUtsLocalCredential', () => {
       [200, '{}'],
       [200, 'null'],
       [202, null],
+      [400, '{}'],
+      [404, null],
     ] as const) {
       answer(status, body);
+      await expect(
+        requestUtsLocalCredential(
+          env,
+          '/internal/sandbox-grants',
+          'uts:sandbox-grant.issue',
+          END,
+          undefined,
+          'DELETE'
+        )
+      ).resolves.toEqual({ status: 'unconfirmed' });
+    }
+    for (const status of [408, 425, 429, 500, 502, 503]) {
+      answer(status, null);
       await expect(
         requestUtsLocalCredential(
           env,
@@ -169,7 +184,8 @@ describe('requestUtsLocalCredential', () => {
     ['a 429 refusal', 429, 'POST', { status: 'unavailable', dispatched: true }],
     ['a 500 refusal', 500, 'POST', { status: 'unavailable', dispatched: true }],
     ['a 502 upstream error', 502, 'POST', { status: 'unavailable', dispatched: true }],
-    ['an unexpected 200 on DELETE', 200, 'DELETE', { status: 'unavailable', dispatched: true }],
+    ['an unexpected 200 on DELETE', 200, 'DELETE', { status: 'unconfirmed' }],
+    ['a 400 on DELETE', 400, 'DELETE', { status: 'unconfirmed' }],
     ['a 204 on POST', 204, 'POST', { status: 'ok', body: null }],
   ] as const)('cancels the unread body on %s', async (_, status, method, expected) => {
     const { response, cancel } = unreadResponse(status);
@@ -502,5 +518,44 @@ describe('requestUtsLocalCredential', () => {
     const now = Date.now();
     expect(await retireSandboxGrants({ env, storage, all: true, now })).toBe(now + 60_000);
     expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({ retiring: [binding] });
+  });
+
+  it('continues to later ends after a per-end refusal and keeps only the refused end queued', async () => {
+    const bindings = ['a', 'b', 'c'].map((allocationId, index) => ({
+      sessionKey: `session-1:${index}`,
+      sub: 'user-1',
+      org: null,
+      authorizationId: 'a',
+      allocationId,
+      attemptId: 'attempt-1',
+      grantId: '00000000-0000-0000-0000-000000000000',
+      expiresAt: Date.now() + 60_000,
+    }));
+    const map = new Map<string, unknown>([
+      [
+        UTS_SANDBOX_GRANT_KEY,
+        {
+          generation: bindings.length,
+          attempt: 'attempt-1',
+          current: null,
+          retiring: bindings,
+          retryAt: null,
+        },
+      ],
+    ]);
+    const storage = {
+      get: async <T>(key: string) => map.get(key) as T | undefined,
+      put: async (key: string, value: unknown) => void map.set(key, value),
+    };
+    const statuses = [400, 204, 404];
+    const fetchMock = vi.fn(async () => new Response(null, { status: statuses.shift() ?? 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const now = Date.now();
+    expect(await retireSandboxGrants({ env, storage, all: false, now })).toBe(now + 60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
+      retiring: [bindings[0], bindings[2]],
+      retryAt: now + 60_000,
+    });
   });
 });

@@ -12,6 +12,7 @@ const OVERLOADED_MESSAGE = 'Session synchronization is temporarily overloaded';
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -92,6 +93,51 @@ it('fails closed with 503 when the limiter rejects, throws, or returns a malform
     expect(vi.getTimerCount()).toBe(0);
   }
   expect(await rateLimit({ limit: async () => ({ success: true }) }, 'recovered')).toBeUndefined();
+});
+
+it('logs a bounded failure kind without the limiter key on fault paths', async () => {
+  vi.restoreAllMocks();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const malformed: unknown[] = [
+    undefined,
+    { success: 'true' },
+    {
+      get success(): boolean {
+        throw new Error('malformed outcome getter');
+      },
+    },
+  ];
+  const hiddenKey = 'secret-limiter-key';
+  await rateLimit({ limit: async () => Promise.reject(new Error(hiddenKey)) }, hiddenKey);
+  await rateLimit(
+    {
+      limit: () => {
+        throw new Error(hiddenKey);
+      },
+    },
+    hiddenKey
+  );
+  for (const value of malformed) {
+    await rateLimit({ limit: async () => value } as RateLimit, hiddenKey);
+  }
+  const hung = Promise.withResolvers<{ success: boolean }>();
+  const pending = rateLimit({ limit: () => hung.promise }, hiddenKey);
+  await vi.advanceTimersByTimeAsync(RATE_LIMIT_TIMEOUT_MS);
+  await pending;
+
+  expect(warn.mock.calls).toEqual([
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'malformed_outcome' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'invalid_success' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'outcome_read_error' }],
+    [{ event: 'session_sync_rate_limiter_failure', kind: 'timeout' }],
+  ]);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(hiddenKey);
+  hung.resolve({ success: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(warn).toHaveBeenCalledTimes(6);
 });
 
 it('times out a hung limiter and suppresses a late resolution', async () => {

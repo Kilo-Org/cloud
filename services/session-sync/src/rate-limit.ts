@@ -11,6 +11,19 @@ export const RATE_LIMIT_BLOCK_REQUESTS = 10;
 export const RATE_LIMIT_MESSAGE = 'Too many requests; retry later';
 export const RATE_LIMIT_RETRY_AFTER = String(RATE_LIMIT_PERIOD_MS / 1000);
 
+type LimiterFailureKind =
+  | 'timeout'
+  | 'error'
+  | 'malformed_outcome'
+  | 'invalid_success'
+  | 'outcome_read_error';
+
+const LIMITER_TIMEOUT = new Error('Rate limiter timed out');
+
+function limiterFailure(kind: LimiterFailureKind): void {
+  console.warn({ event: 'session_sync_rate_limiter_failure', kind });
+}
+
 function overloadedResponse(): Response {
   return Response.json(errorBody(overloaded().error), {
     status: 503,
@@ -49,7 +62,7 @@ export async function rateLimit(
       timer = setTimeout(() => {
         if (done) return;
         done = true;
-        reject(new Error('Rate limiter timed out'));
+        reject(LIMITER_TIMEOUT);
       }, RATE_LIMIT_TIMEOUT_MS);
       // Attach handlers even after a timeout so late settlements are consumed silently.
       Promise.resolve(call).then(
@@ -67,18 +80,27 @@ export async function rateLimit(
         }
       );
     });
-  } catch {
+  } catch (error) {
+    limiterFailure(error === LIMITER_TIMEOUT ? 'timeout' : 'error');
     return overloadedResponse();
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  try {
-    if (outcome === null || typeof outcome !== 'object') return overloadedResponse();
-    const success = (outcome as { success?: unknown }).success;
-    if (typeof success !== 'boolean') return overloadedResponse();
-    if (success) return;
-  } catch {
+  if (outcome === null || typeof outcome !== 'object') {
+    limiterFailure('malformed_outcome');
     return overloadedResponse();
   }
+  let success: unknown;
+  try {
+    success = (outcome as { success?: unknown }).success;
+  } catch {
+    limiterFailure('outcome_read_error');
+    return overloadedResponse();
+  }
+  if (typeof success !== 'boolean') {
+    limiterFailure('invalid_success');
+    return overloadedResponse();
+  }
+  if (success) return;
   return deniedResponse();
 }

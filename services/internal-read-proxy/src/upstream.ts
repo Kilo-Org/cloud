@@ -558,7 +558,11 @@ export function isClosingDelimiterQuote(
         while (i + bs < text.length && text[i + bs] === '\\') bs += 1;
         const after = text[i + bs];
         if (after === quote) {
-          if (bs === escapeDepth) count += 1;
+          const matchesDepth =
+            (escapeDepth === 0 && bs % 2 === 0) ||
+            (escapeDepth === 1 && bs % 4 === 1) ||
+            (escapeDepth === 3 && bs % 8 === 3);
+          if (matchesDepth) count += 1;
           i += bs + 1;
           continue;
         }
@@ -566,7 +570,13 @@ export function isClosingDelimiterQuote(
         continue;
       }
       if (ch === quote && escapeDepth === 0) {
-        count += 1;
+        const isApostrophe =
+          quote === "'" &&
+          i > 0 &&
+          i + 1 < text.length &&
+          /[A-Za-z0-9]/.test(text[i - 1] ?? '') &&
+          /[A-Za-z]/.test(text[i + 1] ?? '');
+        if (!isApostrophe) count += 1;
       }
       i += 1;
     }

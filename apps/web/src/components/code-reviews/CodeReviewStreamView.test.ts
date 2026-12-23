@@ -60,6 +60,7 @@ const mockGetMessages = jest.fn<(input: ReviewInput) => Promise<SessionMessages>
 const mockFetchStreamTicket = jest.fn<typeof fetchStreamTicket>();
 const mockCreateWebSocketManager = jest.fn<typeof createWebSocketManager>();
 const mockOnComplete = jest.fn<() => void>();
+const mockOnStatusChange = jest.fn<(status: string) => void>();
 const mockSockets: Socket[] = [];
 let mockSearchParams = new URLSearchParams();
 const mockRouter = {
@@ -836,5 +837,70 @@ describe('CodeReviewStreamView', () => {
     expect(text()).toContain('Previous personal attempt history.');
     expect(text()).not.toContain('Late disconnected stream text.');
     expect(status()).toBe('Complete');
+  });
+
+  it('reports latest-attempt status changes and terminal transitions once', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'queued' }));
+    await renderView({ onStatusChange: mockOnStatusChange });
+    expect(mockOnStatusChange.mock.calls).toEqual([['queued']]);
+
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'running' }));
+    await advanceTime(2000);
+    expect(mockOnStatusChange.mock.calls).toEqual([['queued'], ['running']]);
+    expect(mockOnComplete).not.toHaveBeenCalled();
+
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'failed' }));
+    await advanceTime(2000);
+    expect(mockOnStatusChange.mock.calls).toEqual([['queued'], ['running'], ['failed']]);
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
+    const requests = mockGetStreamInfo.mock.calls.length;
+
+    await advanceTime(6000);
+    expect(mockGetStreamInfo).toHaveBeenCalledTimes(requests);
+    expect(mockOnStatusChange).toHaveBeenCalledTimes(3);
+    expect(mockOnComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['completed', 'failed', 'cancelled', 'interrupted'])(
+    'notifies onComplete for %s terminal transitions',
+    async terminalStatus => {
+      mockGetStreamInfo.mockResolvedValue(streamInfo());
+      await renderView({ onStatusChange: mockOnStatusChange });
+      expect(mockOnStatusChange).toHaveBeenLastCalledWith('running');
+
+      mockGetStreamInfo.mockResolvedValue(streamInfo({ status: terminalStatus }));
+      await advanceTime(2000);
+      expect(mockOnStatusChange).toHaveBeenLastCalledWith(terminalStatus);
+      expect(mockOnComplete).toHaveBeenCalledTimes(1);
+
+      await advanceTime(6000);
+      expect(mockOnStatusChange).toHaveBeenCalledTimes(2);
+      expect(mockOnComplete).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('ignores status changes on a non-latest historical attempt', async () => {
+    let previousStatus = 'running';
+    mockSearchParams = new URLSearchParams({ attemptId: previousAttemptId });
+    mockGetStreamInfo.mockImplementation(async input =>
+      streamInfo({
+        status: input.attemptId === previousAttemptId ? previousStatus : 'running',
+        cloudAgentSessionId: input.attemptId === previousAttemptId ? 'agent-previous' : runtimeId,
+      })
+    );
+    await renderView({ attempts, onStatusChange: mockOnStatusChange });
+    expect(mockOnStatusChange).not.toHaveBeenCalled();
+
+    previousStatus = 'failed';
+    await advanceTime(2000);
+    expect(mockOnStatusChange).not.toHaveBeenCalled();
+
+    await navigateToAttempt(currentAttemptId);
+    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
+
+    await navigateToAttempt(previousAttemptId);
+    previousStatus = 'completed';
+    await advanceTime(2000);
+    expect(mockOnStatusChange.mock.calls).toEqual([['running']]);
   });
 });

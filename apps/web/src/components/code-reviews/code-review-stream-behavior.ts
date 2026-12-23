@@ -1,4 +1,4 @@
-import { isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
+import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 
 type CodeReviewStreamSnapshot = {
   agentVersion: string;
@@ -29,4 +29,15 @@ export function getCodeReviewDisplayBehavior(
     shouldPollMessages,
     shouldPollStatus,
   };
+}
+
+export function shouldPollCodeReviewDetail(
+  status: string,
+  agentVersion: string | null | undefined
+): boolean {
+  if (!isInFlightReviewStatus(status)) return false;
+  // Pending reviews do not render CodeReviewStreamView. Running/queued v2
+  // reviews rely on its 2s stream status poll and transition invalidation.
+  if (status !== 'pending' && agentVersion === 'v2') return false;
+  return true;
 }

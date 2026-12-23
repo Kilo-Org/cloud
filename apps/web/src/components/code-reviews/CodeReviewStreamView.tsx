@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloud-agent-next/websocket-manager';
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 import { getCodeReviewDisplayBehavior } from './code-review-stream-behavior';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
@@ -33,6 +33,7 @@ import {
 type CodeReviewStreamViewProps = {
   reviewId: string;
   onComplete?: () => void;
+  onStatusChange?: (status: string) => void;
   attempts?: CodeReviewAttemptSummary[];
 };
 
@@ -89,6 +90,7 @@ function formatAttemptLabel(attempt: CodeReviewAttemptSummary): string {
 export function CodeReviewStreamView({
   reviewId,
   onComplete,
+  onStatusChange,
   attempts = [],
 }: CodeReviewStreamViewProps) {
   const trpc = useTRPC();
@@ -110,6 +112,7 @@ export function CodeReviewStreamView({
   const wsManagerRef = useRef<ReturnType<typeof createWebSocketManager> | null>(null);
   const wasRunningRef = useRef(false);
   const reconcileUntilRef = useRef(0);
+  const previousStatusRef = useRef<string | null>(null);
 
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
@@ -158,6 +161,7 @@ export function CodeReviewStreamView({
     setAutoScroll(true);
     wasRunningRef.current = false;
     reconcileUntilRef.current = 0;
+    previousStatusRef.current = null;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
   }, [reviewId, effectiveAttemptId]);
@@ -194,10 +198,19 @@ export function CodeReviewStreamView({
     !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDenied;
 
   useEffect(() => {
-    if (reviewStatus === 'completed') {
+    if (!reviewStatus) return;
+    if (!isSelectedLatestAttempt) {
+      previousStatusRef.current = null;
+      return;
+    }
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = reviewStatus;
+    if (previousStatus === reviewStatus) return;
+    onStatusChange?.(reviewStatus);
+    if (previousStatus !== null && isTerminalReviewStatus(reviewStatus)) {
       onComplete?.();
     }
-  }, [reviewStatus, onComplete]);
+  }, [reviewStatus, isSelectedLatestAttempt, onComplete, onStatusChange]);
 
   const getTicket = useCallback(
     async (

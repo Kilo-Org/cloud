@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { CodeReviewStreamView } from '@/components/code-reviews/CodeReviewStreamView';
+import { shouldPollCodeReviewDetail } from '@/components/code-reviews/code-review-stream-behavior';
 import { CouncilGovernancePanel } from '@/components/code-reviews/CouncilGovernancePanel';
 import { formatTokenCount } from '@/lib/code-reviews/summary/usage-footer';
 import { getCodeReviewJobsHref } from '@/lib/code-reviews/code-review-links';
@@ -53,9 +54,21 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
     refetchInterval: query => {
       const result = query.state.data;
       if (!result?.success) return false;
-      return isInFlightReviewStatus(result.review.status) ? 5000 : false;
+      return shouldPollCodeReviewDetail(result.review.status, result.review.agent_version)
+        ? 5000
+        : false;
     },
   });
+
+  const handleStreamStatusChange = useCallback(
+    (status: string) => {
+      if (!data?.success || status === data.review.status) return;
+      void queryClient.invalidateQueries({
+        queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
+      });
+    },
+    [data, queryClient, reviewId, trpc]
+  );
 
   const retriggerMutation = useMutation(
     trpc.codeReviews.retrigger.mutationOptions({
@@ -385,6 +398,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
           reviewId={reviewId}
           attempts={data.attempts}
           onComplete={handleComplete}
+          onStatusChange={handleStreamStatusChange}
         />
       )}
     </PageContainer>

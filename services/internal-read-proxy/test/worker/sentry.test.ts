@@ -1388,6 +1388,20 @@ describe('Sentry internal read proxy', () => {
     expect(eventRelease).not.toContain('third');
   });
 
+  it('does not let a bare key ending an innocent string leak a following credential field', () => {
+    const cases = [
+      ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],
+      ['{"error":"missing api_key=","token":"my-secret-token"}', 'my-secret-token'],
+      ['{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['note="bad token:" password="hunter2"', 'hunter2'],
+      ['note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const;
+    for (const [raw, secret] of cases) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

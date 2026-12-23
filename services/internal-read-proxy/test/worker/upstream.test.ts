@@ -323,6 +323,32 @@ describe('redactSensitive', () => {
     );
   });
 
+  it('does not let a bare key ending an innocent string desynchronize subsequent credential fields', () => {
+    const cases = [
+      ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],
+      ['{"error":"missing api_key=","token":"my-secret-token"}', 'my-secret-token'],
+      ['{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['note="bad token:" password="hunter2"', 'hunter2'],
+      ['note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const;
+    for (const [raw, secret] of cases) {
+      const scrubbed = redactSensitive(raw);
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+    expect(redactSensitive('{"error":"invalid token:","password":"hunter2"}')).toBe(
+      '{"error":"invalid token:","password":"[secret]"}'
+    );
+    expect(redactSensitive('{"error":"missing api_key=","token":"my-secret-token"}')).toBe(
+      '{"error":"missing api_key=","token":"[secret]"}'
+    );
+    expect(
+      redactSensitive('{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}')
+    ).toBe('{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"[secret]\\"}"}');
+    expect(redactSensitive('note="bad token:" password="hunter2"')).toBe(
+      'note="bad token:" password=[secret]'
+    );
+  });
+
   it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {
     expect(redactSensitive('x10.0.0.1y')).toBe('x[ip]y');
     expect(redactSensitive('addr 2001:db8:1:2:3:4:5:: end')).toBe('addr [ip] end');

@@ -74,10 +74,17 @@ const { __redisState: mockRedisState } = jest.requireMock<{
 }>('@kilocode/web-shared/lib/redis');
 
 // Mock sentry logger
-const mockWarnInSentry = jest.fn();
-jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  sentryLogger: jest.fn(() => mockWarnInSentry),
-}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const warn = jest.fn();
+  return {
+    sentryLogger: jest.fn(() => warn),
+    __mockWarnInSentry: warn,
+  };
+});
+
+const { __mockWarnInSentry: mockWarnInSentry } = jest.requireMock<{
+  __mockWarnInSentry: jest.Mock;
+}>('@kilocode/web-shared/lib/utils.server');
 
 let mockRequestHeaders: Record<string, string> = {};
 

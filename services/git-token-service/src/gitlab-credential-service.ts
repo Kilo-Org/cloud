@@ -44,7 +44,7 @@ export type GitLabCredentialFence = {
   integrationId: string;
   credentialId: string;
   credentialVersion: number;
-  actor?: GitLabCredentialActor;
+  actor: GitLabCredentialActor;
   workflow?: { binding: GitLabForgeGrantBinding; ciphertext: string };
   /**
    * Set on an unenrolled STS fallback release: the final last-use update must still see no grant

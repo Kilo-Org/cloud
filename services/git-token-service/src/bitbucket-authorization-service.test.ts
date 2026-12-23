@@ -351,7 +351,7 @@ describe('BitbucketAuthorizationService', () => {
 
     database.rows = [activeRow(), activeRow()];
     await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
-      status: 'reconnect_required',
+      status: 'temporarily_unavailable',
     });
   });
 

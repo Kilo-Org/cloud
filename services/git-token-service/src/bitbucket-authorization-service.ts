@@ -321,7 +321,7 @@ export class BitbucketAuthorizationService {
       .returning({ id: platform_oauth_credentials.id });
     if (!marked) {
       const reloaded = await this.loadAuthorization(db, owner);
-      return reloaded.status === 'available' ? { status: 'reconnect_required' } : reloaded;
+      return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
     }
     return {
       status: 'available',

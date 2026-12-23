@@ -54,10 +54,10 @@ function liveOrganizationMembershipCondition(db: WorkerDb, organizationId: strin
 function liveGitLabIntegrationCondition(
   db: WorkerDb,
   integrationId: string,
-  actor?: GitLabCredentialActor
+  actor: GitLabCredentialActor
 ) {
-  const ownerCondition = actor
-    ? actor.orgId !== undefined
+  const ownerCondition =
+    actor.orgId !== undefined
       ? and(
           eq(platform_integrations.owned_by_organization_id, actor.orgId),
           isNull(platform_integrations.owned_by_user_id),
@@ -67,11 +67,7 @@ function liveGitLabIntegrationCondition(
       : and(
           eq(platform_integrations.owned_by_user_id, actor.userId),
           isNull(platform_integrations.owned_by_organization_id)
-        )
-    : or(
-        isNull(platform_integrations.owned_by_organization_id),
-        and(isNotNull(organizations.id), isNull(organizations.deleted_at))
-      );
+        );
 
   return exists(
     db
@@ -98,14 +94,10 @@ export function buildGitLabOAuthFenceConditions(db: WorkerDb, fence: GitLabCrede
     eq(platform_oauth_credentials.credential_version, fence.credentialVersion),
     isNull(platform_oauth_credentials.revoked_at),
     liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor),
+    liveUserCondition(db, fence.actor.userId),
   ];
-  if (fence.actor) {
-    conditions.push(liveUserCondition(db, fence.actor.userId));
-    if (fence.actor.orgId !== undefined) {
-      conditions.push(
-        liveOrganizationMembershipCondition(db, fence.actor.orgId, fence.actor.userId)
-      );
-    }
+  if (fence.actor.orgId !== undefined) {
+    conditions.push(liveOrganizationMembershipCondition(db, fence.actor.orgId, fence.actor.userId));
   }
   return conditions;
 }
@@ -228,33 +220,20 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
       conditions.push(liveUserCondition(db, userId));
     }
     if (unenrolled.ownerOrgId !== null) {
-      if (fence.actor?.userId !== undefined) {
-        conditions.push(
-          liveOrganizationMembershipCondition(db, unenrolled.ownerOrgId, fence.actor.userId)
-        );
-      } else {
-        conditions.push(
-          exists(
-            db
-              .select({ id: organizations.id })
-              .from(organizations)
-              .where(
-                and(eq(organizations.id, unenrolled.ownerOrgId), isNull(organizations.deleted_at))
-              )
-          )
-        );
-      }
+      conditions.push(
+        liveOrganizationMembershipCondition(db, unenrolled.ownerOrgId, fence.actor.userId)
+      );
     }
   }
   if (!workflow && !unenrolled) {
-    conditions.push(liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor));
-    if (fence.actor) {
-      conditions.push(liveUserCondition(db, fence.actor.userId));
-      if (fence.actor.orgId !== undefined) {
-        conditions.push(
-          liveOrganizationMembershipCondition(db, fence.actor.orgId, fence.actor.userId)
-        );
-      }
+    conditions.push(
+      liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor),
+      liveUserCondition(db, fence.actor.userId)
+    );
+    if (fence.actor.orgId !== undefined) {
+      conditions.push(
+        liveOrganizationMembershipCondition(db, fence.actor.orgId, fence.actor.userId)
+      );
     }
   }
   return conditions;

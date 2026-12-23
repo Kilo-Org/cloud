@@ -96,7 +96,8 @@ export type PreviewServiceScanOptions = {
   excludedPorts?: readonly number[];
   deadlineMs?: number;
   now?: () => number;
-  /** Injectable directory/link reads for deterministic concurrency tests. */
+  /** Injectable filesystem reads for deterministic concurrency tests. */
+  readFile?: (path: string) => Promise<string>;
   readdir?: (path: string) => Promise<string[]>;
   readlink?: (path: string) => Promise<string>;
 };
@@ -115,21 +116,31 @@ function safeToken(value: string | undefined): string | undefined {
   return leaf;
 }
 
-function assertNotAborted(
-  signal: AbortSignal | undefined,
-  now: () => number,
-  deadline: number
-): void {
-  if (signal?.aborted === true || now() >= deadline) throw new PreviewServiceScanTimeoutError();
+type ScanGuard = {
+  signal: AbortSignal | undefined;
+  now: () => number;
+  deadline: number;
+  isCancelled: () => boolean;
+};
+
+function isPastDeadline(guard: ScanGuard): boolean {
+  return guard.isCancelled() || guard.signal?.aborted === true || guard.now() >= guard.deadline;
+}
+
+function assertNotAborted(guard: ScanGuard): void {
+  if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
 }
 
 function withDeadline<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
   now: () => number,
-  deadline: number
+  deadline: number,
+  onTimeout?: () => void
 ): Promise<T> {
   if (signal?.aborted === true || now() >= deadline) {
+    promise.catch(() => undefined);
+    onTimeout?.();
     return Promise.reject(new PreviewServiceScanTimeoutError());
   }
   return new Promise<T>((resolve, reject) => {
@@ -142,7 +153,10 @@ function withDeadline<T>(
       action();
     };
     const onAbort = (): void => {
-      finish(() => reject(new PreviewServiceScanTimeoutError()));
+      finish(() => {
+        onTimeout?.();
+        reject(new PreviewServiceScanTimeoutError());
+      });
     };
     const timer = setTimeout(onAbort, Math.max(0, deadline - now()));
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -173,19 +187,19 @@ function parseTcpFile(text: string): ListenerSocket[] {
 
 async function readListenerSockets(
   procRoot: string,
-  signal: AbortSignal | undefined,
-  now: () => number,
-  deadline: number
+  guard: ScanGuard,
+  readFileHook: (path: string) => Promise<string>
 ): Promise<ListenerSocket[]> {
   const listeners: ListenerSocket[] = [];
   let readAnyTable = false;
   for (const name of ['tcp', 'tcp6']) {
-    assertNotAborted(signal, now, deadline);
+    assertNotAborted(guard);
     let text: string;
     try {
-      text = await readFile(join(procRoot, 'net', name), 'utf8');
+      text = await readFileHook(join(procRoot, 'net', name));
       readAnyTable = true;
     } catch {
+      if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
       continue;
     }
     listeners.push(...parseTcpFile(text));
@@ -199,9 +213,7 @@ async function readOwners(
   table: Map<number, ProcessEntry>,
   inodes: ReadonlySet<number>,
   maxProcesses: number,
-  signal: AbortSignal | undefined,
-  now: () => number,
-  deadline: number,
+  guard: ScanGuard,
   readdirHook: (path: string) => Promise<string[]>,
   readlinkHook: (path: string) => Promise<string>
 ): Promise<Map<number, ProcessEntry>> {
@@ -247,12 +259,12 @@ async function readOwners(
       const entry = candidates[index];
       if (!canImprove(entry.pid)) return;
       try {
-        assertNotAborted(signal, now, deadline);
+        assertNotAborted(guard);
         let names: string[];
         try {
           names = await readdirHook(join(procRoot, String(entry.pid), 'fd'));
         } catch {
-          if (signal?.aborted === true || now() >= deadline) {
+          if (isPastDeadline(guard)) {
             throw new PreviewServiceScanTimeoutError();
           }
           continue;
@@ -260,20 +272,21 @@ async function readOwners(
         for (let start = 0; start < names.length; start += PREVIEW_SCAN_FD_CONCURRENCY) {
           if (failure !== undefined) return;
           if (!canImprove(entry.pid)) return;
+          assertNotAborted(guard);
           const batch = names.slice(start, start + PREVIEW_SCAN_FD_CONCURRENCY);
           await Promise.all(
             batch.map(async name => {
               if (failure !== undefined || !canImprove(entry.pid)) return;
-              assertNotAborted(signal, now, deadline);
+              assertNotAborted(guard);
               await acquireLink();
               try {
                 if (failure !== undefined || !canImprove(entry.pid)) return;
-                assertNotAborted(signal, now, deadline);
+                assertNotAborted(guard);
                 let target: string;
                 try {
                   target = await readlinkHook(join(procRoot, String(entry.pid), 'fd', name));
                 } catch {
-                  if (signal?.aborted === true || now() >= deadline) {
+                  if (isPastDeadline(guard)) {
                     throw new PreviewServiceScanTimeoutError();
                   }
                   return;
@@ -303,12 +316,19 @@ async function readOwners(
   return owners;
 }
 
-async function readDirectoryLabel(procRoot: string, pid: number): Promise<string | undefined> {
+async function readDirectoryLabel(
+  procRoot: string,
+  pid: number,
+  guard: ScanGuard,
+  readlinkHook: (path: string) => Promise<string>
+): Promise<string | undefined> {
+  assertNotAborted(guard);
   try {
-    const target = await readlink(join(procRoot, String(pid), 'cwd'));
+    const target = await readlinkHook(join(procRoot, String(pid), 'cwd'));
     const leaf = basename(target);
     return SAFE_DIRECTORY.test(leaf) && leaf !== '/' ? leaf : undefined;
   } catch {
+    if (isPastDeadline(guard)) throw new PreviewServiceScanTimeoutError();
     return undefined;
   }
 }
@@ -356,65 +376,91 @@ export async function scanPreviewServices(
   const maxServices = options.maxServices ?? PREVIEW_SERVICES_MAX_COUNT;
   const maxProcesses = options.maxProcesses ?? PREVIEW_SCAN_MAX_PROCESSES;
   const excludedPorts = new Set(options.excludedPorts ?? []);
+  const readFileHook = options.readFile ?? (path => readFile(path, 'utf8'));
+  const readdirHook = options.readdir ?? (path => readdir(path));
+  const readlinkHook = options.readlink ?? (path => readlink(path));
 
-  const listeners = (await readListenerSockets(procRoot, options.signal, now, deadline)).filter(
-    listener => !excludedPorts.has(listener.port)
-  );
-  if (listeners.length === 0) return [];
-  assertNotAborted(options.signal, now, deadline);
-
-  const table = await withDeadline(readProcessTable(procRoot), options.signal, now, deadline);
-  assertNotAborted(options.signal, now, deadline);
-  const inodes = new Set(listeners.map(listener => listener.inode));
-  const owners = await readOwners(
-    procRoot,
-    table,
-    inodes,
-    maxProcesses,
-    options.signal,
+  const cancelled = { value: false };
+  const guard: ScanGuard = {
+    signal: options.signal,
     now,
     deadline,
-    options.readdir ?? (path => readdir(path)),
-    options.readlink ?? (path => readlink(path))
-  );
-  const kiloPids = new Set(
-    [...table.values()]
-      .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
-      .map(entry => entry.pid)
-  );
-  const discoverable = listeners.filter(listener => {
-    const owner = owners.get(listener.inode);
-    return owner !== undefined && !kiloPids.has(owner.pid);
-  });
-
-  const inodesByPort = new Map<number, number[]>();
-  for (const listener of discoverable) {
-    const portInodes = inodesByPort.get(listener.port);
-    if (portInodes === undefined) {
-      inodesByPort.set(listener.port, [listener.inode]);
-    } else if (!portInodes.includes(listener.inode)) {
-      portInodes.push(listener.inode);
-    }
+    isCancelled: () => cancelled.value,
+  };
+  if (isPastDeadline(guard)) {
+    cancelled.value = true;
+    throw new PreviewServiceScanTimeoutError();
   }
 
-  const services: PreviewService[] = [];
-  for (const port of [...inodesByPort.keys()].sort((left, right) => left - right)) {
-    if (services.length >= maxServices) break;
-    assertNotAborted(options.signal, now, deadline);
-    const portInodes = inodesByPort.get(port) ?? [];
-    const entry = portInodes
-      .map(inode => owners.get(inode))
-      .filter((candidate): candidate is ProcessEntry => candidate !== undefined)
-      .sort((left, right) => left.pid - right.pid)[0];
-    const name = deriveServiceName(entry);
-    const directory =
-      entry === undefined ? undefined : await readDirectoryLabel(procRoot, entry.pid);
-    services.push({
-      port,
-      name,
-      ...(directory === undefined ? {} : { description: `in ${directory}` }),
+  const scan = async (): Promise<PreviewService[]> => {
+    const listeners = (await readListenerSockets(procRoot, guard, readFileHook)).filter(
+      listener => !excludedPorts.has(listener.port)
+    );
+    if (listeners.length === 0) return [];
+    assertNotAborted(guard);
+
+    const table = await readProcessTable(procRoot, {
+      readFile: readFileHook,
+      readLink: readlinkHook,
+      readDirectory: readdirHook,
+      check: () => assertNotAborted(guard),
     });
-  }
+    assertNotAborted(guard);
+    const inodes = new Set(listeners.map(listener => listener.inode));
+    const owners = await readOwners(
+      procRoot,
+      table,
+      inodes,
+      maxProcesses,
+      guard,
+      readdirHook,
+      readlinkHook
+    );
+    const kiloPids = new Set(
+      [...table.values()]
+        .filter(entry => isKiloServerProcess(entry.argv, entry.exe))
+        .map(entry => entry.pid)
+    );
+    const discoverable = listeners.filter(listener => {
+      const owner = owners.get(listener.inode);
+      return owner !== undefined && !kiloPids.has(owner.pid);
+    });
 
-  return services;
+    const inodesByPort = new Map<number, number[]>();
+    for (const listener of discoverable) {
+      const portInodes = inodesByPort.get(listener.port);
+      if (portInodes === undefined) {
+        inodesByPort.set(listener.port, [listener.inode]);
+      } else if (!portInodes.includes(listener.inode)) {
+        portInodes.push(listener.inode);
+      }
+    }
+
+    const services: PreviewService[] = [];
+    for (const port of [...inodesByPort.keys()].sort((left, right) => left - right)) {
+      if (services.length >= maxServices) break;
+      assertNotAborted(guard);
+      const portInodes = inodesByPort.get(port) ?? [];
+      const entry = portInodes
+        .map(inode => owners.get(inode))
+        .filter((candidate): candidate is ProcessEntry => candidate !== undefined)
+        .sort((left, right) => left.pid - right.pid)[0];
+      const name = deriveServiceName(entry);
+      const directory =
+        entry === undefined
+          ? undefined
+          : await readDirectoryLabel(procRoot, entry.pid, guard, readlinkHook);
+      services.push({
+        port,
+        name,
+        ...(directory === undefined ? {} : { description: `in ${directory}` }),
+      });
+    }
+
+    return services;
+  };
+
+  return withDeadline(scan(), options.signal, now, deadline, () => {
+    cancelled.value = true;
+  });
 }

@@ -792,6 +792,71 @@ describe('Analytics Engine data plane', () => {
     });
   });
 
+  it('runs the IPv4 redaction pass at most once per dot-and-digit string and never for dot-only strings', async () => {
+    const ipv4Source = String.raw`(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])`;
+    const shortWithIp = 'client 198.51.100.7';
+    const longWithIp = `${'a'.repeat(260)} 198.51.100.8`;
+    const shortDotOnly = 'release.alpha.beta';
+    const longDotOnly = `${'b'.repeat(260)}.release`;
+    const repeated = '10.20.30.40';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [
+          { name: 'blob1', type: 'String' },
+          { name: 'blob2', type: 'String' },
+          { name: 'blob3', type: 'String' },
+          { name: 'blob4', type: 'String' },
+          { name: 'blob5', type: 'String' },
+        ],
+        data: [
+          {
+            blob1: shortWithIp,
+            blob2: longWithIp,
+            blob3: shortDotOnly,
+            blob4: longDotOnly,
+            blob5: repeated,
+          },
+          {
+            blob1: shortWithIp,
+            blob2: longWithIp,
+            blob3: shortDotOnly,
+            blob4: longDotOnly,
+            blob5: repeated,
+          },
+        ],
+      })
+    );
+
+    let ipv4Passes = 0;
+    const originalReplace = String.prototype.replace;
+    const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+      this: string,
+      search: string | RegExp,
+      replacement: string | ((...args: never[]) => string)
+    ) {
+      if (search instanceof RegExp && search.source === ipv4Source) ipv4Passes += 1;
+      return Reflect.apply(originalReplace, this, [search, replacement]) as string;
+    } as typeof String.prototype.replace);
+    try {
+      const result = await query({ sql: VALID_SQL }, fetchImpl);
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({
+        status: 'ok',
+        // Memoized cells repeat the same redacted output; >256-char cells are not memoized.
+        rows: [
+          ['client [ip]', `${'a'.repeat(260)} [ip]`, shortDotOnly, longDotOnly, '[ip]'],
+          ['client [ip]', `${'a'.repeat(260)} [ip]`, shortDotOnly, longDotOnly, '[ip]'],
+        ],
+      });
+    } finally {
+      replaceSpy.mockRestore();
+    }
+    // Three unique dot+digit strings each run one pass per uncached occurrence: the short and
+    // repeated strings hit the per-query memo on the second row, while the >256-char string
+    // bypasses the memo, and dot-only strings never invoke the IPv4 regex at all.
+    expect(ipv4Passes).toBe(4);
+  });
+
   it('rejects backslash escapes inside quoted tokens in Analytics Engine SQL', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const result = await query(

@@ -81,7 +81,6 @@ export class BoundedUtf8Writer {
 // The allowlisted datasets are for operational counters and non-secret dimensions (such as
 // model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
 // sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
-const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const MAX_REDACTION_DEPTH = 32;
 const REDACTED_SECRET = '[secret]';
 
@@ -108,14 +107,10 @@ const REDACT_MEMO_MAX_ENTRIES = 2048;
 const REDACT_MEMO_MAX_CHARS = 256;
 
 function redactAeText(text: string, memo: Map<string, string>): string {
-  if (text.length > REDACT_MEMO_MAX_CHARS) {
-    const redacted = redactSensitive(text);
-    return text.indexOf('.') === -1 ? redacted : redacted.replace(IPV4, '[ip]');
-  }
+  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
   const hit = memo.get(text);
   if (hit !== undefined) return hit;
-  const sensitive = redactSensitive(text);
-  const redacted = text.indexOf('.') === -1 ? sensitive : sensitive.replace(IPV4, '[ip]');
+  const redacted = redactSensitive(text);
   if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
   return redacted;
 }

@@ -1,6 +1,7 @@
 import { createDrizzleClient, type DrizzleClient, type pg } from '@kilocode/db/client';
 import { sql } from 'drizzle-orm';
 
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KNOWN_READ_REPLICA_COUNT,
@@ -188,14 +189,23 @@ export function classifyReplicaRow(
 type PrimaryWalSample = { sampled_at: string; flush_position_bytes: string };
 
 /** Optional cron telemetry. A failed sample must not suppress replica probes or change health. */
-export async function samplePrimaryWal(): Promise<PrimaryWalSample | null> {
+export async function samplePrimaryWal(
+  phase: 'before' | 'after'
+): Promise<PrimaryWalSample | null> {
   try {
     const { rows } = await db.execute<PrimaryWalSample>(sql`
       SELECT statement_timestamp()::text AS sampled_at,
         pg_wal_lsn_diff(pg_current_wal_flush_lsn(), '0/0')::text AS flush_position_bytes
     `);
     return rows[0] ?? null;
-  } catch {
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        type: 'db_replication_primary_sample_failed',
+        phase,
+        sqlstate: getPostgresErrorCode(error),
+      })
+    );
     return null;
   }
 }

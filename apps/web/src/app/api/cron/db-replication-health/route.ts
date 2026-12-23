@@ -28,9 +28,9 @@ export async function GET(request: Request) {
   if (refusal) return refusal;
 
   // Bracket only this cron's probes. Other callers use the health result for write backpressure.
-  const before = await samplePrimaryWal();
+  const before = await samplePrimaryWal('before');
   const report = await collectReplicationHealth();
-  const after = await samplePrimaryWal();
+  const after = await samplePrimaryWal('after');
 
   // Structured JSON → Vercel log drain → Axiom, one line per series.
   for (const replica of report.replicas) {

@@ -184,14 +184,32 @@ describe('replica WAL telemetry', () => {
     });
   });
 
-  it('drops bounds if the primary regresses, a sample fails, or the target is not a standby', async () => {
-    mockExecute.mockRejectedValueOnce(new Error('unavailable'));
-    const missing = await samplePrimaryWal();
-    expect(missing).toBeNull();
+  it('reports a failed sample by phase and SQLSTATE without exposing the query or driver error', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockExecute.mockRejectedValueOnce(
+        new Error('Failed query', {
+          cause: Object.assign(new Error('driver details'), { code: '55000' }),
+        })
+      );
+      await expect(samplePrimaryWal('after')).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          type: 'db_replication_primary_sample_failed',
+          phase: 'after',
+          sqlstate: '55000',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('drops bounds if the primary regresses, a sample fails, or the target is not a standby', () => {
     for (const metrics of [
       replicaWalMetrics(replica, after, before),
-      replicaWalMetrics(replica, missing, after),
-      replicaWalMetrics(replica, before, missing),
+      replicaWalMetrics(replica, null, after),
+      replicaWalMetrics(replica, before, null),
       replicaWalMetrics({ ...replica, in_recovery: false }, before, after),
     ]) {
       expect(metrics).toMatchObject({

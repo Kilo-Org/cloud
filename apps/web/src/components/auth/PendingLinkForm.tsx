@@ -140,9 +140,10 @@ export function PendingLinkForm({
   initialView?: PendingLinkInitialView;
 }) {
   const signOutBrowser = useBrowserSignOut();
-  const [view, setView] = useState<ViewState>(() =>
-    initialView ? resolveInitialView(initialView) : { kind: 'loading' }
-  );
+  // Use the prefetched view as-is during render so the server and the initial
+  // client render agree even when the link expires while hydrating. The effect
+  // below resolves expiry after hydration.
+  const [view, setView] = useState<ViewState>(() => initialView ?? { kind: 'loading' });
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [codeCapReached, setCodeCapReached] = useState(false);

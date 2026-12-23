@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/global
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   PendingLinkForm as PendingLinkFormComponent,
   PendingLinkInitialView,
@@ -333,6 +334,25 @@ describe('PendingLinkForm server-prefetched initialView', () => {
 
     expect(container.textContent ?? '').toContain('This request has expired');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('renders a ready initialView regardless of clock during the initial render', () => {
+    // The server renders before hydration, and the first client render must
+    // produce the same markup even if the link expires in between.
+    const html = renderToStaticMarkup(
+      createElement(PendingLinkForm, {
+        initialView: {
+          kind: 'ready',
+          summary: {
+            ...provenSummary,
+            expiresAt: new Date(Date.now() - 1000).toISOString(),
+          } as never,
+        },
+      })
+    );
+
+    expect(html).toContain('owner@example.com');
+    expect(html).not.toContain('This request has expired');
   });
 
   test('treats an expired ready initialView as expired without fetching', async () => {

@@ -1107,7 +1107,12 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
       mockedGetVercelModelEndpoints.mockResolvedValue({
         endpoints: [
-          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['us'] as const) },
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
         ],
         coldDefault: false,
       });
@@ -1138,7 +1143,12 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
       mockedGetVercelModelEndpoints.mockResolvedValue({
         endpoints: [
-          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu'] as const) },
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['eu'] as const),
+          },
         ],
         coldDefault: false,
       });

@@ -4130,7 +4130,12 @@ describe('POST /api/v1/chat/completions request handling', () => {
       );
       jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
         endpoints: [
-          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['us'] as const) },
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
         ],
         coldDefault: false,
       });
@@ -4159,7 +4164,12 @@ describe('POST /api/v1/chat/completions request handling', () => {
       );
       jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
         endpoints: [
-          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['eu'] as const) },
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['eu'] as const),
+          },
         ],
         coldDefault: false,
       });
@@ -4183,7 +4193,12 @@ describe('POST /api/v1/chat/completions request handling', () => {
       );
       jest.mocked(getCachedVercelModelEndpointsForModelWithSource).mockResolvedValue({
         endpoints: [
-          { providerId: 'openai', hasNoTraining: true, hasZdr: true, regions: new Set(['us'] as const) },
+          {
+            providerId: 'openai',
+            hasNoTraining: true,
+            hasZdr: true,
+            regions: new Set(['us'] as const),
+          },
         ],
         coldDefault: false,
       });
@@ -9374,9 +9389,8 @@ describe('auto routing with organization gateway settings', () => {
       mockedGetCachedRoutingTable.mockResolvedValue(null);
       resolveTestAliases();
       const allowed = new Set([lunaTarget]);
-      mockedGatewaySettingsIneligibleCandidates.mockImplementation(
-        async (_routing, candidateIds) =>
-          candidateIds.filter(modelId => !allowed.has(modelId))
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
       );
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
@@ -9409,9 +9423,8 @@ describe('auto routing with organization gateway settings', () => {
       mockedGetCachedRoutingTable.mockResolvedValue(null);
       resolveTestAliases();
       const allowed = new Set([lunaTarget]);
-      mockedGatewaySettingsIneligibleCandidates.mockImplementation(
-        async (_routing, candidateIds) =>
-          candidateIds.filter(modelId => !allowed.has(modelId))
+      mockedGatewaySettingsIneligibleCandidates.mockImplementation(async (_routing, candidateIds) =>
+        candidateIds.filter(modelId => !allowed.has(modelId))
       );
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/small')));

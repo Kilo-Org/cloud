@@ -196,7 +196,7 @@ describe('resolveAutoModel Auto Small', () => {
 
 describe('resolveAutoModel — kilo-auto/efficient branch', () => {
   it('uses the caller’s fallback resolver when /decide times out', async () => {
-    const resolveFallback = jest.fn(async () => 'openai/gpt-6-luna');
+    const resolveFallback = jest.fn(async (_tier: string) => 'openai/gpt-6-luna');
     const result = await resolveAutoModel(
       {
         ...baseParams,

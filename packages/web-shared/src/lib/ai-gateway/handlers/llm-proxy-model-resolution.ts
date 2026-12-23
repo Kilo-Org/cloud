@@ -512,7 +512,13 @@ async function resolveAutoModelId(
             : deniedAutoRoutingCandidates(policy, pick),
         options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
         async memo =>
-          builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick, false, memo),
+          builtInRouteDenials(
+            ctx,
+            await getGatewaySettingsRouting(),
+            async () => pick,
+            false,
+            memo
+          ),
         async () => pick
       );
       if (!pickDenied.includes(candidate)) return candidate;

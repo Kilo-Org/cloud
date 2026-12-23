@@ -1974,17 +1974,19 @@ describe('getNonChatGatewayOptions', () => {
     } = { endpoints: null, coldDefault: true }
   ) {
     jest.resetModules();
-    const getCachedVercelModelEndpointsForModelWithSource = jest.fn(async () => ({
-      endpoints: modelEndpoints.endpoints
-        ? modelEndpoints.endpoints.map(ep => ({
-            providerId: ep.providerId,
-            hasNoTraining: ep.hasNoTraining ?? true,
-            hasZdr: ep.hasZdr ?? true,
-            regions: new Set(ep.regions),
-          }))
-        : null,
-      coldDefault: modelEndpoints.coldDefault,
-    }));
+    const getCachedVercelModelEndpointsForModelWithSource = jest.fn(
+      async (_vercelModelId: string, _modelType?: string) => ({
+        endpoints: modelEndpoints.endpoints
+          ? modelEndpoints.endpoints.map(ep => ({
+              providerId: ep.providerId,
+              hasNoTraining: ep.hasNoTraining ?? true,
+              hasZdr: ep.hasZdr ?? true,
+              regions: new Set(ep.regions),
+            }))
+          : null,
+        coldDefault: modelEndpoints.coldDefault,
+      })
+    );
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelModelEndpointsForModelWithSource,

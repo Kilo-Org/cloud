@@ -578,3 +578,100 @@ describe('claudeBillingRouter.status linking availability', () => {
     expect(status.linkingAvailable).toBe(false);
   });
 });
+
+describe('claudeBillingRouter organization scope enforcement', () => {
+  async function scopedCallerFor(
+    userId: string,
+    scope:
+      | { signedOrganizationId: string }
+      | { utsSignedOrganizationId: string }
+      | { utsPersonalScopeOnly: true }
+  ) {
+    const user = await findUserById(userId);
+    if (!user) throw new Error('Missing user fixture');
+    return createCaller({
+      user,
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers(),
+      ...scope,
+    });
+  }
+
+  it.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+    'rejects personal status, sharePersonal, and remove for an organization-bound credential (%s)',
+    async scopeField => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization('Claude scope org', user.id, 0);
+      await seedConnectedPersonal(user.id);
+      await seedConnectedOrganization(org.id, user.id);
+
+      const orgCaller = await scopedCallerFor(
+        user.id,
+        scopeField === 'signedOrganizationId'
+          ? { signedOrganizationId: org.id }
+          : { utsSignedOrganizationId: org.id }
+      );
+
+      await expect(orgCaller.status({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(orgCaller.remove({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      await expect(orgCaller.sharePersonal({ organizationId: org.id })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+
+      const personalRow = await getClaudeBillingConnection({
+        kind: 'personal',
+        kiloUserId: user.id,
+      });
+      expect(personalRow?.status).toBe('connected');
+
+      await expect(orgCaller.status({ organizationId: org.id })).resolves.toMatchObject({
+        state: 'connected',
+      });
+    }
+  );
+
+  it('rejects status and remove targeting a different organization than the signed scope', async () => {
+    const user = await insertTestUser();
+    const signedOrg = await createTestOrganization('Claude signed org', user.id, 0);
+    const otherOrg = await createTestOrganization('Claude other org', user.id, 0);
+    await seedConnectedOrganization(otherOrg.id, user.id);
+
+    const orgCaller = await scopedCallerFor(user.id, { signedOrganizationId: signedOrg.id });
+
+    await expect(orgCaller.status({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(orgCaller.remove({ organizationId: otherOrg.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+  });
+
+  it('rejects organization scope for a personal-only credential while keeping personal access', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization('Claude personal-only org', user.id, 0);
+    await seedConnectedPersonal(user.id);
+    await seedConnectedOrganization(org.id, user.id);
+
+    const personalOnlyCaller = await scopedCallerFor(user.id, { utsPersonalScopeOnly: true });
+
+    await expect(personalOnlyCaller.status({ organizationId: org.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(personalOnlyCaller.status({})).resolves.toMatchObject({
+      state: 'connected',
+    });
+  });
+});

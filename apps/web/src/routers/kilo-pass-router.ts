@@ -1,5 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import type { PaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { captureException } from '@sentry/nextjs';
@@ -1513,8 +1514,13 @@ async function guardAndAbandonEffectiveScheduledChangeInvoices(params: {
   }
 }
 
+const personalKiloPassProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const kiloPassRouter = createTRPCRouter({
-  getPurchasePresentation: baseProcedure
+  getPurchasePresentation: personalKiloPassProcedure
     .input(GetPurchasePresentationInputSchema)
     .output(GetPurchasePresentationOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1526,7 +1532,7 @@ export const kiloPassRouter = createTRPCRouter({
       });
     }),
 
-  getAverageMonthlyUsageLast3Months: baseProcedure
+  getAverageMonthlyUsageLast3Months: personalKiloPassProcedure
     .output(GetAverageMonthlyUsageLast3MonthsOutputSchema)
     .query(async ({ ctx }) => {
       const now = dayjs().utc();
@@ -1568,7 +1574,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { averageMonthlyUsageUsd };
     }),
 
-  getSidebarPromoEligibility: baseProcedure
+  getSidebarPromoEligibility: personalKiloPassProcedure
     .output(SidebarPromoEligibilityOutputSchema)
     .query(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(readDb, ctx.user.id);
@@ -1577,7 +1583,7 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  getReferralRewardSummary: baseProcedure
+  getReferralRewardSummary: personalKiloPassProcedure
     .output(KiloPassReferralRewardSummaryOutputSchema)
     .query(async ({ ctx }) => {
       const [rewardRows, capRows, subscription] = await Promise.all([
@@ -1676,7 +1682,7 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  getState: baseProcedure
+  getState: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetStateOutputSchema)
     .query(async ({ ctx }) => {
@@ -1808,7 +1814,7 @@ export const kiloPassRouter = createTRPCRouter({
    * Intended for the Stripe Checkout return flow: poll until the subscription exists and
    * we've issued the initial base credits for that subscription.
    */
-  getCheckoutReturnState: baseProcedure
+  getCheckoutReturnState: personalKiloPassProcedure
     .input(z.object({ sessionId: z.string().min(1) }))
     .output(GetCheckoutReturnStateOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1871,7 +1877,7 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  activateCheckoutHosting: baseProcedure
+  activateCheckoutHosting: personalKiloPassProcedure
     .input(z.object({ sessionId: z.string().min(1) }))
     .output(ActivateCheckoutHostingOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -2233,7 +2239,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { outcome: 'activated', hostingIntent: hostingPlan };
     }),
 
-  getCustomerPortalUrl: baseProcedure
+  getCustomerPortalUrl: personalKiloPassProcedure
     .input(
       z.object({
         returnUrl: z.url().optional(),
@@ -2264,7 +2270,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { url: session.url };
     }),
 
-  cancelSubscription: baseProcedure
+  cancelSubscription: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
@@ -2374,7 +2380,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  resumeCancelledSubscription: baseProcedure
+  resumeCancelledSubscription: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
@@ -2433,7 +2439,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  resumePausedSubscription: baseProcedure
+  resumePausedSubscription: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
@@ -2479,7 +2485,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  getScheduledChange: baseProcedure
+  getScheduledChange: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetScheduledChangeOutputSchema)
     .query(async ({ ctx }) => {
@@ -2593,7 +2599,7 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  scheduleChange: baseProcedure
+  scheduleChange: personalKiloPassProcedure
     .input(ScheduleChangeInputSchema)
     .output(ScheduleChangeOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -2845,7 +2851,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
     }),
 
-  cancelScheduledChange: baseProcedure
+  cancelScheduledChange: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelScheduledChangeOutputSchema)
     .mutation(async ({ ctx }) => {
@@ -2895,7 +2901,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  getBillingHistory: baseProcedure
+  getBillingHistory: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(billingHistoryResponseSchema)
@@ -2927,7 +2933,7 @@ export const kiloPassRouter = createTRPCRouter({
       return { entries, hasMore, cursor };
     }),
 
-  getCreditHistory: baseProcedure
+  getCreditHistory: personalKiloPassProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(KiloPassCreditHistoryResponseSchema)
@@ -2973,7 +2979,7 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  createCheckoutSession: baseProcedure
+  createCheckoutSession: personalKiloPassProcedure
     .input(CreateCheckoutSessionInputSchema)
     .output(CreateCheckoutSessionOutputSchema)
     .mutation(async ({ input, ctx }) => {
@@ -3043,7 +3049,7 @@ export const kiloPassRouter = createTRPCRouter({
       });
     }),
 
-  getChurnkeyAuthHash: baseProcedure
+  getChurnkeyAuthHash: personalKiloPassProcedure
     .output(z.object({ hash: z.string(), customerId: z.string() }))
     .query(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);

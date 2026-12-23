@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { withPaymentReturnUrlCookie } from './middleware/withPaymentReturnUrlCookie';
 import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 import {
   canonicalAdminPath,
@@ -104,7 +105,7 @@ function baseProxy(request: NextRequest) {
 }
 
 export const proxy = withAdminEdgePathGuard(
-  withAuthenticatedAdminApiRoutes(withKiloEditorCookie(baseProxy))
+  withAuthenticatedAdminApiRoutes(withKiloEditorCookie(withPaymentReturnUrlCookie(baseProxy)))
 );
 
 export const config = {

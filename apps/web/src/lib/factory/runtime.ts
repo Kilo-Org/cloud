@@ -8,6 +8,7 @@ import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
 import * as factoryConfigurations from './configurations';
+import * as factoryTasks from './tasks';
 import { readFactoryContent } from './content';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { readFactoryInstructions } from './instructions';
@@ -30,6 +31,12 @@ import {
   factoryJournal,
   idempotencyRecords,
   instructionVersions,
+  taskRevisionMilestones,
+  taskRevisionUnitChecklist,
+  taskRevisionUnitConditions,
+  taskRevisionUnits,
+  taskRevisions,
+  tasks,
 } from './schema';
 import type { FactoryWorkflowDefinition } from './workflows';
 
@@ -96,6 +103,12 @@ export async function getFactoryAccess(
         union all select 1 from ${configurationProfileBindings} where false
         union all select 1 from ${configurationProfileManagedItems} where false
         union all select 1 from ${configurationProfilePublications} where false
+        union all select 1 from ${tasks} where false
+        union all select 1 from ${taskRevisions} where false
+        union all select 1 from ${taskRevisionMilestones} where false
+        union all select 1 from ${taskRevisionUnits} where false
+        union all select 1 from ${taskRevisionUnitConditions} where false
+        union all select 1 from ${taskRevisionUnitChecklist} where false
       `)
     );
     await factoryBlobStore();
@@ -232,4 +245,80 @@ export function publishFactoryConfigurationProfileForOwner(
       revisionId: input.revisionId,
     })
   );
+}
+
+export function listFactoryTasksForOwner(ownerId: string) {
+  return withFactoryDatabase(db => factoryTasks.listFactoryTasks(db, ownerId));
+}
+
+export function getFactoryTaskSummaryForOwner(ownerId: string, taskId: string) {
+  return withFactoryDatabase(db => factoryTasks.getFactoryTaskSummary(db, ownerId, taskId));
+}
+
+export function getFactoryTaskForOwner(ownerId: string, taskId: string) {
+  return withFactoryDatabase(async db =>
+    factoryTasks.getFactoryTask(db, await factoryBlobStore(), ownerId, taskId)
+  );
+}
+
+export function createFactoryTaskForOwner(
+  ownerId: string,
+  idempotencyKey: string,
+  input: factoryTasks.CreateFactoryTaskInput
+) {
+  return withFactoryDatabase(async db =>
+    factoryTasks.createFactoryTask(db, await factoryBlobStore(), {
+      ownerId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function previewFactoryTaskForOwner(
+  ownerId: string,
+  taskId: string,
+  input: factoryTasks.UpdateFactoryTaskInput
+) {
+  return withFactoryDatabase(async db =>
+    factoryTasks.previewFactoryTask(db, await factoryBlobStore(), {
+      ownerId,
+      taskId,
+      input,
+    })
+  );
+}
+
+export function reviseFactoryTaskForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: factoryTasks.UpdateFactoryTaskInput
+) {
+  return withFactoryDatabase(async db =>
+    factoryTasks.reviseFactoryTask(db, await factoryBlobStore(), {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function readFactoryTaskRevisionForOwner(
+  ownerId: string,
+  taskId: string,
+  revisionId: string
+) {
+  return withFactoryDatabase(async db =>
+    factoryTasks.readFactoryTaskRevision(db, await factoryBlobStore(), ownerId, taskId, revisionId)
+  );
+}
+
+export function readFactoryTaskJournalForOwner(
+  ownerId: string,
+  taskId: string,
+  input: { limit?: number; cursor?: string | null }
+) {
+  return withFactoryDatabase(db => readFactoryJournalPage(db, { ownerId, taskId, ...input }));
 }

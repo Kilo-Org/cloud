@@ -22,7 +22,7 @@ import { admitFactoryApiRequest } from './api-access';
 import { factoryBlobStore } from './blob';
 import type { FactoryBlobStore } from './blob-store';
 import { getFactoryBrowserAccess } from './browser-access';
-import { FACTORY_STARTER_PROMPT } from './configurations';
+import { createFactoryConfiguration, FACTORY_STARTER_PROMPT } from './configurations';
 import {
   assertFactoryContentReady,
   cleanAbandonedFactoryContent,
@@ -184,7 +184,7 @@ describe('Factory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 6 }]);
+    expect(result.rows).toEqual([{ count: 7 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -197,9 +197,10 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'instruction_versions', column_name: 'owner_id' },
       { table_name: 'journal', column_name: 'actor_kind' },
       { table_name: 'journal', column_name: 'owner_id' },
+      { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
     );
     expect(tables.rows).toEqual([
       { table_name: 'configuration_profile_bindings' },
@@ -210,28 +211,42 @@ describe('Factory storage with real PostgreSQL', () => {
       { table_name: 'configurations' },
       { table_name: 'content_versions' },
       { table_name: 'idempotency_records' },
+      { table_name: 'task_revision_milestones' },
+      { table_name: 'task_revision_unit_checklist' },
+      { table_name: 'task_revision_unit_conditions' },
+      { table_name: 'task_revision_units' },
+      { table_name: 'task_revisions' },
+      { table_name: 'tasks' },
     ]);
     const journalColumns = await client!.query<{ column_name: string }>(
-      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'revision_id', 'version') order by column_name"
+      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'revision_id', 'task_id', 'task_revision_id', 'version') order by column_name"
     );
     expect(journalColumns.rows).toEqual([
       { column_name: 'configuration_id' },
       { column_name: 'revision_id' },
+      { column_name: 'task_id' },
+      { column_name: 'task_revision_id' },
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
-      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx') order by indexname"
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
       'factory_configuration_profile_publications_revision_idx',
       'factory_configuration_revisions_prompt_content_idx',
       'factory_configuration_skills_content_idx',
       'factory_journal_configuration_cursor_idx',
+      'factory_journal_task_cursor_idx',
+      'factory_task_revisions_prompt_content_idx',
     ]);
     const journalIndex = indexes.rows.find(
       row => row.indexname === 'factory_journal_configuration_cursor_idx'
     );
     expect(journalIndex?.indexdef).toMatch(/where .*configuration_id is not null/i);
+    const taskJournalIndex = indexes.rows.find(
+      row => row.indexname === 'factory_journal_task_cursor_idx'
+    );
+    expect(taskJournalIndex?.indexdef).toMatch(/where .*task_id is not null/i);
     const currentRevisionConstraint = await client!.query<{
       condeferrable: boolean;
       condeferred: boolean;
@@ -276,6 +291,21 @@ describe('Factory storage with real PostgreSQL', () => {
     expect(workflowConstraint.rows).toHaveLength(1);
     expect(workflowConstraint.rows[0]?.definition).toMatch(
       /jsonb_typeof\(.*workflow.*\) = 'object'/i
+    );
+    const taskRevisionConstraint = await client!.query<{
+      condeferrable: boolean;
+      condeferred: boolean;
+      definition: string;
+    }>(
+      "select condeferrable, condeferred, pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'factory_tasks_current_revision_fk'"
+    );
+    expect(taskRevisionConstraint.rows).toHaveLength(1);
+    expect(taskRevisionConstraint.rows[0]).toMatchObject({
+      condeferrable: true,
+      condeferred: true,
+    });
+    expect(taskRevisionConstraint.rows[0]?.definition).toMatch(
+      /foreign key \(id, current_revision_id\) references factory\.task_revisions\(task_id, id\) deferrable initially deferred/i
     );
     await expect(
       migrateFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
@@ -3346,6 +3376,751 @@ describe('Factory storage with real PostgreSQL', () => {
     }
   });
 
+  it('drives prompt-only direct-unit and branching tasks through authenticated routes with real PostgreSQL and private Blob staging', async () => {
+    const { store } = memoryStore();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const freshOwnerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+
+      const configurationResult = await createFactoryConfiguration(db, store, {
+        ownerId: owner.id,
+        idempotencyKey: 'task-e2e-config',
+      });
+      if (configurationResult.status !== 'applied') throw new Error('Expected configuration');
+      const pin = {
+        configurationId: configurationResult.response.id,
+        configurationRevisionId: configurationResult.response.currentRevisionId,
+      };
+
+      const [profile] = await cloudDb
+        .insert(agent_environment_profiles)
+        .values({
+          owned_by_user_id: owner.id,
+          created_by_user_id: owner.id,
+          name: 'task-profile',
+        })
+        .returning({ id: agent_environment_profiles.id });
+      if (!profile) throw new Error('Expected profile');
+      await cloudDb.insert(agent_environment_profile_instructions).values({
+        profile_id: profile.id,
+        name: 'task-rule',
+        content: 'existing instruction',
+      });
+      const profilesBefore = await cloudDb
+        .select()
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.owned_by_user_id, owner.id))
+        .orderBy(asc(agent_environment_profiles.id));
+
+      const collection = await import('@/app/api/factory/tasks/route');
+      const item = await import('@/app/api/factory/tasks/[taskId]/route');
+      const previewRoute = await import('@/app/api/factory/tasks/[taskId]/preview/route');
+      const revisionRoute =
+        await import('@/app/api/factory/tasks/[taskId]/revisions/[revisionId]/route');
+      const journalRoute = await import('@/app/api/factory/tasks/[taskId]/journal/route');
+
+      type Summary = {
+        id: string;
+        version: number;
+        currentRevisionId: string;
+        configurationId: string;
+        configurationRevisionId: string;
+        machineVersion: number;
+        createdAt: string;
+        updatedAt: string;
+      };
+      type TaskRead = Summary & {
+        revisions: Array<{ id: string; version: number }>;
+        prompt: string;
+        milestones: Array<{
+          id: string;
+          plan: string | null;
+          exitCriteria: string | null;
+          outline: boolean;
+        }>;
+        units: Array<{
+          id: string;
+          milestoneId: string | null;
+          description: string;
+          state: string;
+          checklist: Array<{
+            id: string;
+            label: string;
+            done: boolean;
+            completedBy: string | null;
+            completedAt: string | null;
+          }>;
+          conditions: Array<{ condition: string; workItemId: string; state: string }>;
+        }>;
+        graph: {
+          roots: string[];
+          children: Record<string, string[]>;
+          prerequisites: Record<string, string[]>;
+          joins: string[];
+          ready: string[];
+          waiting: Record<string, unknown[]>;
+        };
+      };
+
+      const baseUrl = 'https://app.kilo.ai/api/factory/tasks';
+      const headers = (token: string, key?: string) => ({
+        authorization: `Bearer ${token}`,
+        ...(key !== undefined ? { 'idempotency-key': key } : {}),
+      });
+      const postTask = (token: string, key: string, body: unknown) =>
+        collection.POST(
+          new Request(baseUrl, {
+            method: 'POST',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+        );
+      const listTasks = (token: string) =>
+        collection.GET(new Request(baseUrl, { headers: headers(token) }));
+      const getTask = (token: string, id: string) =>
+        item.GET(new Request(`${baseUrl}/${id}`, { headers: headers(token) }), {
+          params: Promise.resolve({ taskId: id }),
+        });
+      const getRevision = (token: string, id: string, revisionId: string) =>
+        revisionRoute.GET(
+          new Request(`${baseUrl}/${id}/revisions/${revisionId}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId: id, revisionId }) }
+        );
+      const getJournal = (token: string, id: string, query = '') =>
+        journalRoute.GET(
+          new Request(`${baseUrl}/${id}/journal${query}`, { headers: headers(token) }),
+          { params: Promise.resolve({ taskId: id }) }
+        );
+      expect(previewRoute.POST).toEqual(expect.any(Function));
+
+      const promptOnlyResponse = await postTask(ownerToken, 'task-create-prompt-only', {
+        ...pin,
+        prompt: 'Prompt-only draft with no units.',
+      });
+      expect(promptOnlyResponse.status).toBe(201);
+      expect(promptOnlyResponse.headers.get('cache-control')).toBe('private, no-store');
+      expect(promptOnlyResponse.headers.get('content-type')).toBe('application/json');
+      expect(promptOnlyResponse.headers.get('x-content-type-options')).toBe('nosniff');
+      const promptOnlySummary = (await promptOnlyResponse.json()) as Summary;
+      expect(promptOnlySummary).toMatchObject({
+        version: 1,
+        machineVersion: 1,
+        ...pin,
+      });
+      const promptOnly = (await (
+        await getTask(freshOwnerToken, promptOnlySummary.id)
+      ).json()) as TaskRead;
+      expect(promptOnly).toMatchObject({
+        ...promptOnlySummary,
+        prompt: 'Prompt-only draft with no units.',
+        milestones: [],
+        units: [],
+      });
+      expect(promptOnly.revisions).toHaveLength(1);
+
+      const directResponse = await postTask(ownerToken, 'task-create-direct', {
+        ...pin,
+        prompt: 'Direct unit task with zero documents and groups.',
+        units: [
+          {
+            id: 'only',
+            description: 'Do the direct change.',
+            checklist: [{ id: 'step', label: 'Direct checklist label.', done: true }],
+          },
+        ],
+      });
+      expect(directResponse.status).toBe(201);
+      const directSummary = (await directResponse.json()) as Summary;
+      const direct = (await (await getTask(freshOwnerToken, directSummary.id)).json()) as TaskRead;
+      expect(direct.prompt).toBe('Direct unit task with zero documents and groups.');
+      expect(direct.milestones).toEqual([]);
+      expect(direct.units).toHaveLength(1);
+      expect(direct.units[0]).toMatchObject({
+        id: 'only',
+        milestoneId: null,
+        description: 'Do the direct change.',
+        state: 'pending',
+      });
+      expect(direct.units[0]?.checklist[0]).toMatchObject({
+        id: 'step',
+        label: 'Direct checklist label.',
+        done: true,
+        completedBy: owner.id,
+        completedAt: expect.any(String),
+      });
+      expect(direct.graph.roots).toEqual(['only']);
+
+      const branchingResponse = await postTask(ownerToken, 'task-create-branching', {
+        ...pin,
+        prompt: 'Branching task prompt.',
+        milestones: [
+          {
+            id: 'foundation',
+            plan: 'Foundation plan text.',
+            exitCriteria: 'Foundation exit text.',
+          },
+          { id: 'proof', outline: true },
+        ],
+        units: [
+          { id: 'A', milestoneId: 'foundation', description: 'Branch A text.' },
+          {
+            id: 'B',
+            milestoneId: 'foundation',
+            description: 'Branch B text.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+          {
+            id: 'C',
+            milestoneId: 'foundation',
+            description: 'Branch C text.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+          {
+            id: 'D',
+            milestoneId: 'proof',
+            description: 'Join D text.',
+            conditions: [
+              { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+              { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
+            ],
+          },
+        ],
+      });
+      expect(branchingResponse.status).toBe(201);
+      const branchingSummary = (await branchingResponse.json()) as Summary;
+      const branching = (await (
+        await getTask(freshOwnerToken, branchingSummary.id)
+      ).json()) as TaskRead;
+      expect(branching.milestones).toEqual([
+        {
+          id: 'foundation',
+          position: 0,
+          plan: 'Foundation plan text.',
+          exitCriteria: 'Foundation exit text.',
+          outline: false,
+        },
+        { id: 'proof', position: 1, plan: null, exitCriteria: null, outline: true },
+      ]);
+      expect(branching.units.map(unit => unit.id)).toEqual(['A', 'B', 'C', 'D']);
+      expect(branching.units.filter(unit => unit.id === 'D')).toHaveLength(1);
+      expect(branching.units[3]?.conditions).toEqual([
+        { condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' },
+        { condition: 'builtin:work_item_state', workItemId: 'C', state: 'done' },
+      ]);
+      expect(branching.graph).toMatchObject({
+        roots: ['A'],
+        children: { A: ['B', 'C'], B: ['D'], C: ['D'], D: [] },
+        prerequisites: { A: [], B: ['A'], C: ['A'], D: ['B', 'C'] },
+        joins: ['D'],
+        ready: ['A'],
+      });
+      expect(Object.keys(branching.graph.waiting).sort()).toEqual(['B', 'C', 'D']);
+
+      const branchingRevisionResponse = await getRevision(
+        freshOwnerToken,
+        branchingSummary.id,
+        branchingSummary.currentRevisionId
+      );
+      expect(branchingRevisionResponse.status).toBe(200);
+      await expect(branchingRevisionResponse.json()).resolves.toMatchObject({
+        id: branchingSummary.currentRevisionId,
+        taskId: branchingSummary.id,
+        version: 1,
+        prompt: 'Branching task prompt.',
+      });
+
+      const listResponse = await listTasks(freshOwnerToken);
+      expect(listResponse.status).toBe(200);
+      const listed = (await listResponse.json()) as { tasks: Summary[] };
+      expect(listed.tasks.map(task => task.id).sort()).toEqual(
+        [promptOnlySummary.id, directSummary.id, branchingSummary.id].sort()
+      );
+
+      const journalResponse = await getJournal(freshOwnerToken, branchingSummary.id, '?limit=100');
+      expect(journalResponse.status).toBe(200);
+      const journalBody = (await journalResponse.json()) as {
+        entries: Array<{
+          action: string;
+          taskId: string;
+          taskRevisionId: string;
+          version: number;
+          actor: { kind: string; userId?: string };
+        }>;
+        nextCursor: string | null;
+      };
+      expect(journalBody.entries).toHaveLength(1);
+      expect(journalBody.entries[0]).toMatchObject({
+        action: 'create_task',
+        taskId: branchingSummary.id,
+        taskRevisionId: branchingSummary.currentRevisionId,
+        version: 1,
+        actor: { kind: 'user', userId: owner.id },
+      });
+      const journalJson = JSON.stringify(journalBody);
+      expect(journalJson).not.toContain('Branching task prompt.');
+      expect(journalJson).not.toContain('Foundation plan text.');
+      expect(journalJson).not.toContain('Branch A text.');
+      expect(journalJson).not.toContain('content/');
+      expect(journalJson).not.toContain('https://');
+
+      const otherList = (await (await listTasks(otherToken)).json()) as { tasks: Summary[] };
+      expect(otherList.tasks).toEqual([]);
+      await expect(
+        cloudDb
+          .select()
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.owned_by_user_id, owner.id))
+          .orderBy(asc(agent_environment_profiles.id))
+      ).resolves.toEqual(profilesBefore);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('enforces task preview edit repin stale retry failed upload validation and owner isolation through authenticated routes', async () => {
+    const { objects, store } = memoryStore({
+      put: async (key, text) => {
+        objects.set(key, text);
+        if (text === 'rejected task upload') throw new Error('Blob write confirmation failed');
+      },
+    });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
+    jest.mocked(factoryBlobStore).mockResolvedValue(store);
+    try {
+      const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const ownerToken = await createDeviceToken(owner);
+      const freshOwnerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+
+      const createConfig = async (ownerId: string, key: string) => {
+        const result = await createFactoryConfiguration(db, store, {
+          ownerId,
+          idempotencyKey: key,
+        });
+        if (result.status !== 'applied') throw new Error('Expected configuration');
+        return {
+          configurationId: result.response.id,
+          configurationRevisionId: result.response.currentRevisionId,
+        };
+      };
+      const pin = await createConfig(owner.id, 'task-route-config-one');
+      const secondPin = await createConfig(owner.id, 'task-route-config-two');
+      const otherPin = await createConfig(otherOwner.id, 'task-route-config-other');
+
+      const collection = await import('@/app/api/factory/tasks/route');
+      const item = await import('@/app/api/factory/tasks/[taskId]/route');
+      const previewRoute = await import('@/app/api/factory/tasks/[taskId]/preview/route');
+      const revisionRoute =
+        await import('@/app/api/factory/tasks/[taskId]/revisions/[revisionId]/route');
+      const journalRoute = await import('@/app/api/factory/tasks/[taskId]/journal/route');
+
+      type Summary = {
+        id: string;
+        version: number;
+        currentRevisionId: string;
+        configurationId: string;
+        configurationRevisionId: string;
+        machineVersion: number;
+      };
+      type TaskRead = Summary & {
+        revisions: Array<{ id: string; version: number }>;
+        prompt: string;
+        milestones: Array<unknown>;
+        units: Array<{
+          id: string;
+          description: string;
+          milestoneId: string | null;
+          conditions: Array<{ condition: string; workItemId: string; state: string }>;
+        }>;
+        graph: unknown;
+      };
+
+      const baseUrl = 'https://app.kilo.ai/api/factory/tasks';
+      const headers = (token: string, key?: string) => ({
+        authorization: `Bearer ${token}`,
+        ...(key !== undefined ? { 'idempotency-key': key } : {}),
+      });
+      const postTask = (token: string, key: string, body: unknown) =>
+        collection.POST(
+          new Request(baseUrl, {
+            method: 'POST',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+        );
+      const listTasks = (token: string) =>
+        collection.GET(new Request(baseUrl, { headers: headers(token) }));
+      const getTask = (token: string, id: string) =>
+        item.GET(new Request(`${baseUrl}/${id}`, { headers: headers(token) }), {
+          params: Promise.resolve({ taskId: id }),
+        });
+      const patchTask = (token: string, id: string, key: string, body: unknown) =>
+        item.PATCH(
+          new Request(`${baseUrl}/${id}`, {
+            method: 'PATCH',
+            headers: { ...headers(token, key), 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ taskId: id }) }
+        );
+      const previewTask = (token: string, id: string, body: unknown) =>
+        previewRoute.POST(
+          new Request(`${baseUrl}/${id}/preview`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ taskId: id }) }
+        );
+      const getRevision = (token: string, id: string, revisionId: string) =>
+        revisionRoute.GET(
+          new Request(`${baseUrl}/${id}/revisions/${revisionId}`, {
+            headers: headers(token),
+          }),
+          { params: Promise.resolve({ taskId: id, revisionId }) }
+        );
+      const getJournal = (token: string, id: string, query = '') =>
+        journalRoute.GET(
+          new Request(`${baseUrl}/${id}/journal${query}`, { headers: headers(token) }),
+          { params: Promise.resolve({ taskId: id }) }
+        );
+
+      const taskAResponse = await postTask(ownerToken, 'task-route-create-a', {
+        ...pin,
+        prompt: 'Task A original prompt.',
+        units: [
+          { id: 'A', description: 'Task A unit text.' },
+          {
+            id: 'B',
+            description: 'Task B unit text.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+        ],
+      });
+      expect(taskAResponse.status).toBe(201);
+      const taskASummary = (await taskAResponse.json()) as Summary;
+      const taskBResponse = await postTask(ownerToken, 'task-route-create-b', {
+        ...pin,
+        prompt: 'Task B original prompt.',
+      });
+      expect(taskBResponse.status).toBe(201);
+      const taskBSummary = (await taskBResponse.json()) as Summary;
+      const originalA = (await (
+        await getTask(freshOwnerToken, taskASummary.id)
+      ).json()) as TaskRead;
+      const originalB = (await (
+        await getTask(freshOwnerToken, taskBSummary.id)
+      ).json()) as TaskRead;
+
+      const previewResponse = await previewTask(ownerToken, taskASummary.id, {
+        expectedVersion: 1,
+        prompt: 'Task A previewed prompt.',
+        units: [
+          { id: 'A', description: 'Task A previewed unit.' },
+          {
+            id: 'B',
+            description: 'Task B unit text.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+        ],
+      });
+      expect(previewResponse.status).toBe(200);
+      await expect(previewResponse.json()).resolves.toMatchObject({
+        taskId: taskASummary.id,
+        currentVersion: 1,
+        proposedVersion: 2,
+        changed: true,
+      });
+      expect(await (await getTask(freshOwnerToken, taskASummary.id)).json()).toEqual(originalA);
+      const journalAfterPreview = (await (
+        await getJournal(ownerToken, taskASummary.id, '?limit=100')
+      ).json()) as { entries: unknown[] };
+      expect(journalAfterPreview.entries).toHaveLength(1);
+
+      const editPayload = {
+        expectedVersion: 1,
+        prompt: 'Task A edit one prompt.',
+        units: [
+          { id: 'A', description: 'Task A edit one unit.' },
+          {
+            id: 'B',
+            description: 'Task B unit text.',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+        ],
+      };
+      const editOne = await patchTask(ownerToken, taskASummary.id, 'task-a-edit-one', editPayload);
+      expect(editOne.status).toBe(200);
+      const taskAEditOne = (await editOne.json()) as Summary;
+      expect(taskAEditOne).toMatchObject({ id: taskASummary.id, version: 2 });
+      const replay = await patchTask(ownerToken, taskASummary.id, 'task-a-edit-one', editPayload);
+      expect(replay.status).toBe(200);
+      await expect(replay.json()).resolves.toEqual(taskAEditOne);
+      const conflict = await patchTask(ownerToken, taskASummary.id, 'task-a-edit-one', {
+        expectedVersion: 1,
+        prompt: 'Task A conflicting retry.',
+      });
+      expect(conflict.status).toBe(409);
+      await expect(conflict.json()).resolves.toEqual({ error: 'idempotency_conflict' });
+
+      const stalePreview = await previewTask(ownerToken, taskASummary.id, {
+        expectedVersion: 1,
+        prompt: 'Stale preview prompt.',
+      });
+      expect(stalePreview.status).toBe(409);
+      await expect(stalePreview.json()).resolves.toEqual({ error: 'stale_version' });
+      const stalePatch = await patchTask(ownerToken, taskASummary.id, 'task-a-stale', {
+        expectedVersion: 1,
+        prompt: 'Stale edit prompt.',
+      });
+      expect(stalePatch.status).toBe(409);
+      await expect(stalePatch.json()).resolves.toEqual({ error: 'stale_version' });
+      const retriedEdit = await patchTask(ownerToken, taskASummary.id, 'task-a-edit-two', {
+        expectedVersion: 2,
+        prompt: 'Task A edit two prompt.',
+      });
+      expect(retriedEdit.status).toBe(200);
+      const taskAEditTwo = (await retriedEdit.json()) as Summary;
+      expect(taskAEditTwo.version).toBe(3);
+      const afterRetry = (await (
+        await getTask(freshOwnerToken, taskASummary.id)
+      ).json()) as TaskRead;
+      expect(afterRetry.units.map(unit => unit.id)).toEqual(['A', 'B']);
+      expect(afterRetry.revisions.map(entry => entry.version)).toEqual([1, 2, 3]);
+      const journalAfterRetry = (await (
+        await getJournal(ownerToken, taskASummary.id, '?limit=100')
+      ).json()) as { entries: Array<{ version: number }> };
+      expect(journalAfterRetry.entries).toHaveLength(3);
+      expect(journalAfterRetry.entries.map(entry => entry.version).sort()).toEqual([1, 2, 3]);
+
+      const repin = await patchTask(ownerToken, taskASummary.id, 'task-a-repin', {
+        expectedVersion: 3,
+        ...secondPin,
+      });
+      expect(repin.status).toBe(200);
+      const taskARepinned = (await repin.json()) as Summary;
+      expect(taskARepinned).toMatchObject({ version: 4, ...secondPin });
+      expect(await (await getTask(freshOwnerToken, taskBSummary.id)).json()).toEqual(originalB);
+      const revisionOne = await getRevision(
+        freshOwnerToken,
+        taskASummary.id,
+        taskASummary.currentRevisionId
+      );
+      await expect(revisionOne.json()).resolves.toMatchObject({
+        id: taskASummary.currentRevisionId,
+        version: 1,
+        prompt: 'Task A original prompt.',
+        ...pin,
+      });
+      const revisionThree = await getRevision(
+        freshOwnerToken,
+        taskASummary.id,
+        taskAEditTwo.currentRevisionId
+      );
+      await expect(revisionThree.json()).resolves.toMatchObject({
+        version: 3,
+        prompt: 'Task A edit two prompt.',
+        ...pin,
+      });
+      const revisionFour = await getRevision(
+        freshOwnerToken,
+        taskASummary.id,
+        taskARepinned.currentRevisionId
+      );
+      await expect(revisionFour.json()).resolves.toMatchObject({
+        version: 4,
+        prompt: 'Task A edit two prompt.',
+        ...secondPin,
+      });
+      const repinnedRead = (await (
+        await getTask(freshOwnerToken, taskASummary.id)
+      ).json()) as TaskRead;
+      expect(repinnedRead.units.map(unit => unit.id)).toEqual(['A', 'B']);
+
+      const duplicateCreate = await postTask(ownerToken, 'task-route-duplicate', {
+        ...pin,
+        prompt: 'Duplicate IDs.',
+        units: [
+          { id: 'A', description: 'One.' },
+          { id: 'A', description: 'Two.' },
+        ],
+      });
+      expect(duplicateCreate.status).toBe(400);
+      await expect(duplicateCreate.json()).resolves.toEqual({ error: 'invalid_request' });
+      const cycleCreate = await postTask(ownerToken, 'task-route-cycle', {
+        ...pin,
+        prompt: 'Cycle.',
+        units: [
+          {
+            id: 'A',
+            description: 'A',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' }],
+          },
+          {
+            id: 'B',
+            description: 'B',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'A', state: 'done' }],
+          },
+        ],
+      });
+      expect(cycleCreate.status).toBe(400);
+      await expect(cycleCreate.json()).resolves.toEqual({ error: 'invalid_request' });
+      const forwardCreate = await postTask(ownerToken, 'task-route-forward', {
+        ...pin,
+        prompt: 'Forward milestone.',
+        milestones: [{ id: 'm1' }, { id: 'm2' }],
+        units: [
+          {
+            id: 'A',
+            milestoneId: 'm1',
+            description: 'A',
+            conditions: [{ condition: 'builtin:work_item_state', workItemId: 'B', state: 'done' }],
+          },
+          { id: 'B', milestoneId: 'm2', description: 'B' },
+        ],
+      });
+      expect(forwardCreate.status).toBe(400);
+      await expect(forwardCreate.json()).resolves.toEqual({ error: 'invalid_request' });
+      const foreignTaskLink = await patchTask(ownerToken, taskASummary.id, 'task-a-foreign-task', {
+        expectedVersion: 4,
+        units: [
+          {
+            id: 'A',
+            description: 'Task A unit text.',
+            conditions: [
+              {
+                condition: 'builtin:work_item_state',
+                workItemId: 'A',
+                state: 'done',
+                taskId: taskBSummary.id,
+              },
+            ],
+          },
+        ],
+      });
+      expect(foreignTaskLink.status).toBe(400);
+      await expect(foreignTaskLink.json()).resolves.toEqual({ error: 'invalid_request' });
+      const otherOwnerPin = await postTask(ownerToken, 'task-route-other-pin', {
+        ...otherPin,
+        prompt: 'Cross-owner pin.',
+      });
+      expect(otherOwnerPin.status).toBe(400);
+      await expect(otherOwnerPin.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      const failedUpload = await patchTask(ownerToken, taskASummary.id, 'task-a-failed-upload', {
+        expectedVersion: 4,
+        prompt: 'rejected task upload',
+      });
+      expect(failedUpload.status).toBe(503);
+      await expect(failedUpload.json()).resolves.toEqual({ error: 'unavailable' });
+      const afterFailed = await getTask(freshOwnerToken, taskASummary.id);
+      await expect(afterFailed.json()).resolves.toEqual(repinnedRead);
+      expect([...objects.values()]).not.toContain('rejected task upload');
+      const pendingRows = await db
+        .select()
+        .from(contentVersions)
+        .where(and(eq(contentVersions.ownerId, owner.id), eq(contentVersions.state, 'pending')));
+      expect(pendingRows).toEqual([]);
+      const journalAfterFailed = (await (
+        await getJournal(ownerToken, taskASummary.id, '?limit=100')
+      ).json()) as { entries: unknown[] };
+      expect(journalAfterFailed.entries).toHaveLength(4);
+
+      for (const denied of [
+        await getTask(otherToken, taskASummary.id),
+        await patchTask(otherToken, taskASummary.id, 'task-a-foreign-edit', {
+          expectedVersion: 4,
+          prompt: 'Intruder prompt.',
+        }),
+        await previewTask(otherToken, taskASummary.id, {
+          expectedVersion: 4,
+          prompt: 'Intruder preview.',
+        }),
+        await getRevision(otherToken, taskASummary.id, taskASummary.currentRevisionId),
+        await getJournal(otherToken, taskASummary.id),
+      ]) {
+        expect(denied.status).toBe(404);
+        await expect(denied.json()).resolves.toEqual({ error: 'not_found' });
+      }
+      const otherList = (await (await listTasks(otherToken)).json()) as {
+        tasks: Summary[];
+      };
+      expect(otherList.tasks).toEqual([]);
+
+      const pageOne = (await (
+        await getJournal(freshOwnerToken, taskASummary.id, '?limit=2')
+      ).json()) as {
+        entries: Array<{
+          id: string;
+          version: number;
+          taskId: string;
+          taskRevisionId: string;
+          action: string;
+        }>;
+        nextCursor: string | null;
+      };
+      expect(pageOne.entries).toHaveLength(2);
+      expect(pageOne.nextCursor).toBe(pageOne.entries[1]?.id);
+      const pageTwo = (await (
+        await getJournal(ownerToken, taskASummary.id, `?limit=2&cursor=${pageOne.nextCursor}`)
+      ).json()) as typeof pageOne;
+      expect(pageTwo.entries).toHaveLength(2);
+      expect(pageTwo.nextCursor).toBeNull();
+      expect(
+        [...pageOne.entries, ...pageTwo.entries].every(
+          entry =>
+            entry.taskId === taskASummary.id &&
+            entry.taskRevisionId.length > 0 &&
+            ['create_task', 'revise_task'].includes(entry.action)
+        )
+      ).toBe(true);
+      const fullJournal = JSON.stringify([...pageOne.entries, ...pageTwo.entries]);
+      for (const secret of [
+        'Task A original prompt.',
+        'Task A edit one prompt.',
+        'Task A edit two prompt.',
+        'Task A unit text.',
+        'content/',
+        'https://',
+      ]) {
+        expect(fullJournal).not.toContain(secret);
+      }
+      const journalB = (await (
+        await getJournal(freshOwnerToken, taskBSummary.id, '?limit=100')
+      ).json()) as { entries: Array<{ id: string }> };
+      const wrongCursor = await getJournal(
+        freshOwnerToken,
+        taskASummary.id,
+        `?cursor=${journalB.entries[0]?.id ?? ''}`
+      );
+      expect(wrongCursor.status).toBe(400);
+      await expect(wrongCursor.json()).resolves.toEqual({ error: 'invalid_cursor' });
+      const invalidLimit = await getJournal(freshOwnerToken, taskASummary.id, '?limit=0');
+      expect(invalidLimit.status).toBe(400);
+      await expect(invalidLimit.json()).resolves.toEqual({ error: 'invalid_request' });
+    } finally {
+      env.restore();
+    }
+  });
+
   it('applies the documented factory_app grants with least privilege', async () => {
     const docs = readFileSync(
       path.resolve(__dirname, '../../../../..', 'docs/factory-operations.md'),
@@ -3493,6 +4268,113 @@ describe('Factory storage with real PostgreSQL', () => {
           [revisionId]
         );
         expect(skills.rows).toEqual([{ name: 'planning', content_id: skillContentId }]);
+
+        const taskContentIds = Array.from({ length: 5 }, () => randomUUID());
+        for (const taskContentId of taskContentIds) {
+          await client!.query(
+            'insert into factory.content_versions (id, owner_id, object_key) values ($1, $2, $3)',
+            [taskContentId, 'grant-owner', `content/${taskContentId}`]
+          );
+          await client!.query("update factory.content_versions set state = 'ready' where id = $1", [
+            taskContentId,
+          ]);
+        }
+        const taskId = randomUUID();
+        const taskRevisionId = randomUUID();
+        const secondTaskRevisionId = randomUUID();
+        const [taskPromptContentId, planContentId, exitContentId, unitContentId, labelContentId] =
+          taskContentIds;
+        await client!.query('begin');
+        await client!.query(
+          `insert into factory.tasks (id, owner_id, version, current_revision_id)
+           values ($1, 'grant-owner', 1, $2)`,
+          [taskId, taskRevisionId]
+        );
+        await client!.query(
+          `insert into factory.task_revisions
+             (id, task_id, version, prompt_content_id, configuration_id, configuration_revision_id)
+           values ($1, $2, 1, $3, $4, $5)`,
+          [taskRevisionId, taskId, taskPromptContentId, configurationId, revisionId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_milestones
+             (revision_id, milestone_id, position, plan_content_id, exit_criteria_content_id, outline)
+           values ($1, 'm1', 0, $2, $3, false)`,
+          [taskRevisionId, planContentId, exitContentId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_units
+             (revision_id, unit_id, milestone_id, position, description_content_id)
+           values ($1, 'A', 'm1', 0, $2), ($1, 'B', 'm1', 1, $2)`,
+          [taskRevisionId, unitContentId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_unit_conditions
+             (revision_id, unit_id, position, condition, prerequisite_unit_id, prerequisite_state)
+           values ($1, 'B', 0, 'builtin:work_item_state', 'A', 'done')`,
+          [taskRevisionId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_unit_checklist
+             (revision_id, unit_id, checklist_item_id, position, label_content_id)
+           values ($1, 'A', 'c1', 0, $2)`,
+          [taskRevisionId, labelContentId]
+        );
+        await client!.query(
+          `insert into factory.task_revisions
+             (id, task_id, version, prompt_content_id, configuration_id, configuration_revision_id)
+           values ($1, $2, 2, $3, $4, $5)`,
+          [secondTaskRevisionId, taskId, taskPromptContentId, configurationId, revisionId]
+        );
+        await client!.query(
+          `update factory.tasks
+           set version = 2, current_revision_id = $1, updated_at = now()
+           where id = $2`,
+          [secondTaskRevisionId, taskId]
+        );
+        await client!.query('commit');
+        const tasks = await client!.query(
+          'select id, version, current_revision_id from factory.tasks where owner_id = $1',
+          ['grant-owner']
+        );
+        expect(tasks.rows).toEqual([
+          { id: taskId, version: 2, current_revision_id: secondTaskRevisionId },
+        ]);
+        const taskRevisionsRows = await client!.query(
+          'select id, prompt_content_id from factory.task_revisions where task_id = $1 order by version',
+          [taskId]
+        );
+        expect(taskRevisionsRows.rows).toEqual([
+          { id: taskRevisionId, prompt_content_id: taskPromptContentId },
+          { id: secondTaskRevisionId, prompt_content_id: taskPromptContentId },
+        ]);
+        const taskMilestones = await client!.query(
+          'select milestone_id, plan_content_id from factory.task_revision_milestones where revision_id = $1',
+          [taskRevisionId]
+        );
+        expect(taskMilestones.rows).toEqual([
+          { milestone_id: 'm1', plan_content_id: planContentId },
+        ]);
+        const taskUnits = await client!.query(
+          'select unit_id, description_content_id from factory.task_revision_units where revision_id = $1 order by position',
+          [taskRevisionId]
+        );
+        expect(taskUnits.rows).toEqual([
+          { unit_id: 'A', description_content_id: unitContentId },
+          { unit_id: 'B', description_content_id: unitContentId },
+        ]);
+        const taskConditions = await client!.query(
+          'select unit_id, prerequisite_unit_id from factory.task_revision_unit_conditions where revision_id = $1',
+          [taskRevisionId]
+        );
+        expect(taskConditions.rows).toEqual([{ unit_id: 'B', prerequisite_unit_id: 'A' }]);
+        const taskChecklist = await client!.query(
+          'select checklist_item_id, label_content_id from factory.task_revision_unit_checklist where revision_id = $1',
+          [taskRevisionId]
+        );
+        expect(taskChecklist.rows).toEqual([
+          { checklist_item_id: 'c1', label_content_id: labelContentId },
+        ]);
 
         const profileId = randomUUID();
         const cloudInstructionId = randomUUID();
@@ -3646,6 +4528,57 @@ describe('Factory storage with real PostgreSQL', () => {
             'update factory.configuration_profile_publications set configuration_id = $1',
             [randomUUID()]
           )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.tasks set owner_id = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.tasks')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query('update factory.task_revisions set prompt_content_id = $1 where id = $2', [
+            skillContentId,
+            taskRevisionId,
+          ])
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.task_revisions')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            "update factory.task_revision_milestones set milestone_id = 'changed' where revision_id = $1",
+            [taskRevisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.task_revision_milestones')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            "update factory.task_revision_units set unit_id = 'changed' where revision_id = $1",
+            [taskRevisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.task_revision_units')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            "update factory.task_revision_unit_conditions set condition = 'builtin:unknown' where revision_id = $1",
+            [taskRevisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('delete from factory.task_revision_unit_conditions')
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query(
+            "update factory.task_revision_unit_checklist set checklist_item_id = 'changed' where revision_id = $1",
+            [taskRevisionId]
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('delete from factory.task_revision_unit_checklist')
         ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query('select * from factory_migrations.__drizzle_migrations')

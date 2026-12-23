@@ -20,9 +20,21 @@ runs:
         key: ${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}
         path: ./node_modules
 
-    - name: Cache pnpm store (non-Blacksmith)
+    - name: Check host RAM pnpm store
+      id: warm_store
       if: ${{ startsWith(runner.name, 'kwf-spot-') }}
-      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      shell: bash
+      run: |
+        if [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
+            echo "populated=true" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+
+    - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' }}
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: ./node_modules/.pnpm-store
         key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
@@ -33,15 +45,32 @@ runs:
       uses: ./.github/actions/pnpm-store/cleanup
 
     - name: Restore Node toolcache
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
       uses: ./.github/actions/pnpm-store/node-cache
 
     - name: Configure pnpm store
       shell: bash
+      env:
+        IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
       run: |
-        {
-          echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
-          echo "pnpm_config_fetch_retries=4"
-          echo "pnpm_config_fetch_timeout=90000"
-          echo "pnpm_config_fetch_retry_mintimeout=5000"
-          echo "pnpm_config_fetch_retry_maxtimeout=20000"
-        } >> "$GITHUB_ENV"
+        if [ "$IS_WARM_SPOT" = "true" ] && [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ] && [ -z "$(ls -A /run/kwf-warm/pnpm-store 2>/dev/null)" ]; then
+            cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/ 2>/dev/null || true
+          fi
+          {
+            echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"
+            echo "pnpm_config_package_import_method=copy"
+            echo "pnpm_config_fetch_retries=4"
+            echo "pnpm_config_fetch_timeout=90000"
+            echo "pnpm_config_fetch_retry_mintimeout=5000"
+            echo "pnpm_config_fetch_retry_maxtimeout=20000"
+          } >> "$GITHUB_ENV"
+        else
+          {
+            echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
+            echo "pnpm_config_fetch_retries=4"
+            echo "pnpm_config_fetch_timeout=90000"
+            echo "pnpm_config_fetch_retry_mintimeout=5000"
+            echo "pnpm_config_fetch_retry_maxtimeout=20000"
+          } >> "$GITHUB_ENV"
+        fi

@@ -194,18 +194,12 @@ test('fails closed on missing, duplicated, body-quoted, or malformed trailers', 
       makeCommit(`feat: change\n\n${trailer()}\n\nQuoted receipt from the body.\n`),
       'missing-trailer',
     ],
-    [
-      makeCommit(`feat: change\n\nLooks good:\n${trailer()}\n`),
-      'invalid-trailer',
-    ],
+    [makeCommit(`feat: change\n\nLooks good:\n${trailer()}\n`), 'invalid-trailer'],
     [
       makeCommit(`feat: change\n\nKwf-Verified: v1 base=${BASE_SHA} patch=0123456789ab scopes=\n`),
       'invalid-trailer',
     ],
-    [
-      makeCommit(`feat: change\n\n${trailer({ patch: 'abcdef12345' })}\n`),
-      'invalid-trailer',
-    ],
+    [makeCommit(`feat: change\n\n${trailer({ patch: 'abcdef12345' })}\n`), 'invalid-trailer'],
     [
       makeCommit(`feat: change\n\n${trailer({ scopes: ['package.json#lint', 'a,,b'] })}\n`),
       'invalid-trailer',

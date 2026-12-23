@@ -778,6 +778,61 @@ describe('useWorktreeReview hydration', () => {
     }
   });
 
+  it('batches stale verification for comments on the same source and file while review is open', async () => {
+    const sameFileComments = ['one', 'two'].map(id => ({
+      id,
+      anchor: {
+        ...anchor,
+        capture: { ...anchor.capture, revision: 3 },
+      },
+      text: `Feedback ${id}`,
+    }));
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: sameFileComments,
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    let fetches = 0;
+    mockFetchQuery = async () => {
+      fetches += 1;
+      return { status: 'not_captured' };
+    };
+    const originalRevision = snapshot.revision;
+    const originalFiles = snapshot.files;
+    snapshot.revision = 99;
+    snapshot.files = [{ path: 'src/example.ts', revision: 99 }];
+    jest.useFakeTimers();
+    try {
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+
+      expect(fetches).toBe(1);
+      expect(latest?.draft?.comments).toHaveLength(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_000);
+      });
+      expect(fetches).toBe(2);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+      expect(fetches).toBe(3);
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
+      jest.useRealTimers();
+    }
+  });
+
   it('retries an unverified stale comment without refetching on an unrelated render', async () => {
     mockLoad.mockResolvedValue({
       version: 1,

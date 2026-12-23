@@ -4,7 +4,7 @@ import type {
   WorktreeFileQuery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
-  rebaseWorktreeReviewComment,
+  rebaseWorktreeReviewCommentsForFile,
   sameWorktreeReviewCapture,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
@@ -110,6 +110,152 @@ export function isWorktreeReviewFileAbsent(
   );
 }
 
+export type WorktreeReviewVerificationFetchInput = {
+  sourceCloudAgentSessionId: string;
+  path: string;
+  revision: number;
+  scope?: WorktreeFileQuery['scope'];
+};
+
+type WorktreeReviewVerificationGroup = {
+  source: string;
+  path: string;
+  revision: number;
+  scope?: WorktreeFileQuery['scope'];
+  capture: WorktreeReviewCapture;
+  entries: Array<{ index: number; comment: WorktreeReviewComment }>;
+};
+
+export async function verifyWorktreeReviewComments({
+  comments,
+  scope,
+  snapshotForSource,
+  snapshotIndex,
+  fetchFile,
+  maxConcurrency,
+}: {
+  comments: readonly WorktreeReviewComment[];
+  scope: WorktreeReviewScope;
+  snapshotForSource: (
+    sourceCloudAgentSessionId: string
+  ) => WorktreeChangesSnapshot | null | undefined;
+  snapshotIndex?: WorktreeReviewSnapshotIndex | null;
+  fetchFile: (input: WorktreeReviewVerificationFetchInput) => Promise<GetWorktreeFileOutput>;
+  maxConcurrency?: number;
+}): Promise<WorktreeReviewVerification[]> {
+  const results: WorktreeReviewVerification[] = comments.map(() => ({ status: 'unverified' }));
+  const indexes = new Map<WorktreeChangesSnapshot, WorktreeReviewSnapshotIndex>();
+  const groups = new Map<string, WorktreeReviewVerificationGroup>();
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index];
+    if (!comment) continue;
+    const source = comment.anchor.capture.sourceCloudAgentSessionId;
+    const snapshot = snapshotForSource(source);
+    if (!snapshot) continue;
+    let snapshotFileIndex =
+      snapshotIndex && snapshotIndex.snapshot === snapshot ? snapshotIndex : indexes.get(snapshot);
+    if (!snapshotFileIndex) {
+      const created = createWorktreeReviewSnapshotIndex(snapshot);
+      if (created) indexes.set(snapshot, created);
+      snapshotFileIndex = created ?? undefined;
+    }
+    if (!snapshotFileIndex) continue;
+    const listed = findWorktreeReviewSnapshotFile(
+      snapshotFileIndex,
+      comment.anchor.path,
+      comment.anchor.capture.scope
+    );
+    if (!listed) {
+      results[index] = isWorktreeReviewFileAbsentFromIndex(comment, snapshotFileIndex)
+        ? { status: 'unapplied' }
+        : { status: 'unverified' };
+      continue;
+    }
+    const capture: WorktreeReviewCapture = {
+      ...scope,
+      sourceCloudAgentSessionId: source,
+      revision: listed.revision,
+      scope: listed.scope,
+      capturedAt: snapshot.capturedAt,
+      comparison: snapshot.comparison,
+    };
+    if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) {
+      results[index] = { status: 'applied', comment };
+      continue;
+    }
+    const key = JSON.stringify([source, listed.path, listed.revision, listed.scope ?? null]);
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        source,
+        path: listed.path,
+        revision: listed.revision,
+        scope: listed.scope,
+        capture,
+        entries: [],
+      };
+      groups.set(key, group);
+    }
+    group.entries.push({ index, comment });
+  }
+  const groupList = [...groups.values()];
+  const verifyGroup = async (group: WorktreeReviewVerificationGroup) => {
+    let fileResult: GetWorktreeFileOutput;
+    try {
+      fileResult = await fetchFile({
+        sourceCloudAgentSessionId: group.source,
+        path: group.path,
+        revision: group.revision,
+        scope: group.scope,
+      });
+    } catch {
+      return;
+    }
+    if (fileResult.status !== 'available' && fileResult.status !== 'omitted') return;
+    if (
+      fileResult.file.path !== group.path ||
+      fileResult.file.scope !== group.scope ||
+      fileResult.file.revision !== group.revision
+    )
+      return;
+    const diff = resolveWorktreeRenderedDiff(fileResult.file);
+    if (!diff) return;
+    const groupComments = group.entries.map(entry => entry.comment);
+    const rebased = rebaseWorktreeReviewCommentsForFile(
+      groupComments,
+      group.capture,
+      fileResult.file,
+      diff
+    );
+    for (let offset = 0; offset < group.entries.length; offset += 1) {
+      const entry = group.entries[offset];
+      const comment = groupComments[offset];
+      if (!entry || !comment) continue;
+      const updated = rebased[offset];
+      results[entry.index] =
+        updated && updated !== comment
+          ? { status: 'applied', comment: updated }
+          : { status: 'unapplied' };
+    }
+  };
+  const workerCount = Math.max(
+    1,
+    Math.min(groupList.length, Math.floor(maxConcurrency ?? groupList.length))
+  );
+  if (groupList.length > 0) {
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        for (let group = groupList[next]; group; group = groupList[next]) {
+          next += 1;
+          await verifyGroup(group);
+        }
+      })
+    );
+  }
+  return results;
+}
+
 export async function verifyWorktreeReviewComment({
   comment,
   scope,
@@ -127,52 +273,17 @@ export async function verifyWorktreeReviewComment({
     scope?: WorktreeFileQuery['scope'];
   }) => Promise<GetWorktreeFileOutput>;
 }): Promise<WorktreeReviewVerification> {
-  if (!snapshot) return { status: 'unverified' };
-  const source = comment.anchor.capture.sourceCloudAgentSessionId;
-  const index = snapshotIndex?.snapshot === snapshot ? snapshotIndex : null;
-  const listed = index
-    ? findWorktreeReviewSnapshotFile(index, comment.anchor.path, comment.anchor.capture.scope)
-    : snapshot.files.find(
-        file => file.path === comment.anchor.path && file.scope === comment.anchor.capture.scope
-      );
-  if (!listed) {
-    const absent = index
-      ? isWorktreeReviewFileAbsentFromIndex(comment, index)
-      : isWorktreeReviewFileAbsent(comment, snapshot);
-    return { status: absent ? 'unapplied' : 'unverified' };
-  }
-  const capture: WorktreeReviewCapture = {
-    ...scope,
-    sourceCloudAgentSessionId: source,
-    revision: listed.revision,
-    scope: listed.scope,
-    capturedAt: snapshot.capturedAt,
-    comparison: snapshot.comparison,
-  };
-  if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) {
-    return { status: 'applied', comment };
-  }
-  let fileResult: GetWorktreeFileOutput;
-  try {
-    fileResult = await fetchFile({
-      path: comment.anchor.path,
-      revision: listed.revision,
-      scope: listed.scope,
-    });
-  } catch {
-    return { status: 'unverified' };
-  }
-  if (fileResult.status !== 'available' && fileResult.status !== 'omitted') {
-    return { status: 'unverified' };
-  }
-  if (
-    fileResult.file.path !== listed.path ||
-    fileResult.file.scope !== listed.scope ||
-    fileResult.file.revision !== listed.revision
-  )
-    return { status: 'unverified' };
-  const diff = resolveWorktreeRenderedDiff(fileResult.file);
-  if (!diff) return { status: 'unverified' };
-  const rebased = rebaseWorktreeReviewComment(comment, capture, fileResult.file, diff);
-  return rebased ? { status: 'applied', comment: rebased } : { status: 'unapplied' };
+  const [result] = await verifyWorktreeReviewComments({
+    comments: [comment],
+    scope,
+    snapshotForSource: () => snapshot,
+    snapshotIndex,
+    fetchFile: input =>
+      fetchFile({
+        path: input.path,
+        revision: input.revision,
+        scope: input.scope,
+      }),
+  });
+  return result ?? { status: 'unverified' };
 }

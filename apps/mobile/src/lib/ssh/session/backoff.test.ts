@@ -35,6 +35,7 @@ describe('isRetryableReason', () => {
 describe('needsPrompt', () => {
   const hostKey = {
     requestId: 'request',
+    connectAttemptId: 'attempt',
     hostPattern: 'web-1.kilo.test',
     algorithm: 'ssh-ed25519',
     publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIOffered',

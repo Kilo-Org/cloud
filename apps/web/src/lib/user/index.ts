@@ -40,7 +40,10 @@ import {
   validHttpsImageUrl,
 } from './profile-image-url';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isBrowserSessionBindingCurrent,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { runAfterResponse } from '@/lib/after-response';
 import {
@@ -423,6 +426,15 @@ export type CreateOrUpdateUserOptions = {
    */
   forbidSsoRequiredDomain?: true;
   ssoSignup?: { organizationId: string; domain: string; proof: UtsAuthMethodObservation };
+  /**
+   * Rechecks the target account's browser-session pepper binding inside the
+   * `FOR UPDATE` linking transaction, before inserting `user_auth_provider` or
+   * advancing user authority version. Throws {@link RecoveryBindingMismatchError}
+   * when account recovery or sign-out-everywhere rotated the pepper — or when
+   * `null` is passed to signal an unbound proof that must never auto-link onto
+   * an existing account — so no provider row is durably committed.
+   */
+  expectedRecoveryBinding?: string | null;
 };
 
 /** A signup was refused because its primary domain became SSO-required inside the write. */
@@ -430,6 +442,14 @@ export class SsoRequiredDomainError extends Error {
   constructor() {
     super('Signup domain requires SSO');
     this.name = 'SsoRequiredDomainError';
+  }
+}
+
+/** An auto-link was refused because the account's session pepper rotated before the link lock. */
+export class RecoveryBindingMismatchError extends Error {
+  constructor() {
+    super('Account recovery rotated the session pepper before provider linking');
+    this.name = 'RecoveryBindingMismatchError';
   }
 }
 
@@ -1397,6 +1417,28 @@ export async function createOrUpdateUser(
         let ssoDomainUnavailable = false;
         const linkResult = await linkAccountToExistingUser(userByEmail.id, args, {
           assertAuthorized: async tx => {
+            const [locked] = await tx
+              .select({
+                id: kilocode_users.id,
+                google_user_email: kilocode_users.google_user_email,
+                blocked_at: kilocode_users.blocked_at,
+                blocked_reason: kilocode_users.blocked_reason,
+                web_session_pepper: kilocode_users.web_session_pepper,
+              })
+              .from(kilocode_users)
+              .where(eq(kilocode_users.id, userByEmail.id))
+              .limit(1);
+            if (!locked || refusesAccountSignIn(locked)) return false;
+            if (
+              options.expectedRecoveryBinding === null ||
+              (options.expectedRecoveryBinding !== undefined &&
+                !isBrowserSessionBindingCurrent(
+                  options.expectedRecoveryBinding,
+                  locked.web_session_pepper ?? null
+                ))
+            ) {
+              throw new RecoveryBindingMismatchError();
+            }
             if (options.forbidSsoRequiredDomain) {
               const domain = getLowerDomainFromEmail(userByEmail.google_user_email);
               if (!domain) {
@@ -1418,17 +1460,6 @@ export async function createOrUpdateUser(
               }
               verifiedSsoAuthority = authority;
             }
-            const [locked] = await tx
-              .select({
-                id: kilocode_users.id,
-                google_user_email: kilocode_users.google_user_email,
-                blocked_at: kilocode_users.blocked_at,
-                blocked_reason: kilocode_users.blocked_reason,
-              })
-              .from(kilocode_users)
-              .where(eq(kilocode_users.id, userByEmail.id))
-              .limit(1);
-            if (!locked || refusesAccountSignIn(locked)) return false;
             const currentProviders = await tx
               .select({
                 provider: user_auth_provider.provider,

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Ominaisuus"
       }
+    },
+    "breakdown": {
+      "title": "Yksityiskohtainen erittely",
+      "entrySubtitle": "Lajiteltava käyttötaulukko ja CSV-vienti",
+      "groupBy": "Ryhmittele",
+      "groupByNone": "Ei ryhmittelyä",
+      "tableTitle": "Käyttörivit",
+      "exportSuccess": "CSV-tiedosto viety",
+      "exportFailed": "CSV-vienti epäonnistui. Yritä uudelleen.",
+      "exportUnavailable": "Jakaminen ei ole käytettävissä tällä laitteella.",
+      "exportA11y": "Vie käyttötaulukko CSV-tiedostona",
+      "sortBy": "Lajittele sarakkeen {{column}} mukaan",
+      "sortAscending": "Lajittele sarakkeen {{column}} mukaan nousevasti",
+      "sortDescending": "Lajittele sarakkeen {{column}} mukaan laskevasti",
+      "columnDate": "Päivämäärä",
+      "columnHour": "Tunti",
+      "columnWeek": "Viikko",
+      "columnMonth": "Kuukausi",
+      "csvCost": "Kustannus (USD)",
+      "rowSummary": "{{requests}} pyyntöä · {{tokens}}",
+      "emptyTitle": "Ei käyttötietoja"
     }
   },
   "integrations": {

@@ -1344,6 +1344,97 @@ describe('Sentry internal read proxy', () => {
     ).not.toContain('tail-value');
   });
 
+  it('redacts multi-word unquoted credentials completely in event text and release versions', () => {
+    for (const [raw, leakedWords] of [
+      ['password: correct horse battery staple', ['correct', 'horse', 'battery', 'staple']],
+      ['token: alpha beta gamma, status: ok', ['alpha', 'beta', 'gamma']],
+      ['api_key=part1 part2 part3; theme=dark', ['part1', 'part2', 'part3']],
+      ['secret: first second\nnext line', ['first', 'second']],
+      ['token: [secret] leaked-suffix', ['leaked-suffix']],
+      ['token: [secret]+leaked-suffix', ['leaked-suffix']],
+      ['token: Bearer tok1 tok2 tok3', ['tok1', 'tok2', 'tok3']],
+      ['\\"password\\":\\"word1 \\\\\\"word2\\\\\\" word3\\"', ['word1', 'word2', 'word3']],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      for (const word of leakedWords) {
+        expect(scrubbed, `${raw} leaked ${word}`).not.toContain(word);
+      }
+    }
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'token: alpha beta, status: ok' }).message
+    ).toContain(', status: ok');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'secret: first second\nnext line' }).message
+    ).toContain('\nnext line');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'api_key=part1 part2; theme=dark' }).message
+    ).toContain('; theme=dark');
+
+    const releaseProjection = createSentryProjections().Release;
+    const releaseWithPassphrase = releaseProjection.parse({
+      version: 'app@1.0 password: alpha beta gamma',
+      projects: [{ slug: 'kilocode-web' }],
+    }).version;
+    expect(releaseWithPassphrase).not.toContain('alpha');
+    expect(releaseWithPassphrase).not.toContain('beta');
+    expect(releaseWithPassphrase).not.toContain('gamma');
+
+    const eventRelease = Event.parse({
+      eventID: EVENT_ID,
+      release: 'app@1.0 token=first second third',
+    }).release;
+    expect(eventRelease).not.toContain('first');
+    expect(eventRelease).not.toContain('second');
+    expect(eventRelease).not.toContain('third');
+  });
+
+  it('does not let a bare key ending an innocent string leak a following credential field', () => {
+    const cases = [
+      ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],
+      ['{"error":"missing api_key=","token":"my-secret-token"}', 'my-secret-token'],
+      ['{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['note="bad token:" password="hunter2"', 'hunter2'],
+      ['note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const;
+    for (const [raw, secret] of cases) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+    for (const [raw, secret] of [
+      ['password=";s3cr3t!"', 's3cr3t'],
+      ['password: ",s3cr3t"', 's3cr3t'],
+      ['api_key=")live-key"', 'live-key'],
+      ['secret: "\nmy-secret"', 'my-secret'],
+      ['note="bad token:" password=";s3cr3t!"', 's3cr3t'],
+      ['secret: "\nmy-secret" password: ";s3cr3t!"', 's3cr3t'],
+      ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
+      ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
+      ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+      ['{"error":"invalid \\"token\\":","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \'token\':","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \\\\\\"token\\\\\\":","password":"hunter2"}', 'hunter2'],
+      ['{"note":"{\\"error\\":\\"invalid \'token\':\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['{\\"error\\":\\"bad password=\\\\\\"hunter2\\\\\\"\\"}', 'hunter2'],
+      ['passphrase=correct horse battery staple', 'staple'],
+      ["Can't auth: password: ';s3cr3t!'", 's3cr3t'],
+      ["Can't sign in: password=';s3cr3t!'", 's3cr3t'],
+      ['token: \\"a,b\\"', 'a,b'],
+      ['Authorization: "Bearer abc,def"', 'abc,def'],
+      ['Authorization: Bearer "abc,def"', 'abc,def'],
+      ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
+      ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
+      ["\\'password\\':\\'hunter2\\'", 'hunter2'],
+      ['password:\nvalue', 'value'],
+      ['password\n: value', 'value'],
+      ["users' password: ';s3cr3t!'", 's3cr3t'],
+      ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,

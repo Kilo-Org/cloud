@@ -1,7 +1,9 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
 import {
+  AccountTypeSchema,
   CostSourceSchema,
+  type AccountType,
   type CostSource,
   type Dimension as RouterDimension,
   type Granularity,
@@ -31,6 +33,20 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
 export type Dimension = Exclude<RouterDimension, 'autoModel' | 'inferenceProvider'>;
 
 export type MetricKey = Metric;
+
+/** Which accounts organization-wide usage covers. */
+export type AccountFilter = 'all' | AccountType;
+
+export const ACCOUNT_FILTER_LABELS: Record<AccountFilter, string> = {
+  all: 'All Accounts',
+  people: 'People Only',
+  bots: 'Bots Only',
+};
+
+export function parseAccountFilter(value: string | null): AccountFilter {
+  const parsed = AccountTypeSchema.safeParse(value);
+  return parsed.success ? parsed.data : 'all';
+}
 
 export type FilterDirection = 'include' | 'exclude';
 

@@ -43,6 +43,7 @@ vi.mock('../services/session-creation-fence', () => ({
 }));
 
 import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
@@ -447,7 +448,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('pushes on first claim and never again', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -458,7 +459,7 @@ describe('SessionIngestDO session-ready push', () => {
     });
 
     // Re-claims (CLI reconnect, UserConnectionDO eviction) must not re-push.
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push', 'My title');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -467,7 +468,7 @@ describe('SessionIngestDO session-ready push', () => {
   it('forwards an undefined title when none is supplied', async () => {
     const { durableObject, sendSessionReadyNotification, settle } = makeHarness();
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_push');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_push');
     await settle();
 
     expect(sendSessionReadyNotification).toHaveBeenCalledTimes(1);
@@ -482,7 +483,7 @@ describe('SessionIngestDO session-ready push', () => {
     const { durableObject, sendSessionReadyNotification, rows, settle } = makeHarness();
     rows.set('deleted', { value: 'true' });
 
-    durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
+    await durableObject.claimSessionReadyPush('usr_push', 'ses_gone');
     await settle();
 
     expect(sendSessionReadyNotification).not.toHaveBeenCalled();
@@ -4739,5 +4740,129 @@ describe('SessionIngestDO clone primitives', () => {
     expect(harness.items).toHaveLength(0);
     expect(harness.deleteObject).toHaveBeenCalledWith(['items/stored']);
     expect([...harness.meta.keys()]).toEqual(['deleted']);
+  });
+});
+
+describe('SessionIngestDO lazy migration', () => {
+  function createLazyDb() {
+    const meta = new Map<string, string | null>();
+    const db = {
+      values: () => [],
+      all: () => [],
+      select: () => {
+        const chain = {
+          from: () => chain,
+          where: () => chain,
+          get: () => undefined,
+        };
+        return chain;
+      },
+      insert: vi.fn(() => ({
+        values: (values: { key?: string; value?: string | null }) => ({
+          onConflictDoUpdate: vi.fn(() => ({
+            run: vi.fn(() => {
+              if (values.key !== undefined) meta.set(values.key, values.value ?? null);
+            }),
+          })),
+          onConflictDoNothing: vi.fn(() => ({ run: vi.fn() })),
+        }),
+      })),
+      delete: vi.fn(() => ({
+        where: vi.fn(() => ({
+          run: vi.fn(),
+          returning: vi.fn(() => ({ all: vi.fn(() => []) })),
+        })),
+      })),
+      meta,
+    };
+    return db;
+  }
+
+  function createLazyState() {
+    return {
+      id: { name: undefined },
+      storage: {
+        setAlarm: vi.fn(async () => undefined),
+        transactionSync: (fn: () => unknown) => fn(),
+      },
+      waitUntil: vi.fn(),
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+  }
+
+  it('coalesces concurrent writes onto one in-flight migration and retries after a rejected migration', async () => {
+    const db = createLazyDb();
+    drizzleMocks.db = db;
+    drizzleMocks.migrate.mockReset();
+    const pending = Promise.withResolvers<void>();
+    drizzleMocks.migrate.mockImplementationOnce(() => pending.promise);
+    const env = { SESSION_INGEST_R2: { delete: vi.fn() } } as never;
+    try {
+      const instance = new SessionIngestDO(createLazyState(), env);
+      const writes = [
+        instance.fencePersonalDiffForOrganization(),
+        instance.fencePersonalDiffForOrganization(),
+        instance.fencePersonalDiffForOrganization(),
+      ];
+
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      pending.resolve();
+      await expect(Promise.all(writes)).resolves.toEqual([undefined, undefined, undefined]);
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      expect(db.meta.get('personalDiffOrganizationFence')).toBe('true');
+
+      const retryDb = createLazyDb();
+      drizzleMocks.db = retryDb;
+      drizzleMocks.migrate.mockImplementationOnce(() =>
+        Promise.reject(new Error('migration failed'))
+      );
+      const retryInstance = new SessionIngestDO(createLazyState(), env);
+      await expect(retryInstance.fencePersonalDiffForOrganization()).rejects.toThrow(
+        'migration failed'
+      );
+      expect(retryDb.meta.has('personalDiffOrganizationFence')).toBe(false);
+
+      await expect(retryInstance.fencePersonalDiffForOrganization()).resolves.toBeUndefined();
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(3);
+      expect(retryDb.meta.get('personalDiffOrganizationFence')).toBe('true');
+    } finally {
+      drizzleMocks.migrate.mockReset();
+    }
+  });
+
+  it('re-checks committed retirement after a lazy migration await', async () => {
+    const db = createLazyDb();
+    drizzleMocks.db = db;
+    drizzleMocks.migrate.mockReset();
+    const pending = Promise.withResolvers<void>();
+    drizzleMocks.migrate.mockImplementationOnce(() => pending.promise);
+    const retirement = vi.mocked(readCommittedSessionRetirement);
+    retirement.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      const deleteObject = vi.fn(async () => {});
+      const instance = new SessionIngestDO(createLazyState(), {
+        SESSION_INGEST_R2: { delete: deleteObject },
+      } as never);
+      const ingest = instance.ingest(
+        [{ type: 'session', data: { title: 'Review remark' } }],
+        'usr_lazy_retire',
+        'ses_lazy_retire',
+        1,
+        1,
+        { session: 'items/lazy-retire' }
+      );
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+
+      expect(drizzleMocks.migrate).toHaveBeenCalledTimes(1);
+      pending.resolve();
+      await expect(ingest).resolves.toEqual({ accepted: false, reason: 'deleted', changes: [] });
+      expect(deleteObject).toHaveBeenCalledWith(['items/lazy-retire']);
+      expect(db.meta.get('deleted')).toBe('true');
+      expect(retirement).toHaveBeenCalledTimes(2);
+    } finally {
+      retirement.mockReset();
+      retirement.mockImplementation(async () => false);
+      drizzleMocks.migrate.mockReset();
+    }
   });
 });

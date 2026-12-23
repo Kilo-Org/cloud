@@ -13,13 +13,11 @@ import { cn } from '@/lib/utils';
  * field and an outlined button paint — because `border` is the hairline between
  * two stacked neighbours (9% ink light, 7% white dark) and at chip size it read
  * as no edge at all; the selected one keeps
- * the row's neutral `secondary` surface and paints the stronger 1 dp
- * `muted-foreground` ring over the same edge. Its label stays in the default
- * `foreground` ink. The fill alone separates from the page by only 1.1:1 light
- * and 1.2:1 dark, while the ring clears 5.1:1 light and 5.3:1 dark against the
- * page and 4.6:1 / 4.5:1 against the selected fill. Both are muted neutrals, so
- * the brand `primary` ink and fill stay with the page's primary action instead
- * of repeating on every chip row.
+ * the theme's `selection` fill and `selection-foreground` ink, the same pair
+ * an in-page tab pill uses so the active option is unmistakable in both light
+ * and dark schemes. The neutral `secondary` fill sat only 1.1:1 off the light
+ * page, so a selected chip read as unselected; the `selection` fill clears the
+ * WCAG selected-state contrast and its ink stays readable on top of it.
  *
  * `size` stays pinned to `sm` (its 36pt frame plus `COMPACT_BUTTON_HIT_SLOP`)
  * and the caller owns the entry's role; the caller's `accessibilityState` is
@@ -38,19 +36,19 @@ export function FilterChip({
   return (
     <Button
       {...props}
-      variant={selected ? 'secondary' : 'ghost'}
+      variant="ghost"
       size="sm"
-      className={className}
+      className={cn(selected && 'bg-selection', className)}
       accessibilityState={{ ...accessibilityState, selected }}
     >
       <View
         pointerEvents="none"
         className={cn(
           'absolute inset-0 rounded-md border',
-          selected ? 'border-muted-foreground' : 'border-input'
+          selected ? 'border-selection' : 'border-input'
         )}
       />
-      <Text>{label}</Text>
+      <Text className={selected ? 'text-selection-foreground' : undefined}>{label}</Text>
     </Button>
   );
 }

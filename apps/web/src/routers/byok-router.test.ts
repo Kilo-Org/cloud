@@ -1907,9 +1907,36 @@ describe('BYOK Router', () => {
 
       const details = await caller.byok.listModelDetails({ catalogMode: true });
       expect(details['zai-coding']).toEqual([
-        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false },
-        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false },
+        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false, keyTest: 'supported' },
+        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false, keyTest: 'default' },
       ]);
+    });
+
+    test('tests a key with the upstream model that serves the chosen catalog id', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({
+        provider_id: 'zai-coding',
+        api_key: 'zai-key',
+        serve_catalog_models: true,
+      });
+      const fakeKms = globalThis.fetch;
+      const models: unknown[] = [];
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (String(input).startsWith('https://')) models.push(JSON.parse(String(init?.body)).model);
+        return new Response('{}', { status: 400 });
+      });
+      try {
+        for (const modelId of ['z-ai/glm-4.7', 'zai-coding/glm-4.7', undefined]) {
+          await caller.byok.testApiKey({ id: key.id, modelId });
+        }
+        await expect(
+          caller.byok.testApiKey({ id: key.id, modelId: 'z-ai/glm-unmapped' })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      expect(models).toEqual(['glm-4.7', 'glm-4.7', 'glm-5.2']);
     });
 
     test('stores catalog mode in the key settings', async () => {
@@ -2211,7 +2238,74 @@ describe('BYOK Router', () => {
   });
 
   describe('gateway keys', () => {
-    function chatCompletionResponse() {
+    type Metadata = Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>;
+    const text = { output_modalities: ['text'] };
+    const endpoint = (provider_name: string, price: string) => ({
+      provider_name,
+      pricing: { prompt: price, completion: price },
+    });
+
+    beforeEach(() => {
+      const openRouterMetadata: Metadata = {
+        'openai/gpt-5.4-nano': {
+          id: 'openai/gpt-5.4-nano',
+          name: 'GPT-5.4 Nano',
+          architecture: text,
+          endpoints: [endpoint('OpenAI', '0.1')],
+        },
+        'z-ai/glm-fixture': {
+          id: 'z-ai/glm-fixture',
+          name: 'GLM Fixture',
+          architecture: text,
+          endpoints: [endpoint('Z.AI', '0.5')],
+        },
+        'minimax/minimax-fixture': {
+          id: 'minimax/minimax-fixture',
+          name: 'MiniMax Fixture',
+          architecture: text,
+          endpoints: [endpoint('Minimax', '0.5')],
+        },
+        'acme/image-fixture': {
+          id: 'acme/image-fixture',
+          name: 'Image Fixture',
+          architecture: { output_modalities: ['image'] },
+          endpoints: [endpoint('Acme', '0.01')],
+        },
+      };
+      const vercelMetadata: Metadata = {
+        'openai/gpt-5.4-nano': {
+          id: 'openai/gpt-5.4-nano',
+          name: 'GPT-5.4 Nano',
+          type: 'language',
+          endpoints: [endpoint('openai', '0.1')],
+        },
+        'zai/glm-fixture': {
+          id: 'zai/glm-fixture',
+          name: 'GLM Fixture',
+          type: 'language',
+          endpoints: [endpoint('zai', '0.5'), endpoint('fireworks', '0.4')],
+        },
+        'minimax/minimax-fixture': {
+          id: 'minimax/minimax-fixture',
+          name: 'MiniMax Fixture',
+          type: 'language',
+          endpoints: [endpoint('minimax', '0.5')],
+        },
+      };
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(openRouterMetadata);
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(vercelMetadata);
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(Object.keys(vercelMetadata)));
+    });
+
+    afterEach(() => {
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+      jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
+    });
+
+    function chatCompletionResponse(finishReason = 'stop') {
       return new Response(
         JSON.stringify({
           id: 'gen-1',
@@ -2219,7 +2313,11 @@ describe('BYOK Router', () => {
           created: 0,
           model: 'openai/gpt-5.4-nano',
           choices: [
-            { index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' },
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'hi' },
+              finish_reason: finishReason,
+            },
           ],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
         }),
@@ -2357,6 +2455,141 @@ describe('BYOK Router', () => {
         fetchSpy.mockRestore();
       }
       await expect(caller.byok.list({})).resolves.toEqual([]);
+    });
+
+    /** Runs `test` with every upstream answering `respond`, and returns the upstream requests. */
+    async function upstreamCallsOf(
+      test: () => Promise<unknown>,
+      respond: () => Response = chatCompletionResponse
+    ) {
+      const fakeKms = globalThis.fetch;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) =>
+          isFakeByokKmsRequest(input) ? fakeKms(input, init) : respond()
+        );
+      try {
+        await test();
+        return fetchSpy.mock.calls.filter(
+          ([input]) => !isFakeByokKmsRequest(input) && String(input).startsWith('https://')
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }
+
+    test('tests an OpenRouter key with the chosen model under its OpenRouter id', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({ provider_id: 'openrouter', api_key: 'or-key' });
+
+      const calls = await upstreamCallsOf(() =>
+        expect(
+          caller.byok.testApiKey({ id: key.id, modelId: 'z-ai/glm-fixture' })
+        ).resolves.toMatchObject({ outcome: 'ok' })
+      );
+
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ model: 'z-ai/glm-fixture' });
+    });
+
+    test.each([
+      ['zai', 'z-ai/glm-fixture', 'zai/glm-fixture'],
+      ['zai', undefined, 'zai/glm-fixture'],
+      ['vercel-ai-gateway', 'z-ai/glm-fixture', 'zai/glm-fixture'],
+      ['vercel-ai-gateway', undefined, 'openai/gpt-5.4-nano'],
+    ] as const)(
+      'tests a %s key through Vercel with model %s under its Vercel id',
+      async (provider_id, modelId, vercelModelId) => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        installServerSecretRead(async (name, fallback) =>
+          name === 'AI_GATEWAY_PROVIDER_API_KEY' ? 'platform-key' : fallback
+        );
+        try {
+          const calls = await upstreamCallsOf(
+            () => caller.byok.testUnsavedApiKey({ provider_id, api_key: 'key', modelId }),
+            () => Response.json({ balance: '1', total_used: '0' })
+          );
+          const modelIds = calls.flatMap(
+            ([, init]) => new Headers(init?.headers).get('ai-language-model-id') ?? []
+          );
+          expect(new Set(modelIds)).toEqual(new Set([vercelModelId]));
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+        }
+      }
+    );
+
+    test('tests a direct provider key with the upstream id of the chosen model', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const calls = await upstreamCallsOf(() =>
+        expect(
+          caller.byok.testUnsavedApiKey({
+            provider_id: 'byteplus-coding',
+            api_key: 'byteplus-key',
+            modelId: 'byteplus-coding/glm-5.2',
+          })
+        ).resolves.toMatchObject({ outcome: 'ok', provider: 'byteplus-coding' })
+      );
+      expect(calls).toHaveLength(1);
+      expect(String(calls[0][0])).toContain('bytepluses.com');
+      expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ model: 'glm-5.2' });
+    });
+
+    test.each([
+      ['openrouter', 'acme/unknown'],
+      ['openrouter', 'acme/image-fixture'],
+      ['zai', 'minimax/minimax-fixture'],
+      ['zai', 'zai/glm-fixture'],
+      ['byteplus-coding', 'glm-5.2'],
+      ['byteplus-coding', 'z-ai/glm-fixture'],
+    ] as const)(
+      'rejects a %s key test with %s without calling the provider',
+      async (provider_id, modelId) => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const key = await caller.byok.create({ provider_id, api_key: 'stored-key' });
+        const calls = await upstreamCallsOf(async () => {
+          await expect(caller.byok.testApiKey({ id: key.id, modelId })).rejects.toMatchObject({
+            code: 'BAD_REQUEST',
+            message: expect.stringContaining(`cannot be tested with ${modelId}`),
+          });
+          await expect(
+            caller.byok.testUnsavedApiKey({ provider_id, api_key: 'unsaved-key', modelId })
+          ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        });
+        expect(calls).toEqual([]);
+      }
+    );
+
+    test('tells apart a provider without models from models that do not load', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const calls = await upstreamCallsOf(async () => {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'cohere', api_key: 'key' })
+        ).resolves.toMatchObject({
+          outcome: 'failed',
+          detail: 'no model is available to test keys of this provider.',
+        });
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'cohere', api_key: 'key' })
+        ).resolves.toMatchObject({
+          outcome: 'failed',
+          detail: 'the models of this provider could not be loaded. Try again later.',
+        });
+      });
+      expect(calls).toEqual([]);
+    });
+
+    test('accepts a key when the model runs out of output tokens', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await upstreamCallsOf(
+        () =>
+          expect(
+            caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'key' })
+          ).resolves.toMatchObject({ outcome: 'ok' }),
+        () => chatCompletionResponse('length')
+      );
     });
 
     test('tests an unsaved organization key only for roles that manage keys', async () => {
@@ -2529,12 +2762,18 @@ describe('BYOK Router', () => {
         );
         const details = await caller.byok.listModelDetails({ catalogMode: false });
         expect(details.anthropic).toEqual([
-          { id: 'anthropic/claude-fixture', name: 'Claude Fixture', costTracking: true },
+          {
+            id: 'anthropic/claude-fixture',
+            name: 'Claude Fixture',
+            costTracking: true,
+            keyTest: 'default',
+          },
         ]);
         expect(details['byteplus-coding']).toContainEqual({
           id: 'byteplus-coding/dola-seed-2.0-lite',
           name: 'Dola-Seed-2.0-Lite',
           costTracking: false,
+          keyTest: 'supported',
         });
       } finally {
         await db.delete(ai_gateway_metadata_cache).where(
@@ -2645,6 +2884,18 @@ describe('BYOK Router', () => {
         expect(result.openai).toContain(embeddingEntry);
         expect(result.openai).not.toContain(systemOneEntry);
         expect(result.openai).not.toContain(transcriptionEntry);
+      });
+
+      test('does not offer them for key tests', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const details = await caller.byok.listModelDetails({ catalogMode: false });
+
+        const testable = [...details.openrouter, ...details['vercel-ai-gateway']].filter(
+          model => model.keyTest
+        );
+        for (const { id } of [systemOne, systemOneOpen, embedding, transcription]) {
+          expect(testable.map(model => model.id)).not.toContain(id);
+        }
       });
 
       test('skips free models and aliases', async () => {

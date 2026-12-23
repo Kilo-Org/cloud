@@ -67,7 +67,6 @@ import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
   type UserByokProviderId,
-  UserByokTestModels,
   getVercelUserByokProviderIdForEndpoint,
   VercelUserByokInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -114,6 +113,18 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { connectionModels } from '@/lib/byok/connection-models';
+import {
+  directKeyTestTraits,
+  gatewayKeyTestTraits,
+  markKeyTestModels,
+  type KeyTestCandidate,
+  type KeyTestTraits,
+} from '@/lib/byok/key-test-model';
+import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
+import type {
+  DirectByokModel,
+  DirectByokProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import {
   createAiSdkProvider,
@@ -121,6 +132,9 @@ import {
   directByokEstimatePricing,
   findDirectByokProvider,
   formatDirectByokModelId,
+  getDirectByokModel,
+  getDirectByokModelChatApis,
+  getDirectByokUpstreamModelId,
   listCatalogModelsOfProvider,
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -539,27 +553,62 @@ function modelLabels(providers: ModelsByProvider) {
   );
 }
 
+/** Key tests call direct providers over Chat Completions (`createAiSdkProvider`). */
+function canTestDirectModel(provider: DirectByokProvider, model: DirectByokModel) {
+  return getDirectByokModelChatApis(provider, model).includes('chat_completions');
+}
+
+async function listDirectModels(
+  provider: DirectByokProvider,
+  entries: ReadonlyArray<{ id: string; name: string; model: DirectByokModel }>
+): Promise<ByokModel[]> {
+  const recommended = new Set(await getPreferredModels());
+  return markKeyTestModels(
+    entries
+      .map(({ id, name, model }) => ({
+        id,
+        name,
+        costTracking: !!directByokEstimatePricing(provider.id, model),
+        test: canTestDirectModel(provider, model)
+          ? directKeyTestTraits(model, recommended.has(model.catalog_model_id ?? ''))
+          : undefined,
+      }))
+      .sort(compareModels)
+  );
+}
+
 async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: ModelsByProvider = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
     const entries = await listCatalogModelsOfProvider(provider);
     if (entries.length === 0) continue;
-    result[provider.id] = entries
-      .map(({ catalogModelId, model }) => {
-        const name = openRouterModelMetadata[catalogModelId]?.name ?? model.name;
-        return {
-          id: catalogModelId,
-          name,
-          costTracking: !!directByokEstimatePricing(provider.id, model),
-        };
-      })
-      .sort(compareModels);
+    result[provider.id] = await listDirectModels(
+      provider,
+      entries.map(({ catalogModelId, model }) => ({
+        id: catalogModelId,
+        name: openRouterModelMetadata[catalogModelId]?.name ?? model.name,
+        model,
+      }))
+    );
   }
   return result;
 }
 
-async function fetchSupportedModels(): Promise<ModelsByProvider> {
+/** The models a direct provider serves under its own prefixed ids. */
+async function fetchDirectModels(provider: DirectByokProvider): Promise<ByokModel[]> {
+  const models = await provider.models();
+  return listDirectModels(
+    provider,
+    models.map(model => ({
+      id: formatDirectByokModelId(provider, model),
+      name: model.name,
+      model,
+    }))
+  );
+}
+
+async function readGatewayModelMetadata() {
   const [vercelModelMetadata, openRouterModelMetadata] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getOpenRouterModelsMetadataFromDatabase(),
@@ -579,26 +628,54 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
     );
   }
 
-  const result: ModelsByProvider = {};
+  return { vercelModelMetadata, openRouterModelMetadata };
+}
+
+type GatewayModelMetadata = Awaited<ReturnType<typeof readGatewayModelMetadata>>;
+
+/** The chat models of gateway keys and of provider keys sent through Vercel. */
+async function fetchGatewayChatModels({
+  vercelModelMetadata,
+  openRouterModelMetadata,
+}: GatewayModelMetadata): Promise<ModelsByProvider> {
+  const recommended = new Set(await getPreferredModels());
+  const candidates: Record<string, KeyTestCandidate[]> = {};
 
   // OpenRouter and Vercel report costs, including for provider keys routed through Vercel.
-  const addSupportedModel = (providerId: string, { id, name }: { id: string; name: string }) => {
-    if (!result[providerId]) result[providerId] = [];
-    result[providerId].push({ id, name, costTracking: true });
+  const addSupportedModel = (
+    providerId: string,
+    { id, name }: { id: string; name: string },
+    test: KeyTestTraits | undefined
+  ) => {
+    (candidates[providerId] ??= []).push({ id, name, costTracking: true, test });
   };
 
   const addGatewayModel = async (model: { id: string; name: string }) => {
-    for (const providerId of await getModelGatewayUserByokProviders(model.id)) {
-      addSupportedModel(providerId, model);
-    }
     const vercelModel = vercelModelMetadata[await mapModelIdToVercel(model.id)];
+    for (const providerId of await getModelGatewayUserByokProviders(model.id)) {
+      const served = providerId === 'openrouter' ? openRouterModelMetadata[model.id] : vercelModel;
+      const test =
+        served &&
+        gatewayKeyTestTraits(served, {
+          modelId: model.id,
+          endpoints: served.endpoints,
+          recommended: recommended.has(model.id),
+        });
+      addSupportedModel(providerId, model, test);
+    }
     if (vercelModel?.type !== 'language') return;
-    for (const endpoint of vercelModel.endpoints) {
-      const providerId = getVercelUserByokProviderIdForEndpoint(
-        endpoint.provider_name ?? endpoint.tag
-      );
+    const endpointsByProvider = Map.groupBy(vercelModel.endpoints, endpoint =>
+      getVercelUserByokProviderIdForEndpoint(endpoint.provider_name ?? endpoint.tag)
+    );
+    for (const [providerId, endpoints] of endpointsByProvider) {
       if (!providerId) continue;
-      addSupportedModel(providerId, model);
+      // Kilo recommends the most capable model of a vendor, so its cheapest one tests a key faster.
+      const test = gatewayKeyTestTraits(vercelModel, {
+        modelId: model.id,
+        endpoints,
+        recommended: false,
+      });
+      addSupportedModel(providerId, model, test);
     }
   };
 
@@ -622,6 +699,23 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
     await addGatewayModel({ id: vercelOnlyModel.id, name: vercelOnlyModel.name });
   }
 
+  return Object.fromEntries(
+    Object.entries(candidates).map(([providerId, models]) => [
+      providerId,
+      markKeyTestModels(models.sort(compareModels)),
+    ])
+  );
+}
+
+async function fetchSupportedModels(): Promise<ModelsByProvider> {
+  const metadata = await readGatewayModelMetadata();
+  const { vercelModelMetadata, openRouterModelMetadata } = metadata;
+  const result = await fetchGatewayChatModels(metadata);
+
+  const addSupportedModel = (providerId: string, { id, name }: { id: string; name: string }) => {
+    (result[providerId] ??= []).push({ id, name, costTracking: true });
+  };
+
   // Embeddings and System One use the OpenRouter key, the Vercel AI Gateway key, and provider keys
   // sent through Vercel, but only for OpenRouter catalog ids Vercel serves under the mapped id.
   // Direct BYOK keys never serve them. Transcriptions use only the OpenRouter key.
@@ -643,7 +737,7 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
       if (providerId) addSupportedModel(providerId, labelled);
     }
   };
-  for (const modelId of systemOneModelIds) {
+  for (const modelId of getSystemOneModelIds(openRouterModelMetadata)) {
     if (modelId.startsWith('~')) continue;
     const model = openRouterModelMetadata[modelId];
     await addNonChatModel(
@@ -660,13 +754,8 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   }
 
   for (const provider of DIRECT_BYOK_PROVIDERS) {
-    const models = await provider.models();
-    if (models.length === 0) continue;
-    result[provider.id] = models.map(model => ({
-      id: formatDirectByokModelId(provider, model),
-      name: model.name,
-      costTracking: !!directByokEstimatePricing(provider.id, model),
-    }));
+    const models = await fetchDirectModels(provider);
+    if (models.length > 0) result[provider.id] = models;
   }
 
   for (const models of Object.values(result)) {
@@ -676,32 +765,103 @@ async function fetchSupportedModels(): Promise<ModelsByProvider> {
   return result;
 }
 
-/** Tests a credential of any provider except a private one with a small request to its test model. */
-async function testProviderCredential(credential: {
-  providerId: UserByokProviderId;
-  decryptedAPIKey: string;
-}): Promise<BYOKKeyTestResult> {
+/** The direct model listed as `modelId`, under its prefixed id or the catalog id it serves. */
+async function findDirectTestModel(provider: DirectByokProvider, modelId: string) {
+  const served = await getDirectByokModel(modelId, [provider]);
+  if (served) return served.model;
+  const entries = await listCatalogModelsOfProvider(provider);
+  return entries.find(entry => entry.catalogModelId === modelId)?.model;
+}
+
+type KeyTestTarget =
+  | { kind: 'direct'; provider: DirectByokProvider; model: DirectByokModel }
+  /** `modelId` is the id the gateway knows the model by. */
+  | { kind: 'gateway'; modelId: string };
+
+/**
+ * The model to test a key of `providerId` with: the one listed as `modelId`, or the provider's
+ * default. Null when the provider does not serve `modelId`, or no model that a test can call.
+ */
+async function resolveKeyTestTarget(
+  providerId: UserByokProviderId,
+  modelId: string | undefined
+): Promise<KeyTestTarget | null> {
+  const provider = findDirectByokProvider(providerId);
+  if (provider) {
+    const id =
+      modelId ?? (await fetchDirectModels(provider)).find(model => model.keyTest === 'default')?.id;
+    const model = id && (await findDirectTestModel(provider, id));
+    return model && canTestDirectModel(provider, model)
+      ? { kind: 'direct', provider, model }
+      : null;
+  }
+  const models = (await fetchGatewayChatModels(await readGatewayModelMetadata()))[providerId] ?? [];
+  const model = models.find(({ id, keyTest }) =>
+    modelId === undefined ? keyTest === 'default' : id === modelId && keyTest !== undefined
+  );
+  if (!model) return null;
+  return {
+    kind: 'gateway',
+    modelId: providerId === 'openrouter' ? model.id : await mapModelIdToVercel(model.id),
+  };
+}
+
+/**
+ * Tests a credential of any provider except a private one with a small request to `modelId`, an id
+ * `listModelDetails` lists for the provider, or to the provider's default test model.
+ */
+async function testProviderCredential(
+  credential: { providerId: UserByokProviderId; decryptedAPIKey: string },
+  modelId: string | undefined
+): Promise<BYOKKeyTestResult> {
+  let target: KeyTestTarget | null;
+  try {
+    target = await resolveKeyTestTarget(credential.providerId, modelId);
+  } catch (e) {
+    logByokWarning('BYOK key test could not load the models of the provider', {
+      providerId: credential.providerId,
+      message: e instanceof Error ? e.message : undefined,
+    });
+    return testResultWithLegacyCopy({
+      outcome: 'failed',
+      detail: 'the models of this provider could not be loaded. Try again later.',
+    });
+  }
+  if (!target) {
+    if (modelId !== undefined) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `${getByokProviderDisplayName(credential.providerId)} keys cannot be tested with ${modelId}. Choose another model.`,
+      });
+    }
+    return testResultWithLegacyCopy({
+      outcome: 'failed',
+      detail: 'no model is available to test keys of this provider.',
+    });
+  }
+  return testProviderCredentialWithTarget(credential, target);
+}
+
+async function testProviderCredentialWithTarget(
+  credential: { providerId: UserByokProviderId; decryptedAPIKey: string },
+  target: KeyTestTarget
+): Promise<BYOKKeyTestResult> {
   const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
 
   async function setup() {
-    const provider = UserByokProviderIdSchema.parse(credential.providerId);
-    if (isByokPrivateProviderId(provider))
-      throw new Error('Private provider keys are tested with testByokPrivateProvider');
-    const model = UserByokTestModels[provider];
-
-    const directByokProvider = DIRECT_BYOK_PROVIDERS.find(plan => plan.id === provider);
-    if (directByokProvider) {
+    const provider = credential.providerId;
+    if (target.kind === 'direct') {
+      const aiSdkProvider = await createAiSdkProvider(
+        target.provider,
+        providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+        target.model.id
+      );
       return {
         finalProvider: provider,
-        model: (
-          await createAiSdkProvider(
-            directByokProvider,
-            providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
-            model
-          )
-        )(model),
+        model: aiSdkProvider(getDirectByokUpstreamModelId(target.provider, target.model)),
       };
     }
+    const model = target.modelId;
 
     if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
       const userGateway = createGateway({
@@ -756,7 +916,8 @@ async function testProviderCredential(credential: {
       providerOptions,
     });
 
-    if (output.finishReason !== 'stop') {
+    // A reasoning model can spend all output tokens before it answers, which still proves the key works.
+    if (output.finishReason !== 'stop' && output.finishReason !== 'length') {
       logByokWarning('BYOK key test returned an unsuccessful completion', {
         providerId: credential.providerId,
       });
@@ -1500,7 +1661,7 @@ export const byokRouter = createTRPCRouter({
         }
       }
 
-      return testProviderCredential(decryptedKey);
+      return testProviderCredential(decryptedKey, modelId);
     }),
 
   /**
@@ -1511,7 +1672,7 @@ export const byokRouter = createTRPCRouter({
     .input(TestUnsavedBYOKKeyInputSchema)
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
-      const { organizationId, provider_id, api_key } = input;
+      const { organizationId, provider_id, api_key, modelId } = input;
       // A tenant-bound credential may not fall through to the personal namespace.
       assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
@@ -1524,7 +1685,7 @@ export const byokRouter = createTRPCRouter({
         });
       }
       validateUserByokCredential(provider_id, api_key);
-      return testProviderCredential({ providerId: provider_id, decryptedAPIKey: api_key });
+      return testProviderCredential({ providerId: provider_id, decryptedAPIKey: api_key }, modelId);
     }),
 
   /**

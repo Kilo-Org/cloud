@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Функција"
       }
+    },
+    "breakdown": {
+      "title": "Детален преглед",
+      "entrySubtitle": "Табела со користење што може да се сортира и со извоз во CSV",
+      "groupBy": "Групирај по",
+      "groupByNone": "Без групирање",
+      "tableTitle": "Редови со користење",
+      "exportSuccess": "Извезено во CSV",
+      "exportFailed": "Не успеа извозот во CSV. Обидете се повторно.",
+      "exportUnavailable": "Споделувањето не е достапно на овој уред.",
+      "exportA11y": "Извези ја табелата со користење како CSV",
+      "sortBy": "Сортирај по {{column}}",
+      "sortAscending": "Сортирај по {{column}}, растечки",
+      "sortDescending": "Сортирај по {{column}}, опаѓачки",
+      "columnDate": "Датум",
+      "columnHour": "Час",
+      "columnWeek": "Недела",
+      "columnMonth": "Месец",
+      "csvCost": "Трошок (USD)",
+      "rowSummary": "{{requests}} барања · {{tokens}}",
+      "emptyTitle": "Нема податоци за користење"
     }
   },
   "integrations": {

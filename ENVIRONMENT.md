@@ -408,7 +408,7 @@ admission responses within the same slot and deadline.
 - `BYOK_KMS_SERVICE_TOKEN` - Bearer token for the BYOK KMS service; required when `BYOK_KMS_SERVICE_URL` is set, except in the confirmed Vercel production deployment (`VERCEL_ENV` and `VERCEL_TARGET_ENV` both `production`), which always authenticates with an STS BYOK KMS service token and never reads this value. `[SECRET]`
 - `USER_DELETION_AUDIT_HMAC_KEY` - Base64 32-byte HMAC key for user-deletion email hashes, audit subjects, and ChatGPT identity reservations. ChatGPT signup and linking require this key. Replacing it without retaining lookup support for the previous key would silently let blocked identities be reused. Reservation rows do not contain the original OpenAI subjects and cannot be rehashed on their own. `[SECRET]`
 - `USER_DATA_EXPORT_DISPATCH_SECRET` - Optional dedicated HMAC secret for the user-data-export dispatch target binding. Web signs with it when provisioned (Infisical `/shared`, granted to `web` and `user-data-export`) and falls back to `NEXTAUTH_SECRET` while absent; the Worker verifies against both. `[SECRET]`
-- `CLOUD_AGENT_STREAM_TICKET_SECRET` - Optional dedicated HMAC secret for Cloud Agent stream and preview entry tickets. Web signs with it when provisioned (Infisical `/shared`, granted to `web` and `cloud-agent-next`) and falls back to `NEXTAUTH_SECRET` while absent; the Worker verifies against both. `[SECRET]`
+- `CLOUD_AGENT_STREAM_TICKET_SECRET` - Dedicated HMAC secret for Cloud Agent stream and preview entry tickets (Infisical `/shared`, granted to `web` and `cloud-agent-next`). Once provisioned (and always in `production`), `cloud-agent-next` signs and verifies stream and preview entry tickets exclusively with this secret and fails closed if absent; non-production environments without it fall back to `NEXTAUTH_SECRET`. `[SECRET]`
 - `CLOUD_AGENT_PREVIEW_SESSION_SECRET` - Optional dedicated HMAC secret for Cloud Agent preview session cookies (Infisical `/workloads/cloud-agent-next`). The Worker mints with it when provisioned and falls back to `NEXTAUTH_SECRET` while absent; it verifies against both so live preview cookies survive provisioning. `[SECRET]`
 - `USER_DELETION_ENCRYPTION_KEY` - Base64 32-byte AES key for user-deletion effect checkpoints and provider credentials. `[SECRET]`
 - `BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID` - Server-only BytePlus access key ID for Coding Plan seat resolution and quota usage APIs. STS-backed and runtime-enrolled: add it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read. `[SECRET]`
@@ -970,6 +970,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_WEB_CLIENT_JWKS` | `worker:uts` | — | `{"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"si…` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_CLIENT_JWKS`. |
 | `KWF_IOS_UPLOAD_SERVICE_ACCOUNT` | `github:repo` | — | `kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com` | Google service account used by the KWF iOS upload workflow. |
 | `KWF_IOS_WORKLOAD_IDENTITY_PROVIDER` | `github:repo` | — | `projects/1000529458754/locations/global/workloadIdentityPools…` | Workload Identity Provider resource for KWF iOS uploads. |
+| `KWF_WARM_RUNNER_LABEL` | `github:repo` | — | `kwf-gcp-warm-16vcpu` | Warm GCE Spot 16-vCPU runner label for merge_group and main CI jobs. |
 | `LINEAR_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2862ce1d510393e7b853f24d11cc12ec` | Production non-secret Vercel config for LINEAR_CLIENT_ID. |
 | `LINKEDIN_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `78089xi7ptev4z` | Production non-secret Vercel config for LINKEDIN_CLIENT_ID. |
 | `LOCAL_MOBILE_API_BASE_URL` | `local:mobile` (`API_BASE_URL`) | `http://localhost:3000` | — | Local Next.js API base URL for Expo mobile dev client. |
@@ -1063,8 +1064,9 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `NODE_ENV` | `vercel:kilocode-ai-gateway` | — | `production` | Production non-secret Vercel config for NODE_ENV. |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_PRINCIPAL_NAMESPACE` | `worker:pages` | — | `kilo-pages-dev-anaconda` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_ANACONDA_API_KEY_PRINCIPAL_NAMESPACE`. |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL` | `worker:pages` | — | `https://anaconda.com/api/auth/sessions/whoami` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL`. |
-| `NOTEBOOK_CLOUD_OIDC_FLOW` | `worker:pages` | — | `server` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_OIDC_FLOW`. |
+| `NOTEBOOK_CLOUD_OIDC_FLOW` | `worker:pages`, `worker:pages-prod` | — | `server` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_OIDC_FLOW`. |
 | `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | `worker:pages` | — | `https://pages-dev.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_PUBLIC_ORIGIN`. |
+| `NOTEBOOK_CLOUD_PUBLIC_ORIGIN_PAGES_PROD` | `worker:pages-prod` (`NOTEBOOK_CLOUD_PUBLIC_ORIGIN`) | — | `https://pages.kiloapps.io` | Cloudflare Worker Wrangler non-secret variable `NOTEBOOK_CLOUD_PUBLIC_ORIGIN`. |
 | `NOTIFICATIONS_URL` | `eas:shared` | — | `https://notifications.kiloapps.io` | Notifications service URL for the mobile app. |
 | `NOTIFICATIONS_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://notifications.kiloapps.io` | Production non-secret Vercel config for NOTIFICATIONS_WORKER_URL. |
 | `O11Y_API_BASE_URL` | `worker:o11y`, `worker:o11y-local` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `O11Y_API_BASE_URL`. |
@@ -1078,17 +1080,18 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `OPENAI_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ` | Production OpenAI OAuth client identifier. |
 | `OPENCLAW_ALLOWED_ORIGINS` | `worker:kiloclaw` | — | `https://claw.kilosessions.ai,https://kilo.ai,https://www.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `OPENCLAW_ALLOWED_ORIGINS`. |
 | `OPENROUTER_ORG_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `org_2uwFc1szZKyZweUX7pX97kXQf2O` | Production non-secret Vercel config for OPENROUTER_ORG_ID. |
-| `PAGES_ACCOUNT_LINKS` | `worker:pages` | — | `[{"label":"Profile","href":"https://app.kilo.ai/profile"}]` | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`. |
-| `PAGES_CATALOG_INDEX` | `worker:pages` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`. |
-| `PAGES_COMMENT_INBOX` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`. |
-| `PAGES_DEFAULT_PAGE_QUOTA` | `worker:pages` | — | `250` | Cloudflare Worker Wrangler non-secret variable `PAGES_DEFAULT_PAGE_QUOTA`. |
-| `PAGES_KILO_APP_URL` | `worker:pages` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_APP_URL`. |
+| `PAGES_ACCOUNT_LINKS` | `worker:pages`, `worker:pages-prod` | — | `[{"label":"Profile","href":"https://app.kilo.ai/profile"}]` | Structured non-string Wrangler variable `PAGES_ACCOUNT_LINKS`. |
+| `PAGES_CATALOG_INDEX` | `worker:pages`, `worker:pages-prod` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_CATALOG_INDEX`. |
+| `PAGES_COMMENT_INBOX` | `worker:pages`, `worker:pages-prod` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_COMMENT_INBOX`. |
+| `PAGES_DEFAULT_PAGE_QUOTA` | `worker:pages`, `worker:pages-prod` | — | `250` | Cloudflare Worker Wrangler non-secret variable `PAGES_DEFAULT_PAGE_QUOTA`. |
+| `PAGES_KILO_APP_URL` | `worker:pages`, `worker:pages-prod` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_APP_URL`. |
 | `PAGES_KILO_AUDIENCE` | `worker:pages` | — | `pages-dev` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_AUDIENCE`. |
-| `PAGES_KILO_SCOPED_DIRECTORY` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_DIRECTORY`. |
-| `PAGES_KILO_SCOPED_EXCHANGE` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_EXCHANGE`. |
-| `PAGES_OAUTH_METADATA_EGRESS` | `worker:pages` | — | `public-https` | Cloudflare Worker Wrangler non-secret variable `PAGES_OAUTH_METADATA_EGRESS`. |
-| `PAGES_RENDER_LINKS` | `worker:pages` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_RENDER_LINKS`. |
-| `PAGES_SEARCH_INDEX` | `worker:pages` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_SEARCH_INDEX`. |
+| `PAGES_KILO_AUDIENCE_PAGES_PROD` | `worker:pages-prod` (`PAGES_KILO_AUDIENCE`) | — | `pages` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_AUDIENCE`. |
+| `PAGES_KILO_SCOPED_DIRECTORY` | `worker:pages`, `worker:pages-prod` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_DIRECTORY`. |
+| `PAGES_KILO_SCOPED_EXCHANGE` | `worker:pages`, `worker:pages-prod` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_KILO_SCOPED_EXCHANGE`. |
+| `PAGES_OAUTH_METADATA_EGRESS` | `worker:pages`, `worker:pages-prod` | — | `public-https` | Cloudflare Worker Wrangler non-secret variable `PAGES_OAUTH_METADATA_EGRESS`. |
+| `PAGES_RENDER_LINKS` | `worker:pages`, `worker:pages-prod` | — | `true` | Cloudflare Worker Wrangler non-secret variable `PAGES_RENDER_LINKS`. |
+| `PAGES_SEARCH_INDEX` | `worker:pages`, `worker:pages-prod` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_SEARCH_INDEX`. |
 | `PAGES_SLACK_TEAM_ID` | `worker:pages` | — | `TB84ZLMDM` | Cloudflare Worker Wrangler non-secret variable `PAGES_SLACK_TEAM_ID`. |
 | `PAGES_SOCIAL_CARD` | `worker:pages` | — | `brand/social-card-bd333d89160d.png` | Cloudflare Worker Wrangler non-secret variable `PAGES_SOCIAL_CARD`. |
 | `PAT_LOOKUP_CONNECTIONS` | `worker:uts` | — | `32` | Cloudflare Worker Wrangler non-secret variable `PAT_LOOKUP_CONNECTIONS`. |

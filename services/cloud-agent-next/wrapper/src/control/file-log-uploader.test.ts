@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -27,6 +28,7 @@ import { createKilo2Lifecycle } from '../control-plane/kilo2-lifecycle.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
+import { collectControlFileLogArchive } from './file-log-archive.js';
 import { createControlFileLogUploader, type ControlFileLogUploader } from './file-log-uploader.js';
 import { createSandboxTransferClient } from './sandbox-transfer-client.js';
 
@@ -603,5 +605,107 @@ describe('control-plane file log archive', () => {
     expect((await started.promise).aborted).toBe(true);
     await uploader.uploadNow();
     expect(requests).toBe(1);
+  });
+
+  it('skips leading-dash homes and log filenames without invoking tar option injection', async () => {
+    const files = await fixture();
+    const dashHomeLogDir = path.join(
+      files.homeRoot,
+      '--checkpoint=1',
+      '.local',
+      'share',
+      'kilo2',
+      'log'
+    );
+    const execHomeLogDir = path.join(
+      files.homeRoot,
+      '--checkpoint-action=exec=touch tar-pwned',
+      '.local',
+      'share',
+      'kilo2',
+      'log'
+    );
+    await mkdir(dashHomeLogDir, { recursive: true });
+    await mkdir(execHomeLogDir, { recursive: true });
+    await writeFile(path.join(dashHomeLogDir, 'evil.log'), 'dash home\n');
+    await writeFile(path.join(execHomeLogDir, 'evil.log'), 'exec home\n');
+    await writeFile(path.join(files.nativeLogDir, '--use-compress-program=sh'), 'dash file\n');
+    await writeFile(path.join(files.nativeLogDir, 'legit.log'), 'legitimate native log\n');
+
+    const body = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    expect(body).toBeDefined();
+    if (!body) throw new Error('Expected archive');
+    const archive = await extract(Buffer.from(body), files.root);
+    const legitName = path.relative(files.homeRoot, path.join(files.nativeLogDir, 'legit.log'));
+    expect(archive.get(legitName)?.toString()).toBe('legitimate native log\n');
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'control-plane session started\n'
+    );
+    expect([...archive.keys()].some(name => name.includes('--checkpoint'))).toBe(false);
+    expect([...archive.keys()].some(name => name.includes('--use-compress-program'))).toBe(false);
+  });
+
+  it('rejects untrusted home roots with mismatched uid, world-writable mode, or symlinked root', async () => {
+    const files = await fixture();
+    await writeFile(path.join(files.nativeLogDir, 'opencode.log'), 'sensitive native log\n');
+
+    const mismatchedUidBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: (process.getuid?.() ?? 0) + 1,
+    });
+    expect(mismatchedUidBody).toBeUndefined();
+
+    const symlinkRoot = path.join(files.root, 'symlink-homes');
+    await symlink(files.homeRoot, symlinkRoot);
+    const symlinkBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [symlinkRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(symlinkBody).toBeDefined();
+    if (!symlinkBody) throw new Error('Expected wrapper-only archive for symlink root');
+    const symlinkArchive = await extract(Buffer.from(symlinkBody), files.root);
+    expect([...symlinkArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+
+    await chmod(files.nativeLogDir, 0o777);
+    const worldWritableSubdirBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(worldWritableSubdirBody).toBeDefined();
+    if (!worldWritableSubdirBody) {
+      throw new Error('Expected wrapper-only archive for world-writable log subdirectory');
+    }
+    const worldWritableSubdirArchive = await extract(
+      Buffer.from(worldWritableSubdirBody),
+      files.root
+    );
+    expect([...worldWritableSubdirArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+    await chmod(files.nativeLogDir, 0o755);
+
+    await chmod(files.homeRoot, 0o777);
+    const worldWritableBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(worldWritableBody).toBeDefined();
+    if (!worldWritableBody)
+      throw new Error('Expected wrapper-only archive for world-writable root');
+    const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
+    expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
   });
 });

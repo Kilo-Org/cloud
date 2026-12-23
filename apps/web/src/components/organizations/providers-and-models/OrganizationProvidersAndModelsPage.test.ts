@@ -53,8 +53,8 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       infoModelId: mockCatalog ? 'vendor/model' : null,
       providerSearch: '',
       enabledProvidersOnly: false,
-      providerTrainsFilter: 'all',
-      providerRetainsPromptsFilter: 'all',
+      modelFilters: { trains: 'all', retainsPrompts: 'all', requirement: 'all' },
+      providerFilters: { trains: 'all', retainsPrompts: 'all', requirement: 'all' },
       providerLocationsFilter: [],
       infoProviderSlug: null,
     },
@@ -79,8 +79,8 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       setInfoModelId: jest.fn(),
       setProviderSearch: jest.fn(),
       setEnabledProvidersOnly: jest.fn(),
-      setProviderTrainsFilter: jest.fn(),
-      setProviderRetainsPromptsFilter: jest.fn(),
+      setModelFilters: jest.fn(),
+      setProviderFilters: jest.fn(),
       setProviderLocationsFilter: jest.fn(),
       setInfoProviderSlug: jest.fn(),
     },
@@ -202,6 +202,10 @@ jest.mock('./AdvancedPoliciesTab', () => ({
 }));
 jest.mock('@/components/models/ModelSelectionStatusBar', () => ({
   ModelSelectionStatusBar: () => null,
+  ModelSelectionDialogFooter: () => null,
+}));
+jest.mock('@/components/auto-routing/ClassifierBlockNotice', () => ({
+  ClassifierBlockNotice: () => createElement('output', { 'data-notice': 'classifier-block' }),
 }));
 jest.mock('@/components/auto-routing/AutoRoutingModeCard', () => {
   const ReactActual = jest.requireActual('react') as typeof React;

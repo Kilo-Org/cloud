@@ -2078,6 +2078,122 @@ describe('runAutoCommit', () => {
     expect(events.at(-1)?.data.message).toContain('push failed');
   });
 
+  it('reports an uncertain push for a truncated 200 OK signed-commit response', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({
+      owner: 'kilo-org',
+      existingBranch: true,
+      graphql: () =>
+        new Response('{"data":{"createCommitOnBranch":{"commit":{"oid":"', {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'unknown' });
+    expect(events.at(-1)?.data.message).toContain('push failed');
+  });
+
+  it('reports an uncertain push for a 502 signed-commit response', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({
+      owner: 'kilo-org',
+      existingBranch: true,
+      graphql: () => Response.json({ message: 'Bad Gateway' }, { status: 502 }),
+    });
+
+    const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'unknown' });
+    expect(events.at(-1)?.data.message).toContain('push failed');
+  });
+
+  it('reports an uncertain push when the caller aborts while reading a signed-commit response', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    const controller = new AbortController();
+    const encoder = new TextEncoder();
+    const stalled = Promise.withResolvers<void>();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(stream) {
+          streamController = stream;
+          stream.enqueue(encoder.encode('{"data":'));
+        },
+        pull() {
+          stalled.resolve();
+          return new Promise<void>(() => {});
+        },
+      }),
+      { status: 200 }
+    );
+    setupSignedCommitGit({
+      owner: 'kilo-org',
+      existingBranch: true,
+      graphql: () => response,
+    });
+
+    const { opts, events } = createOpts({
+      env: { GH_TOKEN: signedCredential },
+      signal: controller.signal,
+    });
+    const pending = runAutoCommit(opts);
+    await stalled.promise;
+    // Settle the stream for the base implementation, which does not cancel the
+    // response reader when the caller aborts.
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        try {
+          streamController?.error(new Error('caller aborted'));
+        } catch {
+          // The reader may already have cancelled the stream.
+        }
+      },
+      { once: true }
+    );
+    controller.abort(new Error('task cancelled'));
+    const outcome = await pending;
+
+    expect(outcome).toEqual({ success: true });
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      commitHash,
+      pushStatus: 'unknown',
+    });
+    expect(events.at(-1)?.data.message).toContain('push failed');
+  });
+
+  it.each([403, 429])(
+    'keeps a %s signed-commit rejection definitive without an unsigned push',
+    async status => {
+      mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+      setupSignedCommitGit({
+        owner: 'kilo-org',
+        existingBranch: true,
+        graphql: () => Response.json({ message: 'rejected' }, { status }),
+      });
+
+      const { opts, events } = createOpts({ env: { GH_TOKEN: signedCredential } });
+      expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+      expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+      expect(events.at(-1)?.data).toMatchObject({
+        success: true,
+        commitHash,
+        pushStatus: 'failed',
+      });
+      expect(events.at(-1)?.data.message).toContain('push failed');
+    }
+  );
+
   it('does not call the signed commit API for a repository outside Kilo-Org', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
     setupHappyPathGit();

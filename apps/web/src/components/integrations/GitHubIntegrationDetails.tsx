@@ -162,6 +162,35 @@ function GitHubIntegrationOutcomeToasts({
   return null;
 }
 
+type SelectedRepository = { id: number; full_name: string };
+
+export function SelectedRepositoryBadges({ repositories }: { repositories: SelectedRepository[] }) {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const hasMore = repositories.length > 10;
+  const visibleRepositories = isExpanded ? repositories : repositories.slice(0, 10);
+
+  return (
+    <>
+      {visibleRepositories.map(repo => (
+        <Badge key={repo.id} variant="secondary">
+          {repo.full_name}
+        </Badge>
+      ))}
+      {hasMore && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-expanded={isExpanded}
+          onClick={() => setIsExpanded(expanded => !expanded)}
+        >
+          {isExpanded ? 'Show less' : `+${repositories.length - 10} more`}
+        </Button>
+      )}
+    </>
+  );
+}
+
 export function GitHubIntegrationDetails(props: GitHubIntegrationDetailsProps) {
   if (props.error === 'install_state_invalid') {
     return (
@@ -846,13 +875,10 @@ function GitHubIntegrationDetailsContent({
                     <div className="space-y-2">
                       <span className="text-sm font-medium">Selected Repositories:</span>
                       <div className="flex flex-wrap gap-2">
-                        {installation.repositories.map(
-                          (repo: { id: number; full_name: string }) => (
-                            <Badge key={repo.id} variant="secondary">
-                              {repo.full_name}
-                            </Badge>
-                          )
-                        )}
+                        <SelectedRepositoryBadges
+                          key={installation.installationId}
+                          repositories={installation.repositories}
+                        />
                       </div>
                     </div>
                   )}

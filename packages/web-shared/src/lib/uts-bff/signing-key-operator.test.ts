@@ -1,9 +1,43 @@
 import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/uts-contracts';
+import * as authorityError from './authority-error';
+import { classifyAuthorityRefusal, utsAuthorityErrorCode, utsErrorCodeOr } from './authority-error';
 import { createUtsSigningKeyOperator } from './signing-key-operator';
+
+jest.mock('./authority-error', () => {
+  const actual = jest.requireActual<typeof authorityError>('./authority-error');
+  return { ...actual, readAuthorityRefusal: jest.fn(actual.readAuthorityRefusal) };
+});
 
 const KID = `uts-token-03-${'A'.repeat(43)}`;
 const ISSUER = 'https://uts.example.test';
 const REVOKE_UNTIL = 4_102_444_800_000;
+
+test('the shared authority grammar keeps only stable lowercase snake_case codes', () => {
+  expect(utsAuthorityErrorCode({ error: 'staff_required' })).toBe('staff_required');
+  expect(utsAuthorityErrorCode({ error: 'Bad Code!' })).toBeNull();
+  expect(utsAuthorityErrorCode({ error: 'a'.repeat(65) })).toBeNull();
+  expect(utsAuthorityErrorCode({ error: 7 })).toBeNull();
+  expect(utsErrorCodeOr('temporarily_unavailable', 'unrecognized')).toBe('temporarily_unavailable');
+  expect(utsErrorCodeOr('Bad Code!', 'unrecognized')).toBe('unrecognized');
+  expect(utsErrorCodeOr(null, 'unrecognized')).toBe('unrecognized');
+});
+
+test('the shared refusal classifier honors each route refusal status set', () => {
+  const signingKeyStatuses = new Set([400, 401, 403, 404]);
+  const recoveryStatuses = new Set([400, 401, 403, 404, 409]);
+  const body = { error: 'stale_version' };
+
+  expect(classifyAuthorityRefusal(409, signingKeyStatuses, body)).toEqual({ refused: false });
+  expect(classifyAuthorityRefusal(409, recoveryStatuses, body)).toEqual({
+    refused: true,
+    error: 'stale_version',
+  });
+  expect(classifyAuthorityRefusal(503, signingKeyStatuses, body)).toEqual({ refused: false });
+  expect(classifyAuthorityRefusal(403, signingKeyStatuses, { error: 'Bad Code!' })).toEqual({
+    refused: true,
+    error: 'refused',
+  });
+});
 
 function operatorWith(fetchImpl: typeof fetch, mintServiceToken = async () => 'sts-web-token') {
   return createUtsSigningKeyOperator({ issuer: ISSUER, mintServiceToken, fetchImpl });
@@ -43,10 +77,35 @@ test('answers a 403 refusal with its exact error code', async () => {
   const fetchImpl = jest.fn(async () =>
     Response.json({ error: 'staff_required' }, { status: 403 })
   ) as unknown as typeof fetch;
+  const classify = authorityError.readAuthorityRefusal as jest.MockedFunction<
+    typeof authorityError.readAuthorityRefusal
+  >;
+  classify.mockClear();
 
   await expect(
     operatorWith(fetchImpl).revokeKid({ kid: KID, staffAccessToken: 'staff-uts-token' })
   ).resolves.toEqual({ outcome: 'refused', error: 'staff_required', httpStatus: 403 });
+  expect(classify).toHaveBeenCalledWith(expect.any(Response), new Set([400, 401, 403, 404]));
+});
+
+test('keeps a 409 outside the signing-key refusal set as unavailable', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json({ error: 'stale_version' }, { status: 409 })
+  ) as unknown as typeof fetch;
+
+  await expect(
+    operatorWith(fetchImpl).revokeKid({ kid: KID, staffAccessToken: 'staff-uts-token' })
+  ).resolves.toEqual({ outcome: 'unavailable' });
+});
+
+test('maps a malformed refusal body to the refused fallback', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json({ error: 'Not A Code' }, { status: 403 })
+  ) as unknown as typeof fetch;
+
+  await expect(
+    operatorWith(fetchImpl).revokeKid({ kid: KID, staffAccessToken: 'staff-uts-token' })
+  ).resolves.toEqual({ outcome: 'refused', error: 'refused', httpStatus: 403 });
 });
 
 test.each([

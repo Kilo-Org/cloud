@@ -161,20 +161,71 @@ export const SESSION_RESERVED_ENV_VARS = [
 ] as const;
 
 /**
- * Every name the platform sets: the session-identity names above and the
- * control-runtime names.
+ * Runtime-loader, interpreter-startup, and shell-hook variables that can inject
+ * code or hijack command resolution inside privileged wrapper children (such as
+ * `kilo serve`, the pre-placement cgroup gate, and setup runners).
+ */
+export const EXECUTION_RESERVED_ENV_VARS = [
+  'BUN_OPTIONS',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_DEBUG',
+  'LD_DYNAMIC_WEAK',
+  'LD_ORIGIN_PATH',
+  'LD_PROFILE',
+  'ENV',
+  'BASH_ENV',
+  'PROMPT_COMMAND',
+  'IFS',
+  'CDPATH',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'ZDOTDIR',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'GCONV_PATH',
+  'SHINIT',
+  'PS4',
+  'FPATH',
+  'GLOBIGNORE',
+  'PATH',
+] as const;
+
+/** Prefixes for dynamic-linker and exported-function injection variables. */
+export const EXECUTION_RESERVED_ENV_VAR_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_'] as const;
+
+/**
+ * Every name the platform owns or refuses from user profiles: session-identity
+ * names, control-runtime names, and execution-hijacking loader/shell names.
  */
 export const RESERVED_ENV_VARS = [
   ...SESSION_RESERVED_ENV_VARS,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  ...EXECUTION_RESERVED_ENV_VARS,
 ] as const;
 
 export const RESERVED_ENV_VARS_MESSAGE = `Cannot set reserved environment variables: ${RESERVED_ENV_VARS.join(', ')}. These are managed by the system.`;
 
+const RESERVED_ENV_VAR_SET: ReadonlySet<string> = new Set(RESERVED_ENV_VARS);
+const PLATFORM_INHERITED_ENV_VARS: Readonly<Record<string, true>> = {
+  PATH: true,
+  NODE_EXTRA_CA_CERTS: true,
+};
+
 /** The first reserved name among `names`, or `undefined` when none is reserved. */
 export function findReservedEnvVarName(names: Iterable<string>): string | undefined {
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  for (const name of names) if (reserved.has(name)) return name;
+  for (const name of names) {
+    if (
+      RESERVED_ENV_VAR_SET.has(name) ||
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      return name;
+    }
+  }
   return undefined;
 }
 
@@ -207,7 +258,31 @@ export const MAX_ATTACH_ENV_KEYS = MAX_PROFILE_ENV_VARS + PLATFORM_ATTACH_ENV_KE
  * from what reaches the Kilo process, and the profile package mirrors them for
  * write-time rejection because it cannot import from this service.
  */
-export const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+export const RESERVED_ENV_VAR_PREFIXES = [
+  'XDG_',
+  'KILO',
+  'OPENCODE',
+  ...EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+] as const;
+
+/** True when a user-supplied environment variable name is reserved by the platform. */
+export function isReservedProfileEnvVar(name: string): boolean {
+  return (
+    RESERVED_ENV_VAR_SET.has(name) ||
+    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+  );
+}
+
+/**
+ * True when an inherited wrapper process environment variable must not be
+ * forwarded into child runtimes. Container-owned `PATH` and
+ * `NODE_EXTRA_CA_CERTS` stay available from the inherited environment while
+ * remaining blocked from user profiles.
+ */
+export function isStrippedInheritedEnvVar(name: string): boolean {
+  if (Object.hasOwn(PLATFORM_INHERITED_ENV_VARS, name)) return false;
+  return isReservedProfileEnvVar(name);
+}
 export const CLOUD_WEB_SEARCH_DISABLED_ENV = 'KILO_CLOUD_WEB_SEARCH_DISABLED';
 export const CLOUD_WEB_SEARCH_PROVIDER_ENV = 'KILO_CLOUD_WEB_SEARCH_PROVIDER';
 

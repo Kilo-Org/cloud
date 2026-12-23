@@ -27,6 +27,7 @@ import {
   liveUsageCoverage,
   loadDailyDays,
   planRollupSegments,
+  resolveBotNumericIds,
   resolveHourWindow,
   resolveNumericIds,
   rollupReadCoverage,
@@ -457,7 +458,17 @@ export async function queryUsage(
         tx,
         scopeIdsToResolve(filters, ctx.user.id, accessibleOrganizationIds)
       );
-      const scope = scopeConditions(filters, ctx.user.id, ids, accessibleOrganizationIds);
+      const organizationIds = scopeOrganizationIds(filters);
+      const bots =
+        filters.accountType && organizationIds
+          ? await resolveBotNumericIds(tx, organizationIds)
+          : undefined;
+      const scope = scopeConditions(
+        filters,
+        ctx.user.id,
+        { ...ids, bots },
+        accessibleOrganizationIds
+      );
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
       const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);

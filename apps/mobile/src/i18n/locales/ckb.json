@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "تایبەتمەندی"
       }
+    },
+    "breakdown": {
+      "title": "شیکردنەوەی ورد",
+      "entrySubtitle": "خشتەی بەکارهێنانی ڕیزکراو لەگەڵ هەناردەکردنی CSV",
+      "groupBy": "گروپکردن بەپێی",
+      "groupByNone": "بێ گروپکردن",
+      "tableTitle": "ڕیزەکانی بەکارهێنان",
+      "exportSuccess": "CSV هەناردە کرا",
+      "exportFailed": "هەناردەکردنی CSV نەتوانرا. دووبارە هەوڵبدە.",
+      "exportUnavailable": "هاوبەشکردن لەسەر ئەم ئامێرە بەردەست نییە.",
+      "exportA11y": "هەناردەکردنی خشتەی بەکارهێنان وەک CSV",
+      "sortBy": "ڕیزکردن بەپێی {{column}}",
+      "sortAscending": "ڕیزکردن بەپێی {{column}}، بەرزبوونەوە",
+      "sortDescending": "ڕیزکردن بەپێی {{column}}، دابەزین",
+      "columnDate": "بەروار",
+      "columnHour": "کاتژمێر",
+      "columnWeek": "هەفتە",
+      "columnMonth": "مانگ",
+      "csvCost": "تێچوو (USD)",
+      "rowSummary": "{{requests}} داواکاری · {{tokens}}",
+      "emptyTitle": "هیچ داتای بەکارهێنان نییە"
     }
   },
   "integrations": {

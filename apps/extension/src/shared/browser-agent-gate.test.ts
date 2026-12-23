@@ -1913,6 +1913,43 @@ describe('script calls', () => {
     expect(childSends[1]?.params).toBeDefined();
   });
 
+  it('probes a same-process subframe hosted inside a readable OOPIF through the OOPIF child session', async () => {
+    const session = createSession({ presentFieldFrames: ['f1-sub'] });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map([['f1', 'child-session']]),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+        {
+          id: 'f1-sub',
+          origin: 'https://pay.example.com',
+          parentId: 'f1',
+          url: 'https://pay.example.com/sub',
+        },
+      ],
+    };
+
+    const result = await run({
+      readActionFrames: async () => inventory,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.script);
+    const worldCalls = session.sends
+      .filter(entry => entry.method === 'Page.createIsolatedWorld')
+      .map(entry => ({ frameId: entry.params?.['frameId'], sessionId: entry.sessionId }));
+
+    expect(worldCalls).toContainEqual({ frameId: 'f1-sub', sessionId: 'child-session' });
+  });
+
   it('fails closed when a readable frame cannot be inspected', async () => {
     const result = await run({
       session: createSession({ fieldProbeFailureFrames: ['main'] }),

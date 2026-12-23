@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Eiginleiki"
       }
+    },
+    "breakdown": {
+      "title": "Ítarleg sundurliðun",
+      "entrySubtitle": "Notkunartafla sem hægt er að raða, með CSV-útflutningi",
+      "groupBy": "Flokka eftir",
+      "groupByNone": "Engin flokkun",
+      "tableTitle": "Notkunarlínur",
+      "exportSuccess": "CSV flutt út",
+      "exportFailed": "Ekki tókst að flytja út CSV. Reyndu aftur.",
+      "exportUnavailable": "Deiling er ekki tiltæk á þessu tæki.",
+      "exportA11y": "Flytja út notkunartöflu sem CSV",
+      "sortBy": "Raða eftir {{column}}",
+      "sortAscending": "Raða eftir {{column}}, hækkandi",
+      "sortDescending": "Raða eftir {{column}}, lækkandi",
+      "columnDate": "Dagsetning",
+      "columnHour": "Klukkustund",
+      "columnWeek": "Vika",
+      "columnMonth": "Mánuður",
+      "csvCost": "Kostnaður (USD)",
+      "rowSummary": "{{requests}} beiðnir · {{tokens}}",
+      "emptyTitle": "Engin notkunargögn"
     }
   },
   "integrations": {

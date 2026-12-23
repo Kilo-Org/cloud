@@ -90,6 +90,24 @@ describe('getProviderGrants', () => {
     expect(grants.get('grants-test/beta')).toEqual(['One']);
   });
 
+  it('matches BYOK rules against each variant', () => {
+    const [one] = providers;
+    const label = (variants: string[]) =>
+      getProviderGrants(
+        [
+          {
+            ...one,
+            models: variants.map(variant => ({ ...one.models[0], endpoint: { variant } })),
+          } as unknown as NormalizedProvider,
+        ],
+        new Set(['one']),
+        modelId => !modelId.endsWith(':free')
+      ).get('grants-test/alpha');
+    expect(label(['free'])).toEqual(['One (:free only)']);
+    expect(label(['standard'])).toEqual(['One (BYOK)']);
+    expect(label(['standard', 'free'])).toEqual(['One']);
+  });
+
   it('names a provider once when it serves several variants of a model', () => {
     const [one] = providers;
     const withVariants = (variants: (string | undefined)[]) =>

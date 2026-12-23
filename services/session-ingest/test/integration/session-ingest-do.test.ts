@@ -1,5 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, vi } from 'vitest';
+import migrations from '../../drizzle/migrations';
 
 import {
   decodeKiloSdkMessagesCursor,
@@ -60,6 +63,10 @@ vi.mock('../../../security-auto-analysis/src/remediation', () => ({
 }));
 
 const encoder = new TextEncoder();
+
+async function migrateSchema(storage: DurableObjectStorage) {
+  await migrate(drizzle(storage, { logger: false }), migrations);
+}
 
 function makeMessageWithDataBytes(id: string, targetBytes: number) {
   const baseBytes = encoder.encode(JSON.stringify({ id, content: '' })).byteLength;
@@ -129,7 +136,8 @@ describe('SessionIngestDO integration', () => {
   describe('latest assistant result', () => {
     it('uses only the newest assistant text in ingest order across stored part layouts', async () => {
       const stub = getStub(kiloUserId, 'ses_assistant_result_fixture01');
-      await runInDurableObject(stub, (_instance, { storage }) => {
+      await runInDurableObject(stub, async (_instance, { storage }) => {
+        await migrateSchema(storage);
         const rows: Array<[string, string, object, number]> = [
           ['message/msg_old', 'message', { role: 'assistant' }, 1],
           ['msg_old/part_old', 'part', { type: 'text', text: 'Older turn' }, 2],
@@ -805,6 +813,7 @@ describe('SessionIngestDO integration', () => {
       try {
         await env.SESSION_INGEST_R2.put(key, JSON.stringify({ title: 'x'.repeat(bytes) }));
         await runInDurableObject(stub, async (_instance, state) => {
+          await migrateSchema(state.storage);
           state.storage.sql.exec(
             'INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key, ingested_at) VALUES (?, ?, ?, ?, ?)',
             'session',
@@ -847,6 +856,7 @@ describe('SessionIngestDO integration', () => {
           })
         );
         await runInDurableObject(stub, async (_instance, state) => {
+          await migrateSchema(state.storage);
           state.storage.sql.exec(
             'INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key, ingested_at) VALUES (?, ?, ?, ?, ?)',
             'session',
@@ -1114,7 +1124,8 @@ describe('SessionIngestDO integration', () => {
         text,
         time: { start: 1000, end: 3000 },
       });
-      const excerpts = await runInDurableObject(stub, (instance, state) => {
+      const excerpts = await runInDurableObject(stub, async (instance, state) => {
+        await migrateSchema(state.storage);
         const insert = (itemId: string, itemType: string, data: unknown) =>
           state.storage.sql.exec(
             'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
@@ -1411,6 +1422,7 @@ describe('SessionIngestDO integration', () => {
       const sessionId = 'ses_part_layout_overlap_000001';
       const stub = getStub(kiloUserId, sessionId);
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
           'message/part',
@@ -1837,6 +1849,7 @@ describe('SessionIngestDO integration', () => {
     it('never presents a receipt with no valid deadline as pending', async () => {
       const stub = getStub(kiloUserId, 'ses_diff_read_undated_0000001');
       await runInDurableObject(stub, async (instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
           'pendingPersonalDiffReceipt',
@@ -2137,6 +2150,7 @@ describe('SessionIngestDO integration', () => {
       const sessionId = 'ses_sdk_message_nul_key_0000001';
       const stub = getStub(kiloUserId, sessionId);
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
           'message/msg_parent\u0000child',
@@ -2161,6 +2175,7 @@ describe('SessionIngestDO integration', () => {
       const sessionId = 'ses_sdk_message_identity_mismatch_01';
       const stub = getStub(kiloUserId, sessionId);
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_items (item_id, item_type, item_data) VALUES (?, ?, ?)',
           'message/msg_storage',
@@ -2322,6 +2337,7 @@ describe('SessionIngestDO integration', () => {
       });
 
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         for (const info of [
           message('msg_1_old', 100),
           message('msg_2_mid', 200),
@@ -5232,6 +5248,7 @@ describe('SessionIngestDO integration', () => {
       const stub = getStub(kiloUserId, sessionId);
 
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at, cost_usd) ' +
             'VALUES (?, ?, ?, ?, ?)',
@@ -5261,6 +5278,7 @@ describe('SessionIngestDO integration', () => {
       const stub = getStub(kiloUserId, sessionId);
 
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         state.storage.sql.exec(
           'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
           'message/msg_legacy',
@@ -5291,6 +5309,7 @@ describe('SessionIngestDO integration', () => {
       // need their body; one is R2-offloaded and contributes nothing; one carries a stored
       // contribution that disagrees with its body, which must win.
       await runInDurableObject(stub, async (_instance, state) => {
+        await migrateSchema(state.storage);
         for (let index = 0; index < 40; index += 1) {
           state.storage.sql.exec(
             'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at, cost_usd) ' +
@@ -5710,6 +5729,7 @@ describe('SessionIngestDO clone stage', () => {
 
   async function seedSourceRows(sessionId: string, count: number) {
     await runInDurableObject(getStub(kiloUserId, sessionId), async (_instance, state) => {
+      await migrateSchema(state.storage);
       const chunkSize = 20;
       for (let start = 0; start < count; start += chunkSize) {
         const end = Math.min(start + chunkSize, count);
@@ -5731,6 +5751,12 @@ describe('SessionIngestDO clone stage', () => {
 
   async function destinationRowCount(sessionId: string) {
     return runInDurableObject(getStub(kiloUserId, sessionId), async (_instance, state) => {
+      const tables = [
+        ...state.storage.sql.exec<{ name: string }>(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ingest_items'`
+        ),
+      ];
+      if (tables.length === 0) return 0;
       const [row] = [
         ...state.storage.sql.exec<{ inserted: number }>(
           `SELECT COUNT(*) AS inserted FROM ingest_items`
@@ -5836,6 +5862,7 @@ describe('SessionIngestDO clone stage', () => {
     const bodyKey = `clone-source/${source}/message/msg_clone_huge`;
     await env.SESSION_INGEST_R2.put(bodyKey, 'x'.repeat(5 * 1024 * 1024));
     await runInDurableObject(getStub(kiloUserId, source), async (_instance, state) => {
+      await migrateSchema(state.storage);
       state.storage.sql.exec(
         `INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key, ingested_at)
          VALUES (?, 'message', '{}', ?, 1)`,

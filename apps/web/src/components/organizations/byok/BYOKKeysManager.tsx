@@ -63,9 +63,17 @@ import type { BYOKApiKeyResponse, ByokModel } from '@/lib/byok/types';
 import { byokCardContentClass, byokCardHeaderClass } from './ByokConnections';
 import { ByokKeyNotes } from './ByokKeyNotes';
 import { ByokModelsTable, KeyModelsDialog } from './ByokModels';
+import {
+  MissingModels,
+  selectTestModel,
+  showKeyTestError,
+  showKeyTestResult,
+  StoredKeyTestDialog,
+  TestModelPicker,
+  type ModelListState,
+} from './ByokKeyTest';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
-import type { BYOKKeyTestResult } from '@/lib/byok/types';
 import * as z from 'zod';
 import {
   usePrivateProviderCatalogModelIds,
@@ -115,6 +123,16 @@ function privateModels(key: BYOKApiKeyResponse): ByokModel[] {
       costTracking: !!model.pricing,
     };
   });
+}
+
+/** The models of a private provider under the ids its key test takes. The first one is the default. */
+function privateTestModels(key: BYOKApiKeyResponse): ByokModel[] {
+  return (key.private_provider?.models ?? []).map((model, index) => ({
+    id: model.id,
+    name: model.name ?? model.id,
+    costTracking: !!model.pricing,
+    keyTest: index === 0 ? 'default' : 'supported',
+  }));
 }
 
 /** "Private provider · Amazon Bedrock · 3 models", for the key list. */
@@ -309,6 +327,8 @@ type BYOKDialogState = {
   credentialError: string | null;
   /** The chosen catalog mode of a new key, or null while the form's default applies. */
   catalogModeChoice: boolean | null;
+  /** The chosen test model, or null while the provider's default applies. */
+  testModelChoice: string | null;
 };
 
 const INITIAL_BYOK_DIALOG_STATE: BYOKDialogState = {
@@ -319,52 +339,11 @@ const INITIAL_BYOK_DIALOG_STATE: BYOKDialogState = {
   showApiKey: false,
   credentialError: null,
   catalogModeChoice: null,
+  testModelChoice: null,
 };
 
 function updateBYOKDialogState(state: BYOKDialogState, update: Partial<BYOKDialogState>) {
   return { ...state, ...update };
-}
-
-/**
- * Provider SDKs colour their error text for a terminal. A toast shows those
- * escape sequences as characters, so they are removed before the sentence is
- * rendered.
- */
-function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- the escape byte is the target
-  return text.replace(/\u001b\[[0-9;]*m/g, '');
-}
-
-/**
- * The stored-key test reports an outcome rather than a message, so this copy
- * lives here. `rejected` names the credential problem itself and drops the
- * provider's own error text, which is SDK setup for a different audience.
- * `failed` keeps the provider's own sentence, which is where its reason lives,
- * with any terminal colour codes removed: a toast renders them as characters.
- * The outcome is generic, so a sentence that names the provider takes that name
- * from the stored key, and stays neutral when the key is not known yet.
- */
-function byokKeyTestMessage(result: BYOKKeyTestResult, providerId: string | undefined): string {
-  switch (result.outcome) {
-    case 'ok':
-      return `API key test success. Provider: ${result.provider}. Model: ${result.model}.`;
-    case 'incomplete':
-      return 'API key test failed: the provider ended the test before it finished.';
-    case 'unsupported-provider':
-      return providerId
-        ? `Provider ${providerId} is no longer supported.`
-        : 'This provider is no longer supported.';
-    case 'unreadable-key':
-      return 'API key test failed: the stored key could not be read. Try again later.';
-    case 'rejected':
-      return providerId
-        ? `API key test failed: ${getByokProviderDisplayName(providerId)} rejected this API key. Check that the key is correct and has not been revoked.`
-        : 'API key test failed: the provider rejected this API key. Check that the key is correct and has not been revoked.';
-    case 'failed':
-      return result.detail
-        ? `API key test failed: ${stripAnsi(result.detail)}`
-        : 'API key test failed. Check the credential and try again.';
-  }
 }
 
 export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
@@ -381,6 +360,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     showApiKey,
     credentialError,
     catalogModeChoice,
+    testModelChoice,
   } = dialogState;
   const setIsDialogOpen = (isDialogOpen: boolean) => updateDialogState({ isDialogOpen });
   const setEditingKeyId = (editingKeyId: string | null) => updateDialogState({ editingKeyId });
@@ -388,8 +368,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const setShowApiKey = (showApiKey: boolean) => updateDialogState({ showApiKey });
   const setCredentialError = (credentialError: string | null) =>
     updateDialogState({ credentialError });
-  const setCatalogModeChoice = (catalogModeChoice: boolean | null) =>
-    updateDialogState({ catalogModeChoice });
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -416,9 +394,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const keysErrorCode = keysError?.data?.code;
   const keysErrorNonRetryable = keysErrorCode === 'UNAUTHORIZED' || keysErrorCode === 'FORBIDDEN';
 
-  const { data: supportedModels } = useQuery(
-    trpc.byok.listModelDetails.queryOptions({ catalogMode: false })
-  );
+  const {
+    data: supportedModels,
+    isError: supportedModelsFailed,
+    refetch: refetchSupportedModels,
+  } = useQuery(trpc.byok.listModelDetails.queryOptions({ catalogMode: false }));
   const {
     data: catalogModeSupportedModels,
     isError: catalogModeModelsFailed,
@@ -528,25 +508,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     })
   );
 
-  const showTestResult = (result: BYOKKeyTestResult, providerId: string | undefined) => {
-    const message = byokKeyTestMessage(result, providerId);
-    if (result.outcome === 'ok') {
-      toast.success(message);
-    } else {
-      toast.error(message);
-    }
-  };
-
-  const testMutation = useMutation(
-    trpc.byok.testApiKey.mutationOptions({
-      onSuccess: (result, variables) =>
-        showTestResult(result, keys?.find(key => key.id === variables.id)?.provider_id),
-      onError: (error: { message: string }) => {
-        toast.error(`Test failed: ${error.message}`);
-      },
-    })
-  );
-
   const testUnsavedMutation = useMutation(trpc.byok.testUnsavedApiKey.mutationOptions());
 
   const changeApiKey = (apiKey: string) => {
@@ -558,7 +519,23 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const changeProvider = (selectedProvider: string) => {
     // A key belongs to one provider, so it must not be tested against or saved for another.
     changeApiKey('');
-    updateDialogState({ selectedProvider, showApiKey: false, catalogModeChoice: null });
+    updateDialogState({
+      selectedProvider,
+      showApiKey: false,
+      catalogModeChoice: null,
+      testModelChoice: null,
+    });
+  };
+
+  const setCatalogModeChoice = (catalogModeChoice: boolean) => {
+    updateDialogState({ catalogModeChoice });
+    // The catalog mode decides which models are offered, so the tested one no longer applies.
+    testUnsavedMutation.reset();
+  };
+
+  const changeTestModel = (testModelChoice: string) => {
+    updateDialogState({ testModelChoice });
+    testUnsavedMutation.reset();
   };
 
   // Check if a provider already has a key
@@ -619,7 +596,30 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     catalogModeChoice !== false &&
     DIRECT_BYOK_PROVIDERS_LIST.some(provider => provider.id === selectedProvider);
 
+  // A key in catalog mode serves catalog ids instead of the provider's prefixed ids.
+  const getProviderModels = (providerId: string, serveCatalogModels = false): ByokModel[] => {
+    const models = serveCatalogModels ? catalogModeSupportedModels : supportedModels;
+    return models?.[providerId] ?? [];
+  };
+  const modelListState = (serveCatalogModels: boolean): ModelListState => {
+    if (serveCatalogModels ? catalogModeSupportedModels : supportedModels) return 'ready';
+    const failed = serveCatalogModels ? catalogModeModelsFailed : supportedModelsFailed;
+    return failed ? 'failed' : 'loading';
+  };
+  const retryModels = (serveCatalogModels: boolean) =>
+    void (serveCatalogModels ? refetchCatalogModeModels() : refetchSupportedModels());
+  const dialogModels = selectedProvider
+    ? getProviderModels(selectedProvider, dialogCatalogMode)
+    : [];
+  const dialogModelsLoading =
+    modelListState(dialogCatalogMode) === 'loading' ||
+    (catalogModeUnknown && !catalogModeModelsFailed);
+  const testModel = dialogModelsLoading
+    ? undefined
+    : selectTestModel(dialogModels, testModelChoice);
+
   const handleTestUnsaved = () => {
+    if (!testModel) return;
     const error = validateStructuredCredentials(selectedProvider, apiKey);
     setCredentialError(error);
     if (error) return;
@@ -633,12 +633,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
         ...(organizationId && { organizationId }),
         provider_id: providerId.data,
         api_key: apiKey,
+        modelId: testModel.id,
       },
       {
-        onSuccess: result => showTestResult(result, providerId.data),
-        onError: (error: { message: string }) => {
-          toast.error(`Test failed: ${error.message}`);
-        },
+        onSuccess: result => showKeyTestResult(result, providerId.data),
+        onError: showKeyTestError,
       }
     );
   };
@@ -863,14 +862,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
   const canReorder = listedKeyIds.length > 1;
 
-  // A key in catalog mode serves catalog ids instead of the provider's prefixed ids.
-  const getProviderModels = (providerId: string, serveCatalogModels = false): ByokModel[] => {
-    const models = serveCatalogModels ? catalogModeSupportedModels : supportedModels;
-    return models?.[providerId] ?? [];
-  };
-  const dialogModels = selectedProvider
-    ? getProviderModels(selectedProvider, dialogCatalogMode)
-    : [];
   const structuredCredentialKind = getStructuredCredentialKind(selectedProvider);
   const usesStructuredCredentials = structuredCredentialKind !== null;
   const credentialReady = !!selectedProvider && !!apiKey && !credentialError;
@@ -949,6 +940,8 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     const isManaged = !organizationId && key.management_source === 'coding_plan';
                     const displayName = keyDisplayName(key);
                     const objectLabel = keyObjectLabel(key);
+                    const isPrivateProvider = isByokPrivateProviderId(key.provider_id);
+                    const isSupported = UserByokProviderIdSchema.safeParse(key.provider_id).success;
                     return (
                       <tr
                         key={key.id}
@@ -1051,22 +1044,30 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                         </td>
                         <td role="cell" className="@2xl:table-cell @2xl:p-4">
                           <div className="flex justify-end gap-2">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                              onClick={() =>
-                                testMutation.mutate({
-                                  ...(organizationId && { organizationId }),
-                                  id: key.id,
-                                })
+                            <StoredKeyTestDialog
+                              organizationId={organizationId}
+                              keyId={key.id}
+                              keyLabel={objectLabel}
+                              providerId={key.provider_id}
+                              models={
+                                isPrivateProvider
+                                  ? privateTestModels(key)
+                                  : getProviderModels(key.provider_id, key.serve_catalog_models)
                               }
-                              disabled={testMutation.isPending}
-                              title="Test API key"
-                              aria-label={`Test ${objectLabel}`}
-                            >
-                              <FlaskConical className="size-4" />
-                            </Button>
+                              modelsState={
+                                isPrivateProvider || !isSupported
+                                  ? 'ready'
+                                  : modelListState(key.serve_catalog_models)
+                              }
+                              onRetryModels={() => retryModels(key.serve_catalog_models)}
+                              emptyText={
+                                !isSupported
+                                  ? 'This provider is no longer supported, so its key cannot be tested.'
+                                  : isPrivateProvider && !key.private_provider
+                                    ? 'The configuration of this private provider is not available, so its key cannot be tested.'
+                                    : 'No models are available to test this key with.'
+                              }
+                            />
                             {!isManaged ? (
                               <>
                                 <Button
@@ -1313,13 +1314,22 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     )}
                   </div>
 
-                  {!catalogModeUnknown && dialogModels.length > 0 && (
+                  {catalogModeUnknown ? null : dialogModels.length > 0 ? (
                     <ByokModelsTable
                       key={selectedProvider}
                       models={dialogModels}
                       subscription={isLikelySubscription(selectedProvider)}
                       compact
                     />
+                  ) : (
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-medium">Supported models</h3>
+                      <MissingModels
+                        state={modelListState(dialogCatalogMode)}
+                        emptyText="No models are listed for this provider at the moment. You can save the key, but not test it."
+                        onRetry={() => retryModels(dialogCatalogMode)}
+                      />
+                    </div>
                   )}
                 </>
               ) : null}
@@ -1327,15 +1337,27 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
 
             <DialogFooter className="gap-2 sm:space-x-0">
               {selectedProvider ? (
-                <Button
-                  variant="secondary"
-                  className="sm:mr-auto"
-                  onClick={handleTestUnsaved}
-                  disabled={!credentialReady || testUnsavedMutation.isPending}
-                >
-                  <FlaskConical className="size-4" />
-                  {testUnsavedMutation.isPending ? 'Testing…' : 'Test key'}
-                </Button>
+                <div className="flex min-w-0 gap-2 sm:mr-auto">
+                  <Button
+                    variant="secondary"
+                    onClick={handleTestUnsaved}
+                    disabled={!credentialReady || !testModel || testUnsavedMutation.isPending}
+                  >
+                    <FlaskConical className="size-4" />
+                    {testUnsavedMutation.isPending ? 'Testing…' : 'Test key'}
+                  </Button>
+                  {testModel || dialogModelsLoading ? (
+                    <TestModelPicker
+                      id="testModel"
+                      models={dialogModels}
+                      value={testModel}
+                      onChange={changeTestModel}
+                      variant="compact"
+                      isLoading={dialogModelsLoading}
+                      className="h-auto min-h-9 min-w-0 flex-1 sm:w-52 sm:flex-none"
+                    />
+                  ) : null}
+                </div>
               ) : null}
               <Button variant="outline" onClick={closeDialog}>
                 Cancel

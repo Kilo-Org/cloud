@@ -1,6 +1,7 @@
 import { emptyWatchPrProjection, normalizeWatchPrEvent } from './watch-pr-events';
 
 const mockCandidates = jest.fn();
+const mockCandidateSelect = jest.fn();
 const mockLockedWatch = jest.fn();
 const mockReceipt = jest.fn();
 const mockInsert = jest.fn();
@@ -20,11 +21,14 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    select: () => ({
-      from: () => ({
-        innerJoin: () => ({ where: (condition: unknown) => mockCandidates(condition) }),
-      }),
-    }),
+    select: (selection: unknown) => {
+      mockCandidateSelect(selection);
+      return {
+        from: () => ({
+          innerJoin: () => ({ where: (condition: unknown) => mockCandidates(condition) }),
+        }),
+      };
+    },
     transaction: (callback: (tx: unknown) => Promise<void>) => mockTransaction(callback),
   },
 }));
@@ -157,6 +161,73 @@ describe('awaited watch PR durable observation', () => {
       })
     );
     expect(mockReadCi).not.toHaveBeenCalled();
+  });
+
+  it('selects only the watch fields needed to match candidates', async () => {
+    await observeWatchPrWebhook(input);
+    const [selection] = mockCandidateSelect.mock.calls[0] as [{ watch: Record<string, unknown> }];
+    expect(Object.keys(selection.watch)).toEqual([
+      'id',
+      'kilo_user_id',
+      'organization_id',
+      'integration_id',
+      'pr_number',
+      'head_ref',
+      'base_ref',
+      'head_sha',
+      'expires_at',
+    ]);
+    expect(selection.watch).not.toHaveProperty('policy');
+    expect(selection.watch).not.toHaveProperty('projection');
+  });
+
+  it('authorizes each integration once across multiple targeted watches', async () => {
+    const watches = [
+      { ...watch, id: 'watch-1' },
+      { ...watch, id: 'watch-2' },
+    ];
+    mockCandidates.mockResolvedValue(watches.map(current => ({ ...candidate, watch: current })));
+    mockLockedWatch.mockResolvedValueOnce([watches[0]]).mockResolvedValueOnce([watches[1]]);
+    await observeWatchPrWebhook(input);
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      '123',
+      'standard',
+      'exact-agent-integration',
+      'agent'
+    );
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('authorizes distinct integrations for targeted watches', async () => {
+    const watches = [
+      { ...watch, id: 'watch-1', integration_id: 'integration-a' },
+      { ...watch, id: 'watch-2', integration_id: 'integration-b' },
+    ];
+    mockCandidates.mockResolvedValue(watches.map(current => ({ ...candidate, watch: current })));
+    mockLockedWatch.mockResolvedValueOnce([watches[0]]).mockResolvedValueOnce([watches[1]]);
+    await observeWatchPrWebhook(input);
+    expect(mockAuthorize).toHaveBeenCalledTimes(2);
+    expect(mockAuthorize.mock.calls.map(call => call[2])).toEqual([
+      'integration-a',
+      'integration-b',
+    ]);
+    expect(mockTransaction).toHaveBeenCalledTimes(2);
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips every targeted watch sharing a revoked integration with one authorization check', async () => {
+    const watches = [
+      { ...watch, id: 'watch-1' },
+      { ...watch, id: 'watch-2' },
+    ];
+    mockCandidates.mockResolvedValue(watches.map(current => ({ ...candidate, watch: current })));
+    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
+    await observeWatchPrWebhook(input);
+    expect(mockAuthorize).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('filters feedback authored by the configured standard GitHub App bot user', async () => {

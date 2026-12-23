@@ -24,7 +24,7 @@ import spawnCloudAgentSession, {
 import { buildSessionUrl } from '@/lib/cloud-agent-next/session-url';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
+import { FEATURE_HEADER, type FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
 import { ownerFromIntegration } from '@/lib/integrations/core/owner';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import {
@@ -254,7 +254,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const headers: Record<string, string> = {
     'X-KiloCode-Version': BOT_VERSION,
     'User-Agent': BOT_USER_AGENT,
-    [FEATURE_HEADER]: 'bot',
+    [FEATURE_HEADER]: 'bot' satisfies FeatureValue,
   };
 
   if (params.platformIntegration.owned_by_organization_id) {

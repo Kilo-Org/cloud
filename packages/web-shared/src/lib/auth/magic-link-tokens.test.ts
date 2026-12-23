@@ -255,6 +255,7 @@ describe('Magic Link Tokens', () => {
         const created = await createMagicLinkToken(testEmail);
         const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
         expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+        expect(verified?.accountLockedAtConsume).toBe(true);
 
         // A later rotation (an account recovery) does not change the capture:
         // the issuer compares it against the current pepper and refuses.
@@ -268,10 +269,26 @@ describe('Magic Link Tokens', () => {
       }
     });
 
+    it('distinguishes a locked existing account with a null pepper from an absent account', async () => {
+      const user = await insertTestUser({
+        google_user_email: testEmail,
+        web_session_pepper: null,
+      });
+      try {
+        const created = await createMagicLinkToken(testEmail);
+        const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+        expect(verified?.webSessionPepperAtConsume).toBeNull();
+        expect(verified?.accountLockedAtConsume).toBe(true);
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
     it('captures null when no account row exists for the mailbox', async () => {
       const created = await createMagicLinkToken(testEmail);
       const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(verified?.webSessionPepperAtConsume).toBeNull();
+      expect(verified?.accountLockedAtConsume).toBe(false);
     });
 
     it('should not verify expired tokens', async () => {

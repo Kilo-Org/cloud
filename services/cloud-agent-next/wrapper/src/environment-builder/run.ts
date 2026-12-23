@@ -1,10 +1,10 @@
 import { mkdir } from 'node:fs/promises';
 import {
-  RESERVED_ENV_VARS,
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
-  RESERVED_ENV_VAR_PREFIXES,
   SYSTEM_GIT_CONFIG_ENV,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  isStrippedInheritedEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
@@ -67,20 +67,23 @@ export function builderSetupEnvironment(input: {
 }): Record<string, string> {
   // The platform sets the control-runtime and session-identity names, and the
   // fixed home and XDG paths below; PWD stays the canonical workspace.
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  const runtimeOwned = (name: string): boolean =>
-    reserved.has(name) ||
-    name === 'PWD' ||
-    name.startsWith('ENVIRONMENT_BUILD_') ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
+  const builderOwned = (name: string): boolean =>
+    name === 'PWD' || name.startsWith('ENVIRONMENT_BUILD_');
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(input.inherited)) {
-    if (value !== undefined && !runtimeOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+    if (
+      value !== undefined &&
+      !isStrippedInheritedEnvVar(name) &&
+      !builderOwned(name) &&
+      !isStrippedGitConfigEnvVar(name)
+    ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(input.vars)) {
-    if (!runtimeOwned(name) && !isStrippedGitConfigEnvVar(name)) env[name] = value;
+    if (!isReservedProfileEnvVar(name) && !builderOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+      env[name] = value;
+    }
   }
   return {
     ...env,

@@ -40,6 +40,7 @@ export const ORGANIZATION_ROUTE_NAMES: readonly string[] = [
   'providers-and-models',
   'request-logs',
   'usage',
+  'usage-breakdown',
   '[org-id]',
 ];
 

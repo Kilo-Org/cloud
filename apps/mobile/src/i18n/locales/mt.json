@@ -5274,6 +5274,27 @@
       "dimensions": {
         "feature": "Funzjoni"
       }
+    },
+    "breakdown": {
+      "title": "Tqassim fid-dettall",
+      "entrySubtitle": "Tabella tal-użu li tista' tiġi ordnata, b'esportazzjoni CSV",
+      "groupBy": "Iggruppa skont",
+      "groupByNone": "L-ebda grupp",
+      "tableTitle": "Ringieli tal-użu",
+      "exportSuccess": "CSV ġie esportat",
+      "exportFailed": "L-esportazzjoni tal-CSV ma rnexxietx. Erġa' pprova.",
+      "exportUnavailable": "Il-kondiviżjoni mhix disponibbli fuq dan l-apparat.",
+      "exportA11y": "Esporta t-tabella tal-użu bħala CSV",
+      "sortBy": "Issortja skont {{column}}",
+      "sortAscending": "Issortja skont {{column}}, axxendenti",
+      "sortDescending": "Issortja skont {{column}}, dixxendenti",
+      "columnDate": "Data",
+      "columnHour": "Siegħa",
+      "columnWeek": "Ġimgħa",
+      "columnMonth": "Xahar",
+      "csvCost": "Spiża (USD)",
+      "rowSummary": "{{requests}} talbiet · {{tokens}}",
+      "emptyTitle": "L-ebda data tal-użu"
     }
   },
   "integrations": {

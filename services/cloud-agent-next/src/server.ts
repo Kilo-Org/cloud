@@ -16,7 +16,7 @@ import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
-import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
+import { readCloudAgentNextSecret, readCloudAgentStreamTicketSecret } from './secrets.js';
 import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
@@ -1194,21 +1194,14 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     }
   }
 
-  const nextAuthSecret = await readCloudAgentNextSecret(
-    c.env,
-    'NEXTAUTH_SECRET',
-    requestContext(c)
-  ).catch(() => null);
-  const streamTicketSecret = await readOptionalCloudAgentNextSecret(
-    c.env,
-    'CLOUD_AGENT_STREAM_TICKET_SECRET',
-    requestContext(c)
-  );
-  const ticketResult = validateStreamTicket(
-    ticket,
-    [streamTicketSecret, nextAuthSecret],
-    STREAM_TICKET_AUDIENCE
-  );
+  const streamTicketSecret = await readCloudAgentStreamTicketSecret(c.env, requestContext(c));
+  if (!streamTicketSecret) {
+    logger
+      .withFields({ cloudAgentSessionId })
+      .warn('/stream: CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker');
+    return c.text('CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker', 401);
+  }
+  const ticketResult = validateStreamTicket(ticket, streamTicketSecret, STREAM_TICKET_AUDIENCE);
   if (!ticketResult.success) {
     logger
       .withFields({ cloudAgentSessionId, error: ticketResult.error })

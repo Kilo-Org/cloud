@@ -7,7 +7,6 @@ import {
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
   UserByokProviderIdSchema,
-  UserByokTestModels,
   normalizeInferenceProviderIds,
   normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
@@ -169,13 +168,12 @@ describe('inference provider ids', () => {
     expect(openRouterToVercelInferenceProviderId('google-vertex')).toBe('vertex');
   });
 
-  test('promotes Cohere to a user BYOK provider with a Vercel-supported test model', () => {
+  test('promotes Cohere to a user BYOK provider', () => {
     expect(UserByokProviderIdSchema.parse('cohere')).toBe('cohere');
     expect(VercelUserByokInferenceProviderIdSchema.safeParse('cohere').success).toBe(true);
     expect(VercelNonUserByokInferenceProviderIdSchema.safeParse('cohere').success).toBe(false);
     expect(getVercelUserByokProviderIdForEndpoint('cohere')).toBe('cohere');
     expect(openRouterToVercelInferenceProviderId('cohere')).toBe('cohere');
-    expect(UserByokTestModels.cohere).toBe('cohere/command-a');
   });
 
   test('promotes Azure to a user BYOK provider', () => {

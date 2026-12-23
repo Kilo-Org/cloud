@@ -33,6 +33,8 @@ type UsageTableBaseProps = {
   /** Shows skeleton rows instead of the data or the empty message. */
   loading?: boolean;
   headerContent?: React.ReactNode;
+  /** Shown under the title. */
+  description?: React.ReactNode;
   headerActions?: React.ReactNode;
   /** When true, column headers become clickable to toggle sort. */
   sortable?: boolean;
@@ -47,6 +49,7 @@ export function UsageTableBase({
   emptyMessage = 'No data available',
   loading = false,
   headerContent,
+  description,
   headerActions,
   sortable = false,
   defaultSort,
@@ -107,6 +110,8 @@ export function UsageTableBase({
       return String(av).localeCompare(String(bv)) * dir;
     });
   }, [data, sortable, sort, columnByKey]);
+
+  const hasExpandableRows = useMemo(() => sortedData.some(row => row.expandable), [sortedData]);
 
   useEffect(() => {
     const region = scrollRegionElement;
@@ -169,8 +174,11 @@ export function UsageTableBase({
     <Card>
       <CardHeader>
         {headerContent}
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-xl">{title}</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-xl">{title}</CardTitle>
+            {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
+          </div>
           {headerActions}
         </div>
       </CardHeader>
@@ -191,7 +199,7 @@ export function UsageTableBase({
           <table className="w-full">
             <thead>
               <tr className="bg-background border-muted border-b">
-                {sortedData.some(row => row.expandable) && (
+                {hasExpandableRows && (
                   <th className="text-muted-foreground w-12 px-2 py-3 text-left text-xs font-medium tracking-wider uppercase sm:px-6"></th>
                 )}
                 {columns.map(column => {
@@ -201,13 +209,28 @@ export function UsageTableBase({
                       key={column.key}
                       className={cn(
                         'text-muted-foreground px-2 py-3 text-xs font-medium tracking-wider uppercase sm:px-6',
-                        column.align === 'right' ? 'text-right' : 'text-left',
-                        columnSortable && 'hover:text-foreground cursor-pointer select-none'
+                        column.align === 'right' ? 'text-right' : 'text-left'
                       )}
-                      onClick={columnSortable ? () => toggleSort(column.key) : undefined}
+                      aria-sort={
+                        !columnSortable || sort?.key !== column.key
+                          ? undefined
+                          : sort.direction === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                      }
                     >
-                      {column.label}
-                      {renderSortIcon(column.key, columnSortable)}
+                      {columnSortable ? (
+                        <button
+                          type="button"
+                          className="hover:text-foreground focus-visible:ring-ring cursor-pointer rounded tracking-wider uppercase select-none focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11"
+                          onClick={() => toggleSort(column.key)}
+                        >
+                          {column.label}
+                          {renderSortIcon(column.key, columnSortable)}
+                        </button>
+                      ) : (
+                        column.label
+                      )}
                     </th>
                   );
                 })}
@@ -228,7 +251,7 @@ export function UsageTableBase({
                       }`}
                       onClick={row.expandable ? () => toggleRowExpansion(rowKey) : undefined}
                     >
-                      {sortedData.some(r => r.expandable) && (
+                      {hasExpandableRows && (
                         <td className="px-2 py-3 sm:px-6 sm:py-4">
                           {row.expandable && (
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
@@ -256,7 +279,7 @@ export function UsageTableBase({
                               column.align === 'right' ? 'text-right' : 'text-left'
                             } ${
                               isLastRow && !isExpanded
-                                ? isFirstCol && !sortedData.some(r => r.expandable)
+                                ? isFirstCol && !hasExpandableRows
                                   ? 'rounded-bl-lg'
                                   : isLastCol
                                     ? 'rounded-br-lg'
@@ -284,7 +307,7 @@ export function UsageTableBase({
                                 isLastExpandedRow && isLastMainRow ? 'rounded-b-lg' : ''
                               }`}
                             >
-                              {sortedData.some(r => r.expandable) && <td></td>}
+                              {hasExpandableRows && <td></td>}
                               {columns.map((column, colIndex) => {
                                 const isFirstCol = colIndex === 0;
                                 const isLastCol = colIndex === columns.length - 1;
@@ -300,7 +323,7 @@ export function UsageTableBase({
                                       column.align === 'right' ? 'text-right' : 'text-left'
                                     } ${isFirstCol ? 'pl-14' : ''} ${
                                       isLastExpandedRow && isLastMainRow
-                                        ? isFirstCol && !sortedData.some(r => r.expandable)
+                                        ? isFirstCol && !hasExpandableRows
                                           ? 'rounded-bl-lg'
                                           : isLastCol
                                             ? 'rounded-br-lg'

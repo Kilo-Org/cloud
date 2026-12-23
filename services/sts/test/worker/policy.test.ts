@@ -3542,6 +3542,7 @@ scopes: ['gateway:models.read']
     expect(productionIdentity).toEqual(shared);
     expect(aliases).toEqual({
       CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      IMPACT_ADVOCATE_ACCOUNT_SID: 'IMPACT_ACCOUNT_SID',
       IMPACT_ADVOCATE_AUTH_TOKEN: 'IMPACT_AUTH_TOKEN',
     });
     // Preserve the ordered production grants, the read-only installation-token grant included.

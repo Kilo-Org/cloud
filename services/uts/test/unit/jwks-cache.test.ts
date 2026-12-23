@@ -194,7 +194,7 @@ describe('canonical isolate JWKS cache', () => {
     const spare = await signingKey('spare');
     const deferred = Promise.withResolvers<Response>();
     const jwksStarted = Promise.withResolvers<void>();
-    let now = Date.now();
+    const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let deferJwks = false;
 
@@ -283,9 +283,10 @@ describe('canonical isolate JWKS cache', () => {
     expect(discoveryCalls).toHaveLength(callsBefore);
   });
 
-  it('keeps the issuer five-minute key TTL aligned with discovery metadata', async () => {
+  it('keeps the issuer five-minute key TTL while discovery metadata stays cached for an hour', async () => {
     const first = await signingKey('k1');
-    let now = Date.now();
+    const startedAt = Date.now();
+    let now = startedAt;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     const calls: string[] = [];
     const fetcher = (async (input: string | URL | Request) => {
@@ -299,10 +300,63 @@ describe('canonical isolate JWKS cache', () => {
     await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
     expect(calls).toHaveLength(2);
 
+    // Five-minute key refresh uses a single JWKS hop; discovery metadata remains cached.
     now += 5 * 60 * 1000 + 1_000;
     const refreshed = await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
     expect(refreshed.refreshed).toBe(true);
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(3);
+
+    // Once the one-hour discovery TTL expires, both discovery and JWKS are fetched again.
+    now = startedAt + 60 * 60 * 1000 + 1_000;
+    const rediscovered = await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(rediscovered.refreshed).toBe(true);
+    expect(calls).toHaveLength(5);
+  });
+
+  it('evicts least-recently-used canonical entries without extending freshness', async () => {
+    const now = 1_000;
+    const ttlMs = 10 * 60 * 1000;
+    const hotUrl = 'https://lru.example.com/jwks-hot.json';
+    const seeded = await loadIssuerJwks(hotUrl, {
+      now: () => now,
+      ttlMs,
+      fetch: async () => ({ ok: true, keys: [{ kty: 'RSA', kid: 'hot' }] }),
+    });
+    expect(seeded).toMatchObject({ ok: true, refreshed: true });
+    const before = peekJwks(hotUrl);
+
+    for (let index = 1; index <= 255; index++) {
+      await loadIssuerJwks(`https://lru.example.com/jwks-${index}.json`, {
+        now: () => now,
+        ttlMs,
+        fetch: async () => ({ ok: true, keys: [{ kty: 'RSA', kid: `k${index}` }] }),
+      });
+    }
+
+    const hit = await loadIssuerJwks(hotUrl, {
+      now: () => now,
+      ttlMs,
+      fetch: async () => {
+        throw new Error('unexpected JWKS fetch');
+      },
+    });
+    expect(hit).toMatchObject({ ok: true, refreshed: false });
+    const afterHit = peekJwks(hotUrl);
+    expect(afterHit.fetchedAt).toBe(before.fetchedAt);
+    expect(afterHit.expiresAt).toBe(before.expiresAt);
+
+    await loadIssuerJwks('https://lru.example.com/jwks-256.json', {
+      now: () => now,
+      ttlMs,
+      fetch: async () => ({ ok: true, keys: [{ kty: 'RSA', kid: 'k256' }] }),
+    });
+    expect(peekJwks(hotUrl).keys).toEqual([{ kty: 'RSA', kid: 'hot' }]);
+    expect(peekJwks('https://lru.example.com/jwks-1.json')).toEqual({
+      keys: null,
+      generation: 0,
+      fetchedAt: 0,
+      expiresAt: 0,
+    });
   });
 
   it('records issuer keys with the completion time of the fetch', async () => {
@@ -332,10 +386,102 @@ describe('canonical isolate JWKS cache', () => {
     expect(calls).toBe(2);
   });
 
+  it('does not mark joined followers refreshed when the leader only fetched discovery metadata', async () => {
+    const first = await signingKey('k1');
+    const now = 1_000;
+    const seeded = await loadIssuerJwks(JWKS_URL, {
+      now: () => now,
+      ttlMs: 5 * 60 * 1000,
+      fetch: async () => ({ ok: true, keys: [first.jwk as JwkKey] }),
+    });
+    expect(seeded).toMatchObject({ ok: true, refreshed: true });
+
+    const discoveryStarted = Promise.withResolvers<void>();
+    const releaseDiscovery = Promise.withResolvers<void>();
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        discoveryStarted.resolve();
+        await releaseDiscovery.promise;
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      jwksCalls += 1;
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    await discoveryStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    releaseDiscovery.resolve();
+
+    const results = await Promise.all([leader, follower]);
+    for (const result of results) {
+      expect(result.jwks.keys).toEqual([first.jwk]);
+      expect(result.refreshed).toBe(false);
+    }
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(0);
+  });
+
+  it('does not mark joined followers refreshed when the leader switches to already-fresh keys', async () => {
+    const first = await signingKey('k1');
+    const second = await signingKey('k2');
+    const secondJwksUrl = 'https://idp.test/.well-known/jwks-2.json';
+    let now = 1_000;
+    let discoveryCalls = 0;
+    let jwksCalls = 0;
+    let secondDiscovery = false;
+    const secondDiscoveryStarted = Promise.withResolvers<void>();
+    const releaseSecondDiscovery = Promise.withResolvers<void>();
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith('/.well-known/openid-configuration')) {
+        discoveryCalls += 1;
+        if (secondDiscovery) {
+          secondDiscoveryStarted.resolve();
+          await releaseSecondDiscovery.promise;
+          return Response.json({ issuer: ISSUER, jwks_uri: secondJwksUrl });
+        }
+        return Response.json({ issuer: ISSUER, jwks_uri: JWKS_URL });
+      }
+      jwksCalls += 1;
+      return jsonKeys([first.jwk]);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    expect(discoveryCalls).toBe(1);
+    expect(jwksCalls).toBe(1);
+
+    now += 60 * 60 * 1000 + 1_000;
+    const seeded = await loadIssuerJwks(secondJwksUrl, {
+      now: () => now,
+      ttlMs: 5 * 60 * 1000,
+      fetch: async () => ({ ok: true, keys: [second.jwk as JwkKey] }),
+    });
+    expect(seeded).toMatchObject({ ok: true, refreshed: true });
+
+    secondDiscovery = true;
+    const leader = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    await secondDiscoveryStarted.promise;
+    const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => now });
+    releaseSecondDiscovery.resolve();
+
+    const [leaderResult, followerResult] = await Promise.all([leader, follower]);
+    for (const result of [leaderResult, followerResult]) {
+      expect(result.jwks.keys).toEqual([second.jwk]);
+      expect(result.refreshed).toBe(false);
+    }
+    expect(discoveryCalls).toBe(2);
+    expect(jwksCalls).toBe(1);
+  });
+
   it('suppresses an issuer forced refresh when another consumer just refreshed the same JWKS', async () => {
     const first = await signingKey('k1');
     const second = await signingKey('k2');
-    let now = Date.now();
+    const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     const discoveryCalls: string[] = [];
     const fetcher = (async (input: string | URL | Request) => {

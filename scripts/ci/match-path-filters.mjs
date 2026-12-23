@@ -17,7 +17,11 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/tsconfig*.json',
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
+  // High-fanout shared web roots: --findRelatedTests can match 150-200 suites
+  // and run them all on a single shard (>550s); fan out across all 12 shards.
+  'apps/web/src/lib/**',
   'packages/web-shared/package.json',
+  'packages/web-shared/src/**',
   'packages/db/**',
   'packages/encryption/**',
   'packages/worker-utils/**',
@@ -33,7 +37,7 @@ const RELATED_WEB_ROOTS = [
 ];
 
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6];
+const FULL_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 // dorny/paths-filter matched with picomatch `{ dot: true }`; path.matchesGlob
 // has no dot option, so rewrite leading dots on both sides before matching.
@@ -88,7 +92,7 @@ export function evaluateFilters({
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // non-neutral change is a web/web-shared/ai-gateway source file and no shared input changed.
-  // Every other event and condition fails closed to the six full shards.
+  // Every other event and condition fails closed to the twelve full shards.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const forceFullWeb =
     !canRunRelated ||

@@ -16,7 +16,12 @@ import type { Secrets, SecretsExecutionContext, SecretsValues } from './types';
  * A transport answer: the result, and the HTTP status the transport observed. A binding answer
  * carries no status, because no HTTP response produced it.
  */
-export type BundleAnswer = { result: BundleResult; httpStatus?: number };
+export type BundleAnswer = {
+  result: BundleResult;
+  httpStatus?: number;
+  /** Identity generation captured before the HTTP try that produced this answer. */
+  identityGeneration?: number;
+};
 
 /**
  * Sends one bundle request and returns the transport's validated answer; a transport error rejects.
@@ -25,12 +30,21 @@ export type BundleAnswer = { result: BundleResult; httpStatus?: number };
  */
 export type BundleHooks = {
   /**
-   * Suspends the held bundle at once instead of serving it during invalidation/retry. The HTTP
-   * transport calls this eagerly for every 403 before reading the body (even a contract denial or
-   * upstream refusal that is not `identity_rejected`), and for each verified `identity_rejected`
-   * response: every 401, and again for a second verified refusal after retrying with a fresh token.
+   * Suspends the held bundle and advances the identity generation when a verified
+   * `identity_rejected` response lands. Passing the rejected try's captured generation makes
+   * repeated notifications for the same try idempotent.
    */
-  onIdentityRejected?: () => void;
+  onIdentityRejected?: (rejectedGeneration?: number) => void;
+  /**
+   * Suspends the held bundle eagerly (for example on HTTP 403 before reading the body) without
+   * advancing the identity generation, so a contract policy denial does not fence newer tries.
+   */
+  onSuspendBundle?: (generation?: number) => void;
+  /**
+   * Returns the client's current identity generation so the transport can capture it before
+   * acquiring an identity token for each HTTP try and attach it to `BundleAnswer`.
+   */
+  getIdentityGeneration?: () => number;
 };
 
 export type BundleTransport = (
@@ -144,7 +158,7 @@ type Fetch = { state: 'idle' } | Running | BackingOff;
 
 type Cache =
   | { phase: 'empty' }
-  | { phase: 'cold'; windowEndsAt: number; fetch: Running | BackingOff }
+  | { phase: 'cold'; windowEndsAt: number; fetch: Fetch }
   | { phase: 'ready'; bundle: CachedBundle; fetch: Fetch }
   /** `retryAt`: a pending denial, unservable until then; absent: STS's final refusal. */
   | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number; pendingAttempt?: Attempt };
@@ -177,10 +191,22 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * replaces it; a newer answer, even a success after an older attempt's denial, does.
    */
   let authoritativeAttemptId = 0;
+  /** Generation of the authoritative answer currently held in `cache`. */
+  let authoritativeGeneration = 0;
   /**
-   * An attempt whose verified identity refusal suspended the cache. Older attempts may not
-   * restore a bundle over it; this attempt itself may, when its retry succeeds.
+   * Monotonic counter incremented on every verified identity rejection. Each HTTP try captures
+   * this generation before acquiring its identity token; any `ok` or `not_modified` answer from
+   * an older generation is dropped, including higher-id overlapping attempts started before the
+   * rejection. Only a post-invalidation retry or new attempt started under the current generation
+   * may restore the cache.
    */
+  let identityGeneration = 0;
+  /**
+   * Highest `(generation, attempt.id)` whose eager 403 suspended the cache. Strictly older
+   * attempts cannot restore `ready` over it, while the suspending attempt itself and newer
+   * attempts still settle normally.
+   */
+  let suspendedGeneration = 0;
   let suspendedAttemptId = 0;
   let cache: Cache = { phase: 'empty' };
   /**
@@ -190,9 +216,33 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    */
   let inFlight = 0;
 
-  function succeed(attempt: Attempt, bundle: CachedBundle): void {
-    if (attempt.id < suspendedAttemptId) return;
-    if (attempt.id <= authoritativeAttemptId) {
+  function isOlderThanAuthoritative(attempt: Attempt, generation: number): boolean {
+    return (
+      generation < authoritativeGeneration ||
+      (generation === authoritativeGeneration && attempt.id <= authoritativeAttemptId)
+    );
+  }
+
+  function releaseRunningSlot(attempt: Attempt): void {
+    if (
+      (cache.phase === 'cold' || cache.phase === 'ready') &&
+      cache.fetch.state === 'running' &&
+      cache.fetch.attempt === attempt
+    ) {
+      cache = { ...cache, fetch: { state: 'idle' } };
+    }
+  }
+
+  function succeed(attempt: Attempt, bundle: CachedBundle, generation: number): void {
+    if (generation < identityGeneration) {
+      releaseRunningSlot(attempt);
+      return;
+    }
+    const olderThanSuspended =
+      generation < suspendedGeneration ||
+      (generation === suspendedGeneration && attempt.id < suspendedAttemptId);
+    if (olderThanSuspended || isOlderThanAuthoritative(attempt, generation)) {
+      releaseRunningSlot(attempt);
       // An older overlapping attempt landed after a newer one confirmed a different ETag
       // (for example `not_modified` for the pre-rotation bundle). The newer answer is stale:
       // dispute the held copy so the next read revalidates instead of serving it fresh.
@@ -210,13 +260,29 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       return;
     }
     authoritativeAttemptId = attempt.id;
+    authoritativeGeneration = generation;
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
   }
 
-  /** Suspends the held bundle the moment a verified identity refusal lands for `attempt`. */
-  function suspendForIdentityRejection(attempt: Attempt): void {
-    if (attempt.id < authoritativeAttemptId || attempt.id < suspendedAttemptId) return;
-    suspendedAttemptId = attempt.id;
+  /**
+   * Suspends the held bundle without advancing `identityGeneration` (eager HTTP 403), and records
+   * a suspension watermark so older overlapping attempts cannot restore a bundle over it.
+   */
+  function suspendBundle(attempt: Attempt, generation: number): void {
+    if (
+      generation < identityGeneration ||
+      generation < authoritativeGeneration ||
+      (generation === authoritativeGeneration && attempt.id < authoritativeAttemptId)
+    ) {
+      return;
+    }
+    if (
+      generation > suspendedGeneration ||
+      (generation === suspendedGeneration && attempt.id > suspendedAttemptId)
+    ) {
+      suspendedGeneration = generation;
+      suspendedAttemptId = attempt.id;
+    }
     if (cache.phase !== 'ready') return;
     cache = {
       phase: 'denied',
@@ -228,6 +294,34 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       pendingAttempt: attempt,
     };
     for (const wake of waiters) wake();
+  }
+
+  /**
+   * Advances the identity generation (idempotently for `rejectedGeneration`) and suspends the
+   * held bundle the moment a verified identity refusal lands for `attempt`. Returns `true` only
+   * when this refusal actually advanced `identityGeneration` (not stale or already superseded).
+   */
+  function suspendForIdentityRejection(attempt: Attempt, rejectedGeneration: number): boolean {
+    if (
+      rejectedGeneration < identityGeneration ||
+      rejectedGeneration < authoritativeGeneration ||
+      (rejectedGeneration === authoritativeGeneration && attempt.id < authoritativeAttemptId)
+    ) {
+      return false;
+    }
+    identityGeneration = rejectedGeneration + 1;
+    if (cache.phase !== 'ready') return true;
+    cache = {
+      phase: 'denied',
+      error: new SecretUnavailableError('unavailable', {
+        code: 'upstream_unavailable',
+        cause: new PendingIdentityDenialError(),
+      }),
+      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
+      pendingAttempt: attempt,
+    };
+    for (const wake of waiters) wake();
+    return true;
   }
 
   function fail(
@@ -278,11 +372,11 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     );
   }
 
-  function apply(attempt: Attempt, outcome: Outcome): void {
+  function apply(attempt: Attempt, outcome: Outcome, generation: number): void {
     const at = Date.now();
     switch (outcome.kind) {
       case 'ok':
-        succeed(attempt, toCachedBundle(outcome.result, at));
+        succeed(attempt, toCachedBundle(outcome.result, at), generation);
         return;
       case 'not_modified': {
         const base = attempt.base;
@@ -302,21 +396,33 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
           return;
         }
         if (cache.phase === 'ready' && cache.bundle.etag !== base.etag) return;
-        succeed(attempt, {
-          ...base,
-          receivedAt: at,
-          stale: outcome.result.stale,
-          fetchedAt: outcome.result.fetchedAt,
-          confirmedByNotModified: true,
-        });
+        succeed(
+          attempt,
+          {
+            ...base,
+            receivedAt: at,
+            stale: outcome.result.stale,
+            fetchedAt: outcome.result.fetchedAt,
+            confirmedByNotModified: true,
+          },
+          generation
+        );
         return;
       }
       case 'denied':
         // A denial newer than every answer the cache holds wins even when an older attempt's
         // late success already landed; a denial older than the held answer is dropped. A success
-        // newer than this denial still replaces it.
-        if (attempt.id <= authoritativeAttemptId) return;
+        // newer than this denial still replaces it (for identity_rejected, only from a newer
+        // identity generation).
+        if (isOlderThanAuthoritative(attempt, generation)) {
+          releaseRunningSlot(attempt);
+          return;
+        }
+        if (outcome.reason === 'identity_rejected' && generation >= identityGeneration) {
+          identityGeneration = generation + 1;
+        }
         authoritativeAttemptId = attempt.id;
+        authoritativeGeneration = generation;
         cache =
           outcome.reason === 'identity_rejected'
             ? {
@@ -333,8 +439,13 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       case 'pending_denial':
         // The identity source never confirmed the refused token was dropped, so the refusal may
         // lift. Keep the bundle unservable for one backoff, then try again with a fresh identity.
-        if (attempt.id <= authoritativeAttemptId) return;
+        if (isOlderThanAuthoritative(attempt, generation)) {
+          releaseRunningSlot(attempt);
+          return;
+        }
+        if (generation >= identityGeneration) identityGeneration = generation + 1;
         authoritativeAttemptId = attempt.id;
+        authoritativeGeneration = generation;
         cache = {
           phase: 'denied',
           error: outcome.error,
@@ -384,20 +495,44 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       startedAt: at,
       base: cache.phase === 'ready' ? cache.bundle : null,
     };
+    const initialGeneration = identityGeneration;
+    let lastCapturedGeneration = initialGeneration;
+    let rejectedGeneration: number | null = null;
+    let retryGeneration: number | null = null;
+    const hooks: BundleHooks = {
+      getIdentityGeneration: () => {
+        lastCapturedGeneration = identityGeneration;
+        return lastCapturedGeneration;
+      },
+      onSuspendBundle: explicitGeneration => {
+        suspendBundle(attempt, explicitGeneration ?? lastCapturedGeneration);
+      },
+      onIdentityRejected: explicitGeneration => {
+        const gen = explicitGeneration ?? lastCapturedGeneration;
+        if (suspendForIdentityRejection(attempt, gen)) {
+          rejectedGeneration = gen;
+          retryGeneration = identityGeneration;
+        }
+      },
+    };
+    const fallbackGeneration = (kind: 'success' | 'rejection'): number =>
+      kind === 'success'
+        ? (retryGeneration ?? initialGeneration)
+        : (rejectedGeneration ?? initialGeneration);
     inFlight++;
     const own: Owned = {
       attempt,
-      settled: requestBundle(transport, attempt.base?.etag, () =>
-        suspendForIdentityRejection(attempt)
-      ).then(outcome => {
-        inFlight--;
-        own.pending = false;
-        apply(attempt, outcome);
-        own.wake?.();
-        // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
-        // reaching 0 may end its wait for a first load.
-        for (const wake of waiters) wake();
-      }),
+      settled: requestBundle(transport, attempt.base?.etag, hooks, fallbackGeneration).then(
+        ({ outcome, generation }) => {
+          inFlight--;
+          own.pending = false;
+          apply(attempt, outcome, generation);
+          own.wake?.();
+          // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
+          // reaching 0 may end its wait for a first load.
+          for (const wake of waiters) wake();
+        }
+      ),
       pending: true,
       wake: null,
     };
@@ -516,6 +651,22 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
           // finds running after that; outside the window a backoff makes it fail at once.
           const giveUpAt = Math.max(cache.windowEndsAt, arrivedAt + ATTEMPT_TIMEOUT_MS);
           const fetch = cache.fetch;
+          if (fetch.state === 'idle') {
+            if (at >= giveUpAt) {
+              throw new SecretUnavailableError('unavailable', {
+                code: 'timeout',
+                cause: new StsTransportError(
+                  'timeout',
+                  'STS sent no bundle before this read gave up'
+                ),
+              });
+            }
+            cache = {
+              ...cache,
+              fetch: { state: 'running', attempt: start(at, owned), failure: null },
+            };
+            continue;
+          }
           if (fetch.state === 'running') {
             const timesOutAt = fetch.attempt.startedAt + ATTEMPT_TIMEOUT_MS;
             if (at >= timesOutAt) {
@@ -651,40 +802,53 @@ function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
 async function requestBundle(
   transport: BundleTransport,
   ifNoneMatch: string | undefined,
-  onIdentityRejected?: () => void
-): Promise<Outcome> {
+  hooks: BundleHooks,
+  fallbackGeneration: (kind: 'success' | 'rejection') => number
+): Promise<{ outcome: Outcome; generation: number }> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
   let raw: BundleResult | BundleAnswer;
   try {
-    raw = await transport(request, { onIdentityRejected });
+    raw = await transport(request, hooks);
   } catch (cause) {
+    const generation = fallbackGeneration('rejection');
     if (cause instanceof PendingIdentityDenialError) {
       return {
-        kind: 'pending_denial',
-        // STS refused an identity its source has not settled: the client asks again after a
-        // backoff, so this is transient and never the terminal `denied` code.
-        error: new SecretUnavailableError('unavailable', {
-          code: 'upstream_unavailable',
-          retryAfterSeconds: cause.retryAfterSeconds,
-          cause,
-        }),
-        retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+        outcome: {
+          kind: 'pending_denial',
+          // STS refused an identity its source has not settled: the client asks again after a
+          // backoff, so this is transient and never the terminal `denied` code.
+          error: new SecretUnavailableError('unavailable', {
+            code: 'upstream_unavailable',
+            retryAfterSeconds: cause.retryAfterSeconds,
+            cause,
+          }),
+          retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
+        },
+        generation,
       };
     }
-    return { kind: 'transport_error', cause };
+    return { outcome: { kind: 'transport_error', cause }, generation };
   }
   const answer = 'result' in raw ? raw : { result: raw };
   // Transports validate their answer at their own boundary (the HTTP body and status, or the
   // RPC reply), so the client consumes the validated result without parsing it a second time.
   const result = answer.result;
+  const generation =
+    answer.identityGeneration ??
+    fallbackGeneration(
+      result.status === 'ok' || result.status === 'not_modified' ? 'success' : 'rejection'
+    );
   switch (result.status) {
     case 'ok':
-      return { kind: 'ok', result };
+      return { outcome: { kind: 'ok', result }, generation };
     case 'not_modified':
-      return { kind: 'not_modified', result };
+      return { outcome: { kind: 'not_modified', result }, generation };
     case 'denied':
-      return { kind: 'denied', reason: result.reason };
+      return { outcome: { kind: 'denied', reason: result.reason }, generation };
     case 'unavailable':
-      return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
+      return {
+        outcome: { kind: 'unavailable', result, httpStatus: answer.httpStatus },
+        generation,
+      };
   }
 }

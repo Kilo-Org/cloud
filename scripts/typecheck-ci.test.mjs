@@ -494,7 +494,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   ]);
   assert.equal(
     ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
-    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
+    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
 });
@@ -1352,7 +1352,10 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
     'a run that selects neither trpc check must not pay for the job'
   );
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
     1,
@@ -1628,7 +1631,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/6"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/12"/);
 });
 
 // The cloud-agent-next parts run one service suite, and the suite reaches
@@ -1668,15 +1671,23 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "workers-1", "workers-2", "workers-3", "workers-4", "wrapper-process", "wrapper-other", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"\] as \$all/
   );
-  for (const part of ['unit-1', 'unit-2', 'wrapper-process', 'wrapper-other', 'other']) {
+  for (const part of [
+    'unit-1',
+    'unit-2',
+    'unit-3',
+    'unit-4',
+    'wrapper-process',
+    'wrapper-other',
+    'other',
+  ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
   assert.doesNotMatch(
     affected.run,
-    /"workers-[5-9]"|"workers-10"/,
-    'the extra worker shards are gone'
+    /"workers-9"|"workers-10"/,
+    'only the 8 worker shards are listed'
   );
   assert.doesNotMatch(affected.run, /"wrapper-other-\d"/, 'the partitioned wrapper parts are gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
@@ -1685,17 +1696,17 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.doesNotMatch(other.run, /awk -v shard=/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
-  for (let shard = 1; shard <= 4; shard += 1) {
+  for (let shard = 1; shard <= 8; shard += 1) {
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/4"/);
+  assert.match(workers.run, /"\$SHARD\/8"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/2"/);
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
+  assert.match(unit.run, /--shard="\$SHARD\/4"/);
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
 });
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
@@ -1768,29 +1779,24 @@ test('workspace-tests installs the workspace closure plus the root project', () 
   );
 });
 
-// The build job runs one Next production build, and that build's type check
-// reads the app's tsconfig include: the app sources and tests, the web-shared
-// sources, the ai-gateway sources one web test imports, and the sources of a
-// billing service two web tests import inside apps/web. A clean install of the
-// app and ai-gateway closures alone fails that check, because a project outside
-// the install scope gets no node_modules to resolve its own imports from. The
-// service imports @kilocode/organization-entitlement, so its dependents are
-// selected along with the two closures. The install step is the only step the
-// narrowing changes, and a measured job run puts the saving above a tenth of
-// the job's wall time.
-const buildInstall =
-  "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter '...@kilocode/organization-entitlement' --filter kilocode-monorepo";
+// The build job keeps the web workspace install and fast static build guards
+// (admin allowed networks validation + Git LFS pointer verification) in CI
+// while delegating the heavy Next.js production webpack/turbopack build to
+// Vercel preview and production deploys.
+const buildInstall = "pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo";
 
-test('the build job installs the closure its Next build reads', () => {
+test('the build job installs the web closure and validates fast build invariants', () => {
   const job = ciJobs['build'];
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [buildInstall],
-    'one install links the build closure and the root project'
+    'one install links the web closure and the root project'
   );
   const build = job.steps.find(step => step.name === 'Build application');
-  assert.equal(build.run, 'pnpm run build', 'the production build is unchanged');
+  assert.match(build.run, /check-admin-allowed-networks\.ts/, 'checks admin network policy');
+  assert.match(build.run, /kilo-anim\.mp4/, 'verifies kilo-anim.mp4 LFS pointer');
+  assert.match(build.run, /git-lfs/, 'verifies Git LFS pointer format');
   assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
   assert.equal(job.env.CI_SKIP_SENTRY, '1');
   assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');
@@ -3139,11 +3145,22 @@ test('the web group checks its programs when the selection names them', t => {
     affected: selection({ packages: ['@kilocode/storybook', 'web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands.slice(0, 2).sort(), [
-    'tsgo --noEmit --checkers 6 -p apps/web/tsconfig.json --incremental false',
+  assert.deepEqual(result.commands.sort(), [
+    'tsgo --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
   ]);
-  assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);
+});
+
+test('the storybook group checks storybook in parallel when the selection names it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    group: 'storybook',
+    affected: selection({ packages: ['@kilocode/storybook'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.commands, [
+    'tsgo --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
+  ]);
 });
 
 test('the web group stays out of a selection that names neither program', t => {

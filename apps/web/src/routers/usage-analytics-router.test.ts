@@ -5,10 +5,12 @@ import {
   kilocode_users,
   organization_membership_removals,
   organization_memberships,
+  organization_service_accounts,
   organization_sso_domains,
   organizations,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import { productBotUserId } from '@kilocode/uts-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -1070,6 +1072,69 @@ describe('scopes', () => {
   test('personal-only reads the caller usage without an organization', async () => {
     await expect(summaryRequests({})).resolves.toBe(1);
     await expect(summaryRequests({ personalScope: 'personal-only' }, other)).resolves.toBe(64);
+  });
+
+  test('account type separates people from current and former bots', async () => {
+    const bot = await insertTestUser({ is_bot: true });
+    const productBot = await insertTestUser({
+      id: productBotUserId(orgA.id, 'code-review'),
+      is_bot: true,
+    });
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: orgA.id, kilo_user_id: bot.id, role: 'member' });
+    await orgUsage(bot, orgA, 256);
+    // Not a member, as after the bot was removed from the organization.
+    await orgUsage(productBot, orgA, 512);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests(scope)).resolves.toBe(2 + 8 + 256 + 512);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
+    await expect(breakdownOf('user', { ...scope, accountType: 'bots' })).resolves.toEqual({
+      [bot.id]: 256,
+      [productBot.id]: 512,
+    });
+    await expect(
+      summaryRequests({ organizationIds: [orgA.id, orgB.id], accountType: 'people' })
+    ).resolves.toBe(2 + 4 + 8);
+  });
+
+  test('account type counts removed bots and service accounts as bots', async () => {
+    const removedBot = await insertTestUser({ is_bot: true });
+    const serviceAccount = await insertTestUser({ is_bot: true });
+    await db.insert(organization_membership_removals).values({
+      organization_id: orgA.id,
+      kilo_user_id: removedBot.id,
+      removed_at: NOW,
+      removed_by: user.id,
+      previous_role: 'member',
+    });
+    await db.insert(organization_service_accounts).values({
+      organization_id: orgA.id,
+      kilo_user_id: serviceAccount.id,
+      name: 'CI',
+      deleted_at: NOW,
+    });
+    await orgUsage(removedBot, orgA, 256);
+    await orgUsage(serviceAccount, orgA, 512);
+
+    const scope = { organizationId: orgA.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(256 + 512);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(2 + 8);
+  });
+
+  test('account type matches nothing or everything in an organization without bots', async () => {
+    const scope = { organizationId: orgB.id, viewAs: 'org-wide' as const };
+    await expect(summaryRequests({ ...scope, accountType: 'bots' })).resolves.toBe(0);
+    await expect(summaryRequests({ ...scope, accountType: 'people' })).resolves.toBe(4);
+  });
+
+  test('account type is ignored for a single user', async () => {
+    await expect(summaryRequests({ accountType: 'bots' })).resolves.toBe(1);
+    await expect(
+      summaryRequests({ organizationId: orgA.id, viewAs: 'self', accountType: 'bots' })
+    ).resolves.toBe(2);
   });
 
   test('include-orgs reads all of the caller usage', async () => {

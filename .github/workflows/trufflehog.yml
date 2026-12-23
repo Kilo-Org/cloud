@@ -12,10 +12,10 @@ on:
     - cron: '17 3 * * *'
 
 # Cancel in-progress runs when a new commit is pushed to the same PR.
-# Key scheduled full-history scans separately from main pushes so queued
-# pushes never cancel a pending scheduled scan.
+# Give main pushes and merge groups unique run groups so queued runs are never
+# dropped as cancelled under high merge throughput; serialize daily full scans.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -23,26 +23,27 @@ permissions:
 
 jobs:
   trufflehog:
-    # Pull requests, merge groups, and main pushes scan only the commit diff on
-    # the default 2-vCPU runner using the local git mirror. The daily
-    # full-history scan is non-blocking and runs on flex scheduling.
+    # Pull requests, merge groups, and main pushes scan only the commit diff
+    # using the pinned native TruffleHog binary (no Docker/dissociate overhead).
+    # The daily full-history scan is non-blocking and runs on flex scheduling.
     runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     steps:
+      # Native TruffleHog runs directly on the host without `dissociate: true`.
+      # Daily full-history schedules fetch depth 0; PR/merge_group/push runs
+      # fetch depth 50 and selectively deepen only when `base` is outside the
+      # recent window, cutting cold checkout from ~77s to ~4s.
       - name: Checkout code
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'schedule' && '0' || '50' }}
           persist-credentials: false
-          # TruffleHog runs git inside a Docker container that mounts only the
-          # workspace, so dissociate copies mirror objects into .git/objects.
-          dissociate: true
 
       - name: Setup Node
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        if: github.event_name != 'schedule'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -60,18 +61,121 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
-      - name: Secret Scanning (merge group)
-        if: >-
-          github.event_name == 'merge_group' &&
-          github.event.merge_group.base_sha != github.event.merge_group.head_sha
-        uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
+      - name: Cache native TruffleHog binary
+        id: trufflehog_cache
+        if: steps.main_reuse.outputs.reused != 'true'
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
-          base: ${{ github.event.merge_group.base_sha }}
-          head: ${{ github.event.merge_group.head_sha }}
-          extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt
+          path: ${{ runner.temp }}/trufflehog-bin
+          key: trufflehog-3.93.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Secret Scanning
-        if: github.event_name != 'merge_group' && steps.main_reuse.outputs.reused != 'true'
-        uses: trufflesecurity/trufflehog@7f4e37db2d928c18ddd7ddf0604f8f7d1f5793ec # v3.93.0
-        with:
-          extra_args: --results=verified,unknown --exclude-paths=.github/trufflehog-exclude-paths.txt
+      - name: Install native TruffleHog binary
+        if: steps.main_reuse.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/trufflehog-bin"
+          if command -v trufflehog >/dev/null 2>&1 && trufflehog --version 2>&1 | grep -q '3\.93\.0'; then
+            exit 0
+          fi
+          if [ -x "$bin_dir/trufflehog" ] && "$bin_dir/trufflehog" --version 2>&1 | grep -q '3\.93\.0'; then
+            echo "$bin_dir" >> "$GITHUB_PATH"
+            exit 0
+          fi
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64|amd64)
+              asset="trufflehog_3.93.0_linux_amd64.tar.gz"
+              sha256="7e8f989913207141e4c6aa9c5596419cde1ac5d89f10662cc39939ae17c979ea"
+              ;;
+            aarch64|arm64)
+              asset="trufflehog_3.93.0_linux_arm64.tar.gz"
+              sha256="bc99f0d867d4f1780371a4755f421332104ed21eef993cdbcbffea1d92e758e9"
+              ;;
+            *)
+              echo "::error::Unsupported architecture: $arch" >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p "$bin_dir"
+          tmp_tar="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 --retry-all-errors \
+            "https://github.com/trufflesecurity/trufflehog/releases/download/v3.93.0/$asset" \
+            -o "$tmp_tar"
+          printf '%s  %s\n' "$sha256" "$tmp_tar" | sha256sum -c -
+          tar -xzf "$tmp_tar" -C "$bin_dir" trufflehog
+          rm -f "$tmp_tar"
+          chmod +x "$bin_dir/trufflehog"
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Secret Scanning (full history schedule)
+        if: github.event_name == 'schedule'
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          trufflehog git file://. \
+            --no-update \
+            --results=verified,unknown \
+            --fail \
+            --exclude-paths=.github/trufflehog-exclude-paths.txt
+
+      - name: Secret Scanning (commit range diff)
+        if: github.event_name != 'schedule' && steps.main_reuse.outputs.reused != 'true'
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          head_ref="HEAD"
+          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
+            if [ -n "$MERGE_GROUP_BASE_SHA" ] && [ "$MERGE_GROUP_BASE_SHA" = "$MERGE_GROUP_HEAD_SHA" ]; then
+              echo "Empty merge_group diff; nothing to scan."
+              exit 0
+            fi
+            base="$MERGE_GROUP_BASE_SHA"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            # On PR merge commits, scan the PR branch commits from merge-base to
+            # HEAD^2 so TruffleHog's timestamp-ordered walker never truncates PR
+            # commits when main has a newer timestamp than HEAD^2.
+            head_ref=$(git rev-parse HEAD^2)
+            base=$(git merge-base HEAD^1 "$head_ref" 2>/dev/null || true)
+            if [ -z "$base" ] && [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags --quiet || true
+              base=$(git merge-base HEAD^1 "$head_ref" 2>/dev/null || true)
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE_SHA"
+          else
+            base="$PUSH_BEFORE_SHA"
+          fi
+
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && ! git merge-base --is-ancestor "$base" "$head_ref" 2>/dev/null; then
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags --quiet || true
+            fi
+          fi
+
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] && git merge-base --is-ancestor "$base" "$head_ref" 2>/dev/null; then
+            if [ "$(git rev-parse "$base")" = "$(git rev-parse "$head_ref")" ]; then
+              echo "Base equals head; nothing to scan."
+              exit 0
+            fi
+            node scripts/ci/scan-commit-range-trufflehog.mjs \
+              --base "$base" \
+              --head "$head_ref" \
+              --results verified,unknown \
+              --exclude-paths .github/trufflehog-exclude-paths.txt
+          else
+            # Fail closed: unshallow if needed and scan full history when base is unavailable.
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags --quiet
+            fi
+            trufflehog git file://. \
+              --no-update \
+              --results=verified,unknown \
+              --fail \
+              --exclude-paths=.github/trufflehog-exclude-paths.txt
+          fi

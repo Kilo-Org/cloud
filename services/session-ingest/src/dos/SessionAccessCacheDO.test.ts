@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const cacheMocks = vi.hoisted(() => ({
+  db: undefined as unknown,
+  migrate: vi.fn(async (): Promise<void> => undefined),
+}));
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -12,17 +17,11 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 vi.mock('drizzle-orm/durable-sqlite', () => ({
-  drizzle: () => ({
-    select: () => ({ from: () => ({ where: () => ({ get: () => undefined }) }) }),
-    delete: () => ({ where: () => ({ run: () => undefined }) }),
-    insert: () => ({
-      values: () => ({ onConflictDoUpdate: () => ({ run: () => undefined }) }),
-    }),
-  }),
+  drizzle: () => cacheMocks.db,
 }));
 
 vi.mock('drizzle-orm/durable-sqlite/migrator', () => ({
-  migrate: async () => undefined,
+  migrate: cacheMocks.migrate,
 }));
 
 vi.mock('../../drizzle/migrations', () => ({
@@ -64,8 +63,21 @@ function createKv() {
   return { kv, store, listCalls };
 }
 
+function makeDb() {
+  return {
+    values: () => [],
+    all: () => [],
+    select: () => ({ from: () => ({ where: () => ({ get: () => undefined }) }) }),
+    delete: () => ({ where: () => ({ run: () => undefined }) }),
+    insert: () => ({
+      values: () => ({ onConflictDoUpdate: () => ({ run: () => undefined }) }),
+    }),
+  };
+}
+
 function makeDO() {
   const { kv, store, listCalls } = createKv();
+  cacheMocks.db = makeDb();
   const state = {
     storage: { kv },
     blockConcurrencyWhile: (fn: () => Promise<unknown>) => {
@@ -75,6 +87,11 @@ function makeDO() {
   const instance = new SessionAccessCacheDO(state as never, {} as never);
   return { instance, store, listCalls };
 }
+
+beforeEach(() => {
+  cacheMocks.migrate.mockReset();
+  cacheMocks.migrate.mockImplementation(async () => undefined);
+});
 
 const access = {
   sessionId: 'ses_prune_new',
@@ -155,5 +172,47 @@ describe('SessionAccessCacheDO tombstone pruning', () => {
 
     expect(listCalls[0]).toMatchObject({ returned: 2 });
     expect([...store.keys()].sort()).toEqual(['deletedSession/ses_live']);
+  });
+});
+
+describe('SessionAccessCacheDO lazy migration', () => {
+  it('coalesces concurrent validations onto one in-flight migration', async () => {
+    const { instance, store } = makeDO();
+    const pending = Promise.withResolvers<void>();
+    cacheMocks.migrate.mockImplementationOnce(() => pending.promise);
+    const first = instance.putValidated({
+      sessionId: 'ses_migration_one',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_one',
+    });
+    const second = instance.putValidated({
+      sessionId: 'ses_migration_two',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_two',
+    });
+
+    expect(cacheMocks.migrate).toHaveBeenCalledTimes(1);
+    pending.resolve();
+    await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+    expect(cacheMocks.migrate).toHaveBeenCalledTimes(1);
+    expect(store.get('cloudAgentScope/ses_migration_one')).toBeDefined();
+    expect(store.get('cloudAgentScope/ses_migration_two')).toBeDefined();
+  });
+
+  it('clears the in-flight migration after a rejection so a retry succeeds', async () => {
+    const { instance, store } = makeDO();
+    cacheMocks.migrate.mockImplementationOnce(() => Promise.reject(new Error('migration failed')));
+    const retry = {
+      sessionId: 'ses_retry_migration',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'scope_retry',
+    };
+
+    await expect(instance.putValidated(retry)).rejects.toThrow('migration failed');
+    expect(store.get('cloudAgentScope/ses_retry_migration')).toBeUndefined();
+
+    await expect(instance.putValidated(retry)).resolves.toBeUndefined();
+    expect(cacheMocks.migrate).toHaveBeenCalledTimes(2);
+    expect(store.get('cloudAgentScope/ses_retry_migration')).toBeDefined();
   });
 });

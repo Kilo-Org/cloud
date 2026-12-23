@@ -55,10 +55,10 @@ export function createMarkdownParseCache(
     },
 
     set(source, tree) {
+      if (bounds.maxEntries <= 0) return;
       const incomingUnits = source.length;
       if (incomingUnits > bounds.maxSourceUnits) return;
-      const snapshot = cloneMarkdownParseTree(tree);
-      if (!snapshot) return;
+      deepFreeze(tree);
 
       const previous = entries.get(source);
       if (previous) {
@@ -66,7 +66,7 @@ export function createMarkdownParseCache(
         sourceUnits -= previous.sourceUnits;
       }
 
-      entries.set(source, { sourceUnits: incomingUnits, tree: snapshot });
+      entries.set(source, { sourceUnits: incomingUnits, tree });
       sourceUnits += incomingUnits;
 
       while (entries.size > bounds.maxEntries || sourceUnits > bounds.maxSourceUnits) {
@@ -93,15 +93,28 @@ export function createMarkdownParseCache(
   };
 }
 
-function cloneMarkdownParseTree(tree: MarkdownParseTree): MarkdownParseTree | undefined {
-  try {
-    return structuredClone(tree);
-  } catch {
-    return undefined;
+function deepFreeze(tree: MarkdownParseTree): void {
+  if (!tree || typeof tree !== 'object' || ArrayBuffer.isView(tree)) return;
+
+  const visited = new WeakSet<object>();
+  const stack: object[] = [tree];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== 'object') continue;
+    if (ArrayBuffer.isView(current) || visited.has(current)) continue;
+    visited.add(current);
+
+    if (!Object.isFrozen(current)) Object.freeze(current);
+    for (const key of Object.keys(current)) {
+      const value = (current as Record<string, unknown>)[key];
+      if (value && typeof value === 'object' && !ArrayBuffer.isView(value) && !visited.has(value)) {
+        stack.push(value);
+      }
+    }
   }
 }
 
-// Snapshot before transformers run; downstream plugins can mutate their input.
+// Cached trees are deeply frozen on admission; downstream plugins treat them as read-only.
 export function createMarkdownParseCachePlugin(cache: MarkdownParseCache): MarkdownRemarkPlugin {
   return function markdownParseCachePlugin(this: MarkdownProcessor) {
     const parser = this.parser;
@@ -109,10 +122,7 @@ export function createMarkdownParseCachePlugin(cache: MarkdownParseCache): Markd
 
     const cachedParser: MarkdownParser = (document, file) => {
       const cached = cache.get(document);
-      if (cached) {
-        const cachedClone = cloneMarkdownParseTree(cached);
-        if (cachedClone) return cachedClone;
-      }
+      if (cached) return cached;
 
       const tree = parser(document, file);
       cache.set(document, tree);

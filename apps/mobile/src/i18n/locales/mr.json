@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "वैशिष्ट्य"
       }
+    },
+    "breakdown": {
+      "title": "तपशीलवार विभाजन",
+      "entrySubtitle": "CSV निर्यातीसह क्रमवारी लावता येणारी वापर सारणी",
+      "groupBy": "यानुसार गटबद्ध करा",
+      "groupByNone": "गटबद्ध नाही",
+      "tableTitle": "वापराच्या पंक्ती",
+      "exportSuccess": "CSV निर्यात झाले",
+      "exportFailed": "CSV निर्यात करता आले नाही. पुन्हा प्रयत्न करा.",
+      "exportUnavailable": "या डिव्हाइसवर शेअरिंग उपलब्ध नाही.",
+      "exportA11y": "वापर सारणी CSV म्हणून निर्यात करा",
+      "sortBy": "{{column}} नुसार क्रमवारी लावा",
+      "sortAscending": "{{column}} नुसार क्रमवारी लावा, चढत्या क्रमाने",
+      "sortDescending": "{{column}} नुसार क्रमवारी लावा, उतरत्या क्रमाने",
+      "columnDate": "तारीख",
+      "columnHour": "तास",
+      "columnWeek": "आठवडा",
+      "columnMonth": "महिना",
+      "csvCost": "खर्च (USD)",
+      "rowSummary": "{{requests}} विनंत्या · {{tokens}}",
+      "emptyTitle": "वापर डेटा नाही"
     }
   },
   "integrations": {

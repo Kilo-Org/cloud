@@ -68,6 +68,19 @@ export function dropSession(id: string): void {
   }
 }
 
+/**
+ * Drops every session row and resets the rehydration latch so a subsequent
+ * signed-in runtime re-evaluates the native registry under its own account.
+ */
+export function clearSessions(): void {
+  if (sessions.size === 0 && !rehydrated) {
+    return;
+  }
+  sessions.clear();
+  rehydrated = false;
+  publish();
+}
+
 function publish(): void {
   snapshot = [...sessions.values()];
   for (const listener of listeners) {

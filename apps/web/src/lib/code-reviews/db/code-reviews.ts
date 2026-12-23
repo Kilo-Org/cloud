@@ -55,6 +55,7 @@ import type {
   ListReviewsParams,
   Owner,
 } from '../core';
+import type { Owner as CanonicalOwner } from '@/lib/owner';
 import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import {
@@ -2934,7 +2935,7 @@ async function cancelActiveCodeReviewsByIdWithDatabase(
  * this module's `Owner` and the unrelated `Owner` in
  * `@/lib/integrations/core/types`.
  */
-type ReviewOwnerRef = { type: 'org' | 'user'; id: string };
+type ReviewOwnerRef = CanonicalOwner;
 
 type IntegrationReviewCancellationInput = {
   owner: ReviewOwnerRef;

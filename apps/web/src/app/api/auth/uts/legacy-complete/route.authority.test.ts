@@ -11,7 +11,12 @@ import type {
   BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
-import { createOrUpdateUser, findUserByAuthProvider, findUserByEmail } from '@/lib/user';
+import {
+  createOrUpdateUser,
+  findUserByAuthProvider,
+  findUserByEmail,
+  RecoveryBindingMismatchError,
+} from '@/lib/user';
 import type * as UserModule from '@/lib/user';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -77,12 +82,17 @@ jest.mock('@/lib/auth/verify-turnstile-jwt', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveSsoAuthorityForDomain: jest.fn(),
 }));
-jest.mock('@/lib/user', () => ({
-  createOrUpdateUser: jest.fn(),
-  findUserByAuthProvider: jest.fn(),
-  findUserByEmail: jest.fn(),
-  findUserIdByAuthProvider: jest.fn(),
-}));
+jest.mock('@/lib/user', () => {
+  const actual = jest.requireActual<typeof UserModule>('@/lib/user');
+  return {
+    createOrUpdateUser: jest.fn(),
+    findUserByAuthProvider: jest.fn(),
+    findUserByEmail: jest.fn(),
+    findUserIdByAuthProvider: jest.fn(),
+    RecoveryBindingMismatchError: actual.RecoveryBindingMismatchError,
+    SsoRequiredDomainError: actual.SsoRequiredDomainError,
+  };
+});
 jest.mock('@/lib/user/sso', () => ({ processSSOUserLogin: jest.fn() }));
 jest.mock('@/lib/user/next-auth-options', () => ({
   getImpactTrackingContextFromAuthFlow: jest.fn(),
@@ -720,6 +730,87 @@ test('a no-account parked proof whose pepper rotates during settlement is refuse
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
+test('an unnamed parked proof auto-linking by verified email refuses 409 when pepper rotates before settlement', async () => {
+  const unnamedProof = { ...proof, user_id: null };
+  jest.mocked(readBrowserContinuation).mockResolvedValue(unnamedProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(unnamedProof);
+  jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+  jest.mocked(findUserByEmail).mockResolvedValue(account);
+  jest
+    .mocked(findUserById)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-before-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(findUserByEmail).toHaveBeenCalledWith(account.google_user_email);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test.each([
+  {
+    label: 'verified email (apple)',
+    provider: 'apple' as const,
+    verifiedEmail: true,
+    githubMailboxProof: null,
+  },
+  {
+    label: 'github mailbox proof',
+    provider: 'github' as const,
+    verifiedEmail: false,
+    githubMailboxProof: true,
+  },
+])(
+  'an unnamed parked proof auto-linking by $label refuses 409 when pepper rotates during settlement',
+  async ({ provider, verifiedEmail, githubMailboxProof }) => {
+    const autoLinkProof: BrowserContinuation = {
+      ...proof,
+      user_id: null,
+      facts: {
+        ...proof.facts,
+        account: {
+          ...proof.facts.account,
+          provider,
+          provider_account_id: `${provider}-unlinked-fixture`,
+        },
+        verifiedEmail,
+        githubMailboxProof,
+      },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(autoLinkProof);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(autoLinkProof);
+    jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+    jest.mocked(findUserByEmail).mockResolvedValue(account);
+    // Pre-settlement read still sees the pre-rotation pepper; settlement then
+    // races with account recovery / sign-out-everywhere rotating the pepper.
+    jest
+      .mocked(findUserById)
+      .mockResolvedValueOnce(account)
+      .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+    jest.mocked(createOrUpdateUser).mockResolvedValue({
+      success: true,
+      user: account,
+      isNew: false,
+    });
+
+    const response = await complete();
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(findUserByEmail).toHaveBeenCalledWith(account.google_user_email);
+    expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
+
 test('a named-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
   // The park named `account`, so the sibling receipt binding passes the
   // pre-settlement fresh read (first two reads carry the parked pepper).
@@ -959,6 +1050,11 @@ test('passes the stored verifiedEmail fact to settlement without an account atte
     facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
   });
   jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(createOrUpdateUser).mockResolvedValueOnce({
+    success: true,
+    user: account,
+    isNew: true,
+  });
 
   const response = await complete();
 
@@ -968,6 +1064,424 @@ test('passes the stored verifiedEmail fact to settlement without an account atte
     email_verified: true,
   });
 });
+
+test('an unnamed proof with no park or preflight binding refuses 409 if settlement lands on an existing account', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
+  });
+  jest.mocked(findUserByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByEmail).mockResolvedValueOnce(undefined);
+  jest.mocked(createOrUpdateUser).mockResolvedValueOnce({
+    success: true,
+    user: account,
+    isNew: false,
+  });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('returns 409 without publishing when in-transaction auto-link rejects a rotated recovery binding', async () => {
+  jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+  jest.mocked(findUserByEmail).mockResolvedValue(account);
+  jest.mocked(createOrUpdateUser).mockRejectedValueOnce(new RecoveryBindingMismatchError());
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0]?.[8]).toMatchObject({
+    expectedRecoveryBinding: browserSessionPepperBinding(account.web_session_pepper ?? null),
+  });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('parks verified email auto-link and consumed email magic-link proofs with target user_id and park-time pepper binding', async () => {
+  setUtsBrowserSessionsServed(true);
+  const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+    '@/lib/user/next-auth-options'
+  );
+  const options = await readAuthOptions();
+  const signIn = options.callbacks?.signIn;
+  if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
+
+  const target = defineTestUser({
+    id: 'email-autolink-target',
+    google_user_email: 'autolink-target@gmail.com',
+    web_session_pepper: 'pre-recovery-park-pepper',
+  });
+  const initialAuthority = {
+    ...authority,
+    reservation_action: null,
+    reservation_expires_at: null,
+    reservation_rotated: false,
+  } as BrowserAuthority;
+  jest
+    .mocked(readBrowserAuthority)
+    .mockResolvedValue({ kind: 'initial', authority: initialAuthority });
+  const store = new Map<string, BrowserContinuation>();
+  jest
+    .mocked(storeBrowserContinuation)
+    .mockImplementation(async (key, original, init, lifetime = 120) => {
+      store.set(key, {
+        proof_hash: createHash('sha256').update(key).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        user_id: null,
+        captcha_guid: null,
+        facts: null,
+        expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+        ...init,
+      });
+      return true;
+    });
+  jest.mocked(findUserByAuthProvider).mockResolvedValue(null);
+  jest.mocked(findUserByEmail).mockResolvedValue(target);
+
+  // Park a consumed email magic-link proof whose pepper rotated even before parking.
+  const magicResponse = await withLegacyBrowserAttempt(
+    new NextRequest(`${origin}/api/auth/callback/email`, {
+      method: 'POST',
+      headers: { origin, cookie: 'binding-marker=fixture' },
+    }),
+    ['callback', 'email'],
+    async () => {
+      const location = await signIn({
+        user: {
+          id: `email-${target.google_user_email}`,
+          email: target.google_user_email,
+          name: 'Target',
+          webSessionPepperAtConsume: 'pepper-at-magic-consume',
+        } as never,
+        account: {
+          type: 'credentials',
+          provider: 'email',
+          providerAccountId: target.google_user_email,
+        },
+      });
+      return new Response(null, {
+        status: 302,
+        headers: typeof location === 'string' ? { location } : {},
+      });
+    }
+  );
+  expect(magicResponse.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  const storedRows = [...store.values()];
+  const mainRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'account' in row.facts
+  );
+  const receiptRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'pepperBinding' in row.facts
+  );
+  expect(mainRow?.user_id).toBe(target.id);
+  expect(receiptRow?.user_id).toBe(target.id);
+  expect(receiptRow?.facts).toEqual({
+    pepperBinding: browserSessionPepperBinding('pepper-at-magic-consume'),
+  });
+
+  // Completing the parked proof after recovery rotated target's pepper must fail closed 409.
+  jest
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (key, kind) =>
+      store.get(key)?.kind === kind ? store.get(key) : undefined
+    );
+  jest.mocked(consumeBrowserContinuation).mockImplementation(async key => {
+    const row = store.get(key);
+    store.delete(key);
+    return row;
+  });
+  jest
+    .mocked(deleteBrowserContinuation)
+    .mockImplementation(async (key, bindingHash, generation, kind) => {
+      const row = store.get(key);
+      if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
+        return undefined;
+      store.delete(key);
+      return row;
+    });
+  jest.mocked(findUserById).mockResolvedValue({
+    ...target,
+    web_session_pepper: 'post-recovery-pepper',
+  });
+  const finish = new URL(magicResponse.headers.get('location') ?? '', origin);
+  const proofCookie = magicResponse.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
+
+  const completion = await POST(
+    new NextRequest(
+      `${origin}/api/auth/uts/legacy-complete?attempt=${finish.searchParams.get('attempt')}`,
+      { method: 'POST', headers: { origin, cookie: `binding-marker=fixture; ${proofCookie}` } }
+    )
+  );
+  expect(completion.status).toBe(409);
+  expect(await completion.json()).toEqual({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('parks a verified OAuth auto-link proof without a consume stamp using autoLinkTarget.web_session_pepper', async () => {
+  setUtsBrowserSessionsServed(true);
+  const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+    '@/lib/user/next-auth-options'
+  );
+  const options = await readAuthOptions();
+  const signIn = options.callbacks?.signIn;
+  if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
+
+  const target = defineTestUser({
+    id: 'oauth-autolink-target',
+    google_user_email: 'oauth-autolink-target@gmail.com',
+    web_session_pepper: 'pre-recovery-park-pepper',
+  });
+  const oauth = {
+    id: attempt,
+    provider: 'google',
+    mode: 'issue',
+    returnPath: '/profile',
+  } as const;
+  const store = new Map<string, BrowserContinuation>();
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    kind: 'oauth_start',
+    facts: oauth,
+  });
+  jest
+    .mocked(replaceOAuthStartWithVerification)
+    .mockImplementationOnce(async (_corr, nextKey, original, facts, captcha, userId) => {
+      store.set(nextKey, {
+        proof_hash: createHash('sha256').update(nextKey).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        kind: 'legacy_sign_in',
+        user_id: userId,
+        captcha_guid: captcha,
+        facts,
+        expires_at: new Date(Date.now() + 120_000).toISOString(),
+      });
+      return true;
+    });
+  jest
+    .mocked(storeBrowserContinuation)
+    .mockImplementation(async (key, original, init, lifetime = 120) => {
+      store.set(key, {
+        proof_hash: createHash('sha256').update(key).digest('hex'),
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        user_id: null,
+        captcha_guid: null,
+        facts: null,
+        expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+        ...init,
+      });
+      return true;
+    });
+  const { findUserIdByAuthProvider } = jest.requireMock<typeof UserModule>('@/lib/user');
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(findUserByEmail).mockResolvedValueOnce(target);
+  jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
+    ok: true,
+    payload: { guid: captchaGuid, ip: '203.0.113.7', iat: 0, exp: 1 },
+  });
+
+  const stateCookie = legacyOAuthAttemptOptions(options, oauth, true).cookies?.state?.name;
+  const oauthResponse = await withLegacyBrowserAttempt(
+    new NextRequest(
+      `${origin}/api/auth/callback/google?state=fixture-google-state-1234&code=fixture-code`,
+      {
+        headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}=sealed-state` },
+      }
+    ),
+    ['callback', 'google'],
+    async () => {
+      const location = await signIn({
+        user: {
+          id: 'google-oauth-sub',
+          email: target.google_user_email,
+          name: 'OAuth Target',
+        },
+        account: {
+          type: 'oauth',
+          provider: 'google',
+          providerAccountId: 'google-oauth-sub',
+        },
+        profile: {
+          email: target.google_user_email,
+          email_verified: true,
+        } as never,
+      });
+      return new Response(null, {
+        status: 302,
+        headers: typeof location === 'string' ? { location } : {},
+      });
+    }
+  );
+  expect(oauthResponse.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  const storedRows = [...store.values()];
+  const mainRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'account' in row.facts
+  );
+  const receiptRow = storedRows.find(
+    row => row.facts !== null && typeof row.facts === 'object' && 'pepperBinding' in row.facts
+  );
+  expect(mainRow?.user_id).toBe(target.id);
+  expect(receiptRow?.user_id).toBe(target.id);
+  expect(receiptRow?.facts).toEqual({
+    pepperBinding: browserSessionPepperBinding('pre-recovery-park-pepper'),
+  });
+});
+
+test.each([
+  { label: 'unlinked email auto-link target', providerAlreadyLinked: false },
+  { label: 'already-linked email account (existingId)', providerAlreadyLinked: true },
+])(
+  'preserves null consume-time pepper across null -> rotated recovery before parking ($label)',
+  async ({ providerAlreadyLinked }) => {
+    setUtsBrowserSessionsServed(true);
+    const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+      '@/lib/user/next-auth-options'
+    );
+    const options = await readAuthOptions();
+    const signIn = options.callbacks?.signIn;
+    if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
+
+    // Target's pepper was `null` when verifyAndConsumeMagicLinkToken locked the
+    // row, then account recovery rotated it to `'post-recovery-pepper'` BEFORE
+    // signIn / parkLegacyBrowserVerification ran.
+    const rotatedTarget = defineTestUser({
+      id: 'null-pepper-recovery-target',
+      google_user_email: 'null-pepper-target@gmail.com',
+      web_session_pepper: 'post-recovery-pepper',
+    });
+    const initialAuthority = {
+      ...authority,
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
+    } as BrowserAuthority;
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValue({ kind: 'initial', authority: initialAuthority });
+    const store = new Map<string, BrowserContinuation>();
+    jest
+      .mocked(storeBrowserContinuation)
+      .mockImplementation(async (key, original, init, lifetime = 120) => {
+        store.set(key, {
+          proof_hash: createHash('sha256').update(key).digest('hex'),
+          binding_hash: original.binding_hash,
+          generation: original.generation,
+          user_id: null,
+          captcha_guid: null,
+          facts: null,
+          expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+          ...init,
+        });
+        return true;
+      });
+    const { findUserIdByAuthProvider } = jest.requireMock<typeof UserModule>('@/lib/user');
+    jest
+      .mocked(findUserIdByAuthProvider)
+      .mockResolvedValue(providerAlreadyLinked ? rotatedTarget.id : null);
+    jest
+      .mocked(findUserByAuthProvider)
+      .mockResolvedValue(
+        providerAlreadyLinked ? { userId: rotatedTarget.id, user: rotatedTarget } : null
+      );
+    jest.mocked(findUserByEmail).mockResolvedValue(rotatedTarget);
+
+    const magicResponse = await withLegacyBrowserAttempt(
+      new NextRequest(`${origin}/api/auth/callback/email`, {
+        method: 'POST',
+        headers: { origin, cookie: 'binding-marker=fixture' },
+      }),
+      ['callback', 'email'],
+      async () => {
+        const location = await signIn({
+          user: {
+            id: `email-${rotatedTarget.google_user_email}`,
+            email: rotatedTarget.google_user_email,
+            name: 'Null Pepper Target',
+            webSessionPepperAtConsume: null,
+          } as never,
+          account: {
+            type: 'credentials',
+            provider: 'email',
+            providerAccountId: rotatedTarget.google_user_email,
+          },
+        });
+        return new Response(null, {
+          status: 302,
+          headers: typeof location === 'string' ? { location } : {},
+        });
+      }
+    );
+    expect(magicResponse.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+    const storedRows = [...store.values()];
+    const receiptRow = storedRows.find(
+      row => row.facts !== null && typeof row.facts === 'object' && 'pepperBinding' in row.facts
+    );
+    expect(receiptRow?.user_id).toBe(rotatedTarget.id);
+    // Receipt MUST carry the pre-recovery `null` binding, never the live post-recovery pepper.
+    expect(receiptRow?.facts).toEqual({
+      pepperBinding: browserSessionPepperBinding(null),
+    });
+
+    jest
+      .mocked(readBrowserContinuation)
+      .mockImplementation(async (key, kind) =>
+        store.get(key)?.kind === kind ? store.get(key) : undefined
+      );
+    jest.mocked(consumeBrowserContinuation).mockImplementation(async key => {
+      const row = store.get(key);
+      store.delete(key);
+      return row;
+    });
+    jest
+      .mocked(deleteBrowserContinuation)
+      .mockImplementation(async (key, bindingHash, generation, kind) => {
+        const row = store.get(key);
+        if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
+          return undefined;
+        store.delete(key);
+        return row;
+      });
+    jest.mocked(findUserById).mockResolvedValue(rotatedTarget);
+    const finish = new URL(magicResponse.headers.get('location') ?? '', origin);
+    const proofCookie = magicResponse.headers
+      .getSetCookie()
+      .map(value => value.split(';')[0])
+      .join('; ');
+
+    const completion = await POST(
+      new NextRequest(
+        `${origin}/api/auth/uts/legacy-complete?attempt=${finish.searchParams.get('attempt')}`,
+        { method: 'POST', headers: { origin, cookie: `binding-marker=fixture; ${proofCookie}` } }
+      )
+    );
+    expect(completion.status).toBe(409);
+    expect(await completion.json()).toEqual({
+      status: 'refused',
+      error: 'fresh_sign_in_required',
+    });
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
 
 test('a refused ChatGPT publication never offers a connection', async () => {
   jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);

@@ -29,6 +29,7 @@ import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operatio
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
+import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -82,6 +83,9 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     noteLauncherSurfacesCleared();
   });
   runClear(clearRecentPrsBestEffort);
+  // Native SSH connections can outlive a JavaScript runtime on Android via the
+  // foreground service; a signed-out launch must disconnect any survivors.
+  runClear(clearSshSessionsBestEffort);
 }
 
 /**
@@ -122,7 +126,8 @@ function clearRecentPrsBestEffort(): void {
  * search index, the OS launcher shortcuts and tile, the per-organization code
  * reviewer analytics platform and period selection, the durable
  * last-opened-session and last-route records, and the remembered Code Reviewer
- * scope names. Every member is
+ * scope names, and live SSH sessions, port forwards, SFTP transfers, key
+ * unlock state, and SSH session ownership. Every member is
  * best-effort; one member's throw falls through to the members after it, and to
  * the caller's own sign-in/sign-out state reset. The recents delete and OS
  * search clear are fired without awaiting, so the function stays synchronous;
@@ -229,6 +234,10 @@ export function clearSessionScopedState(): void {
   // the previous account's name, so they go with the other account-bound
   // records.
   runClear(clearScopeNames);
+  // Live SSH sessions, port forwards, SFTP transfers, in-memory credentials,
+  // biometric key unlock state, and native sockets belong to one authenticated
+  // account and must never survive sign-out or be adopted by the next user.
+  runClear(clearSshSessionsBestEffort);
 }
 
 /** One best-effort clear: a throw never stops the clears that follow it. */

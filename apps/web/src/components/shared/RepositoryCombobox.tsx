@@ -18,6 +18,7 @@ import { ChevronsUpDown, Check, Lock, Unlock } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/github-app-type';
 
 export type RepositoryPlatform = CodeReviewPlatform;
 
@@ -30,7 +31,7 @@ export type RepositoryOption = {
   workspaceUuid?: string;
   platformIntegrationId?: string;
   platformAccountLogin?: string;
-  githubAppType?: 'standard' | 'lite';
+  githubAppType?: GitHubAppType;
 };
 
 export type RepositoryComboboxProps = {

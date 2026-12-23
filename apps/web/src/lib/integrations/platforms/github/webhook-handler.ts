@@ -115,6 +115,14 @@ async function isAvailableForDeferredGitHubDispatch(
   }
 }
 
+const GITHUB_RUNTIME_AUTHORIZED_EVENTS: ReadonlySet<string> = new Set([
+  GITHUB_EVENT.PUSH,
+  GITHUB_EVENT.PULL_REQUEST,
+  GITHUB_EVENT.PULL_REQUEST_REVIEW,
+  GITHUB_EVENT.PULL_REQUEST_REVIEW_COMMENT,
+  GITHUB_EVENT.ISSUE_COMMENT,
+]);
+
 const UNCONFIGURED_SECRET_REPORT_INTERVAL_MS = 60_000;
 const unconfiguredSecretReportedAt: Record<GitHubAppType, number> = { standard: 0, lite: 0 };
 
@@ -241,21 +249,6 @@ async function processGitHubWebhook(
         { error: 'Missing x-github-delivery header in GitHub webhook request' },
         { status: 400 }
       );
-    }
-
-    try {
-      await observeWatchPrWebhook({ eventType, payload, deliveryId: eventSignature, appType });
-    } catch (error) {
-      logExceptInTest(`Error observing Watch PR webhook${logSuffix}:`, error);
-      captureException(error, {
-        tags: {
-          source: `${sentryPrefix}watch_pr_observation`,
-          ...(eventType ? { event: eventType } : {}),
-          ...(deliveryId ? { delivery: deliveryId } : {}),
-          ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
-          ...(deliveryAction ? { action: deliveryAction } : {}),
-        },
-      });
     }
 
     const logWebhook = async (
@@ -740,26 +733,47 @@ async function processGitHubWebhook(
       return NextResponse.json({ message: 'Missing installation ID' }, { status: 400 });
     }
 
-    try {
-      await observePrWebhook({ eventType, payload, appType });
-    } catch (error) {
-      logExceptInTest(`Error observing PR webhook${logSuffix}:`, error);
-      captureException(error, {
-        tags: {
-          source: `${sentryPrefix}pr_observation`,
-          ...(eventType ? { event: eventType } : {}),
-          ...(deliveryId ? { delivery: deliveryId } : {}),
-          ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
-          ...(deliveryAction ? { action: deliveryAction } : {}),
-        },
-      });
+    const runObserveWatchPr = async () => {
+      try {
+        await observeWatchPrWebhook({ eventType, payload, deliveryId: eventSignature, appType });
+      } catch (error) {
+        logExceptInTest(`Error observing Watch PR webhook${logSuffix}:`, error);
+        captureException(error, {
+          tags: {
+            source: `${sentryPrefix}watch_pr_observation`,
+            ...(eventType ? { event: eventType } : {}),
+            ...(deliveryId ? { delivery: deliveryId } : {}),
+            ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
+            ...(deliveryAction ? { action: deliveryAction } : {}),
+          },
+        });
+      }
+    };
+    const runObservePr = async () => {
+      try {
+        await observePrWebhook({ eventType, payload, appType });
+      } catch (error) {
+        logExceptInTest(`Error observing PR webhook${logSuffix}:`, error);
+        captureException(error, {
+          tags: {
+            source: `${sentryPrefix}pr_observation`,
+            ...(eventType ? { event: eventType } : {}),
+            ...(deliveryId ? { delivery: deliveryId } : {}),
+            ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
+            ...(deliveryAction ? { action: deliveryAction } : {}),
+          },
+        });
+      }
+    };
+    const [, , integrationResult] = await Promise.allSettled([
+      runObserveWatchPr(),
+      runObservePr(),
+      findIntegrationByInstallationId(PLATFORM.GITHUB, installationId, appType),
+    ]);
+    if (integrationResult.status === 'rejected') {
+      throw integrationResult.reason;
     }
-
-    const integration = await findIntegrationByInstallationId(
-      PLATFORM.GITHUB,
-      installationId,
-      appType
-    );
+    const integration = integrationResult.value;
 
     if (!integration) {
       console.warn(`Integration not found for installation${logSuffix}:`, installationId);
@@ -769,6 +783,10 @@ async function processGitHubWebhook(
     if (!isRoutableGitHubIntegration(integration)) {
       logExceptInTest(`Integration unavailable, skipping event${logSuffix}`);
       return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
+    }
+
+    if (!GITHUB_RUNTIME_AUTHORIZED_EVENTS.has(eventType)) {
+      return NextResponse.json({ message: 'Event received' }, { status: 200 });
     }
 
     if (!(await isAvailableForDeferredGitHubDispatch(integration))) {

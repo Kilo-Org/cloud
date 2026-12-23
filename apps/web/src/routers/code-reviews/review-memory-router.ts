@@ -35,7 +35,10 @@ import {
   REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
   REVIEW_MEMORY_PROPOSAL_LIMITS,
 } from '@kilocode/app-shared/code-review';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { REVIEW_MEMORY_PROPOSAL_STATUSES } from '@kilocode/db/schema-types';
 
@@ -53,6 +56,7 @@ async function ownerFromInput(
   input: { organizationId?: string },
   roles?: readonly OrganizationRole[]
 ): Promise<ReviewMemoryOwner> {
+  assertSignedOrganizationScope(ctx, input.organizationId);
   if (input.organizationId) {
     await ensureOrganizationAccess(ctx, input.organizationId, roles);
     return { type: 'org', id: input.organizationId };

@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { usageModelSql } from '@/lib/reported-model-sql';
 import {
@@ -446,6 +447,8 @@ export type UsageRowSource = typeof usageSourceSql;
 export type NumericIds = {
   users: ReadonlyMap<string, number>;
   organizations: ReadonlyMap<string, number>;
+  /** The scope's bot accounts, resolved only for a request that filters by account type. */
+  bots?: readonly number[];
 };
 
 /** The text user ids and organization ids a request's scope and filters name. */
@@ -512,6 +515,38 @@ export async function resolveNumericIds(
   return { users, organizations };
 }
 
+/**
+ * The numeric ids of the bot accounts that can have usage in the organizations.
+ * Removed members, deleted service accounts and product bots are included, so
+ * their past usage still counts as bot usage. Retired internal bots are not:
+ * retiring one deletes its membership without a record, and finding them would
+ * scan every blocked account. They only have usage in the Kilo organization.
+ */
+export async function resolveBotNumericIds(
+  db: Pick<DrizzleDatabase, 'execute'>,
+  organizationIds: readonly string[]
+): Promise<number[]> {
+  const ids = sql`${sql.param([...organizationIds])}::uuid[]`;
+  const productBotIds = organizationIds.flatMap(id =>
+    PRODUCT_BOT_TYPES.map(type => productBotUserId(id, type))
+  );
+  const result = await db.execute<{ numeric_id: number }>(sql`
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT unnest(${sql.param(productBotIds)}::text[])
+      )
+  `);
+  return result.rows.map(row => row.numeric_id);
+}
+
 function numericIdsOf(ids: ReadonlyMap<string, number>, values: readonly string[]): number[] {
   return values.flatMap(value => {
     const id = ids.get(value);
@@ -556,6 +591,11 @@ export function scopeConditions(
     }
     if (filters.excludedUserIds && filters.excludedUserIds.length > 0) {
       conditions.push(numericNotIn(USER_COLUMN, numericIdsOf(ids.users, filters.excludedUserIds)));
+    }
+    if (filters.accountType) {
+      if (!ids.bots) throw new Error('An account type filter needs resolved bot accounts');
+      if (filters.accountType === 'bots') requireIn(USER_COLUMN, [...ids.bots]);
+      else conditions.push(numericNotIn(USER_COLUMN, [...ids.bots]));
     }
   };
 

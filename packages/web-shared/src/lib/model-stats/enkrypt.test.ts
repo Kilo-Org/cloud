@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import {
   ENKRYPT_STALE_AFTER_MS,
   EnkryptBenchmarkSchema,
@@ -99,16 +99,25 @@ let enkryptFor: typeof Enkrypt.enkryptFor;
 let enkryptSnapshotRevision: typeof Enkrypt.enkryptSnapshotRevision;
 let getEnkryptBenchmarks: typeof Enkrypt.getEnkryptBenchmarks;
 let publishEnkryptModels: typeof Enkrypt.publishEnkryptModels;
+let resetModelStatsCacheForTests: () => void;
 
-beforeEach(async () => {
-  jest.resetModules();
+beforeAll(async () => {
+  const [enkryptMod, cacheMod] = await Promise.all([
+    import('./enkrypt'),
+    import('./model-stats-cache'),
+  ]);
+  ({ enkryptFor, enkryptSnapshotRevision, getEnkryptBenchmarks, publishEnkryptModels } =
+    enkryptMod);
+  ({ resetModelStatsCacheForTests } = cacheMod);
+});
+
+beforeEach(() => {
+  resetModelStatsCacheForTests();
   jest.clearAllMocks();
   mockOrderBy.mockReset().mockResolvedValue([row()]);
   mockReplicaOrderBy.mockReset().mockResolvedValue([row()]);
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(benchmark.ingestedAt));
-  ({ enkryptFor, enkryptSnapshotRevision, getEnkryptBenchmarks, publishEnkryptModels } =
-    await import('./enkrypt'));
 });
 
 afterEach(() => {

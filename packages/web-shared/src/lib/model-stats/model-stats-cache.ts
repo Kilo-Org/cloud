@@ -262,3 +262,10 @@ export function invalidateModelStatsCache(): void {
   }
   for (const listener of cacheInvalidationListeners) listener();
 }
+
+export function resetModelStatsCacheForTests(): void {
+  generation++;
+  cacheByClient.clear();
+  catalogCacheByClient.clear();
+  for (const listener of cacheInvalidationListeners) listener();
+}

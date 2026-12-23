@@ -167,6 +167,17 @@ async function processSSOInternal(
   const added = await addSsoUserToOrganization(kiloOrg.id, savedUser.id, {
     isNewUser: res.isNew,
     ...(invitationToken ? { invitationToken } : {}),
+    afterJoin: async tx => {
+      await createAuditLog({
+        action: 'organization.sso.auto_provision',
+        actor_email: savedUser.google_user_email,
+        actor_id: savedUser.id,
+        actor_name: savedUser.google_user_name,
+        message: `User joined organization via SSO`,
+        organization_id: kiloOrg.id,
+        tx,
+      });
+    },
   });
   const recordLoginAuditLog = () =>
     createAuditLog({
@@ -204,15 +215,6 @@ async function processSSOInternal(
         if (failure) {
           throw failure.reason;
         }
-      }),
-      // create an audit log entry to track auto provisioning
-      createAuditLog({
-        action: 'organization.sso.auto_provision',
-        actor_email: savedUser.google_user_email,
-        actor_id: savedUser.id,
-        actor_name: savedUser.google_user_name,
-        message: `User joined organization via SSO`,
-        organization_id: kiloOrg.id,
       }),
     ]);
     const failure = results.find(

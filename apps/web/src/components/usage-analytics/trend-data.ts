@@ -38,12 +38,16 @@ export function buildTrendData(
   const ranked = [...totals].sort((a, b) => b[1] - a[1]);
   const seriesKeys = ranked.slice(0, TOP_SERIES).map(([key]) => key);
   const otherCount = ranked.length - seriesKeys.length;
-  if (otherCount) seriesKeys.push(OTHER_KEY);
+  // Averages and rates of several series cannot be added up, so they get no Other series.
+  const hasOther = otherCount > 0 && TOTAL_METRICS.has(metric);
+  if (hasOther) seriesKeys.push(OTHER_KEY);
 
   const byDatetime = new Map<string, Map<string, number>>();
   for (const point of timeseries) {
     const key = keyFor(point);
-    const displayKey = seriesKeys.includes(key) ? key : OTHER_KEY;
+    const listed = seriesKeys.includes(key);
+    if (!listed && !hasOther) continue;
+    const displayKey = listed ? key : OTHER_KEY;
     const row = byDatetime.get(point.datetime) ?? new Map<string, number>();
     row.set(displayKey, (row.get(displayKey) ?? 0) + point.value);
     byDatetime.set(point.datetime, row);

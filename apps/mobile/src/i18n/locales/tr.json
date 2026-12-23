@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Özellik"
       }
+    },
+    "breakdown": {
+      "title": "Ayrıntılı döküm",
+      "entrySubtitle": "CSV dışa aktarmalı sıralanabilir kullanım tablosu",
+      "groupBy": "Gruplama ölçütü",
+      "groupByNone": "Gruplama yok",
+      "tableTitle": "Kullanım satırları",
+      "exportSuccess": "CSV dışa aktarıldı",
+      "exportFailed": "CSV dışa aktarılamadı. Tekrar deneyin.",
+      "exportUnavailable": "Bu cihazda paylaşım kullanılamıyor.",
+      "exportA11y": "Kullanım tablosunu CSV olarak dışa aktar",
+      "sortBy": "{{column}} sütununa göre sırala",
+      "sortAscending": "{{column}} sütununa göre artan düzende sırala",
+      "sortDescending": "{{column}} sütununa göre azalan düzende sırala",
+      "columnDate": "Tarih",
+      "columnHour": "Saat",
+      "columnWeek": "Hafta",
+      "columnMonth": "Ay",
+      "csvCost": "Maliyet (USD)",
+      "rowSummary": "{{requests}} istek · {{tokens}}",
+      "emptyTitle": "Kullanım verisi yok"
     }
   },
   "integrations": {

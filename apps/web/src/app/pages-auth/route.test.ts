@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import {
   getUserFromSessionForCredentialIssuance,
@@ -25,6 +26,24 @@ function enter(query: string) {
 const queryOf = (audience: string, state: string) =>
   `?${new URLSearchParams({ audience, state, challenge: CHALLENGE }).toString()}`;
 
+function parseFormPost(html: string): {
+  action: string;
+  code: string;
+  state: string;
+  script: string;
+} {
+  const actionMatch = /<form[^>]*method="POST"[^>]*action="([^"]+)"/.exec(html);
+  const codeMatch = /<input[^>]*type="hidden"[^>]*name="code"[^>]*value="([^"]+)"/.exec(html);
+  const stateMatch = /<input[^>]*type="hidden"[^>]*name="state"[^>]*value="([^"]+)"/.exec(html);
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+  return {
+    action: actionMatch?.[1] ?? '',
+    code: codeMatch?.[1] ?? '',
+    state: stateMatch?.[1] ?? '',
+    script: scriptMatch?.[1] ?? '',
+  };
+}
+
 describe('GET /pages-auth', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -38,21 +57,35 @@ describe('GET /pages-auth', () => {
     ['pages', 'https://pages.kiloapps.io'],
     [PAGES_DEV, 'https://pages-dev.kiloapps.io'],
   ])(
-    'sends a signed-in person to the fixed callback with a code for %s',
+    'sends a signed-in person to the fixed callback via form_post with a code for %s',
     async (audience, expectedOrigin) => {
       const response = await enter(queryOf(audience, STATE));
 
       expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
-      expect(response.status).toBe(303);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('referrer-policy')).toBe('strict-origin');
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
 
-      const location = new URL(response.headers.get('location') ?? '');
-      expect(location.origin).toBe(expectedOrigin);
-      expect(location.pathname).toBe('/api/auth/kilo/callback');
-      expect([...location.searchParams.keys()].sort()).toEqual(['code', 'state']);
-      expect(location.searchParams.get('state')).toBe(STATE);
-      expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+      const html = await response.text();
+      const { action, code, state, script } = parseFormPost(html);
+      const actionUrl = new URL(action);
+      expect(actionUrl.origin).toBe(expectedOrigin);
+      expect(actionUrl.pathname).toBe('/api/auth/kilo/callback');
+      expect(actionUrl.search).toBe('');
+      expect(state).toBe(STATE);
+      expect(html).toContain('<button type="submit">Continue</button>');
+
+      const expectedHash = createHash('sha256').update(script).digest('base64');
+      const csp = response.headers.get('content-security-policy') ?? '';
+      expect(csp).toContain(`script-src 'sha256-${expectedHash}'`);
+      expect(csp).toContain(`form-action ${expectedOrigin}`);
+      expect(csp).toContain("frame-ancestors 'none'");
+
+      expect(await verifyPagesAuthCode(code)).toEqual({
         userId: 'user-1',
         audience,
         state: STATE,
@@ -83,7 +116,7 @@ describe('GET /pages-auth', () => {
     }).toString()}`;
 
     const response = await enter(query);
-    expect(response.status).toBe(303);
+    expect(response.status).toBe(200);
 
     const signInUrl = mockedUserOrRedirect.mock.calls[0]?.[1] ?? '';
     const callbackPath = new URL(signInUrl, 'http://localhost:3000').searchParams.get(
@@ -93,8 +126,8 @@ describe('GET /pages-auth', () => {
       challenge
     );
 
-    const location = new URL(response.headers.get('location') ?? '');
-    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+    const { code } = parseFormPost(await response.text());
+    expect(await verifyPagesAuthCode(code)).toEqual({
       userId: 'user-1',
       audience: PAGES_DEV,
       state: STATE,
@@ -111,8 +144,8 @@ describe('GET /pages-auth', () => {
 
     const response = await enter(queryOf(PAGES_DEV, STATE));
 
-    const location = new URL(response.headers.get('location') ?? '');
-    expect(await verifyPagesAuthCode(location.searchParams.get('code'))).toEqual({
+    const { code } = parseFormPost(await response.text());
+    expect(await verifyPagesAuthCode(code)).toEqual({
       userId: 'user-1',
       audience: PAGES_DEV,
       state: STATE,

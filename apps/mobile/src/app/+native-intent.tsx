@@ -346,6 +346,13 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
+    // each link opens one fixed table state without a backend.
+    const usageBreakdownFixture =
+      /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
+    if (usageBreakdownFixture) {
+      return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

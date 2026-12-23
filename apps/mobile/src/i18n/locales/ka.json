@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "ფუნქცია"
       }
+    },
+    "breakdown": {
+      "title": "დეტალური დაყოფა",
+      "entrySubtitle": "დალაგებადი გამოყენების ცხრილი CSV ექსპორტით",
+      "groupBy": "დაჯგუფება",
+      "groupByNone": "დაჯგუფების გარეშე",
+      "tableTitle": "გამოყენების სტრიქონები",
+      "exportSuccess": "CSV ექსპორტირდა",
+      "exportFailed": "CSV-ის ექსპორტი ვერ მოხერხდა. სცადეთ ხელახლა.",
+      "exportUnavailable": "ამ მოწყობილობაზე გაზიარება მიუწვდომელია.",
+      "exportA11y": "გამოყენების ცხრილის ექსპორტი CSV-ად",
+      "sortBy": "დალაგება {{column}}-ის მიხედვით",
+      "sortAscending": "დალაგება {{column}}-ის მიხედვით, ზრდადობით",
+      "sortDescending": "დალაგება {{column}}-ის მიხედვით, კლებადობით",
+      "columnDate": "თარიღი",
+      "columnHour": "საათი",
+      "columnWeek": "კვირა",
+      "columnMonth": "თვე",
+      "csvCost": "ღირებულება (USD)",
+      "rowSummary": "{{requests}} მოთხოვნა · {{tokens}}",
+      "emptyTitle": "გამოყენების მონაცემები არ არის"
     }
   },
   "integrations": {

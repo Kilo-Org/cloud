@@ -8,8 +8,10 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   firstPartyClient,
@@ -55,6 +57,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import { utsErrorCodeOr } from '@kilocode/web-shared/lib/uts-bff/authority-error';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import {
   renderUtsHandoffPage,
@@ -79,8 +82,6 @@ export type { UtsHandoffPageSpec, UtsHtmlPageSpec };
  * carries a `Set-Cookie` value or a handle is never logged; every other member is a code.
  */
 
-/** Long enough for an emailed sign-in code (10 minutes, design 5.3). */
-const TRANSACTION_LIFETIME_SECONDS = 600;
 /** UTS moves the idle clock at most every 5 minutes; the BFF asks at most every 10. */
 const TOUCH_AFTER_SECONDS = 10 * 60;
 /** Design 5.3: a browser session lives 14 days idle. */
@@ -299,6 +300,7 @@ function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
     target.revokeKid !== undefined ||
+    target.recoveryClear !== undefined ||
     target.org !== undefined ||
     !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
@@ -384,6 +386,7 @@ export async function mintFromRequestSession(
     target.org,
     target.cloudSession,
     target.revokeKid,
+    target.recoveryClear,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
     session.generation,
@@ -482,6 +485,20 @@ async function mintSessionToken(
       claims.decision_binding === undefined ||
       claims.decision_binding.action !== 'revoke_kid' ||
       claims.decision_binding.kid !== input.target.revokeKid)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.recoveryClear !== undefined &&
+    input.target.scope !== UTS_RECOVERY_CLEAR_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === UTS_RECOVERY_CLEAR_SCOPE &&
+    claims.decision_binding !== undefined &&
+    (input.target.recoveryClear === undefined ||
+      claims.decision_binding.action !== 'recovery_clear' ||
+      claims.decision_binding.subject !== input.target.recoveryClear.subject ||
+      claims.decision_binding.operation_id !== input.target.recoveryClear.operation_id)
   ) {
     rejectedClaim = 'decision_binding';
   } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';
@@ -772,7 +789,7 @@ function prepareBrowserSignIn(
     state: randomValue(),
     verifier: randomValue(),
     return_to: (returnTo === null ? null : safeReturnPath(returnTo)) ?? '/',
-    exp: Math.floor(startedAt / 1000) + TRANSACTION_LIFETIME_SECONDS,
+    exp: Math.floor(startedAt / 1000) + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   };
   const codeChallenge = createHash('sha256').update(transaction.verifier).digest('base64url');
   const query = new URLSearchParams({
@@ -812,7 +829,7 @@ function browserSignInRedirect(
       setup,
       transactionCookieName(setup, transaction.state),
       Buffer.from(JSON.stringify(transaction)).toString('base64url'),
-      TRANSACTION_LIFETIME_SECONDS
+      UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
     ),
   };
 }
@@ -1065,7 +1082,7 @@ export async function completeBrowserSignIn(
     return {
       kind: 'failed',
       reason: 'authorization_refused',
-      code: error !== null && /^[a-z_]{1,64}$/.test(error) ? error : 'unrecognized',
+      code: utsErrorCodeOr(error, 'unrecognized'),
       setCookies: [clearTransaction],
     };
   }

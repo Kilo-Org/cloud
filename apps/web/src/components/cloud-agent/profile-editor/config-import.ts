@@ -1,5 +1,4 @@
 /** Client-side helpers for the local config import flow. */
-import { parseLocalConfigArchive, type ImportPreview } from '@kilocode/cloud-agent-profile/import';
 
 const BASE64_CHUNK_BYTES = 0x8000;
 
@@ -16,11 +15,41 @@ export function encodeArchiveBody(archive: Uint8Array): string {
 }
 
 /**
- * Decode the archive in the browser so the preview can render before the
- * server responds. The server re-decodes the same bytes authoritatively.
+ * Base64-encode the archive without blocking the main thread when the browser
+ * supports `FileReader`, which reads the blob off-thread. Falls back to the
+ * synchronous encoder when `FileReader` is unavailable.
  */
-export function decodeArchiveLocally(archive: Uint8Array): ImportPreview {
-  return parseLocalConfigArchive(archive);
+export function encodeArchiveFile(archive: Uint8Array): Promise<string> {
+  if (typeof FileReader === 'undefined') {
+    return Promise.resolve(encodeArchiveBody(archive));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== 'string') {
+        reject(new Error('Failed to encode the archive'));
+        return;
+      }
+      const comma = result.indexOf(',');
+      if (comma === -1) {
+        reject(new Error('Failed to encode the archive'));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read the archive'));
+    reader.readAsDataURL(new Blob([archive as BlobPart]));
+  });
+}
+
+/** Decoded byte length of a base64 payload, accounting for `=` padding. */
+export function decodedBase64ByteLength(encoded: string): number {
+  if (encoded.length === 0) return 0;
+  let padding = 0;
+  if (encoded.endsWith('==')) padding = 2;
+  else if (encoded.endsWith('=')) padding = 1;
+  return Math.floor((encoded.length * 3) / 4) - padding;
 }
 
 export type SelectionGuard = {

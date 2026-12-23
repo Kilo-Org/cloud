@@ -41,7 +41,7 @@ these rules in order:
    ORDER BY c.request_count DESC
    LIMIT 2000;
    SQL
-   supabase projects list   # production is kilocode-backend-production
+   supabase projects list   # find the ref of kilocode-backend-production
    supabase db query --remote=<replica-url-or-project-ref> --read-only \
      -f "$dir/query.sql" --output-format json > "$dir/export.json"
    ```
@@ -55,14 +55,18 @@ these rules in order:
 2. Save a baseline copy of the classifier before editing:
    `cp apps/web/src/lib/user-agent.ts "$dir/baseline.ts"`.
 3. Summarize labels by traffic, with up to three examples each:
-   `node .kilo/skills/user-agent-labels/report.ts "$dir/export.json"`.
+   `node .kilo/skills/user-agent-labels/report.ts "$dir/export.json"`. Node's
+   type stripping runs the script; its `MODULE_TYPELESS_PACKAGE_JSON` warning on
+   stderr is harmless. Write the output to `$dir/report.txt` and read it there.
 4. Look for high-traffic or widespread problems rather than one-off agents:
    - Labels named after a compatibility token, runtime, or HTTP client while a
      more specific product is present.
    - Generic labels that hide many distinct clients, such as `Electron` or
      `Mozilla`.
    - SDKs whose agent format varies by version, language, or minification.
-   - Incorrect casing of public product names.
+   - Incorrect casing of public product names, such as a camel-case split
+     (`MiniMaxCode`) or a dotted name (`Next.js`).
+   - Browser-engine tokens such as `Mobile` that surface as labels.
 5. Before adding a product name, confirm its public spelling from the product's
    own site or repository. Prefer general rules (prefixes, agent formats) over
    one-off aliases, and keep exact-match aliases exact.

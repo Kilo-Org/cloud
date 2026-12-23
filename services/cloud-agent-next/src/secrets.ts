@@ -168,6 +168,60 @@ export async function readOptionalCloudAgentNextSecret(
 }
 
 /**
+ * Reads the dedicated HMAC secret for stream and preview entry tickets.
+ * Once `CLOUD_AGENT_STREAM_TICKET_SECRET` is provisioned (and always in `production`),
+ * `NEXTAUTH_SECRET` is never accepted or used to sign stream or preview entry tickets.
+ * Outside production, falls back to `NEXTAUTH_SECRET` only when the dedicated secret is
+ * unconfigured, explicitly marked `missing` in the same STS snapshot, or blank — never on
+ * secret-read errors (`denied`, `not_granted`, `unavailable`, or binding rejections).
+ */
+export async function readCloudAgentStreamTicketSecret(
+  env: CloudAgentNextSecretsEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  const isProduction = env.ENVIRONMENT?.trim().toLowerCase() === 'production';
+  let source: SecretsSource;
+  try {
+    source = secretsSource(env);
+  } catch {
+    return null;
+  }
+
+  if (source === 'sts') {
+    try {
+      const names: CloudAgentNextSecretName[] = isProduction
+        ? ['CLOUD_AGENT_STREAM_TICKET_SECRET']
+        : ['CLOUD_AGENT_STREAM_TICKET_SECRET', 'NEXTAUTH_SECRET'];
+      const read = await bundleSecrets(env).getMany(names, ctx);
+      const dedicated = read.values.CLOUD_AGENT_STREAM_TICKET_SECRET;
+      if (dedicated !== undefined && /\S/.test(dedicated)) return dedicated;
+      if (isProduction) return null;
+      const dedicatedMissingOrBlank =
+        read.missing.has('CLOUD_AGENT_STREAM_TICKET_SECRET') ||
+        (dedicated !== undefined && !/\S/.test(dedicated));
+      if (!dedicatedMissingOrBlank) return null;
+      const fallback = read.values.NEXTAUTH_SECRET;
+      return fallback !== undefined && /\S/.test(fallback) ? fallback : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (env.CLOUD_AGENT_STREAM_TICKET_SECRET !== undefined) {
+    let dedicated: string;
+    try {
+      dedicated = await readCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET', ctx);
+    } catch {
+      return null;
+    }
+    if (/\S/.test(dedicated)) return dedicated;
+  }
+
+  if (isProduction) return null;
+  return (await readOptionalCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx)) ?? null;
+}
+
+/**
  * A secret read that produced no usable value: the bundle's typed refusal, an empty value,
  * or a failure that carried no classified reason. `retryable` is true only for a typed
  * transient read.

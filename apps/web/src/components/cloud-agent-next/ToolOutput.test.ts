@@ -1,6 +1,5 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
 
 jest.mock('react-markdown', () => {
   const actual = process.getBuiltinModule('module').createRequire(__filename)('react-markdown');
@@ -14,7 +13,19 @@ jest.mock('react-markdown', () => {
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
+jest.mock('@/lib/stripAnsi', () => {
+  const actual = jest.requireActual('@/lib/stripAnsi');
+  return {
+    ...actual,
+    stripAnsi: jest.fn((value: string) => actual.stripAnsi(value)),
+  };
+});
 
+import { stripAnsi } from '@/lib/stripAnsi';
+import {
+  clearNormalizeTerminalOutputCache,
+  normalizeTerminalOutput,
+} from './normalize-terminal-output';
 import { ToolCodeBlock, ToolMarkdown } from './ToolOutput';
 
 Object.assign(globalThis, { React });
@@ -24,6 +35,17 @@ function markdown(content: string): string {
 }
 
 describe('normalizeTerminalOutput', () => {
+  const stripAnsiMock = stripAnsi as jest.MockedFunction<typeof stripAnsi>;
+
+  beforeEach(() => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+  });
+
+  afterAll(() => {
+    clearNormalizeTerminalOutputCache();
+  });
+
   it.each([
     ['plain\n  indented\ttext\n', 'plain\n  indented\ttext\n'],
     ['first\r\nsecond\r\n', 'first\nsecond\n'],
@@ -33,8 +55,182 @@ describe('normalizeTerminalOutput', () => {
     ['\r\r', ''],
     ['first\r\n10%\r100%\r\ndone', 'first\n100%\ndone'],
     ['\u001b[31mfailed\u001b[0m\r\u001b[32mpassed\u001b[0m\n', 'passed\n'],
+    ['\r\r\n', '\n'],
+    ['a\r\r\nb', 'a\nb'],
+    ['\u001b[31m\u001b[0m\r\u001b[32mpassed\u001b[0m', 'passed'],
+    ['\u001b[31mred\u001b[0m\r\u001b[0m', 'red'],
+    ['\u001b[31', '\u001b[31'],
+    ['你好\r世界', '世界'],
   ])('normalizes %j without losing the final visible frame', (input, expected) => {
     expect(normalizeTerminalOutput(input)).toBe(expected);
+  });
+
+  it('avoids splitting lines while normalizing carriage-return frames', () => {
+    clearNormalizeTerminalOutputCache();
+    const splitSpy = jest.spyOn(String.prototype, 'split');
+    let result = '';
+    try {
+      result = normalizeTerminalOutput(
+        'first\r\n10%\r\u001b[32m100%\u001b[0m\r\nsecond\r\u001b[0m\rthird'
+      );
+    } finally {
+      splitSpy.mockRestore();
+    }
+    expect(result).toBe('first\n100%\nthird');
+    expect(splitSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not rescan from each line start when locating the first carriage return', () => {
+    clearNormalizeTerminalOutputCache();
+    const plainLines = Array.from({ length: 2000 }, (_, index) => `build step ${index}`).join('\n');
+    const input = `${plainLines}\nprogress\rfinal`;
+
+    const indexOfSpy = jest.spyOn(String.prototype, 'indexOf');
+    let result = '';
+    let crSearches = 0;
+    try {
+      result = normalizeTerminalOutput(input);
+      crSearches = indexOfSpy.mock.calls.filter(([search]) => search === '\r').length;
+    } finally {
+      indexOfSpy.mockRestore();
+    }
+
+    expect(result).toBe(`${plainLines}\nfinal`);
+    expect(crSearches).toBeLessThanOrEqual(8);
+  });
+
+  it('reuses normalized prefixes for ANSI-only streaming output', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const chunkCount = 200;
+    let buffer = '';
+    let expected = '';
+    let finalLength = 0;
+
+    for (let index = 0; index < chunkCount; index++) {
+      const chunk = `\u001b[32mline ${index}\u001b[0m\n`;
+      buffer += chunk;
+      expected += `line ${index}\n`;
+      finalLength += chunk.length;
+      expect(normalizeTerminalOutput(buffer)).toBe(expected);
+    }
+
+    const processedChars = stripAnsiMock.mock.calls.reduce(
+      (total, [value]) => total + value.length,
+      0
+    );
+    expect(processedChars).toBeLessThanOrEqual(finalLength);
+  });
+
+  it('retains the cached prefix when an updated prefix exceeds the character budget', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const prefix = `${'\u001b[0m'.repeat(100_000)}\r\n`;
+    const oversizedTail = `${'\u001b[0m'.repeat(40_000)}\r\n`;
+
+    expect(normalizeTerminalOutput(prefix)).toBe('\n');
+    expect(normalizeTerminalOutput(prefix + oversizedTail)).toBe('\n\n');
+
+    stripAnsiMock.mockClear();
+    expect(normalizeTerminalOutput(prefix + oversizedTail + '\u001b[32mdone\u001b[0m\r\n')).toBe(
+      '\n\ndone\n'
+    );
+
+    const lastCall = stripAnsiMock.mock.calls.at(-1);
+    expect(lastCall).toBeDefined();
+    expect(lastCall![0].length).toBeLessThan(prefix.length);
+  });
+
+  it('reuses normalized prefixes across streaming chunks with linear cumulative work', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const chunkCount = 200;
+    let buffer = '';
+    let expected = '';
+    let finalLength = 0;
+
+    for (let index = 0; index < chunkCount; index++) {
+      const chunk = `line ${index}\r\u001b[32mdone ${index}\u001b[0m\n`;
+      buffer += chunk;
+      expected += `done ${index}\n`;
+      finalLength += chunk.length;
+      expect(normalizeTerminalOutput(buffer)).toBe(expected);
+    }
+
+    const processedChars = stripAnsiMock.mock.calls.reduce(
+      (total, [value]) => total + value.length,
+      0
+    );
+    expect(processedChars).toBeLessThanOrEqual(finalLength);
+  });
+
+  it('reuses exact-match results until the cache is explicitly invalidated', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const output = '\u001b[31mfailed\u001b[0m\r\u001b[32mpassed\u001b[0m';
+
+    expect(normalizeTerminalOutput(output)).toBe('passed');
+    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+
+    stripAnsiMock.mockClear();
+    expect(normalizeTerminalOutput(output)).toBe('passed');
+    expect(stripAnsiMock).not.toHaveBeenCalled();
+
+    clearNormalizeTerminalOutputCache();
+    expect(normalizeTerminalOutput(output)).toBe('passed');
+    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts least-recently-used exact entries at the entry bound', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const outputFor = (index: number) => `\u001b[31mvalue-${index}\u001b[0m`;
+    for (let index = 0; index < 100; index++) {
+      normalizeTerminalOutput(outputFor(index));
+    }
+
+    stripAnsiMock.mockClear();
+    expect(normalizeTerminalOutput(outputFor(0))).toBe('value-0');
+    expect(stripAnsiMock).not.toHaveBeenCalled();
+
+    normalizeTerminalOutput(outputFor(100));
+    stripAnsiMock.mockClear();
+    expect(normalizeTerminalOutput(outputFor(1))).toBe('value-1');
+    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+
+    stripAnsiMock.mockClear();
+    expect(normalizeTerminalOutput(outputFor(0))).toBe('value-0');
+    expect(stripAnsiMock).not.toHaveBeenCalled();
+  });
+
+  it('evicts exact entries at the character budget', () => {
+    clearNormalizeTerminalOutputCache();
+    stripAnsiMock.mockClear();
+    const large = (char: string) => `\u001b[0m${char.repeat(200_000)}`;
+
+    normalizeTerminalOutput(large('a'));
+    normalizeTerminalOutput(large('b'));
+    stripAnsiMock.mockClear();
+    normalizeTerminalOutput(large('a'));
+    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires cached entries after the TTL', () => {
+    clearNormalizeTerminalOutputCache();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const output = '\u001b[31mcached\u001b[0m';
+      normalizeTerminalOutput(output);
+      stripAnsiMock.mockClear();
+      expect(normalizeTerminalOutput(output)).toBe('cached');
+      expect(stripAnsiMock).not.toHaveBeenCalled();
+
+      nowSpy.mockReturnValue(1_000_000 + 60_001);
+      expect(normalizeTerminalOutput(output)).toBe('cached');
+      expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

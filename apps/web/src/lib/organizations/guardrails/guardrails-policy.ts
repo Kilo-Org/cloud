@@ -100,7 +100,7 @@ export function normalizeGuardrailConfig(
     return {
       ...config,
       version_spec_invalid: isValidVersionSpec(config.version_spec) ? undefined : true,
-      min_version: config.min_version ?? minimumVersionForSpec(config.version_spec),
+      min_version: minimumVersionForSpec(config.version_spec) ?? config.min_version ?? null,
     };
   }
   const legacy = classifyLegacyMinVersion(config.min_version);

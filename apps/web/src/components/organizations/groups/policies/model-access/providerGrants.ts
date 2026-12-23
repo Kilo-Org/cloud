@@ -3,7 +3,10 @@ import {
   NO_KILO_BYOK_ONLY_OFFERINGS,
   type IsKiloByokOnlyOffering,
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   VIRTUAL_PROVIDER,
@@ -44,14 +47,18 @@ export function getProviderGrants(
     const slug = normalizeInferenceProviderId(provider.slug);
     if (!selectedProviders.has(slug)) continue;
     const variantsByModel = new Map<string, Set<string>>();
+    // A variant can be served with Kilo credits while a rule makes another one BYOK only.
+    const modelsWithKiloRoute = new Set<string>();
     for (const model of provider.models) {
       if (!model.endpoint) continue;
       const modelId = normalizeModelId(model.slug);
       const variants = variantsByModel.get(modelId) ?? new Set();
       variantsByModel.set(modelId, variants.add(model.endpoint.variant || 'standard'));
+      if (!provider.byokOnly && !isKiloByokOnlyOffering(getSnapshotModelVariantId(model), slug))
+        modelsWithKiloRoute.add(modelId);
     }
     for (const [modelId, variants] of variantsByModel) {
-      const byokOnly = provider.byokOnly === true || isKiloByokOnlyOffering(modelId, slug);
+      const byokOnly = !modelsWithKiloRoute.has(modelId);
       const label = grantLabel(provider.displayName, byokOnly, variants);
       grants.set(modelId, [...(grants.get(modelId) ?? []), label]);
     }

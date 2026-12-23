@@ -1,12 +1,13 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
+  passkey_sign_in_tickets,
   web_session_revoked_sessions,
   web_session_signout_attempts,
   type User,
 } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, lt, sql } from 'drizzle-orm';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hashWebSessionId, revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -290,6 +291,27 @@ async function claimAttemptAndRotateWebSessionPepper(
 }
 
 /**
+ * Retires unconsumed passkey sign-in tickets for `kiloUserId` under the caller's
+ * unit of work, after `kilocode_users` is already locked by the pepper rotation
+ * (matching `consumeSignInTicket` / `resetAccountToMagicLink` lock order:
+ * `kilocode_users` -> `passkey_sign_in_tickets`). Without this, a ticket minted
+ * before sign-out-everywhere could be redeemed afterward under the new pepper.
+ */
+async function deleteUnconsumedPasskeySignInTickets(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id']
+): Promise<void> {
+  await fromDb
+    .delete(passkey_sign_in_tickets)
+    .where(
+      and(
+        eq(passkey_sign_in_tickets.kilo_user_id, kiloUserId),
+        isNull(passkey_sign_in_tickets.consumed_at)
+      )
+    );
+}
+
+/**
  * Runs the claim (when named), the rotation, and the proof revocation on `fromDb`. Callers pass a
  * transaction so all three commit or roll back together.
  */
@@ -303,6 +325,7 @@ async function revokeWebSessionsOnce(
       ? await rotateWebSessionPepper(fromDb, kiloUserId)
       : await claimAttemptAndRotateWebSessionPepper(fromDb, kiloUserId, attemptKey);
   if (!revocation) return null;
+  await deleteUnconsumedPasskeySignInTickets(fromDb, kiloUserId);
   await revokeStepUpProofs(kiloUserId, 'session_revoked', fromDb);
   return revocation;
 }
@@ -339,7 +362,12 @@ export async function revokeWebSessions(
       return rotated;
     });
   }
-  const revocation = await rotateWebSessionPepper(db, kiloUserId);
+  const revocation = await db.transaction(async tx => {
+    const rotated = await rotateWebSessionPepper(tx, kiloUserId);
+    if (!rotated) return null;
+    await deleteUnconsumedPasskeySignInTickets(tx, kiloUserId);
+    return rotated;
+  });
   if (!revocation) return null;
   bumpBrowserSessionReadEpoch();
   // Every proof is bound to a session that is now invalid. The pepper update is the authoritative

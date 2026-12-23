@@ -788,6 +788,7 @@
           "notifications",
           "nteract-pages-outputs",
           "o11y",
+          "pages",
           "pages-dev",
           "security-auto-analysis",
           "session-ingest",
@@ -818,6 +819,7 @@
           "notifications": "fa80d7059fe04d2cba772ef978f4fd4a",
           "nteract-pages-outputs": "6047c7e689be4dd189485ea30e53a8a4",
           "o11y": "fa9a63ef34fa44b0b1864607e03bcb56",
+          "pages": "92b431229e964e6e9bd61f069f83b43d",
           "pages-dev": "7ea4c926712940f7b876f0696958075e",
           "security-auto-analysis": "526d83d6de6f4c3399040eb22cae456f",
           "session-ingest": "091660b37a55478bb50d404ae783bdee",
@@ -938,6 +940,13 @@
             "28f4b596e7d643029c524985477ae49a",
             "c8fed203ed3043cba015a93ad1616f1f"
           ],
+          "pages": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "09b2857d1c31407795e75e3fed8617a1",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
           "pages-dev": [
             "e086da7e2179491d91ee5f35b3ca210a",
             "28f4b596e7d643029c524985477ae49a",
@@ -1034,6 +1043,9 @@
           "o11y": [
             "9f7103cbcadbe93a052c120f231e8507"
           ],
+          "pages": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
           "pages-dev": [
             "9f7103cbcadbe93a052c120f231e8507"
           ],
@@ -1090,7 +1102,7 @@
         "Kilo-Org/factory/.github/workflows/deploy.yml@refs/heads/main"
       ],
       "events": [
-        "push",
+        "schedule",
         "workflow_dispatch"
       ],
       "directWorkflow": true,
@@ -3126,7 +3138,14 @@
     "scopes": [
       "web:internal-read-proxy.eligibility.read",
       "uts-feed:revocation.read"
-    ]
+    ],
+    "environmentGrants": {
+      "production": {
+        "aliases": {
+          "IRP_PYLON_READ_TOKEN": "PYLON_API_KEY"
+        }
+      }
+    }
   },
   "kilo-ai-attribution.yaml": {
     "workload": "kilo-ai-attribution",
@@ -3726,6 +3745,22 @@
       "web:pages-auth.organization-members.read"
     ]
   },
+  "pages.yaml": {
+    "workload": "pages",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "worker-binding"
+    },
+    "secrets": [
+      "NOTEBOOK_CLOUD_APP_SESSION_KEYS"
+    ],
+    "scopes": [
+      "web:pages-auth.exchange",
+      "web:pages-auth.organization-members.read"
+    ]
+  },
   "security-auto-analysis.yaml": {
     "workload": "security-auto-analysis",
     "environments": [
@@ -3886,7 +3921,8 @@
           "SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY": "CLAUDE_FEDERATION_PRIVATE_KEY",
           "UTS_MAILGUN_SENDING_KEY": "MAILGUN_API_KEY",
           "SIGNIN_WORKOS_API_KEY": "WORKOS_API_KEY",
-          "SIGNIN_LINKEDIN_CLIENT_SECRET": "LINKEDIN_CLIENT_SECRET"
+          "SIGNIN_LINKEDIN_CLIENT_SECRET": "LINKEDIN_CLIENT_SECRET",
+          "SIGNIN_DISCORD_CLIENT_SECRET": "DISCORD_OAUTH_CLIENT_SECRET"
         }
       }
     }
@@ -4133,6 +4169,7 @@
         ],
         "aliases": {
           "CALLBACK_TOKEN_SECRET": "CODE_REVIEW_CALLBACK_TOKEN_SECRET",
+          "IMPACT_ADVOCATE_ACCOUNT_SID": "IMPACT_ACCOUNT_SID",
           "IMPACT_ADVOCATE_AUTH_TOKEN": "IMPACT_AUTH_TOKEN"
         }
       }

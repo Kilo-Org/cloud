@@ -11,6 +11,7 @@ import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
+  internalAssertionMaxLifetimeSeconds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -111,8 +112,7 @@ export async function generateBoundedInternalServiceToken(
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
     throw new Error('Unsupported bounded internal service token audience');
   }
-  const maximumLifetime =
-    options.audience === SESSION_INGEST_AUDIENCE ? ONE_HOUR_IN_SECONDS : FIVE_MINUTES_IN_SECONDS;
+  const maximumLifetime = internalAssertionMaxLifetimeSeconds(options.audience);
   if (options.expiresIn > maximumLifetime) {
     throw new Error('Bounded internal service token lifetime exceeds its audience limit');
   }

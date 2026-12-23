@@ -121,6 +121,7 @@ export default useBlacksmithTestSelection
             'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
             'apps/web/src/app/globals.css',
             'apps/web/public/.well-known/**',
+            'apps/web/public/site.webmanifest',
             'apps/web/src/tests/setup/**',
             'apps/web/.env',
             'apps/web/.env.test',

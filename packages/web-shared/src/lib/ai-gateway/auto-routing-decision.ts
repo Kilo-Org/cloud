@@ -1,6 +1,8 @@
 import {
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewRequest,
+  type AutoRoutingPreviewResponse,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   ConsumerAutoRoutingDecisionResponseSchema,
   CustomRouterErrorResponseSchema,
   type AutoRoutingDecision,
@@ -17,6 +19,7 @@ import type {
   ClassifierPolicy,
   MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -289,10 +292,15 @@ export async function fetchEfficientAutoDecision(
   };
 }
 
+async function isClassifierRefusal(response: Response): Promise<boolean> {
+  const body: unknown = await response.json().catch(() => null);
+  return isRecord(body) && body.error === CLASSIFIER_NOT_ALLOWED_ERROR;
+}
+
 export async function fetchAutoRoutingPreview(
   payload: AutoRoutingPreviewRequest,
   options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs'> = {}
-) {
+): Promise<AutoRoutingPreviewResponse | typeof CLASSIFIER_NOT_ALLOWED_ERROR | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
   if (!workerUrl) return null;
   const signal = AbortSignal.timeout(options.timeoutMs ?? EFFICIENT_DECISION_TIMEOUT_MS);
@@ -310,6 +318,9 @@ export async function fetchAutoRoutingPreview(
       signal,
     });
     if (!response.ok) {
+      if (response.status === 403 && (await isClassifierRefusal(response))) {
+        return CLASSIFIER_NOT_ALLOWED_ERROR;
+      }
       console.warn('Auto routing preview worker unavailable', {
         status: response.status,
         ...responseDiagnostics(response),

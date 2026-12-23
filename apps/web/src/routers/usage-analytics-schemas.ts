@@ -72,6 +72,10 @@ export const MetricSchema = z.enum([
 ]);
 export type Metric = z.infer<typeof MetricSchema>;
 
+/** Whether usage is attributed to a person or to a bot account, such as Code Reviewer or a service account. */
+export const AccountTypeSchema = z.enum(['people', 'bots']);
+export type AccountType = z.infer<typeof AccountTypeSchema>;
+
 /** One dimension filter list, bounded by the shared count and length limits. */
 const FilterValuesSchema = z
   .array(z.string().max(MAX_FILTER_VALUE_LENGTH))
@@ -101,6 +105,9 @@ const FiltersShape = {
   organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
   personalScope: z.enum(['personal-only', 'include-orgs']).default('personal-only'),
   viewAs: z.enum(['self', 'org-wide']).default('self'),
+  accountType: AccountTypeSchema.optional().describe(
+    'Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.'
+  ),
   features: FilterValuesSchema,
   models: FilterValuesSchema,
   autoModels: FilterValuesSchema,

@@ -6,9 +6,10 @@ on:
   pull_request:
   merge_group:
 
-# Cancel in-progress runs when a new commit is pushed to the same PR
+# Cancel in-progress runs when a new commit is pushed to the same PR; give main
+# pushes and merge groups unique run groups so queued runs are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job runs repository and dependency code from the triggering ref, which

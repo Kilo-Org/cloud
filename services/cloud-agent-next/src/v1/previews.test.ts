@@ -53,6 +53,9 @@ function makeHandle(): SandboxHandle {
 }
 
 function makeEnv(secrets: {
+  ENVIRONMENT?: string;
+  STS?: { getBundle: ReturnType<typeof vi.fn> };
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   CLOUD_AGENT_STREAM_TICKET_SECRET?: string;
   NEXTAUTH_SECRET?: string;
 }): Env {
@@ -146,4 +149,33 @@ describe('createPreview', () => {
       });
     }
   );
+
+  it('fails closed in production when STS serves NEXTAUTH_SECRET without CLOUD_AGENT_STREAM_TICKET_SECRET', async () => {
+    const getBundle = vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'cloud-agent-next',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-12-23T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value: NEXTAUTH_SECRET, version: 1 } },
+      missing: ['CLOUD_AGENT_STREAM_TICKET_SECRET'],
+    }));
+    const env = makeEnv({
+      ENVIRONMENT: 'production',
+      STS: { getBundle },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    });
+
+    const error = await createPreview(env, makeAuth(), makeHandle(), { port: PORT }).catch(
+      err => err
+    );
+
+    expect(error).toBeInstanceOf(V1Failure);
+    expect(error).toMatchObject({
+      status: 503,
+      code: 'preview_unavailable',
+    });
+    expect(getBundle).toHaveBeenCalled();
+  });
 });

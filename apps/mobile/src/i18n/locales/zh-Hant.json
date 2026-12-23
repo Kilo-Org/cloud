@@ -4905,6 +4905,27 @@
       "dimensions": {
         "feature": "功能"
       }
+    },
+    "breakdown": {
+      "title": "詳細明細",
+      "entrySubtitle": "可排序的用量表格，支援 CSV 匯出",
+      "groupBy": "分組依據",
+      "groupByNone": "不分組",
+      "tableTitle": "用量列",
+      "exportSuccess": "已匯出 CSV",
+      "exportFailed": "無法匯出 CSV。請再試一次。",
+      "exportUnavailable": "此裝置無法使用分享功能。",
+      "exportA11y": "將用量表格匯出為 CSV",
+      "sortBy": "依 {{column}} 排序",
+      "sortAscending": "依 {{column}} 排序，遞增",
+      "sortDescending": "依 {{column}} 排序，遞減",
+      "columnDate": "日期",
+      "columnHour": "小時",
+      "columnWeek": "週",
+      "columnMonth": "月",
+      "csvCost": "費用 (USD)",
+      "rowSummary": "{{requests}} 次請求 · {{tokens}}",
+      "emptyTitle": "沒有用量資料"
     }
   },
   "integrations": {

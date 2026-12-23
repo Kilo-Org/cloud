@@ -887,9 +887,9 @@ describe('active-sessions-router.list', () => {
       const caller = await createCallerForUser(regularUser.id);
 
       // Capture the real select before any spy replaces it. Filtered org
-      // calls run ensureOrganizationAccess first (two selects); only the
-      // enrichment select must throw.
-      const originalSelect = db.select;
+      // calls run organization auth reads first; only the enrichment select
+      // must throw.
+      const originalSelect = db.select.bind(db);
 
       // Unfiltered: best-effort unenriched passthrough (same contract as the
       // existing enrichment-failure test). No auth selects → first select is
@@ -927,14 +927,16 @@ describe('active-sessions-router.list', () => {
         personalSelectSpy.mockRestore();
       }
 
-      // Org filter: ensureOrganizationAccess issues two selects, then
-      // enrichment is the third. Pass the auth selects through.
+      // Org filter: auth reads include the live SSO policy, so match the
+      // enrichment projection instead of dispatch order.
+      const isEnrichmentSelect = (fields: unknown): boolean =>
+        fields !== null && typeof fields === 'object' && 'session_id' in fields;
       const orgSelectSpy = jest.spyOn(db, 'select');
       orgSelectSpy.mockImplementation(fields => {
-        if (orgSelectSpy.mock.calls.length <= 2) {
-          return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+        if (isEnrichmentSelect(fields)) {
+          throw new Error('synthetic enrichment db failure org');
         }
-        throw new Error('synthetic enrichment db failure org');
+        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
       });
       try {
         await expect(
@@ -1203,6 +1205,134 @@ describe('active-sessions-router.list', () => {
         code: 'FORBIDDEN',
         message: 'Organization does not match the credential',
       });
+    });
+  });
+
+  describe('explicit organization SSO enforcement', () => {
+    async function createSsoOrganization(ownerId: string, name: string) {
+      const organization = await createTestOrganization(name, ownerId, 0);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: `sso-${organization.id}.example`,
+      });
+      return organization;
+    }
+
+    async function deleteSsoOrganization(organizationId: string) {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organizationId));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organizationId));
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    }
+
+    it('list({ organizationId }) rejects a legacy caller without browserSso SSO provenance', async () => {
+      const organization = await createSsoOrganization(regularUser.id, 'Explicit List SSO Org');
+      fetchSpy = mockWorkerSessions([
+        { id: 'ses_sso_list_denied', status: 'busy', title: 'denied', connectionId: 'conn-d' },
+      ]);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.activeSessions.list({ organizationId: organization.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        await deleteSsoOrganization(organization.id);
+      }
+    });
+
+    it('list({ organizationId }) admits a caller with matching browserSso provenance', async () => {
+      const organization = await createSsoOrganization(
+        regularUser.id,
+        'Explicit List SSO Admitted Org'
+      );
+      const sessionId = 'ses_sso_list_admitted';
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cli',
+        organization_id: organization.id,
+      });
+      fetchSpy = mockWorkerSessions([
+        { id: sessionId, status: 'busy', title: 'admitted', connectionId: 'conn-a' },
+      ]);
+
+      try {
+        const user = await findUserById(regularUser.id);
+        if (!user) throw new Error(`Test user not found: ${regularUser.id}`);
+        const caller = createRootCaller({
+          user,
+          browserSso: { ssoOrganizationId: organization.id },
+        });
+        const result = await caller.activeSessions.list({ organizationId: organization.id });
+        expect(result.sessions.map(session => session.id)).toEqual([sessionId]);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        await deleteSsoOrganization(organization.id);
+      }
+    });
+
+    it('widgetSnapshot({ organizationId }) rejects a legacy caller without browserSso SSO provenance', async () => {
+      const organization = await createSsoOrganization(regularUser.id, 'Explicit Widget SSO Org');
+      fetchSpy = mockWorkerSessions([]);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(
+          caller.activeSessions.widgetSnapshot({ organizationId: organization.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        await deleteSsoOrganization(organization.id);
+      }
+    });
+
+    it('widgetSnapshot({ organizationId }) admits a caller with matching browserSso provenance', async () => {
+      const organization = await createSsoOrganization(
+        regularUser.id,
+        'Explicit Widget SSO Admitted Org'
+      );
+      fetchSpy = mockWorkerSessions([]);
+
+      try {
+        const user = await findUserById(regularUser.id);
+        if (!user) throw new Error(`Test user not found: ${regularUser.id}`);
+        const caller = createRootCaller({
+          user,
+          browserSso: { ssoOrganizationId: organization.id },
+        });
+        const response = await caller.activeSessions.widgetSnapshot({
+          organizationId: organization.id,
+        });
+        expect(response.snapshot.needsInput).toBe(0);
+      } finally {
+        await deleteSsoOrganization(organization.id);
+      }
+    });
+
+    it('widgetSnapshot({ organizationId }) admits a legacy caller for a non-SSO organization', async () => {
+      const organization = await createTestOrganization(
+        'Explicit Widget Non-SSO Org',
+        regularUser.id,
+        0
+      );
+      fetchSpy = mockWorkerSessions([]);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const response = await caller.activeSessions.widgetSnapshot({
+        organizationId: organization.id,
+      });
+      expect(response.snapshot.needsInput).toBe(0);
     });
   });
 });

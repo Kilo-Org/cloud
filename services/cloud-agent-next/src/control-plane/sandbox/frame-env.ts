@@ -1,4 +1,7 @@
-import { RESERVED_ENV_VARS } from '../../shared/runtime-environment.js';
+import {
+  EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+  RESERVED_ENV_VARS,
+} from '../../shared/runtime-environment.js';
 import { ISSUED_CREDENTIAL_ENV_KEYS } from '../../sandbox-control/session-credentials.js';
 import { mergeEnvVarsWithStoredSecrets, type EnvelopeKeys } from '../../kms-envelope.js';
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
@@ -56,6 +59,14 @@ export async function buildFrameEnv(input: FrameEnvInput): Promise<FrameEnvResul
   }
   for (const key of DELETE_WHEN_UNOWNED_ENV_KEYS) {
     if (!Object.hasOwn(preOverlay, key) && Object.hasOwn(encrypted, key)) delete merged[key];
+  }
+  for (const key of Object.keys(encrypted)) {
+    if (
+      !Object.hasOwn(preOverlay, key) &&
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
+    ) {
+      delete merged[key];
+    }
   }
   const secretEnvKeys = Object.keys(encrypted).filter(
     key => Object.hasOwn(merged, key) && !restored.has(key)

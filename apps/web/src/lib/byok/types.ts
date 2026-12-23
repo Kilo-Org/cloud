@@ -96,15 +96,22 @@ export const ReorderBYOKKeysInputSchema = OptionalOrganizationIdSchema.extend({
 // List schema with optional organizationId
 export const ListBYOKKeysInputSchema = OptionalOrganizationIdSchema;
 
+const KeyTestModelIdSchema = z.string().min(1).max(200).optional();
+
 export const TestBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   id: BYOKKeyIdSchema,
-  /** For private provider keys, the model to test; the first model when omitted. */
-  modelId: z.string().min(1).max(200).optional(),
+  /**
+   * The model to test with, by its `listModelDetails` id, or its id in the definition of a private
+   * provider. When omitted, the provider's default test model, or the private provider's first one.
+   */
+  modelId: KeyTestModelIdSchema,
 });
 
 export const TestUnsavedBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   provider_id: UserByokProviderIdSchema,
   api_key: BYOKApiKeySchema,
+  /** The model to test with, by its `listModelDetails` id; the default test model when omitted. */
+  modelId: KeyTestModelIdSchema,
 });
 
 const OrganizationIdSchema = z.object({
@@ -165,6 +172,8 @@ export const ByokModelSchema = z.object({
   costTracking: z.boolean(),
   /** Only ChatGPT has a served-model lookup. Null means the lookup was unavailable. */
   available: z.boolean().nullable().optional(),
+  /** Set on models a key test can call. The `default` one is tested when no model is chosen. */
+  keyTest: z.enum(['default', 'supported']).optional(),
 });
 export type ByokModel = z.infer<typeof ByokModelSchema>;
 

@@ -86,6 +86,7 @@ import { AllowedClassifiersSchema, ClassifierProviderSchema } from './classifier
 
 export {
   AllowedClassifiersSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   ClassifierProviderSchema,
   type AllowedClassifiers,
   type ClassifierPolicy,

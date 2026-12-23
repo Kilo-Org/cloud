@@ -1,10 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import {
-  spawn,
-  spawnSync,
-  type ChildProcessWithoutNullStreams,
-  type SpawnOptionsWithoutStdio,
-} from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -25,7 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
 import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
-import { releaseGate, spawnGated } from './gated-spawn.js';
+import { releaseGate, spawnGated, type GatedSpawnOptionsWithoutStdio } from './gated-spawn.js';
 
 /**
  * Native stderr is captured as operational logs, so the raw containment error
@@ -67,7 +62,7 @@ export type OwnedProcessScope = {
   spawn(
     command: string,
     args: string[],
-    options: SpawnOptionsWithoutStdio
+    options: GatedSpawnOptionsWithoutStdio
   ): ChildProcessWithoutNullStreams;
   releaseAbandoned(): void;
   run<T>(operation: () => T): T;
@@ -1496,9 +1491,17 @@ export function createOwnedProcessScope(
 
       const spawnChild = (gatedChild: boolean): OwnedChild => {
         if (!gatedChild && placement) placement.writerContainmentLost = true;
+        const { postGateEnv, ...plainOptions } = options;
         const child = gatedChild
           ? spawnGated(command, args, { ...options, detached: true, stdio: 'pipe' })
-          : spawn(command, args, { ...options, detached: true, stdio: 'pipe' });
+          : spawn(command, args, {
+              ...plainOptions,
+              ...(postGateEnv === undefined
+                ? {}
+                : { env: { ...(plainOptions.env ?? process.env), ...postGateEnv } }),
+              detached: true,
+              stdio: 'pipe',
+            });
         const record: OwnedChild = { process: child, exited: false };
         children.add(record);
         child.once('exit', () => {

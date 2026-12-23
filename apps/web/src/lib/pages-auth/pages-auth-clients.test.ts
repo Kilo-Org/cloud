@@ -1,7 +1,7 @@
 import {
   isPagesAuthAudience,
   PAGES_AUTH_CALLBACK_PATH,
-  pagesAuthCallbackUrl,
+  pagesAuthCallbackAction,
 } from './pages-auth-clients';
 
 const PAGES_PROD = 'pages';
@@ -13,23 +13,18 @@ describe('pages-auth-clients', () => {
     [PAGES_DEV, 'https://pages-dev.kiloapps.io'],
   ])('the %s deployment may sign people in at %s', (audience, expectedOrigin) => {
     expect(isPagesAuthAudience(audience)).toBe(true);
-    const url = new URL(
-      pagesAuthCallbackUrl(audience, { code: 'a.b', state: 'S'.repeat(43) }) ?? 'invalid:'
-    );
+    const url = new URL(pagesAuthCallbackAction(audience) ?? 'invalid:');
 
     expect(url.origin).toBe(expectedOrigin);
     expect(url.pathname).toBe(PAGES_AUTH_CALLBACK_PATH);
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      code: 'a.b',
-      state: 'S'.repeat(43),
-    });
+    expect(url.search).toBe('');
   });
 
   test.each(['https://pages.kiloapps.io', 'Pages', 'pages ', 'kilo-api', 'kilo-gateway', ''])(
     'an audience that is not exactly a deployment is refused: %s',
     audience => {
       expect(isPagesAuthAudience(audience)).toBe(false);
-      expect(pagesAuthCallbackUrl(audience, { code: 'a.b', state: 'S'.repeat(43) })).toBeNull();
+      expect(pagesAuthCallbackAction(audience)).toBeNull();
     }
   );
 });

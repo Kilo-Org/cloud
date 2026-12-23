@@ -8,6 +8,7 @@ import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessFactory } from '@/lib/admin/admin-permissions';
 import { factoryBlobStore } from './blob';
 import * as factoryConfigurations from './configurations';
+import * as factoryDocuments from './documents';
 import * as factoryTasks from './tasks';
 import { readFactoryContent } from './content';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
@@ -28,6 +29,8 @@ import {
   configurationRevisionSkills,
   configurations,
   contentVersions,
+  documentRevisions,
+  documents,
   factoryJournal,
   idempotencyRecords,
   instructionVersions,
@@ -109,6 +112,8 @@ export async function getFactoryAccess(
         union all select 1 from ${taskRevisionUnits} where false
         union all select 1 from ${taskRevisionUnitConditions} where false
         union all select 1 from ${taskRevisionUnitChecklist} where false
+        union all select 1 from ${documents} where false
+        union all select 1 from ${documentRevisions} where false
       `)
     );
     await factoryBlobStore();
@@ -321,4 +326,108 @@ export function readFactoryTaskJournalForOwner(
   input: { limit?: number; cursor?: string | null }
 ) {
   return withFactoryDatabase(db => readFactoryJournalPage(db, { ownerId, taskId, ...input }));
+}
+
+export function listFactoryDocumentsForOwner(
+  ownerId: string,
+  taskId: string,
+  input: factoryDocuments.ListFactoryDocumentsInput
+) {
+  return withFactoryDatabase(db =>
+    factoryDocuments.listFactoryDocuments(db, ownerId, taskId, input)
+  );
+}
+
+export function getFactoryDocumentForOwner(ownerId: string, taskId: string, documentId: string) {
+  return withFactoryDatabase(async db =>
+    factoryDocuments.getFactoryDocument(db, await factoryBlobStore(), ownerId, taskId, documentId)
+  );
+}
+
+export function readFactoryDocumentRevisionForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+) {
+  return withFactoryDatabase(async db =>
+    factoryDocuments.readFactoryDocumentRevision(
+      db,
+      await factoryBlobStore(),
+      ownerId,
+      taskId,
+      documentId,
+      revisionId
+    )
+  );
+}
+
+export function downloadFactoryDocumentRevisionForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  revisionId: string
+) {
+  return withFactoryDatabase(async db =>
+    factoryDocuments.downloadFactoryDocumentRevision(
+      db,
+      await factoryBlobStore(),
+      ownerId,
+      taskId,
+      documentId,
+      revisionId
+    )
+  );
+}
+
+export function createFactoryDocumentForOwner(
+  ownerId: string,
+  taskId: string,
+  idempotencyKey: string,
+  input: factoryDocuments.CreateFactoryDocumentInput
+) {
+  return withFactoryDatabase(async db =>
+    factoryDocuments.createFactoryDocument(db, await factoryBlobStore(), {
+      ownerId,
+      taskId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function reviseFactoryDocumentForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  idempotencyKey: string,
+  input: factoryDocuments.ReviseFactoryDocumentInput
+) {
+  return withFactoryDatabase(async db =>
+    factoryDocuments.reviseFactoryDocument(db, await factoryBlobStore(), {
+      ownerId,
+      taskId,
+      documentId,
+      idempotencyKey,
+      input,
+    })
+  );
+}
+
+export function retireFactoryDocumentForOwner(
+  ownerId: string,
+  taskId: string,
+  documentId: string,
+  idempotencyKey: string,
+  input: factoryDocuments.RetireFactoryDocumentInput
+) {
+  return withFactoryDatabase(db =>
+    factoryDocuments.retireFactoryDocument(db, {
+      ownerId,
+      taskId,
+      documentId,
+      idempotencyKey,
+      input,
+    })
+  );
 }

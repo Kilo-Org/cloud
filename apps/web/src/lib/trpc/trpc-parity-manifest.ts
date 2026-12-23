@@ -347,6 +347,36 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale:
       'Owner-scoped immutable Factory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
   },
+  '/api/factory/tasks/[taskId]/documents': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/retire': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal Factory document retirement API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable Factory document revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/factory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Owner-scoped personal Factory document revision download authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',
@@ -833,6 +863,14 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'internal_or_infra',
     rationale:
       'Standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
+  },
+  'pages-prod/app-and-mcp': {
+    service: 'pages-prod',
+    routes: ['POST /mcp', 'POST /api/tools', 'GET /*'],
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale:
+      'Production deployment of the standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
   },
   'session-ingest/sessions': {
     service: 'session-ingest',

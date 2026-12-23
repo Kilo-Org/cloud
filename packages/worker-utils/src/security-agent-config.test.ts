@@ -6,6 +6,7 @@ import {
   DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  SECURITY_AGENT_CONFIG_DEFAULTS,
   SECURITY_AGENT_MODELS,
   SECURITY_ANALYSIS_OWNER_CAP,
   SecurityAgentConfigSchema,
@@ -35,6 +36,12 @@ describe('canonical security agent defaults', () => {
     expect(SECURITY_ANALYSIS_OWNER_CAP).toBe(3);
     expect(AUTO_ANALYSIS_OWNER_CAP).toBe(2);
     expect(AUTO_ANALYSIS_MAX_ATTEMPTS).toBe(5);
+  });
+
+  it('derives schema defaults from the single canonical defaults table', () => {
+    expect(SecurityAgentConfigSchema.parse({})).toEqual(SECURITY_AGENT_CONFIG_DEFAULTS);
+    expect(DEFAULT_SECURITY_AGENT_CONFIG).toMatchObject(SECURITY_AGENT_CONFIG_DEFAULTS);
+    expect(parseSecurityAgentConfig({})).toEqual(DEFAULT_SECURITY_AGENT_CONFIG);
   });
 });
 

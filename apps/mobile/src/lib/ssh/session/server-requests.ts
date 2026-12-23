@@ -8,10 +8,10 @@ import { hostPattern } from '../known-host-pattern';
 import { findKnownHost, trustHostKey } from '../known-hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
-import { fail } from './attempt';
 import { forgetSession } from './connection';
+import { fail } from './fail';
 import { type HostKeyVerdict, judgeHostKey } from './host-key';
-import { live, type LiveSession, setPhase, stillOpen } from './live';
+import { canProceedWithSessionWork, live, type LiveSession, setPhase } from './live';
 import { patchSession, sessionById } from './session-store';
 import { type SshHostKeyAwaiting, type SshHostKeyDecision } from './types';
 
@@ -99,6 +99,7 @@ export function handlePrompts(request: KeyboardInteractiveRequest): void {
 async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Promise<void> {
   const awaiting: SshHostKeyAwaiting = {
     requestId: request.requestId,
+    connectAttemptId: request.attemptId,
     hostPattern: hostPattern(request.host, request.port),
     algorithm: request.algorithm,
     publicKeyBase64: request.publicKeyBase64,
@@ -106,7 +107,11 @@ async function judgeOfferedKey(entry: LiveSession, request: HostKeyRequest): Pro
     knownFingerprintSha256: null,
   };
   const verdict = await readVerdict(awaiting);
-  if (verdict === null || !stillOpen(entry) || entry.connectAttemptId !== request.attemptId) {
+  if (
+    verdict === null ||
+    !canProceedWithSessionWork(entry) ||
+    entry.connectAttemptId !== request.attemptId
+  ) {
     await answerHostKey(request.requestId, false);
     return;
   }
@@ -136,13 +141,22 @@ async function recordDecision(
   pending: SshHostKeyAwaiting,
   decision: SshHostKeyDecision
 ): Promise<void> {
-  if (decision === 'cancel') {
+  const capturedAttemptId = pending.connectAttemptId;
+  if (
+    decision === 'cancel' ||
+    entry.connectAttemptId !== capturedAttemptId ||
+    !canProceedWithSessionWork(entry)
+  ) {
     await answerHostKey(pending.requestId, false);
     return;
   }
   if (decision === 'save') {
     try {
       const db = await sshDatabase();
+      if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
+        await answerHostKey(pending.requestId, false);
+        return;
+      }
       if (findKnownHost(db, pending.hostPattern, pending.algorithm) === null) {
         trustHostKey(db, {
           hostPattern: pending.hostPattern,
@@ -155,6 +169,10 @@ async function recordDecision(
       // The connection is still trusted for its own lifetime; the next one asks
       // again because nothing was stored.
     }
+  }
+  if (entry.connectAttemptId !== capturedAttemptId || !canProceedWithSessionWork(entry)) {
+    await answerHostKey(pending.requestId, false);
+    return;
   }
   setPhase(entry, { kind: 'connecting', attempt: entry.attempt });
   await answerHostKey(pending.requestId, true);

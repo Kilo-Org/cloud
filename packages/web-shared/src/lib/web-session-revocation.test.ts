@@ -14,6 +14,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   kilocode_users,
   passkey_credentials,
+  passkey_sign_in_tickets,
   session_step_up_proofs,
   uts_web_authority_versions,
   web_session_revoked_sessions,
@@ -21,6 +22,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 
 describe('web session revocation', () => {
   afterEach(async () => {
@@ -30,6 +32,9 @@ describe('web session revocation', () => {
     await db
       .delete(web_session_revoked_sessions)
       .where(sql`${web_session_revoked_sessions.kilo_user_id} LIKE 'test-user-%'`);
+    await db
+      .delete(passkey_sign_in_tickets)
+      .where(sql`${passkey_sign_in_tickets.kilo_user_id} LIKE 'test-user-%'`);
     await db.delete(kilocode_users).where(sql`${kilocode_users.id} LIKE 'test-user-%'`);
   });
 
@@ -411,4 +416,83 @@ describe('web session revocation', () => {
     expect(await readWebSessionPepper(blocked.id)).not.toBe('blocked-pepper');
     await expect(hasWebSessionSignOutAttempt(blocked.id, blockedAttempt)).resolves.toBe(true);
   });
+
+  it.each([
+    { label: 'non-copy db.transaction path', attemptKey: undefined, copyEnabled: false },
+    { label: 'copy-enabled withWebAuthorityWriter path', attemptKey: undefined, copyEnabled: true },
+    {
+      label: 'transactional attemptKey path',
+      attemptKey: 'web:signout:passkey-ticket-cleanup',
+      copyEnabled: false,
+    },
+  ])(
+    'deletes unconsumed passkey_sign_in_tickets on $label while keeping consumed and bystander tickets',
+    async ({ attemptKey, copyEnabled }) => {
+      const saved = {
+        VERCEL: process.env.VERCEL,
+        VERCEL_ENV: process.env.VERCEL_ENV,
+        VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+      };
+      try {
+        if (copyEnabled) {
+          delete process.env.VERCEL;
+          delete process.env.VERCEL_ENV;
+          delete process.env.VERCEL_TARGET_ENV;
+        } else {
+          process.env.VERCEL = '1';
+          process.env.VERCEL_ENV = 'preview';
+          process.env.VERCEL_TARGET_ENV = 'preview';
+        }
+        expect(webAccountCopyEnabled()).toBe(copyEnabled);
+        const user = await insertTestUser({ web_session_pepper: 'pre-signout-pepper' });
+        const bystander = await insertTestUser({ web_session_pepper: 'bystander-pepper' });
+        const expiresAt = new Date(Date.now() + 120_000).toISOString();
+        const unconsumedHash = `unconsumed-${user.id}`;
+        const consumedHash = `consumed-${user.id}`;
+        const bystanderHash = `bystander-${bystander.id}`;
+
+        await db.insert(passkey_sign_in_tickets).values([
+          {
+            ticket_hash: unconsumedHash,
+            kilo_user_id: user.id,
+            expires_at: expiresAt,
+            consumed_at: null,
+          },
+          {
+            ticket_hash: consumedHash,
+            kilo_user_id: user.id,
+            expires_at: expiresAt,
+            consumed_at: new Date().toISOString(),
+          },
+          {
+            ticket_hash: bystanderHash,
+            kilo_user_id: bystander.id,
+            expires_at: expiresAt,
+            consumed_at: null,
+          },
+        ]);
+
+        await expect(
+          revokeWebSessions(user.id, undefined, attemptKey ? { attemptKey } : undefined)
+        ).resolves.not.toBeNull();
+
+        const remaining = await db
+          .select({ ticket_hash: passkey_sign_in_tickets.ticket_hash })
+          .from(passkey_sign_in_tickets)
+          .where(
+            sql`${passkey_sign_in_tickets.ticket_hash} IN (${unconsumedHash}, ${consumedHash}, ${bystanderHash})`
+          );
+        expect(remaining.map(r => r.ticket_hash).sort()).toEqual(
+          [bystanderHash, consumedHash].sort()
+        );
+      } finally {
+        if (saved.VERCEL === undefined) delete process.env.VERCEL;
+        else process.env.VERCEL = saved.VERCEL;
+        if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+        if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+        else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
+      }
+    }
+  );
 });

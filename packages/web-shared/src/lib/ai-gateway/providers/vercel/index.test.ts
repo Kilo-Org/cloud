@@ -2,27 +2,139 @@ import {
   OrganizationDataRegionSchema,
   type OrganizationDataRegion,
 } from '@kilocode/db/schema-types';
-import { afterEach, describe, it, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, jest } from '@jest/globals';
 
-import {
-  applyVercelSettings,
-  convertProviderOptions,
-  getAnthropicProviderOptionsForVercel,
-  getVercelInferenceProviderConfigForUserByok,
-  getVercelInferenceProvidersExcludingIgnored,
-  hasVercelInferenceProviderFor,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import type {
   GatewayRequest,
   OpenRouterProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type * as RoutingConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import type * as VercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+
+type UnknownFn = (...args: never[]) => unknown;
+
+const mockRoutingConfigFns = new Map<string, UnknownFn>();
+const mockGatewayCacheFns = new Map<string, UnknownFn>();
+const mockMapModelFns = new Map<string, UnknownFn>();
+
+function setGatewayCacheMocks(entries: Record<string, UnknownFn>) {
+  for (const [key, fn] of Object.entries(entries)) mockGatewayCacheFns.set(key, fn);
+}
+
+function resetModuleMockOverrides() {
+  mockRoutingConfigFns.clear();
+  mockGatewayCacheFns.clear();
+  mockMapModelFns.clear();
+}
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
+  const actual = jest.requireActual<typeof RoutingConfigModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+  );
+  return {
+    __esModule: true,
+    ...actual,
+    get getRuntimeGatewayRoutingConfig() {
+      return (
+        mockRoutingConfigFns.get('getRuntimeGatewayRoutingConfig') ??
+        actual.getRuntimeGatewayRoutingConfig
+      );
+    },
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => {
+  const actual = jest.requireActual<Record<string, UnknownFn>>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+  );
+  const proxy: Record<string, unknown> = { __esModule: true, ...actual };
+  for (const name of [
+    'getVercelModelsMetadataFromDatabase',
+    'getVercelLanguageModelIdsFromDatabase',
+    'getCachedVercelInferenceProviderIdsForModel',
+    'getCachedVercelLanguageModelEndpointsForModel',
+    'getCachedVercelModelEndpointsForModelWithSource',
+    'getOpenRouterModelsMetadataFromDatabase',
+    'getOpenRouterChatModelIdsFromDatabase',
+    'isValidOpenRouterModelId',
+    'resolveOpenRouterModelAlias',
+  ]) {
+    Object.defineProperty(proxy, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => mockGatewayCacheFns.get(name) ?? actual[name],
+    });
+  }
+  return proxy;
+});
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
+  const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+  );
+  return {
+    __esModule: true,
+    ...actual,
+    get mapModelIdToVercel() {
+      return mockMapModelFns.get('mapModelIdToVercel') ?? actual.mapModelIdToVercel;
+    },
+    get resolveVercelModelId() {
+      return mockMapModelFns.get('resolveVercelModelId') ?? actual.resolveVercelModelId;
+    },
+    get getVercelModelIdOverrides() {
+      return mockMapModelFns.get('getVercelModelIdOverrides') ?? actual.getVercelModelIdOverrides;
+    },
+  };
+});
+
+const actualMapModelIdToVercel = jest.requireActual<typeof MapModelIdToVercelModule>(
+  '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+);
+
+let applyVercelSettings: typeof VercelModule.applyVercelSettings;
+let canRouteToVercel: typeof VercelModule.canRouteToVercel;
+let canRouteToVercelInRegion: typeof VercelModule.canRouteToVercelInRegion;
+let convertProviderOptions: typeof VercelModule.convertProviderOptions;
+let getAnthropicProviderOptionsForVercel: typeof VercelModule.getAnthropicProviderOptionsForVercel;
+let getNonChatGatewayOptions: typeof VercelModule.getNonChatGatewayOptions;
+let getVercelInferenceProviderConfigForUserByok: typeof VercelModule.getVercelInferenceProviderConfigForUserByok;
+let getVercelInferenceProvidersExcludingIgnored: typeof VercelModule.getVercelInferenceProvidersExcludingIgnored;
+let hasVercelInferenceProviderFor: typeof VercelModule.hasVercelInferenceProviderFor;
+let isValidVercelModelId: typeof VercelModule.isValidVercelModelId;
+let shouldRouteToVercel: typeof VercelModule.shouldRouteToVercel;
+let GatewayRoutingConfigUnavailableError: typeof RoutingConfigModule.GatewayRoutingConfigUnavailableError;
+
+// Import the subject once after top-level jest.mock registrations (SWC does not
+// hoist jest.mock from @jest/globals above static imports).
+beforeAll(async () => {
+  ({
+    applyVercelSettings,
+    canRouteToVercel,
+    canRouteToVercelInRegion,
+    convertProviderOptions,
+    getAnthropicProviderOptionsForVercel,
+    getNonChatGatewayOptions,
+    getVercelInferenceProviderConfigForUserByok,
+    getVercelInferenceProvidersExcludingIgnored,
+    hasVercelInferenceProviderFor,
+    isValidVercelModelId,
+    shouldRouteToVercel,
+  } = await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'));
+  ({ GatewayRoutingConfigUnavailableError } =
+    await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config'));
+});
 
 const originalFriendliApiKey = process.env.FRIENDLI_API_KEY;
 const originalOpenAiApiKey = process.env.OPENAI_API_KEY;
 
+beforeEach(() => {
+  resetModuleMockOverrides();
+});
+
 afterEach(() => {
+  resetModuleMockOverrides();
   if (originalFriendliApiKey === undefined) {
     delete process.env.FRIENDLI_API_KEY;
   } else {
@@ -395,16 +507,18 @@ describe('shouldRouteToVercel', () => {
       : openRouterEndpointTags
         ? { [model]: { id: model, endpoints: openRouterEndpointTags.map(tag => ({ tag })) } }
         : {};
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
-      ...jest.requireActual<typeof RoutingConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
-      ),
-      getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
+    resetModuleMockOverrides();
+    mockRoutingConfigFns.set(
+      'getRuntimeGatewayRoutingConfig',
+      jest.fn(async () => ({
         vercelOptOutModels: new Set(optOut ? [model] : []),
-      })),
-    }));
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      }))
+    );
+    mockMapModelFns.set(
+      'getVercelModelIdOverrides',
+      jest.fn(async () => new Map())
+    );
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => vercelEndpoints),
@@ -421,9 +535,8 @@ describe('shouldRouteToVercel', () => {
       resolveOpenRouterModelAlias: jest.fn(
         async (modelId: string) => storedOpenRouterModels?.[modelId]?.aliasTarget ?? modelId
       ),
-    }));
-    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
-      .shouldRouteToVercel;
+    });
+    return shouldRouteToVercel;
   }
 
   it('uses resolved provider policy instead of unrestricted request preferences', async () => {
@@ -860,15 +973,15 @@ describe('canRouteToVercel', () => {
               regions: new Set(ep.regions ?? []),
             }))
           : null;
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    resetModuleMockOverrides();
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: jest.fn(
         async () => new Set(['anthropic/claude-sonnet-4.5'])
       ),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => resolvedEndpoints),
-    }));
-    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel')).canRouteToVercel;
+    });
+    return canRouteToVercel;
   }
 
   it('rejects a model Vercel does not serve', async () => {
@@ -1042,7 +1155,7 @@ describe('canRouteToVercelInRegion', () => {
   async function loadCanRouteToVercelInRegion(
     endpointsByModel: Record<string, RegionalEndpointFixture[]>
   ) {
-    jest.resetModules();
+    resetModuleMockOverrides();
     const getCachedVercelLanguageModelEndpointsForModel = jest.fn(async (vercelModelId: string) => {
       const endpoints = endpointsByModel[vercelModelId];
       return endpoints
@@ -1054,26 +1167,19 @@ describe('canRouteToVercelInRegion', () => {
           }))
         : null;
     });
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set()),
       getCachedVercelLanguageModelEndpointsForModel,
-    }));
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
-      const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
-      );
-      return {
-        ...actual,
-        mapModelIdToVercel: jest.fn(async (modelId: string) =>
-          actual.mapResolvedModelIdToVercel(modelId, new Map())
-        ),
-      };
     });
+    mockMapModelFns.set(
+      'mapModelIdToVercel',
+      jest.fn(async (modelId: string) =>
+        actualMapModelIdToVercel.mapResolvedModelIdToVercel(modelId, new Map())
+      )
+    );
     return {
       getCachedVercelLanguageModelEndpointsForModel,
-      canRouteToVercelInRegion: (
-        await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel')
-      ).canRouteToVercelInRegion,
+      canRouteToVercelInRegion,
     };
   }
 
@@ -1192,32 +1298,26 @@ describe('isValidVercelModelId', () => {
     overrides?: [string, string][];
     aliases?: Record<string, string>;
   }) {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    resetModuleMockOverrides();
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getOpenRouterChatModelIdsFromDatabase: jest.fn(async () => new Set(openRouterModelIds)),
       isValidOpenRouterModelId: jest.fn(async (modelId: string) =>
         openRouterModelIds.includes(modelId)
       ),
-    }));
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
-      const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
-      );
-      const overrideMap = new Map(overrides);
-      return {
-        ...actual,
-        resolveVercelModelId: jest.fn(async (modelId: string) => ({
-          vercelModelId: actual.mapResolvedModelIdToVercel(
-            aliases[modelId] ?? modelId,
-            overrideMap
-          ),
-          overrides: overrideMap,
-        })),
-      };
     });
-    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
-      .isValidVercelModelId;
+    const overrideMap = new Map(overrides);
+    mockMapModelFns.set(
+      'resolveVercelModelId',
+      jest.fn(async (modelId: string) => ({
+        vercelModelId: actualMapModelIdToVercel.mapResolvedModelIdToVercel(
+          aliases[modelId] ?? modelId,
+          overrideMap
+        ),
+        overrides: overrideMap,
+      }))
+    );
+    return isValidVercelModelId;
   }
 
   it('accepts a model whose Vercel id is listed and rejects one that is not', async () => {
@@ -1746,18 +1846,16 @@ describe('applyVercelSettings managed requests', () => {
     vercelInferenceProviders: string[] | null = ['openai'],
     dataRegion: OrganizationDataRegion | null = null
   ) {
-    jest.resetModules();
+    resetModuleMockOverrides();
     const getVercelInferenceProvidersMock = jest
       .fn<(modelId: string) => Promise<string[] | null>>()
       .mockResolvedValue(vercelInferenceProviders);
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    setGatewayCacheMocks({
       getCachedVercelInferenceProviderIdsForModel: getVercelInferenceProvidersMock,
       getVercelLanguageModelIdsFromDatabase: jest.fn(),
-    }));
-    const { applyVercelSettings: applyManagedSettings } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+    });
 
-    await applyManagedSettings(requestedModel, request, null, dataRegion);
+    await applyVercelSettings(requestedModel, request, null, dataRegion);
     return getVercelInferenceProvidersMock;
   }
 
@@ -1906,13 +2004,12 @@ describe('applyVercelSettings session affinity', () => {
   }
 
   async function loadApplyVercelSettings() {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    resetModuleMockOverrides();
+    setGatewayCacheMocks({
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => ['vertex', 'bedrock']),
       getVercelLanguageModelIdsFromDatabase: jest.fn(),
-    }));
-    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
-      .applyVercelSettings;
+    });
+    return applyVercelSettings;
   }
 
   const kinds = ['chat_completions', 'messages', 'responses'] as const;
@@ -1980,7 +2077,7 @@ describe('getNonChatGatewayOptions', () => {
       coldDefault: boolean;
     } = { endpoints: null, coldDefault: true }
   ) {
-    jest.resetModules();
+    resetModuleMockOverrides();
     const getCachedVercelModelEndpointsForModelWithSource = jest.fn(
       async (_vercelModelId: string, _modelType?: string) => ({
         endpoints: modelEndpoints.endpoints
@@ -1994,14 +2091,13 @@ describe('getNonChatGatewayOptions', () => {
         coldDefault: modelEndpoints.coldDefault,
       })
     );
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    setGatewayCacheMocks({
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getCachedVercelModelEndpointsForModelWithSource,
       getVercelLanguageModelIdsFromDatabase: jest.fn(),
-    }));
+    });
     return {
-      getOptions: (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
-        .getNonChatGatewayOptions,
+      getOptions: getNonChatGatewayOptions,
       getCachedVercelModelEndpointsForModelWithSource,
     };
   }
@@ -2246,8 +2342,6 @@ describe('getNonChatGatewayOptions', () => {
 
 describe('shouldRouteToVercel cold-default fail-closed', () => {
   it('throws GatewayRoutingConfigUnavailableError when Vercel model metadata failed cold', async () => {
-    jest.resetModules();
-    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
     const coldVercelModelIds = createCachedFetch<ReadonlySet<string>>(
       async () => {
         throw new Error('STS unavailable');
@@ -2256,29 +2350,20 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       new Set<string>(),
       { name: 'gatewayModels[vercel]' }
     );
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: coldVercelModelIds,
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
       isValidOpenRouterModelId: jest.fn(async () => true),
       resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
-    }));
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
-      const actual = jest.requireActual<typeof RoutingConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
-      );
-      return {
-        ...actual,
-        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
-          vercelOptOutModels: new Set<string>(),
-        })),
-      };
     });
-    const { shouldRouteToVercel } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
-    const { GatewayRoutingConfigUnavailableError } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+    mockRoutingConfigFns.set(
+      'getRuntimeGatewayRoutingConfig',
+      jest.fn(async () => ({
+        vercelOptOutModels: new Set<string>(),
+      }))
+    );
 
     await expect(
       shouldRouteToVercel(
@@ -2289,8 +2374,6 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
   });
 
   it('throws GatewayRoutingConfigUnavailableError when runtime routing config failed cold', async () => {
-    jest.resetModules();
-    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
     const coldRoutingConfig = createCachedFetch(
       async () => {
         throw new Error('STS unavailable');
@@ -2299,16 +2382,8 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       { vercelOptOutModels: new Set<string>() },
       { name: 'runtimeGatewayRoutingConfig' }
     );
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
-      const actual = jest.requireActual<typeof RoutingConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
-      );
-      return {
-        ...actual,
-        getRuntimeGatewayRoutingConfig: coldRoutingConfig,
-      };
-    });
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    mockRoutingConfigFns.set('getRuntimeGatewayRoutingConfig', coldRoutingConfig);
+    setGatewayCacheMocks({
       getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(['google/gemini-4-neon'])),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
@@ -2316,11 +2391,7 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
       isValidOpenRouterModelId: jest.fn(async () => true),
       resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
-    }));
-    const { shouldRouteToVercel } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
-    const { GatewayRoutingConfigUnavailableError } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+    });
 
     await expect(
       shouldRouteToVercel(
@@ -2331,8 +2402,6 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
   });
 
   it('keeps opted-out models on OpenRouter without provider filters even when Vercel metadata failed cold', async () => {
-    jest.resetModules();
-    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
     const coldVercelModelIds = createCachedFetch<ReadonlySet<string>>(
       async () => {
         throw new Error('Vercel catalog unavailable');
@@ -2342,27 +2411,20 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       { name: 'gatewayModels[vercel]' }
     );
     await coldVercelModelIds();
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
-      const actual = jest.requireActual<typeof RoutingConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
-      );
-      return {
-        ...actual,
-        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
-          vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
-        })),
-      };
-    });
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    mockRoutingConfigFns.set(
+      'getRuntimeGatewayRoutingConfig',
+      jest.fn(async () => ({
+        vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
+      }))
+    );
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: coldVercelModelIds,
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
       isValidOpenRouterModelId: jest.fn(async () => true),
       resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
-    }));
-    const { shouldRouteToVercel } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+    });
 
     await expect(
       shouldRouteToVercel(
@@ -2373,8 +2435,6 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
   });
 
   it('throws GatewayRoutingConfigUnavailableError for an opted-out model with provider filter when vercelModelIdOverrides failed cold', async () => {
-    jest.resetModules();
-    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
     const coldOverrides = createCachedFetch<ReadonlyMap<string, string>>(
       async () => {
         throw new Error('STS unavailable');
@@ -2383,18 +2443,13 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       new Map<string, string>(),
       { name: 'vercelModelIdOverrides' }
     );
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
-      const actual = jest.requireActual<typeof RoutingConfigModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
-      );
-      return {
-        ...actual,
-        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
-          vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
-        })),
-      };
-    });
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+    mockRoutingConfigFns.set(
+      'getRuntimeGatewayRoutingConfig',
+      jest.fn(async () => ({
+        vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
+      }))
+    );
+    setGatewayCacheMocks({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(['meta/muse-ember-1.1'])),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => ['telnyx']),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
@@ -2403,20 +2458,8 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
       })),
       isValidOpenRouterModelId: jest.fn(async () => true),
       resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
-    }));
-    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
-      const actual = jest.requireActual<typeof MapModelIdToVercelModule>(
-        '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
-      );
-      return {
-        ...actual,
-        getVercelModelIdOverrides: coldOverrides,
-      };
     });
-    const { shouldRouteToVercel } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
-    const { GatewayRoutingConfigUnavailableError } =
-      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+    mockMapModelFns.set('getVercelModelIdOverrides', coldOverrides);
 
     await expect(
       shouldRouteToVercel(

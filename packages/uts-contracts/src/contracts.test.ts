@@ -294,8 +294,10 @@ import {
 } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
+  BrowserRecoveryClearTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -3273,6 +3275,31 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(
       UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
     ).toBe(false);
+  });
+
+  it('validates the recovery_clear browser-mint target schema strictly', () => {
+    expect(UTS_BROWSER_RECOVERY_CLEAR_PARAM).toBe('recovery_clear');
+    const valid = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    expect(BrowserRecoveryClearTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, subject: '' },
+      { ...valid, subject: '   ' },
+      { ...valid, subject: ' oauth/quarantined-1 ' },
+      { ...valid, subject: 'a'.repeat(256) },
+      { ...valid, operation_id: '' },
+      { ...valid, operation_id: 'not-a-uuid' },
+      { subject: valid.subject },
+      { operation_id: valid.operation_id },
+      { ...valid, action: 'recovery_clear' },
+    ]) {
+      expect(BrowserRecoveryClearTargetSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('keeps the secret-CRUD decision binding exactly on the approve scope', () => {

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Kipengele"
       }
+    },
+    "breakdown": {
+      "title": "Mchanganuo wa kina",
+      "entrySubtitle": "Jedwali la matumizi linaloweza kupangwa na uhamishaji wa CSV",
+      "groupBy": "Panga kwa",
+      "groupByNone": "Bila kupanga",
+      "tableTitle": "Safu za matumizi",
+      "exportSuccess": "CSV imehamishwa",
+      "exportFailed": "Imeshindikana kuhamisha CSV. Jaribu tena.",
+      "exportUnavailable": "Kushiriki hakupatikani kwenye kifaa hiki.",
+      "exportA11y": "Hamisha jedwali la matumizi kama CSV",
+      "sortBy": "Panga kwa {{column}}",
+      "sortAscending": "Panga kwa {{column}}, kwa kupanda",
+      "sortDescending": "Panga kwa {{column}}, kwa kushuka",
+      "columnDate": "Tarehe",
+      "columnHour": "Saa",
+      "columnWeek": "Wiki",
+      "columnMonth": "Mwezi",
+      "csvCost": "Gharama (USD)",
+      "rowSummary": "{{requests}} maombi · {{tokens}}",
+      "emptyTitle": "Hakuna data ya matumizi"
     }
   },
   "integrations": {

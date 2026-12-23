@@ -21,6 +21,19 @@ import {
  */
 export type InstanceStatus = PersistedState['status'];
 
+export type CheckinReadinessResult =
+  | { status: 'skipped' }
+  | { status: 'ok'; shouldNotify: boolean }
+  | { status: 'failed' };
+
+export type AuthorizeCheckinResult =
+  | { authorized: false }
+  | {
+      authorized: true;
+      userId: string | null;
+      readiness: CheckinReadinessResult;
+    };
+
 /**
  * Result returned by destroy / finalizeDestroyIfComplete.
  */

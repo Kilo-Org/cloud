@@ -1,17 +1,12 @@
 name: Deploy to Production
 
 on:
-  # A completed main CI run is the normal start: a new deployable candidate can
-  # only appear when CI turns a main push green. The 15-minute poll is the
-  # auto-reconciler catch-up path when a completion event is missed or a
-  # transient provider outage clears (pauseable via vars.DEPLOY_RECONCILER_PAUSED,
-  # managed in Git via config/env/github.yaml as DEPLOY_RECONCILER_PAUSED: 'false').
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  # Coalesced 10-minute production deploy cadence (pauseable via
+  # vars.DEPLOY_RECONCILER_PAUSED in config/env/github.yaml) plus manual
+  # dispatch. Avoids per-push workflow_run fan-in cancelling queued deploy runs
+  # under high merge throughput while deploying the latest CI-green main batch.
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '3-59/10 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -27,19 +22,13 @@ env:
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
 jobs:
-  # Only a successful CI run for a canonical main push may start an automatic
-  # deploy. The 15-minute reconciler (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
-  # and manual dispatch still reach the candidate lookup.
+  # Scheduled coalesced deploys (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
+  # and manual dispatches look up the latest CI-green canonical main push.
   check-changes:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
-      (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true') &&
-      (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == 'Kilo-Org/cloud' &&
-      github.event.workflow_run.head_branch == 'main'))
+      (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true')
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-production.yml

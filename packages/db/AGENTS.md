@@ -191,6 +191,10 @@ changes. Do not use v2 as a read fallback.
   v2 leaf end the current run. A replica disabled for reads still receives WAL, so
   `replica_disabled` also ends the run. The cron rechecks every minute and resumes
   automatically when safe. Replicas supply health signals only.
+- Stop at ≥10,000 pending on `usage-ingest-processing-eu`, two consecutive minutes
+  of writer pressure (≥10 admission rejections or ≥1 persistence failure per minute),
+  stale or missing o11y observations, or unavailable Redis. After a hold or expired
+  state, require two healthy minutes below 5,000 pending to resume at the saved pace.
 - Start at 500 rows every 5 s, ten batches per run. After checking replica lag,
   WAL and vacuum progress, an admin can adjust batch size and minimum start
   interval in **Usage backfill**. A change ends the current run after any

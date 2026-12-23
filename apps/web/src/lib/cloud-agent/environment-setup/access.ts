@@ -1,7 +1,10 @@
 import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { getOwner, requireActiveOrganization } from '@/lib/cloud-agent/environment-owner';
 
@@ -9,6 +12,7 @@ export async function requireManageOwner(
   ctx: TRPCContext,
   organizationId?: string
 ): Promise<EnvironmentOwner> {
+  assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
     await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
     await requireActiveOrganization(organizationId);
@@ -20,6 +24,7 @@ export async function requireReadOwner(
   ctx: TRPCContext,
   organizationId?: string
 ): Promise<EnvironmentOwner> {
+  assertSignedOrganizationScope(ctx, organizationId);
   if (organizationId) {
     await ensureOrganizationAccess(ctx, organizationId);
     await requireActiveOrganization(organizationId);

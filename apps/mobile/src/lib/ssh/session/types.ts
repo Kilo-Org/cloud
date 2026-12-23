@@ -20,6 +20,8 @@ export function isRetryableReason(reason: SshCloseReason): boolean {
 /** A host key the connection is waiting on the person to decide about. */
 export type SshHostKeyAwaiting = {
   readonly requestId: string;
+  /** The attempt that offered this key, so a stale decision cannot answer a new one. */
+  readonly connectAttemptId: string;
   /** The OpenSSH pattern the decision is stored under. */
   readonly hostPattern: string;
   readonly algorithm: string;

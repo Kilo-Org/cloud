@@ -1,6 +1,6 @@
 ---
 name: model-metadata-refresh
-description: Audits and updates hardcoded AI model and provider metadata, such as direct BYOK definitions, headquarters, data policies, logos, BYOK test models, embedding models, reasoning options and pinned model lists, against public catalogs, official docs and production usage. Use when asked to refresh, audit or update model or provider metadata, or when a hardcoded model is retired. For the OpenRouter and Vercel provider id enums, use inference-provider-sync instead.
+description: Audits and updates hardcoded AI model and provider metadata, such as direct BYOK definitions, headquarters, data policies, logos, embedding models, reasoning options and pinned model lists, against public catalogs, official docs and production usage. Use when asked to refresh, audit or update model or provider metadata, or when a hardcoded model is retired. For the OpenRouter and Vercel provider id enums, use inference-provider-sync instead.
 ---
 
 # Model metadata refresh
@@ -16,10 +16,10 @@ Paths without a prefix are under `packages/web-shared/src/lib/ai-gateway/`.
 |---|---|---|
 | Display names, URLs, headquarters, data policy, favicon | `providers/direct-byok/*.ts` | Provider terms, privacy policy and imprint |
 | Static model lists | `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs and usage |
-| BYOK test models | `UserByokTestModels` in `providers/openrouter/inference-provider-id.ts` | Report script, then a real request |
 | Embedding models | `embeddings/kilo-embedding-models.ts` | OpenRouter list and a real request |
 | Fallback reasoning options | `providers/reasoning-options.ts` | `reasoning` in OpenRouter's `/models` and models.dev |
 | Model name classification | `providers/model-settings.ts` and the `is*Model` helpers | Synced lists in `direct_byok_model_lists` |
+| Coding plan key checks | `apps/web/src/lib/coding-plans/inventory-validation.ts` | Official plan docs; `.specs/coding-plans.md` fixes the BytePlus model |
 | Security agent models | `packages/worker-utils/src/security-agent-config.ts` | OpenRouter list and usage |
 | Family logos | `modelFamily.ts` and `ModelFamilyIcon.tsx` in `apps/web/src/components/organizations/providers-and-models/`, `apps/web/public/logos/models/` | Model authors with the most usage |
 | Latest aliases | `ai_gateway_config.latest_alias_targets` (synced, do not hardcode) | Requested and served models in `usage_daily` |
@@ -80,8 +80,6 @@ group by 1, 2, 3, 4, 5;
   it from hosting regions.
 - **Data policy** covers the whole request path, including upstream providers. Change it only when
   the current policy text contradicts it. When unclear, keep the stricter value.
-- **Test models** must be cheap, listed by the provider under that exact id, and served over the
-  API the key test uses.
 - **Reasoning options:** do not offer `none` when reasoning is mandatory, or efforts the model
   rejects. A missing optional effort matters less than an invalid one.
 - **Chat Completions-only providers** need `getAiSdkProvider: () => ({ aiSdkProvider: undefined })`
@@ -96,7 +94,7 @@ group by 1, 2, 3, 4, 5;
 ## Verification
 
 ```sh
-pnpm --filter web exec jest direct-byok reasoning-options embeddings inference-provider-id modelFamily inject-direct-byok
+pnpm --filter web exec jest direct-byok reasoning-options embeddings modelFamily inject-direct-byok
 pnpm --filter @kilocode/worker-utils test security-agent-config
 scripts/typecheck-all.sh --changes-only
 ```

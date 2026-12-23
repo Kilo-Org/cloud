@@ -41,6 +41,7 @@ export const wiringSuites = [
   'scripts/ci/mcp-catalog-token.test.mjs',
   'scripts/ci/resolve-base-sha.test.mjs',
   'scripts/ci/verify-main-tree-reuse.test.mjs',
+  'scripts/ci/scan-commit-range-trufflehog.test.mjs',
   'scripts/ci/verify-kwf-receipt.test.mjs',
   'scripts/ci/verify-kwf-verified-pr.test.mjs',
   'scripts/ci/match-path-filters.test.mjs',

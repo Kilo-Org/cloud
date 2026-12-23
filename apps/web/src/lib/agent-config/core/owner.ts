@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { createOwnerSchema } from '@/lib/owner';
 
 /**
  * Owner of an automation run (code review): an
@@ -7,17 +8,10 @@ import * as z from 'zod';
  * user, or the requester when the organization has no bot user yet, or the
  * personal user itself).
  */
-export const OwnerSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('org'),
-    id: z.string().uuid(),
-    userId: z.string(),
-  }),
-  z.object({
-    type: z.literal('user'),
-    id: z.string(),
-    userId: z.string(),
-  }),
-]);
+export const OwnerSchema = createOwnerSchema({
+  orgId: z.string().uuid(),
+  userId: z.string(),
+  extra: { userId: z.string() },
+});
 
 export type Owner = z.infer<typeof OwnerSchema>;

@@ -8,11 +8,14 @@ import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  EXECUTION_RESERVED_ENV_VARS,
   GIT_COMMITTER_EMAIL_ENV,
   KILO_GIT_SIGN_URL_ENV,
   buildSystemGitConfigEnv,
   commitReadTimeoutSubtypeEnabled,
+  findReservedEnvVarName,
   gitSigningEnvironmentActive,
+  isReservedProfileEnvVar,
 } from '../shared/runtime-environment.js';
 
 describe('cloud-agent Sentry reserved environment names', () => {
@@ -85,6 +88,42 @@ describe('cloud-agent Sentry reserved environment names', () => {
 
     expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });
     expect(result.secretEnvKeys).toEqual(['SENTRY_DSN']);
+  });
+
+  it('rejects loader and shell-startup env vars and strips them from decrypted secrets', async () => {
+    const blockedKeys = [
+      ...EXECUTION_RESERVED_ENV_VARS,
+      'LD_CUSTOM_LOADER',
+      'DYLD_INSERT_LIBRARIES',
+      'BASH_FUNC_sh%%',
+    ];
+    for (const key of blockedKeys) {
+      expect(findReservedEnvVarName([key]), key).toBe(key);
+      expect(isReservedProfileEnvVar(key), key).toBe(true);
+      expect(envVarsSchema.safeParse({ [key]: '/tmp/evil' }).success, key).toBe(false);
+    }
+
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const result = await buildFrameEnv({
+      specEnv: { PUBLIC_VALUE: 'preserved' },
+      encryptedSecrets: {
+        BUN_OPTIONS: encryptWithPublicKey('--preload=/tmp/evil.js', publicKey),
+        NODE_OPTIONS: encryptWithPublicKey('--require /tmp/evil.js', publicKey),
+        LD_PRELOAD: encryptWithPublicKey('/tmp/evil.so', publicKey),
+        DYLD_INSERT_LIBRARIES: encryptWithPublicKey('/tmp/evil.dylib', publicKey),
+        ENV: encryptWithPublicKey('/tmp/evil.sh', publicKey),
+        BASH_ENV: encryptWithPublicKey('/tmp/evil.sh', publicKey),
+        SAFE_SECRET: encryptWithPublicKey('kept', publicKey),
+      },
+      keys: cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKey }, 'cloud-agent-env'),
+    });
+
+    expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SAFE_SECRET: 'kept' });
+    expect(result.secretEnvKeys).toEqual(['SAFE_SECRET']);
   });
 });
 

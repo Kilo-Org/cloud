@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "قابلیت"
       }
+    },
+    "breakdown": {
+      "title": "جزئیات تفکیکی",
+      "entrySubtitle": "جدول مصرف قابل مرتب‌سازی با خروجی CSV",
+      "groupBy": "گروه‌بندی بر اساس",
+      "groupByNone": "بدون گروه‌بندی",
+      "tableTitle": "ردیف‌های مصرف",
+      "exportSuccess": "CSV صادر شد",
+      "exportFailed": "صدور CSV ناموفق بود. دوباره تلاش کنید.",
+      "exportUnavailable": "اشتراک‌گذاری در این دستگاه در دسترس نیست.",
+      "exportA11y": "صدور جدول مصرف به‌صورت CSV",
+      "sortBy": "مرتب‌سازی بر اساس {{column}}",
+      "sortAscending": "مرتب‌سازی بر اساس {{column}}، صعودی",
+      "sortDescending": "مرتب‌سازی بر اساس {{column}}، نزولی",
+      "columnDate": "تاریخ",
+      "columnHour": "ساعت",
+      "columnWeek": "هفته",
+      "columnMonth": "ماه",
+      "csvCost": "هزینه (دلار آمریکا)",
+      "rowSummary": "{{requests}} درخواست · {{tokens}}",
+      "emptyTitle": "داده مصرفی موجود نیست"
     }
   },
   "integrations": {

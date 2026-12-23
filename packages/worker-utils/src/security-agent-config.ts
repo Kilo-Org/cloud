@@ -27,68 +27,13 @@ export const SECURITY_ANALYSIS_OWNER_CAP = 3;
 export const AUTO_ANALYSIS_OWNER_CAP = 2;
 export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
 
-export const SecurityAgentConfigSchema = z
-  .object({
-    sla_critical_days: SlaDayCountSchema.default(15),
-    sla_high_days: SlaDayCountSchema.default(30),
-    sla_medium_days: SlaDayCountSchema.default(45),
-    sla_low_days: SlaDayCountSchema.default(90),
-    sla_enabled: z.boolean().catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_enabled),
-    auto_sync_enabled: z.boolean().default(true),
-    repository_selection_mode: z.enum(['all', 'selected']).default('all'),
-    selected_repository_ids: z.array(z.number()).optional(),
-    model_slug: z.string().optional(),
-    triage_model_slug: z.string().optional(),
-    analysis_model_slug: z.string().optional(),
-    analysis_mode: z.enum(['auto', 'shallow', 'deep']).default('auto'),
-    auto_dismiss_enabled: z.boolean().default(false),
-    auto_dismiss_confidence_threshold: z.enum(['high', 'medium', 'low']).default('high'),
-    auto_analysis_enabled: z.boolean().default(false),
-    auto_analysis_min_severity: SecurityAutomationMinSeveritySchema.default(
-      DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY
-    ),
-    auto_analysis_include_existing: z.boolean().default(false),
-    auto_remediation_enabled: z.boolean().default(false),
-    auto_remediation_min_severity: SecurityAutomationMinSeveritySchema.default(
-      DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY
-    ),
-    auto_remediation_include_existing: z.boolean().default(false),
-    auto_remediation_require_approval: z.boolean().default(false),
-    auto_remediation_enabled_at: z.string().nullable().default(null),
-    remediation_model_slug: z.string().optional(),
-    sla_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notifications_enabled),
-    sla_notification_min_severity: SecurityNotificationSeveritySchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_min_severity
-    ),
-    sla_notification_warning_days: SecurityNotificationWarningDaysSchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_warning_days
-    ),
-    new_finding_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notifications_enabled),
-    new_finding_notification_min_severity: SecurityNotificationSeveritySchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notification_min_severity
-    ),
-  })
-  .passthrough();
-
-export type SecurityAgentConfig = z.infer<typeof SecurityAgentConfigSchema>;
-export type AnalysisMode = SecurityAgentConfig['analysis_mode'];
-export type AutoAnalysisMinSeverity = SecurityAgentConfig['auto_analysis_min_severity'];
-export type AutoRemediationMinSeverity = SecurityAgentConfig['auto_remediation_min_severity'];
-
-export const DEFAULT_SECURITY_AGENT_CONFIG: SecurityAgentConfig = {
+export const SECURITY_AGENT_CONFIG_DEFAULTS = {
   sla_critical_days: 15,
   sla_high_days: 30,
   sla_medium_days: 45,
   sla_low_days: 90,
   auto_sync_enabled: true,
   repository_selection_mode: 'all',
-  model_slug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  triage_model_slug: DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-  analysis_model_slug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   analysis_mode: 'auto',
   auto_dismiss_enabled: false,
   auto_dismiss_confidence_threshold: 'high',
@@ -100,8 +45,86 @@ export const DEFAULT_SECURITY_AGENT_CONFIG: SecurityAgentConfig = {
   auto_remediation_include_existing: false,
   auto_remediation_require_approval: false,
   auto_remediation_enabled_at: null,
-  remediation_model_slug: DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   ...DEFAULT_SECURITY_NOTIFICATION_POLICY,
+} as const;
+
+export const SecurityAgentConfigSchema = z
+  .object({
+    sla_critical_days: SlaDayCountSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.sla_critical_days),
+    sla_high_days: SlaDayCountSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.sla_high_days),
+    sla_medium_days: SlaDayCountSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.sla_medium_days),
+    sla_low_days: SlaDayCountSchema.default(SECURITY_AGENT_CONFIG_DEFAULTS.sla_low_days),
+    sla_enabled: z.boolean().catch(SECURITY_AGENT_CONFIG_DEFAULTS.sla_enabled),
+    auto_sync_enabled: z.boolean().default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_sync_enabled),
+    repository_selection_mode: z
+      .enum(['all', 'selected'])
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.repository_selection_mode),
+    selected_repository_ids: z.array(z.number()).optional(),
+    model_slug: z.string().optional(),
+    triage_model_slug: z.string().optional(),
+    analysis_model_slug: z.string().optional(),
+    analysis_mode: z
+      .enum(['auto', 'shallow', 'deep'])
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.analysis_mode),
+    auto_dismiss_enabled: z.boolean().default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_dismiss_enabled),
+    auto_dismiss_confidence_threshold: z
+      .enum(['high', 'medium', 'low'])
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_dismiss_confidence_threshold),
+    auto_analysis_enabled: z
+      .boolean()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_analysis_enabled),
+    auto_analysis_min_severity: SecurityAutomationMinSeveritySchema.default(
+      SECURITY_AGENT_CONFIG_DEFAULTS.auto_analysis_min_severity
+    ),
+    auto_analysis_include_existing: z
+      .boolean()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_analysis_include_existing),
+    auto_remediation_enabled: z
+      .boolean()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_remediation_enabled),
+    auto_remediation_min_severity: SecurityAutomationMinSeveritySchema.default(
+      SECURITY_AGENT_CONFIG_DEFAULTS.auto_remediation_min_severity
+    ),
+    auto_remediation_include_existing: z
+      .boolean()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_remediation_include_existing),
+    auto_remediation_require_approval: z
+      .boolean()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_remediation_require_approval),
+    auto_remediation_enabled_at: z
+      .string()
+      .nullable()
+      .default(SECURITY_AGENT_CONFIG_DEFAULTS.auto_remediation_enabled_at),
+    remediation_model_slug: z.string().optional(),
+    sla_notifications_enabled: z
+      .boolean()
+      .catch(SECURITY_AGENT_CONFIG_DEFAULTS.sla_notifications_enabled),
+    sla_notification_min_severity: SecurityNotificationSeveritySchema.catch(
+      SECURITY_AGENT_CONFIG_DEFAULTS.sla_notification_min_severity
+    ),
+    sla_notification_warning_days: SecurityNotificationWarningDaysSchema.catch(
+      SECURITY_AGENT_CONFIG_DEFAULTS.sla_notification_warning_days
+    ),
+    new_finding_notifications_enabled: z
+      .boolean()
+      .catch(SECURITY_AGENT_CONFIG_DEFAULTS.new_finding_notifications_enabled),
+    new_finding_notification_min_severity: SecurityNotificationSeveritySchema.catch(
+      SECURITY_AGENT_CONFIG_DEFAULTS.new_finding_notification_min_severity
+    ),
+  })
+  .passthrough();
+
+export type SecurityAgentConfig = z.infer<typeof SecurityAgentConfigSchema>;
+export type AnalysisMode = SecurityAgentConfig['analysis_mode'];
+export type AutoAnalysisMinSeverity = SecurityAgentConfig['auto_analysis_min_severity'];
+export type AutoRemediationMinSeverity = SecurityAgentConfig['auto_remediation_min_severity'];
+
+export const DEFAULT_SECURITY_AGENT_CONFIG: SecurityAgentConfig = {
+  ...SECURITY_AGENT_CONFIG_DEFAULTS,
+  model_slug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  triage_model_slug: DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  analysis_model_slug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  remediation_model_slug: DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
 };
 
 const SecurityAgentConfigPartialSchema = SecurityAgentConfigSchema.partial().passthrough();

@@ -1,0 +1,90 @@
+import { z } from 'zod';
+import { admitFactoryApiRequest } from '@/lib/factory/api-access';
+import { downloadFactoryDocumentRevisionForOwner } from '@/lib/factory/runtime';
+
+const TaskId = z.uuid();
+const DocumentId = z.uuid();
+const RevisionId = z.uuid();
+const noStore = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+function downloadHeaders(mediaType: string, fileName: string) {
+  return {
+    ...noStore,
+    'Content-Type': `${mediaType}; charset=utf-8`,
+    'Content-Disposition': `attachment; filename="${fileName}"`,
+  };
+}
+
+export async function HEAD(
+  request: Request,
+  { params }: { params: Promise<{ taskId: string; documentId: string; revisionId: string }> }
+): Promise<Response> {
+  const admission = await admitFactoryApiRequest(request);
+  if (!admission.allowed) {
+    return new Response(null, {
+      status: admission.response.status,
+      headers: admission.response.headers,
+    });
+  }
+
+  const resolved = await params;
+  const taskId = TaskId.safeParse(resolved.taskId);
+  const documentId = DocumentId.safeParse(resolved.documentId);
+  const revisionId = RevisionId.safeParse(resolved.revisionId);
+  if (!taskId.success || !documentId.success || !revisionId.success) {
+    return new Response(null, { status: 404, headers: noStore });
+  }
+
+  try {
+    const download = await downloadFactoryDocumentRevisionForOwner(
+      admission.ownerId,
+      taskId.data,
+      documentId.data,
+      revisionId.data
+    );
+    if (!download) return new Response(null, { status: 404, headers: noStore });
+    await download.stream.cancel();
+    return new Response(null, {
+      status: 200,
+      headers: downloadHeaders(download.mediaType, download.fileName),
+    });
+  } catch {
+    console.warn('Factory document download unavailable');
+    return new Response(null, { status: 503, headers: noStore });
+  }
+}
+
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ taskId: string; documentId: string; revisionId: string }> }
+): Promise<Response> {
+  const admission = await admitFactoryApiRequest(request);
+  if (!admission.allowed) return admission.response;
+
+  const resolved = await params;
+  const taskId = TaskId.safeParse(resolved.taskId);
+  const documentId = DocumentId.safeParse(resolved.documentId);
+  const revisionId = RevisionId.safeParse(resolved.revisionId);
+  if (!taskId.success || !documentId.success || !revisionId.success) {
+    return new Response(null, { status: 404, headers: noStore });
+  }
+
+  try {
+    const download = await downloadFactoryDocumentRevisionForOwner(
+      admission.ownerId,
+      taskId.data,
+      documentId.data,
+      revisionId.data
+    );
+    if (!download) return new Response(null, { status: 404, headers: noStore });
+    return new Response(download.stream, {
+      headers: downloadHeaders(download.mediaType, download.fileName),
+    });
+  } catch {
+    console.warn('Factory document download unavailable');
+    return new Response(null, { status: 503, headers: noStore });
+  }
+}

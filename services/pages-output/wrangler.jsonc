@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   // This file is what deploys. `pnpm run build` takes the output shell from
-  // the Pages release that ../pages/source.json pins, and fails if the
+  // the Pages release that ../pages-prod/source.json pins, and fails if the
   // package's output/wrangler.json disagrees with `main`, `no_bundle` or
   // `compatibility_date` here.
   //

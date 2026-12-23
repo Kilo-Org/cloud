@@ -56,6 +56,7 @@ import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { User as DbUser } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
@@ -266,16 +267,23 @@ type PepperStampedUser = {
 // A null capture means no account row was locked at consume time (first
 // sign-up, or an alias spelling of an existing account): there is no epoch
 // to compare, so nothing is stamped and the jwt callback applies no pepper
-// comparison for that sign-in.
-function stampPepperAtConsume(user: object, pepper: string | null): void {
-  if (pepper === null) return;
+// comparison for that sign-in. Existing-account credentials (passkeys) pass
+// `allowNull: true` so even an initial `null -> rotated` recovery rotation is
+// detected and rejected.
+function stampPepperAtConsume(
+  user: object,
+  pepper: string | null,
+  options?: { allowNull?: boolean }
+): void {
+  if (pepper === null && !options?.allowNull) return;
   Object.assign(user as PepperStampedUser, { webSessionPepperAtConsume: pepper });
 }
 
-function pepperStampedAtConsume(user: unknown): string | undefined {
+function pepperStampedAtConsume(user: unknown): string | null | undefined {
   if (!user || typeof user !== 'object') return undefined;
+  if (!Object.prototype.hasOwnProperty.call(user, 'webSessionPepperAtConsume')) return undefined;
   const stamped = (user as PepperStampedUser).webSessionPepperAtConsume;
-  return typeof stamped === 'string' ? stamped : undefined;
+  return typeof stamped === 'string' || stamped === null ? stamped : undefined;
 }
 
 export function parseWorkOsProfile(profile: {
@@ -1279,16 +1287,21 @@ const authProviders = new Map<string, AuthProviderDefinition>(
               }
 
               // Carry the epoch the consume transaction locked: if a
-              // recovery rotates the pepper before the jwt callback mints,
-              // that callback refuses instead of stamping the new pepper.
-              // A null capture (no account row at consume) stamps nothing.
+              // recovery rotates the pepper before the jwt callback mints or
+              // before a UTS proof is parked, downstream checks refuse instead
+              // of reading or stamping the post-recovery pepper. When an
+              // existing account row was locked with a `null` pepper, stamp
+              // `null` explicitly (`allowNull: true`) so `null -> rotated`
+              // recoveries are caught while first sign-ups remain unstamped.
               const stamped = {
                 id: `email-${tokenData.email}`,
                 email: tokenData.email,
                 name: tokenData.email.split('@')[0],
                 image: '',
               };
-              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume);
+              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume, {
+                allowNull: tokenData.accountLockedAtConsume,
+              });
               return stamped;
             }),
         }),
@@ -1336,10 +1349,11 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 name: user.google_user_name || user.google_user_email.split('@')[0],
                 image: user.google_user_image_url,
               };
-              // The ticket was consumed just above; stamp its epoch so a
-              // recovery landing before the jwt callback cannot be laundered
-              // into a live session by that callback's fresh pepper read.
-              stampPepperAtConsume(stamped, user.web_session_pepper);
+              // Carry the epoch the consume transaction locked: if a recovery
+              // rotates the pepper after consumption (even before `findUserById`
+              // above), the jwt callback sees the pre-recovery stamp and
+              // refuses instead of laundering the ticket into a live session.
+              stampPepperAtConsume(stamped, ticket.webSessionPepperAtConsume, { allowNull: true });
               return stamped;
             }),
         }),
@@ -1734,21 +1748,22 @@ const baseAuthOptions = {
           let verifiedEmail =
             isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
           let githubMailboxProof: boolean | null = null;
+          let emailCollision: DbUser | undefined;
           if (
             !existingId &&
             !verifiedEmail &&
             account.provider === 'github' &&
             account.access_token
           ) {
-            const collision = await findUserByEmail(accountInfo.google_user_email);
-            if (!collision) {
+            emailCollision = await findUserByEmail(accountInfo.google_user_email);
+            if (!emailCollision) {
               verifiedEmail = await githubCallbackProvesEmail(
                 account,
                 accountInfo.google_user_email
               );
             } else {
-              const providers = await getUserAuthProviders(collision.id);
-              const collisionStanding = await userMailboxProofStanding(collision, providers);
+              const providers = await getUserAuthProviders(emailCollision.id);
+              const collisionStanding = await userMailboxProofStanding(emailCollision, providers);
               if (
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
@@ -1762,6 +1777,26 @@ const baseAuthOptions = {
               }
             }
           }
+          // Bind existing email auto-link targets (including unlinked email
+          // magic links and verified OAuth auto-links) at park time so
+          // `resetAccountToMagicLink` deletes the parked continuation and the
+          // sibling receipt carries the pre-recovery pepper across park->claim.
+          // Never reuse a negative lookup from before `githubCallbackProvesEmail`
+          // so an account created during that network fetch still gets bound.
+          const autoLinkTarget =
+            !existingId &&
+            accountInfo.provider !== 'workos' &&
+            (verifiedEmail || githubMailboxProof === true)
+              ? (emailCollision ?? (await findUserByEmail(accountInfo.google_user_email)))
+              : undefined;
+          const parkedUserId = existingId ?? autoLinkTarget?.id ?? null;
+          const stampedPepper = pepperStampedAtConsume(user);
+          const pepperAtPark =
+            stampedPepper !== undefined
+              ? stampedPepper
+              : autoLinkTarget !== undefined
+                ? (autoLinkTarget.web_session_pepper ?? null)
+                : undefined;
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
             account: accountInfo,
@@ -1777,7 +1812,8 @@ const baseAuthOptions = {
             ? await parkLegacyBrowserVerification(
                 facts.data,
                 captchaGuid,
-                existingId ?? null
+                parkedUserId,
+                pepperAtPark !== undefined ? { pepperAtPark } : undefined
               ).catch(() => null)
             : null;
           if (continuation === null) {

@@ -22,7 +22,7 @@ import { ExternalLink, GitPullRequest, Loader2, ArrowLeft, RotateCcw, Ban } from
 import { getCodeReviewStatusIcon } from '@/components/code-reviews/code-review-status-icons';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { formatDistanceToNow, format } from 'date-fns';
+import { TimeAgo } from '@/components/shared/TimeAgo';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
 import { useCallback, useRef } from 'react';
@@ -39,6 +39,24 @@ import {
 type CodeReviewDetailClientProps = {
   reviewId: string;
 };
+
+// Review detail can be server-rendered from a hydrated query, so timestamps must
+// format identically on the server and client regardless of the runtime timezone.
+const REVIEW_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+});
+
+function formatReviewDateTime(value: string): string {
+  // Drop the comma between the date and time to preserve the previous layout.
+  return REVIEW_DATE_TIME_FORMATTER.format(new Date(value)).replace(/, (?=\d{2}:)/, ' ');
+}
 
 export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps) {
   const trpc = useTRPC();
@@ -305,9 +323,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
             <div>
               <dt className="text-muted-foreground">Created</dt>
               <dd>
-                {format(new Date(review.created_at), 'MMM d, yyyy HH:mm:ss')}
+                {formatReviewDateTime(review.created_at)}
                 <span className="text-muted-foreground ml-1 text-xs">
-                  ({formatDistanceToNow(new Date(review.created_at), { addSuffix: true })})
+                  (<TimeAgo timestamp={review.created_at} />)
                 </span>
               </dd>
             </div>
@@ -315,9 +333,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
               <div>
                 <dt className="text-muted-foreground">Started</dt>
                 <dd>
-                  {format(new Date(review.started_at), 'MMM d, yyyy HH:mm:ss')}
+                  {formatReviewDateTime(review.started_at)}
                   <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.started_at), { addSuffix: true })})
+                    (<TimeAgo timestamp={review.started_at} />)
                   </span>
                 </dd>
               </div>
@@ -326,9 +344,9 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
               <div>
                 <dt className="text-muted-foreground">Completed</dt>
                 <dd>
-                  {format(new Date(review.completed_at), 'MMM d, yyyy HH:mm:ss')}
+                  {formatReviewDateTime(review.completed_at)}
                   <span className="text-muted-foreground ml-1 text-xs">
-                    ({formatDistanceToNow(new Date(review.completed_at), { addSuffix: true })})
+                    (<TimeAgo timestamp={review.completed_at} />)
                   </span>
                 </dd>
               </div>

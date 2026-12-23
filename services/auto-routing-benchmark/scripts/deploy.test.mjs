@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -135,9 +135,9 @@ function fixture(t, overrides = {}) {
     BENCHMARK_DEPLOY_FIXTURE_DB: path,
     BENCHMARK_DEPLOY_LOCK_TIMEOUT_MS: '30000',
     BENCHMARK_DEPLOY_DRAIN_TIMEOUT_MS: '30000',
-    BENCHMARK_DEPLOY_LEASE_MS: '2400',
+    BENCHMARK_DEPLOY_LEASE_MS: '6000',
     BENCHMARK_DEPLOY_POLL_INTERVAL_MS: '50',
-    BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
+    BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '2500',
     BENCHMARK_DEPLOY_DEPLOY_TIMEOUT_MS: '6000',
     BENCHMARK_DEPLOY_ROLLOUT_TIMEOUT_MS: '60000',
     ...overrides,
@@ -274,7 +274,7 @@ function failed(result, reason, options) {
   assert.equal(diagnostics(result, options).at(-1).reason, reason);
 }
 
-describe('deploy', { concurrency: 8 }, () => {
+describe('deploy', { concurrency: Math.min(8, Math.max(2, availableParallelism())) }, () => {
   test('scheduler lock identifiers match the persisted database contract', () => {
     assert.deepEqual(
       [
@@ -1297,6 +1297,8 @@ describe('deploy', { concurrency: 8 }, () => {
     { timeout: 15_000 },
     async t => {
       const state = fixture(t, {
+        BENCHMARK_DEPLOY_LEASE_MS: '2400',
+        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
         BENCHMARK_DEPLOY_FIXTURE_RENEW_DELAY_MS: '5000',
         BENCHMARK_DEPLOY_FIXTURE_DEPLOY_UNTIL: 'never',
       });
@@ -1334,7 +1336,10 @@ describe('deploy', { concurrency: 8 }, () => {
     'process death leaves a finite lease that expires without queue mutations',
     { timeout: 15_000 },
     async t => {
-      const state = fixture(t);
+      const state = fixture(t, {
+        BENCHMARK_DEPLOY_LEASE_MS: '2400',
+        BENCHMARK_DEPLOY_COMMAND_TIMEOUT_MS: '900',
+      });
       state.addLive();
       const result = state.start();
       await until(() => state.count('drain') >= 1);

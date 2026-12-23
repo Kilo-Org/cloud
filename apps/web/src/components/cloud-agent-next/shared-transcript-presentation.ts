@@ -12,45 +12,15 @@ import {
   isToolPart,
   shouldRenderReasoningPart,
 } from '@/components/cloud-agent-next/types';
-import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
+export { toSharedTranscriptMessages } from '@/lib/shared-session-transcript';
 import {
   readBackgroundResult,
   type BackgroundResult,
 } from '@kilocode/cloud-agent-sdk/background-result';
 
-type SnapshotMessage = {
-  info: { id: string; role?: unknown; time?: unknown };
-  parts: Array<{ id: string }>;
-};
-
 export type SharedTranscriptSegment =
   | { type: 'chat'; parts: Part[] }
   | { type: 'agent-work'; parts: Part[]; summary: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function hasCreatedTime(info: SnapshotMessage['info']): boolean {
-  if (!isRecord(info.time)) {
-    return false;
-  }
-  return typeof info.time.created === 'number';
-}
-
-export function toSharedTranscriptMessages(messages: SnapshotMessage[]): StoredMessage[] {
-  const result: StoredMessage[] = [];
-  for (const message of sortSessionMessagesForDisplay(messages)) {
-    if (message.info.role !== 'user' && message.info.role !== 'assistant') {
-      continue;
-    }
-    if (!hasCreatedTime(message.info)) {
-      continue;
-    }
-    result.push(message as StoredMessage);
-  }
-  return result;
-}
 
 export function groupConsecutiveAssistantMessages(messages: StoredMessage[]): StoredMessage[][] {
   const turns: StoredMessage[][] = [];

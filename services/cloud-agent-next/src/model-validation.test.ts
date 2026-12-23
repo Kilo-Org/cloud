@@ -407,6 +407,67 @@ describe('model validation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each<[string, string | undefined]>([
+    ['no platform', undefined],
+    ['an unrecognized platform', 'custom-client/9.1'],
+    ['a known platform absent from features', 'vscode'],
+    ['an explicit cloud-agent platform', 'cloud-agent'],
+  ])(
+    'shares one cached validation result for %s with cloud-agent feature attribution',
+    async (_case, createdOnPlatform) => {
+      fetchMock.mockImplementation(() => Response.json({ valid: true }));
+      const input = {
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'start',
+      };
+
+      await assertKiloModelAvailable({ ...input, createdOnPlatform });
+      await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cloud-agent' });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect((init.headers as Headers).get('X-KiloCode-Feature')).toBe('cloud-agent');
+    }
+  );
+
+  it('isolates cached validation results between distinct recognized features', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cloud-agent' });
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cloud-agent-web' });
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cli' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(
+      fetchMock.mock.calls.map(([, init]) =>
+        ((init as RequestInit).headers as Headers).get('X-KiloCode-Feature')
+      )
+    ).toEqual(['cloud-agent', 'cloud-agent-web', 'cli']);
+  });
+
+  it('shares a cached validation result across normalized variants of one feature', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: ' CLI ' });
+    await assertKiloModelAvailable({ ...input, createdOnPlatform: 'cli' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('isolates cached validation results by credential and organization', async () => {
     fetchMock.mockImplementation(() => Response.json({ valid: true }));
 

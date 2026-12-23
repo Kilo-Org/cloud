@@ -1,3 +1,5 @@
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+
 import { type SshHost } from '../hosts';
 import { type LiveSession } from './live';
 
@@ -5,6 +7,7 @@ import { type LiveSession } from './live';
 export function createLiveSession(host: SshHost): LiveSession {
   return {
     id: 'app',
+    authEpoch: currentAuthEpoch(),
     host,
     nativeSessionId: 'target',
     jumpSessionIds: ['outer', 'inner'],

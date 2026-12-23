@@ -55,6 +55,15 @@ export const classifyOnlyHandler: Handler<HonoEnv> = async c => {
       ctx,
       payload
     );
+    if (!classifier) {
+      writeClassifierMetricsDataPoint(c.env, {
+        source: 'classify_only',
+        status: 'policy_denied',
+        classifierModel,
+        requestedModel: payload.input.requestedModel,
+      });
+      return c.json(ClassifyOnlyResponseSchema.parse({ sampled: true, classification: null }));
+    }
     writeClassifierMetricsDataPoint(c.env, {
       source: 'classify_only',
       status: 'classified',

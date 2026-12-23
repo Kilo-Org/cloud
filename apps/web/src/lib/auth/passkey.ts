@@ -703,12 +703,22 @@ export async function verifyAuthentication(
   // write with a stale expectation, so it updates no row: only the assertion
   // that won the row is allowed to mint a ticket.
   //
-  // The update also holds the credential's row lock until the ticket commits.
-  // Account recovery and account deletion delete the credential and then the
-  // user's tickets, so they either commit first, and this update matches no
-  // row, or wait for this commit and then delete the ticket minted here.
-  // Neither can leave a ticket that outlives the removed credential.
+  // Lock the owning account row FIRST (matching `resetAccountToMagicLink`,
+  // `revokeWebSessions`, `deletePasskey`, and `consumeSignInTicket`:
+  // `kilocode_users` -> `passkey_credentials` -> `passkey_sign_in_tickets`) so
+  // sign-out-everywhere (`revokeWebSessions`, which locks only `kilocode_users`
+  // before deleting unconsumed tickets) and account recovery cannot race with
+  // this mint and leave a pre-sign-out ticket alive after commit.
   const ticket = await db.transaction(async tx => {
+    const [owner] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, credential.kilo_user_id))
+      .for('update')
+      .limit(1);
+    if (!owner) {
+      throw new PasskeyVerificationError('UNKNOWN_CREDENTIAL');
+    }
     await commitAuthenticationCounter(credential, newCounter, tx);
     return createSignInTicket(credential.kilo_user_id, tx);
   });
@@ -871,8 +881,28 @@ export async function readSignInTicketWithUserAndSsoAuthority(ticket: string): P
 }
 
 /**
- * Redeem a sign-in ticket. The redemption is a single atomic UPDATE: a ticket
- * is usable exactly once, and never after its two-minute expiry.
+ * A redeemed passkey sign-in ticket paired with the owning account's
+ * `web_session_pepper` captured under the same transaction lock that redeemed
+ * the ticket.
+ */
+export type ConsumedPasskeySignInTicket = PasskeySignInTicket & {
+  webSessionPepperAtConsume: string | null;
+};
+
+/**
+ * Redeem a sign-in ticket and capture the owning account's `web_session_pepper`
+ * in one transaction. A ticket is usable exactly once, and never after its
+ * two-minute expiry.
+ *
+ * Lock order matches `resetAccountToMagicLink`, `blockUsers`, `deletePasskey`,
+ * and `lockDeviceSessionOwner` (`kilocode_users` -> `passkey_sign_in_tickets`)
+ * so a concurrent passkey sign-in and account recovery serialize instead of
+ * deadlocking (40P01): peek the ticket's `kilo_user_id` without locking, lock
+ * the owning account row `FOR UPDATE` to capture its pepper, then conditionally
+ * consume the ticket. If recovery committed first, it deleted the unconsumed
+ * ticket and the conditional UPDATE matches no row; if this redemption locked
+ * the account row first, it captures the pre-recovery pepper so a recovery
+ * landing before JWT issuance is rejected instead of laundered.
  *
  * `fromDb` lets a caller redeem the ticket inside the transaction that it
  * guards, so a redemption lost to a concurrent winner also rolls back that
@@ -881,22 +911,59 @@ export async function readSignInTicketWithUserAndSsoAuthority(ticket: string): P
 export async function consumeSignInTicket(
   ticket: string,
   fromDb: DrizzleConnection = db
-): Promise<PasskeySignInTicket | null> {
+): Promise<ConsumedPasskeySignInTicket | null> {
   const ticket_hash = hashSignInTicket(ticket);
 
-  const [row] = await fromDb
-    .update(passkey_sign_in_tickets)
-    .set({ consumed_at: sql`NOW()` })
-    .where(
-      and(
-        eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
-        isNull(passkey_sign_in_tickets.consumed_at),
-        sql`${passkey_sign_in_tickets.expires_at} > NOW()`
+  async function redeem(tx: DrizzleTransaction): Promise<ConsumedPasskeySignInTicket | null> {
+    const [candidate] = await tx
+      .select({ kilo_user_id: passkey_sign_in_tickets.kilo_user_id })
+      .from(passkey_sign_in_tickets)
+      .where(
+        and(
+          eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
+          isNull(passkey_sign_in_tickets.consumed_at),
+          sql`${passkey_sign_in_tickets.expires_at} > clock_timestamp()`
+        )
       )
-    )
-    .returning();
+      .limit(1);
 
-  return row ?? null;
+    if (!candidate) {
+      return null;
+    }
+
+    const [account] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .for('update')
+      .where(eq(kilocode_users.id, candidate.kilo_user_id))
+      .limit(1);
+
+    const [row] = await tx
+      .update(passkey_sign_in_tickets)
+      .set({ consumed_at: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
+          isNull(passkey_sign_in_tickets.consumed_at),
+          sql`${passkey_sign_in_tickets.expires_at} > clock_timestamp()`
+        )
+      )
+      .returning();
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      ...row,
+      webSessionPepperAtConsume: account?.web_session_pepper ?? null,
+    };
+  }
+
+  if ('rollback' in fromDb) {
+    return redeem(fromDb);
+  }
+  return fromDb.transaction(redeem);
 }
 
 /**

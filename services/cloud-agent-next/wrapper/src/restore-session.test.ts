@@ -544,10 +544,11 @@ describe('restoreSession', () => {
       home,
       kilo,
       {
-        PATH: process.env.PATH ?? '',
         RESTORE_CAPTURE_PATH: capturePath,
       },
-      {}
+      {
+        PATH: process.env.PATH ?? '',
+      }
     );
     fs.writeFileSync(
       path.join(binDir, 'kilo'),

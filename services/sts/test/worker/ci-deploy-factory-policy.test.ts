@@ -44,7 +44,7 @@ function claims(
     repository_owner: 'Kilo-Org',
     environment,
     ref,
-    event_name: overrides.event ?? 'push',
+    event_name: overrides.event ?? 'schedule',
     ref_protected: overrides.refProtected ?? 'true',
     job_workflow_ref: WORKFLOW,
     workflow_ref: WORKFLOW,
@@ -82,7 +82,7 @@ describe('shipped ci-deploy-factory policy', () => {
         environment: ENVIRONMENT,
         refs: ['refs/heads/main'],
         jobWorkflowRefs: [WORKFLOW],
-        events: ['push', 'workflow_dispatch'],
+        events: ['schedule', 'workflow_dispatch'],
         directWorkflow: true,
         requireRefProtected: true,
       },
@@ -149,22 +149,25 @@ describe('shipped ci-deploy-factory policy', () => {
     ]);
   });
 
-  it.each(['push', 'workflow_dispatch'])('verifies the deploy job identity on %s', async event => {
-    const { verify } = await fixture('production');
-    expect(await verify(claims({ event }))).toMatchObject({
-      status: 'verified',
-      workload: DEPLOY_WORKLOAD,
-      provider: 'github',
-      run: { jobWorkflowRef: WORKFLOW, runId: '4242' },
-    });
-  });
+  it.each(['schedule', 'workflow_dispatch'])(
+    'verifies the deploy job identity on %s',
+    async event => {
+      const { verify } = await fixture('production');
+      expect(await verify(claims({ event }))).toMatchObject({
+        status: 'verified',
+        workload: DEPLOY_WORKLOAD,
+        provider: 'github',
+        run: { jobWorkflowRef: WORKFLOW, runId: '4242' },
+      });
+    }
+  );
 
   it('refuses every other ref, event, environment and repository', async () => {
     const { verify } = await fixture('production');
     for (const ref of ['refs/heads/feature', 'refs/tags/v1.0.0']) {
       expect(await verify(claims({ ref })), ref).toMatchObject({ status: 'denied' });
     }
-    for (const event of ['schedule', 'workflow_run', 'pull_request']) {
+    for (const event of ['push', 'workflow_run', 'pull_request']) {
       expect(await verify(claims({ event })), event).toMatchObject({ status: 'denied' });
     }
     expect(await verify(claims({ environment: 'staging' }))).toMatchObject({ status: 'denied' });

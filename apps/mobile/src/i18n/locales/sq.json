@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Veçori"
       }
+    },
+    "breakdown": {
+      "title": "Ndarja e detajuar",
+      "entrySubtitle": "Tabelë përdorimi që mund të renditet me eksport CSV",
+      "groupBy": "Grupo sipas",
+      "groupByNone": "Pa grupim",
+      "tableTitle": "Rreshtat e përdorimit",
+      "exportSuccess": "CSV u eksportua",
+      "exportFailed": "Nuk mund të eksportohej CSV. Provo përsëri.",
+      "exportUnavailable": "Ndarja nuk është e disponueshme në këtë pajisje.",
+      "exportA11y": "Eksporto tabelën e përdorimit si CSV",
+      "sortBy": "Rendit sipas {{column}}",
+      "sortAscending": "Rendit sipas {{column}}, në rend rritës",
+      "sortDescending": "Rendit sipas {{column}}, në rend zbritës",
+      "columnDate": "Data",
+      "columnHour": "Ora",
+      "columnWeek": "Java",
+      "columnMonth": "Muaji",
+      "csvCost": "Kosto (USD)",
+      "rowSummary": "{{requests}} kërkesa · {{tokens}}",
+      "emptyTitle": "Nuk ka të dhëna përdorimi"
     }
   },
   "integrations": {

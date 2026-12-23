@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Функцыя"
       }
+    },
+    "breakdown": {
+      "title": "Падрабязная разбіўка",
+      "entrySubtitle": "Табліца выкарыстання з сартаваннем і экспартам у CSV",
+      "groupBy": "Групаваць па",
+      "groupByNone": "Без групавання",
+      "tableTitle": "Радкі выкарыстання",
+      "exportSuccess": "CSV экспартаваны",
+      "exportFailed": "Не ўдалося экспартаваць CSV. Паспрабуйце яшчэ раз.",
+      "exportUnavailable": "Абагульванне недаступнае на гэтай прыладзе.",
+      "exportA11y": "Экспартаваць табліцу выкарыстання як CSV",
+      "sortBy": "Сартаваць па {{column}}",
+      "sortAscending": "Сартаваць па {{column}}, па ўзрастанні",
+      "sortDescending": "Сартаваць па {{column}}, па спаданні",
+      "columnDate": "Дата",
+      "columnHour": "Гадзіна",
+      "columnWeek": "Тыдзень",
+      "columnMonth": "Месяц",
+      "csvCost": "Кошт (USD)",
+      "rowSummary": "{{requests}} запытаў · {{tokens}}",
+      "emptyTitle": "Няма даных пра выкарыстанне"
     }
   },
   "integrations": {

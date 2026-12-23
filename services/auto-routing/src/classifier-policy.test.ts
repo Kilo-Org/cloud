@@ -1,6 +1,5 @@
 import type { ClassifierPolicy, NormalizedClassifierInput } from '@kilocode/auto-routing-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { classifierErrorStatus } from './classifier-analytics';
 import { classifyUnderPolicy } from './classifier-policy';
 import { ClassifierRunError } from './model-classifier';
 import type * as ModelClassifierModule from './model-classifier';
@@ -42,7 +41,7 @@ describe('classifyUnderPolicy', () => {
       { data_collection: 'deny', only: ['host'] },
       4_000
     );
-    expect(result.classifierModel).toBe('~lab/latest');
+    expect(result?.classifierModel).toBe('~lab/latest');
   });
 
   it('reports the configured alias when the concrete model fails', async () => {
@@ -68,8 +67,7 @@ describe('classifyUnderPolicy', () => {
     ['lab/v1', { allowedClassifiers: {} }],
     ['toString', { allowedClassifiers: {} }],
   ])('never sends the prompt to %s under %j', async (model, policy) => {
-    const error: unknown = await classifyUnderPolicy(env, input, model, ctx, policy).catch(e => e);
-    expect(classifierErrorStatus(error)).toBe('policy_denied');
+    await expect(classifyUnderPolicy(env, input, model, ctx, policy)).resolves.toBeNull();
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 });

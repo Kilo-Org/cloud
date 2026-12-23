@@ -14,7 +14,9 @@ import { fetchWithinBudget, readJsonWithinBudget, untilAborted } from '@/lib/bou
 import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
 
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
+function cloudAgentNextApiUrl(): string {
+  return getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
+}
 
 /**
  * Close live Cloud Agent stream sockets for a removed organization member.
@@ -25,13 +27,10 @@ export async function closeCloudAgentOrgStreams(
   userId: string,
   organizationId: string
 ): Promise<void> {
-  const response = await fetch(`${CLOUD_AGENT_NEXT_API_URL}/internal/streams/close`, {
+  const apiUrl = cloudAgentNextApiUrl();
+  const response = await fetch(`${apiUrl}/internal/streams/close`, {
     method: 'POST',
-    ...(await cloudAgentInternalAuth(
-      CLOUD_AGENT_NEXT_API_URL,
-      STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
-      true
-    )),
+    ...(await cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE, true)),
     body: JSON.stringify({ userId, organizationId }),
     signal: AbortSignal.timeout(30_000),
   });
@@ -81,25 +80,19 @@ export async function readCloudAgentWidgetApprovalKey(
   const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
   // Acquiring the service credential spends the same budget as the request.
   deadline.throwIfAborted();
+  const apiUrl = cloudAgentNextApiUrl();
   const auth = await untilAborted(
-    cloudAgentInternalAuth(
-      CLOUD_AGENT_NEXT_API_URL,
-      STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
-      true
-    ),
+    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
     deadline
   );
   deadline.throwIfAborted();
-  const response = await fetchWithinBudget(
-    `${CLOUD_AGENT_NEXT_API_URL}/internal/widgets/approval-key`,
-    {
-      method: 'POST',
-      ...auth,
-      body: JSON.stringify(input),
-      cache: 'no-store',
-      signal: deadline,
-    }
-  );
+  const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-key`, {
+    method: 'POST',
+    ...auth,
+    body: JSON.stringify(input),
+    cache: 'no-store',
+    signal: deadline,
+  });
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`Cloud Agent widget approval key failed: ${response.status}`);

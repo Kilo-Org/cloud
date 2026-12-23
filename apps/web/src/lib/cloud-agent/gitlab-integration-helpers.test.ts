@@ -1,9 +1,9 @@
-import { describe, expect, it, jest, beforeEach } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
+import type * as GitLabHelpers from './gitlab-integration-helpers';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
-import { buildGitLabCloneUrl } from './gitlab-integration-helpers';
 
 // Define mock functions at module level with proper typing
 const mockGetGitLabIntegration = jest.fn<(owner: Owner) => Promise<PlatformIntegration | null>>();
@@ -45,10 +45,15 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabProjects: mockFetchGitLabProjects,
 }));
 
+let buildGitLabCloneUrl: typeof GitLabHelpers.buildGitLabCloneUrl;
+
+beforeAll(async () => {
+  ({ buildGitLabCloneUrl } = await import('./gitlab-integration-helpers'));
+});
+
 describe('gitlab-integration-helpers', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.resetModules();
   });
 
   /**

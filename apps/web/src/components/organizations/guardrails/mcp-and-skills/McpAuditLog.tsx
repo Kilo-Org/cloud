@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import type { OrganizationMcpConnectDecision } from '@kilocode/db/schema-types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useConfirm } from '@/components/ui/confirm';
 import {
   Select,
   SelectContent,
@@ -48,6 +49,7 @@ function UserCount({ count }: { count: number }) {
 export function McpAuditLog({ organizationId }: { organizationId: string }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const titleId = useId();
   const [decision, setDecision] = useState<DecisionFilter>(ALL);
   const [client, setClient] = useState<string>(ALL);
@@ -179,21 +181,54 @@ export function McpAuditLog({ organizationId }: { organizationId: string }) {
             </TableHeader>
             <TableBody>
               {connections.map(connection => {
-                const name = connection.serverName ?? configIdentity(connection.target);
+                const identity = configIdentity(connection.target);
+                const clientReportedName =
+                  connection.serverName && connection.serverName !== identity
+                    ? connection.serverName
+                    : null;
                 const approvePending =
                   approveMutation.isPending &&
                   approveMutation.variables.identityKey === connection.identityKey;
                 const needsApproval = !connection.isOnAllowedList && connection.deniedUsers > 0;
+                const approveConnection = async () => {
+                  const confirmed = await confirm({
+                    title: 'Allow this MCP server?',
+                    description: (
+                      <span className="grid gap-2">
+                        <span>
+                          This adds the following MCP server to your organization’s allow list:
+                        </span>
+                        <span>
+                          <span className="font-medium">{configKindLabel(connection.target)}</span>{' '}
+                          <code className="font-mono text-xs break-all">{identity}</code>
+                        </span>
+                        {clientReportedName && (
+                          <span className="text-muted-foreground text-xs">
+                            Client-reported name (unverified): {clientReportedName}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                    confirmLabel: 'Allow MCP server',
+                  });
+                  if (!confirmed) return;
+                  approveMutation.mutate({
+                    organizationId,
+                    identityKey: connection.identityKey,
+                  });
+                };
                 return (
                   <TableRow key={connection.identityKey}>
                     <TableCell className="max-w-sm">
                       <div className="grid gap-1">
-                        <span className="truncate font-medium">{name}</span>
-                        <span className="flex items-center gap-2">
+                        <span className="font-medium break-all">{identity}</span>
+                        <span className="flex flex-wrap items-center gap-2">
                           <Badge variant="outline">{configKindLabel(connection.target)}</Badge>
-                          <code className="text-muted-foreground truncate font-mono text-xs">
-                            {configIdentity(connection.target)}
-                          </code>
+                          {clientReportedName && (
+                            <span className="text-muted-foreground text-xs break-all">
+                              Client-reported name (unverified): {clientReportedName}
+                            </span>
+                          )}
                         </span>
                       </div>
                     </TableCell>
@@ -231,13 +266,8 @@ export function McpAuditLog({ organizationId }: { organizationId: string }) {
                             variant="outline"
                             size="sm"
                             disabled={approvePending}
-                            aria-label={`Approve ${name}`}
-                            onClick={() =>
-                              approveMutation.mutate({
-                                organizationId,
-                                identityKey: connection.identityKey,
-                              })
-                            }
+                            aria-label={`Approve ${identity}`}
+                            onClick={() => void approveConnection()}
                           >
                             {approvePending ? 'Approving…' : 'Approve'}
                           </Button>
@@ -269,7 +299,7 @@ export function McpAuditLog({ organizationId }: { organizationId: string }) {
         <McpConnectionUsersDialog
           organizationId={organizationId}
           identityKey={details.identityKey}
-          title={details.serverName ?? configIdentity(details.target)}
+          title={configIdentity(details.target)}
           decision={filters.decision}
           client={filters.client}
           onClose={() => setDetailsKey(null)}

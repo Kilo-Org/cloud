@@ -26,6 +26,8 @@ export default async function OrganizationByIdPage({
           topupAmount={topupAmount}
           isGuardrailsEnabled={isKiloEncryptEnabled(organization.settings)}
           showLocalSessionSync={showLocalSessionSync}
+          plan={organization.plan}
+          parentOrganizationId={organization.parent_organization_id}
         />
       )}
     />

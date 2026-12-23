@@ -1,6 +1,9 @@
 'use client';
 
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationRole,
+  OrganizationPlan,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Monitor, Plus, ShieldCheck, Trash2, UsersRound } from 'lucide-react';
 import { createElement, type ElementType, type ReactNode } from 'react';
@@ -131,9 +134,11 @@ function DefaultPolicyRow({
 function GroupsPageContent({
   organizationId,
   role,
+  plan,
 }: {
   organizationId: string;
   role: OrganizationRole;
+  plan?: OrganizationPlan;
 }) {
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const trpc = useTRPC();
@@ -146,8 +151,10 @@ function GroupsPageContent({
     ...trpc.organizations.groups.getPolicySettings.queryOptions({ organizationId }),
     enabled: canViewSettings,
   });
-  const organizationQuery = useOrganizationWithMembers(organizationId);
-  const isEnterprise = organizationQuery.data?.plan === 'enterprise';
+  const organizationQuery = useOrganizationWithMembers(organizationId, {
+    enabled: plan === undefined,
+  });
+  const isEnterprise = (plan ?? organizationQuery.data?.plan) === 'enterprise';
   const namedPolicies = useQuery({
     ...trpc.organizations.groups.adminPermissionPolicy.list.queryOptions({ organizationId }),
     enabled: canViewSettings && isEnterprise,
@@ -551,7 +558,11 @@ function SectionHeader({
   );
 }
 
-export function OrganizationGroupsPage(props: { organizationId: string; role: OrganizationRole }) {
+export function OrganizationGroupsPage(props: {
+  organizationId: string;
+  role: OrganizationRole;
+  plan?: OrganizationPlan;
+}) {
   return (
     <OrganizationGroupsDrawerStackProvider organizationId={props.organizationId}>
       <GroupsPageContent {...props} />

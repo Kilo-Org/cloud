@@ -8,7 +8,13 @@ export default async function GroupsPage({ params }: { params: Promise<{ id: str
       params={params}
       render={({ role, organization }) => {
         if (organization.plan !== 'enterprise') redirect(`/organizations/${organization.id}`);
-        return <OrganizationGroupsPage organizationId={organization.id} role={role} />;
+        return (
+          <OrganizationGroupsPage
+            organizationId={organization.id}
+            role={role}
+            plan={organization.plan}
+          />
+        );
       }}
     />
   );

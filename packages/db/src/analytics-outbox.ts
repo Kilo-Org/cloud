@@ -337,8 +337,7 @@ export async function purgeExpired(
   limit: number = OUTBOX_PURGE_LIMIT
 ): Promise<PurgeExpiredResult> {
   const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), OUTBOX_PURGE_LIMIT);
-  const delivered = await database
-    .delete(analytics_event_outbox)
+  const delivered = await database.delete(analytics_event_outbox)
     .where(sql`${analytics_event_outbox.id} IN (
       SELECT ${analytics_event_outbox.id}
       FROM ${analytics_event_outbox}
@@ -346,11 +345,9 @@ export async function purgeExpired(
         AND ${analytics_event_outbox.delivered_at} < now() - make_interval(days => ${OUTBOX_DELIVERED_RETENTION_DAYS})
       ORDER BY ${analytics_event_outbox.delivered_at} ASC
       LIMIT ${boundedLimit}
-    )`)
-    .returning({ id: analytics_event_outbox.id });
+    )`);
 
-  const failed = await database
-    .delete(analytics_event_outbox)
+  const failed = await database.delete(analytics_event_outbox)
     .where(sql`${analytics_event_outbox.id} IN (
       SELECT ${analytics_event_outbox.id}
       FROM ${analytics_event_outbox}
@@ -358,8 +355,7 @@ export async function purgeExpired(
         AND ${analytics_event_outbox.created_at} < now() - make_interval(days => ${OUTBOX_FAILED_RETENTION_DAYS})
       ORDER BY ${analytics_event_outbox.created_at} ASC
       LIMIT ${boundedLimit}
-    )`)
-    .returning({ id: analytics_event_outbox.id });
+    )`);
 
   await database.delete(operation_ledgers).where(
     and(
@@ -391,12 +387,11 @@ export async function purgeExpired(
           AND ${operation_ledgers.organization_id} IS NULL
           AND coalesce(${operation_ledgers.canonical_result} ? 'generation', false))`
       )
-    )
-    .returning({ id: operation_ledgers.id });
+    );
 
   return {
-    outboxDeliveredPurged: delivered.length,
-    outboxFailedPurged: failed.length,
-    expiredUnsettledLedgerSettled: backstop.length,
+    outboxDeliveredPurged: delivered.rowCount ?? 0,
+    outboxFailedPurged: failed.rowCount ?? 0,
+    expiredUnsettledLedgerSettled: backstop.rowCount ?? 0,
   };
 }

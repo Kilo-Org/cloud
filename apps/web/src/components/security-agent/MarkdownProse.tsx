@@ -28,6 +28,18 @@ function ImageRenderer({ alt }: { alt?: string }) {
 const remarkPlugins = [remarkGfm];
 const components = { a: LinkRenderer, img: ImageRenderer };
 
+const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      components={components}
+      urlTransform={toSafeHttpUrl}
+    >
+      {markdown}
+    </ReactMarkdown>
+  );
+});
+
 export const MarkdownProse = memo(function MarkdownProse({
   markdown,
   className,
@@ -42,13 +54,7 @@ export const MarkdownProse = memo(function MarkdownProse({
         className
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={remarkPlugins}
-        components={components}
-        urlTransform={toSafeHttpUrl}
-      >
-        {markdown}
-      </ReactMarkdown>
+      <MarkdownContent markdown={markdown} />
     </div>
   );
 });

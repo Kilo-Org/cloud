@@ -108,8 +108,7 @@ describe('MarkdownProse', () => {
       act(() => {
         root?.render(createElement(MarkdownProse, { markdown: 'hello', className: 'second' }));
       });
-      expect(mockedReactMarkdown.__calls).toHaveLength(2);
-      expect(mockedReactMarkdown.__calls[1].remarkPlugins).toBe(firstRemarkPlugins);
+      expect(mockedReactMarkdown.__calls).toHaveLength(1);
       expect(container.querySelector('div')?.className).toContain('second');
 
       act(() => {
@@ -117,7 +116,8 @@ describe('MarkdownProse', () => {
           createElement(MarkdownProse, { markdown: 'updated **bold**', className: 'second' })
         );
       });
-      expect(mockedReactMarkdown.__calls).toHaveLength(3);
+      expect(mockedReactMarkdown.__calls).toHaveLength(2);
+      expect(mockedReactMarkdown.__calls[1].remarkPlugins).toBe(firstRemarkPlugins);
       expect(container.innerHTML).toContain('updated');
       expect(container.innerHTML).toContain('<strong>bold</strong>');
     } finally {

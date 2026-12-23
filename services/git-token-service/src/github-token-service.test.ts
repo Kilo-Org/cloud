@@ -1496,9 +1496,11 @@ describe('GitHubTokenService', () => {
       });
     await Promise.resolve();
     expect(invalidationDone).toBe(false);
+    expect(tokenCache.delete).not.toHaveBeenCalled();
     releasePut();
     await invalidation;
     expect(invalidationDone).toBe(true);
+    expect(tokenCache.delete).toHaveBeenCalledWith(cacheKey);
     await expect(pending).resolves.toEqual({ token: 'invalidated-token', repositoryId: 42 });
     expect(backing.has(cacheKey)).toBe(false);
 
@@ -1718,11 +1720,13 @@ describe('GitHubTokenService', () => {
     });
     await Promise.resolve();
     expect(invalidationDone).toBe(false);
+    expect(tokenCache.delete).not.toHaveBeenCalled();
 
     releaseCommit();
     releaseAck();
     await invalidation;
     expect(invalidationDone).toBe(true);
+    expect(tokenCache.delete).toHaveBeenCalledWith(cacheKey);
     await expect(pendingOld).resolves.toBe('stale-token');
     expect(backing.has(cacheKey)).toBe(false);
 
@@ -1881,11 +1885,13 @@ describe('GitHubTokenService', () => {
     });
     await Promise.resolve();
     expect(invalidationDone).toBe(false);
+    expect(tokenCache.delete).not.toHaveBeenCalled();
 
     releaseCommit();
     releaseAck();
     await invalidation;
     expect(invalidationDone).toBe(true);
+    expect(tokenCache.delete).toHaveBeenCalledWith(permissionKey);
     await expect(pendingOld).resolves.toEqual({ contents: 'write' });
     expect(backing.has(permissionKey)).toBe(false);
 

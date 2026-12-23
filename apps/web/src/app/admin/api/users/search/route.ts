@@ -4,6 +4,9 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { desc, eq, ilike, or } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
+import { escapeLikePattern } from '@/lib/sql-like';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 type SearchUser = {
   id: string;
@@ -25,10 +28,6 @@ function parseLimit(raw: string | null): number {
   return Math.min(MAX_LIMIT, Math.max(1, parsed));
 }
 
-function escapeIlikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, character => `\\${character}`);
-}
-
 export async function GET(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | SearchUsersResponse>> {
@@ -44,7 +43,7 @@ export async function GET(
   }
 
   const limit = parseLimit(searchParams.get('limit'));
-  const pattern = `%${escapeIlikePattern(search)}%`;
+  const pattern = `%${escapeLikePattern(search)}%`;
 
   try {
     const users = await readDb
@@ -66,7 +65,13 @@ export async function GET(
 
     return NextResponse.json({ users });
   } catch (error) {
-    console.error('Error searching users:', error);
+    const safeError = sanitizeErrorForTelemetry(error);
+    console.error('Error searching users:', safeError);
+    captureException(safeError, {
+      tags: { source: 'admin_search_users' },
+      extra: { limit },
+      level: 'error',
+    });
     return NextResponse.json({ error: 'Failed to search users' }, { status: 500 });
   }
 }

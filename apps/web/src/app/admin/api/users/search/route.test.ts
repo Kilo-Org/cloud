@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { kilocode_users } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUser,
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
+import { captureException } from '@sentry/nextjs';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
@@ -21,6 +27,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -49,17 +59,20 @@ describe('GET /admin/api/users/search', () => {
       { status: 401 }
     );
     mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: denied });
-    const selectSpy = jest.spyOn(readDb, 'select');
+    const readSelectSpy = jest.spyOn(readDb, 'select');
+    const primarySelectSpy = jest.spyOn(db, 'select');
 
     const response = await request('?search=alice');
 
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith({ adminOnly: true });
     expect(response).toBe(denied);
-    expect(selectSpy).not.toHaveBeenCalled();
+    expect(readSelectSpy).not.toHaveBeenCalled();
+    expect(primarySelectSpy).not.toHaveBeenCalled();
   });
 
   it('returns no users and skips the database for a missing or blank search', async () => {
-    const selectSpy = jest.spyOn(readDb, 'select');
+    const readSelectSpy = jest.spyOn(readDb, 'select');
+    const primarySelectSpy = jest.spyOn(db, 'select');
 
     const missing = await request('');
     const blank = await request('?search=%20%20');
@@ -68,7 +81,8 @@ describe('GET /admin/api/users/search', () => {
     await expect(missing.json()).resolves.toEqual({ users: [] });
     expect(blank.status).toBe(200);
     await expect(blank.json()).resolves.toEqual({ users: [] });
-    expect(selectSpy).not.toHaveBeenCalled();
+    expect(readSelectSpy).not.toHaveBeenCalled();
+    expect(primarySelectSpy).not.toHaveBeenCalled();
   });
 
   it('reads only the minimal fields from readDb in a single select', async () => {
@@ -128,25 +142,55 @@ describe('GET /admin/api/users/search', () => {
   });
 
   it('clamps limit and defaults non-finite limits', async () => {
-    await insertTestUser({
-      google_user_email: 'alice1@example.com',
-      google_user_name: 'Alice One',
-    });
-    await insertTestUser({
-      google_user_email: 'alice2@example.com',
-      google_user_name: 'Alice Two',
-    });
-    await insertTestUser({
-      google_user_email: 'alice3@example.com',
-      google_user_name: 'Alice Three',
+    const rows = Array.from({ length: 105 }, (_, index) =>
+      defineTestUserInsert({
+        id: `limit-user-${index}`,
+        google_user_email: `limit-user-${index}@example.com`,
+        google_user_name: `Limit User ${index}`,
+      })
+    );
+    await db.insert(kilocode_users).values(rows);
+
+    const omitted = await request('?search=limit-user');
+    const invalid = await request('?search=limit-user&limit=not-a-number');
+    const clampedLow = await request('?search=limit-user&limit=0');
+    const clampedHigh = await request('?search=limit-user&limit=500');
+
+    const usersOf = async (response: Response) =>
+      ((await response.json()) as { users: unknown[] }).users;
+    expect(await usersOf(omitted)).toHaveLength(10);
+    expect(await usersOf(invalid)).toHaveLength(10);
+    expect(await usersOf(clampedLow)).toHaveLength(1);
+    expect(await usersOf(clampedHigh)).toHaveLength(100);
+  });
+
+  it('sanitizes database errors before logging and reporting them', async () => {
+    const search = 'secret.person@example.com';
+    const failure = Object.assign(
+      new Error(`Failed query: select "id" from "kilocode_users"\nparams: ${search}`),
+      {
+        query: 'select "id" from "kilocode_users" where "google_user_email" ilike $1',
+        params: [`%${search}%`],
+      }
+    );
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(readDb, 'select').mockImplementation(() => {
+      throw failure;
     });
 
-    const clampedLow = await request('?search=alice&limit=0');
-    const clampedInvalid = await request('?search=alice&limit=not-a-number');
+    const response = await request(`?search=${encodeURIComponent(search)}`);
 
-    const lowBody = (await clampedLow.json()) as { users: unknown[] };
-    const invalidBody = (await clampedInvalid.json()) as { users: unknown[] };
-    expect(lowBody.users).toHaveLength(1);
-    expect(invalidBody.users).toHaveLength(3);
+    expect(response.status).toBe(500);
+    const [, loggedError] = consoleSpy.mock.calls[0]!;
+    expect(loggedError).toBeInstanceOf(Error);
+    expect((loggedError as Error).message).not.toContain(search);
+    expect((loggedError as Error).stack).not.toContain(search);
+    const [capturedError, context] = jest.mocked(captureException).mock.calls[0]!;
+    expect((capturedError as Error).message).not.toContain(search);
+    expect(context).toMatchObject({
+      tags: { source: 'admin_search_users' },
+      extra: { limit: 10 },
+      level: 'error',
+    });
   });
 });

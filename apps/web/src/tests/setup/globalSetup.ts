@@ -22,6 +22,9 @@ export default async function globalSetup() {
   // @useblacksmith/jest to record `changed: apps/web` and invalidate every test).
   const runTmpDir = mkdtempSync(join(tmpdir(), 'kilo-web-jest-'));
   process.env.KILO_JEST_SETUP_TMP_DIR = runTmpDir;
+  process.once('exit', () => {
+    rmSync(runTmpDir, { recursive: true, force: true });
+  });
 
   const legacyTmpDir = join(cwd, '.tmp');
   if (existsSync(legacyTmpDir)) {

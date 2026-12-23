@@ -54,13 +54,25 @@ const webAppAliases = [
 // packages/web-shared/src that causes scripts/affected-workspaces.mjs to trigger
 // all 9 cloud-agent-next CI shards on every unrelated web-shared or db change).
 const webSharedAliases = [
+  ['@kilocode/web-shared/lib/cloudflare-ip', '../../packages/web-shared/src/lib/cloudflare-ip.ts'],
   ['@kilocode/web-shared/lib/config.server', '../../packages/web-shared/src/lib/config.server.ts'],
+  ['@kilocode/web-shared/lib/constants', '../../packages/web-shared/src/lib/constants.ts'],
   ['@kilocode/web-shared/lib/dotenvx', '../../packages/web-shared/src/lib/dotenvx.ts'],
   ['@kilocode/web-shared/lib/drizzle', '../../packages/web-shared/src/lib/drizzle.ts'],
+  [
+    '@kilocode/web-shared/lib/http/forwarded-hop',
+    '../../packages/web-shared/src/lib/http/forwarded-hop.ts',
+  ],
   [
     '@kilocode/web-shared/lib/observability/answer-budget-error',
     '../../packages/web-shared/src/lib/observability/answer-budget-error.ts',
   ],
+  [
+    '@kilocode/web-shared/lib/production-secret-names',
+    '../../packages/web-shared/src/lib/production-secret-names.ts',
+  ],
+  ['@kilocode/web-shared/lib/read-replicas', '../../packages/web-shared/src/lib/read-replicas.ts'],
+  ['@kilocode/web-shared/lib/server-secret', '../../packages/web-shared/src/lib/server-secret.ts'],
   [
     '@kilocode/web-shared/lib/service-credential-failure',
     '../../packages/web-shared/src/lib/service-credential-failure.ts',
@@ -73,7 +85,12 @@ const webSharedAliases = [
     '@kilocode/web-shared/lib/service-sender-auth',
     '../../packages/web-shared/src/lib/service-sender-auth.ts',
   ],
+  [
+    '@kilocode/web-shared/lib/sts-secret-read-failure',
+    '../../packages/web-shared/src/lib/sts-secret-read-failure.ts',
+  ],
   ['@kilocode/web-shared/lib/tokens', '../../packages/web-shared/src/lib/tokens.ts'],
+  ['@kilocode/web-shared/lib/utils.server', '../../packages/web-shared/src/lib/utils.server.ts'],
   [
     '@kilocode/web-shared/lib/worker-connect-retry',
     '../../packages/web-shared/src/lib/worker-connect-retry.ts',
@@ -123,7 +140,15 @@ export default defineConfig({
                 'wrangler.jsonc',
               ],
               'src/shared/environment-build-status.test.ts': [
-                '../../apps/web/src/**',
+                '../../apps/web/src/components/cloud-agent-next/**',
+                '../../apps/web/src/hooks/**',
+                '../../apps/web/src/lib/cloud-agent/**',
+                '../../apps/web/src/lib/cloud-agent-next/**',
+                '../../apps/web/src/lib/code-reviews/**',
+                '../../apps/web/src/routers/cli-sessions-v2-router.ts',
+                '../../apps/web/src/routers/cloud-agent-next-schemas.ts',
+                '../../apps/web/src/routers/cloud-agent-next-schemas.test.ts',
+                '../../apps/web/src/routers/cloud-environments-router.ts',
                 'src/shared/**',
               ],
               'src/uts-local-credentials.test.ts': ['src/**'],

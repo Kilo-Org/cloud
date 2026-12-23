@@ -6,7 +6,19 @@ import {
   REASONING_COMPLEXITY_VALUES,
   RISK_LEVEL_VALUES,
 } from '@kilocode/auto-routing-contracts';
+import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import * as z from 'zod';
+import {
+  SYSTEM_ONE_MAX_QUESTIONS,
+  SYSTEM_ONE_MAX_QUESTIONS_BYTES,
+  SYSTEM_ONE_MAX_STATE_BYTES,
+  systemOneAnswerSchema,
+  systemOneEntrySchema,
+  systemOneJsonValueSchema,
+  systemOneQuestionSchema,
+  systemOneRequestSchema,
+  systemOneResponseSchema,
+} from '../typesafe/schemas';
 import {
   ModelValidationRequestSchema,
   ModelValidationResponseSchema,
@@ -26,6 +38,144 @@ function componentSchema(schema: z.ZodType, io: 'input' | 'output'): JsonSchema 
   };
   delete jsonSchema.$schema;
   return jsonSchema;
+}
+
+function inlineSystemOneDefs(schema: JsonSchema): void {
+  const defs = schema.$defs;
+  if (typeof defs !== 'object' || defs === null || Array.isArray(defs)) return;
+  delete schema.$defs;
+  const active = new Set<string>();
+  const expand = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(expand);
+    if (typeof value !== 'object' || value === null) return value;
+    const record = value as Record<string, unknown>;
+    if (typeof record.$ref === 'string' && record.$ref.startsWith('#/$defs/')) {
+      const name = record.$ref.slice('#/$defs/'.length);
+      const definition = (defs as Record<string, unknown>)[name];
+      if (definition === undefined || active.has(name)) return {};
+      active.add(name);
+      const expanded = expand(definition);
+      active.delete(name);
+      return expanded;
+    }
+    for (const [key, child] of Object.entries(record)) record[key] = expand(child);
+    return record;
+  };
+  for (const [key, value] of Object.entries(schema)) schema[key] = expand(value);
+}
+
+function isPermissiveAdditionalProperties(value: unknown): boolean {
+  if (value === undefined || value === false) return true;
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 0
+  );
+}
+
+function normalizeSystemOneSchema(schema: unknown): void {
+  if (typeof schema !== 'object' || schema === null || Array.isArray(schema)) return;
+  const record = schema as Record<string, unknown>;
+  if (Array.isArray(record.anyOf)) {
+    record.oneOf = record.anyOf;
+    delete record.anyOf;
+  }
+  if (
+    record.type === 'object' &&
+    record.properties !== undefined &&
+    isPermissiveAdditionalProperties(record.additionalProperties)
+  ) {
+    record.additionalProperties = true;
+  }
+  for (const value of Object.values(record)) {
+    if (Array.isArray(value)) value.forEach(normalizeSystemOneSchema);
+    else normalizeSystemOneSchema(value);
+  }
+}
+
+function systemOneComponentSchema(
+  schema: z.ZodType,
+  io: 'input' | 'output',
+  refs: readonly (readonly [z.ZodType, JsonSchema])[]
+): JsonSchema {
+  const refMap = new Map<object, JsonSchema>(refs);
+  const jsonSchema = {
+    ...(z.toJSONSchema(schema, {
+      target: 'draft-2020-12',
+      io,
+      override: ctx => {
+        const replacement = refMap.get(ctx.zodSchema);
+        if (!replacement) return;
+        for (const key of Object.keys(ctx.jsonSchema)) {
+          delete (ctx.jsonSchema as Record<string, unknown>)[key];
+        }
+        Object.assign(ctx.jsonSchema, replacement);
+      },
+    }) as JsonSchema),
+  };
+  delete jsonSchema.$schema;
+  inlineSystemOneDefs(jsonSchema);
+  normalizeSystemOneSchema(jsonSchema);
+  return jsonSchema;
+}
+
+function kibibytes(bytes: number): string {
+  return `${bytes / 1024} KiB`;
+}
+
+function systemOneSchemas(): Record<string, JsonSchema> {
+  const jsonValueRef = [systemOneJsonValueSchema, {}] as const;
+  const entry = systemOneComponentSchema(systemOneEntrySchema, 'input', [jsonValueRef]);
+  entry.description = 'JSON value used as System One state, instruction, or criterion.';
+
+  const question = systemOneComponentSchema(systemOneQuestionSchema, 'input', [
+    [systemOneEntrySchema, schemaRef('SystemOneEntry')],
+    jsonValueRef,
+  ]);
+  question.description = 'One System One question definition.';
+
+  const answer = systemOneComponentSchema(systemOneAnswerSchema, 'output', [
+    [systemOneEntrySchema, schemaRef('SystemOneEntry')],
+    jsonValueRef,
+  ]);
+  answer.description = 'One answer returned for a System One question.';
+
+  const request = systemOneComponentSchema(systemOneRequestSchema, 'input', [
+    [systemOneEntrySchema, schemaRef('SystemOneEntry')],
+    [systemOneQuestionSchema, schemaRef('SystemOneQuestion')],
+    jsonValueRef,
+  ]);
+  const requestProperties = request.properties as Record<string, JsonSchema>;
+  requestProperties.model = {
+    ...requestProperties.model,
+    default: DEFAULT_CLASSIFIER_MODEL,
+    description: `System One model identifier. Defaults to \`${DEFAULT_CLASSIFIER_MODEL}\`.`,
+  };
+  requestProperties.state = {
+    ...requestProperties.state,
+    description: `JSON value used as System One state. At most ${kibibytes(SYSTEM_ONE_MAX_STATE_BYTES)} serialized is accepted.`,
+  };
+  requestProperties.questions = {
+    ...requestProperties.questions,
+    minProperties: 1,
+    maxProperties: SYSTEM_ONE_MAX_QUESTIONS,
+    description: `Map of question identifiers to questions. At least one question is required; at most ${SYSTEM_ONE_MAX_QUESTIONS} questions and ${kibibytes(SYSTEM_ONE_MAX_QUESTIONS_BYTES)} serialized are accepted.`,
+  };
+
+  const response = systemOneComponentSchema(systemOneResponseSchema, 'output', [
+    [systemOneEntrySchema, schemaRef('SystemOneEntry')],
+    [systemOneAnswerSchema, schemaRef('SystemOneAnswer')],
+    jsonValueRef,
+  ]);
+
+  return {
+    SystemOneEntry: entry,
+    SystemOneQuestion: question,
+    SystemOneAnswer: answer,
+    SystemOneRequest: request,
+    SystemOneResponse: response,
+  };
 }
 
 function jsonResponse(description: string, schema: JsonSchema = { type: 'object' }): JsonSchema {
@@ -504,172 +654,7 @@ function generateGatewayOpenApiDocument() {
           },
           additionalProperties: true,
         },
-        SystemOneEntry: {
-          description: 'JSON value used as System One state, instruction, or criterion.',
-          oneOf: [
-            { type: 'string' },
-            { type: 'object', additionalProperties: true },
-            { type: 'array', items: true },
-            { type: 'null' },
-          ],
-        },
-        SystemOneQuestion: {
-          description: 'One System One question definition.',
-          oneOf: [
-            {
-              type: 'object',
-              required: ['type'],
-              properties: {
-                type: { const: 'noul' },
-                instructions: schemaRef('SystemOneEntry'),
-                criteria: {
-                  oneOf: [
-                    { type: 'null' },
-                    {
-                      type: 'object',
-                      properties: {
-                        true: schemaRef('SystemOneEntry'),
-                        false: schemaRef('SystemOneEntry'),
-                      },
-                      additionalProperties: true,
-                    },
-                  ],
-                },
-              },
-              additionalProperties: true,
-            },
-            {
-              type: 'object',
-              required: ['type', 'criteria'],
-              properties: {
-                type: { const: 'choice' },
-                instructions: schemaRef('SystemOneEntry'),
-                criteria: {
-                  type: 'object',
-                  additionalProperties: schemaRef('SystemOneEntry'),
-                },
-              },
-              additionalProperties: true,
-            },
-            {
-              type: 'object',
-              required: ['type', 'criteria'],
-              properties: {
-                type: { const: 'score' },
-                instructions: schemaRef('SystemOneEntry'),
-                criteria: {
-                  type: 'array',
-                  minItems: 2,
-                  items: schemaRef('SystemOneEntry'),
-                },
-              },
-              additionalProperties: true,
-            },
-          ],
-        },
-        SystemOneAnswer: {
-          description: 'One answer returned for a System One question.',
-          oneOf: [
-            {
-              type: 'object',
-              required: ['type', 'noul'],
-              properties: {
-                type: { const: 'noul' },
-                noul: { type: 'number', minimum: 0, maximum: 1 },
-              },
-              additionalProperties: true,
-            },
-            {
-              type: 'object',
-              required: ['type', 'choice', 'confidence', 'probabilities'],
-              properties: {
-                type: { const: 'choice' },
-                choice: { type: 'string' },
-                confidence: { type: 'number', minimum: 0, maximum: 1 },
-                probabilities: {
-                  type: 'object',
-                  additionalProperties: { type: 'number', minimum: 0, maximum: 1 },
-                },
-              },
-              additionalProperties: true,
-            },
-            {
-              type: 'object',
-              required: ['type', 'score', 'confidence', 'probabilities', 'legend'],
-              properties: {
-                type: { const: 'score' },
-                score: { type: 'number', minimum: 0 },
-                confidence: { type: 'number', minimum: 0, maximum: 1 },
-                probabilities: {
-                  type: 'object',
-                  additionalProperties: { type: 'number', minimum: 0, maximum: 1 },
-                },
-                legend: {
-                  type: 'object',
-                  additionalProperties: schemaRef('SystemOneEntry'),
-                },
-              },
-              additionalProperties: true,
-            },
-          ],
-        },
-        SystemOneRequest: {
-          type: 'object',
-          required: ['state', 'questions'],
-          properties: {
-            model: {
-              type: 'string',
-              default: 'typesafe/jev-1.13',
-              description: 'System One model identifier. Defaults to `typesafe/jev-1.13`.',
-            },
-            state: {
-              ...schemaRef('SystemOneEntry'),
-              description:
-                'JSON value used as System One state. At most 128 KiB serialized is accepted.',
-            },
-            provider: {
-              type: 'object',
-              properties: {
-                data_collection: { type: 'string', enum: ['allow', 'deny'] },
-                zdr: { type: 'boolean' },
-              },
-              additionalProperties: true,
-            },
-            questions: {
-              type: 'object',
-              minProperties: 1,
-              maxProperties: 64,
-              description:
-                'Map of question identifiers to questions. At least one question is required; at most 64 questions and 128 KiB serialized are accepted.',
-              additionalProperties: schemaRef('SystemOneQuestion'),
-            },
-          },
-          additionalProperties: true,
-        },
-        SystemOneResponse: {
-          type: 'object',
-          required: ['id', 'model', 'answers', 'usage'],
-          properties: {
-            id: { type: 'string', minLength: 1 },
-            model: { type: 'string', minLength: 1 },
-            provider: { type: 'string' },
-            answers: {
-              type: 'object',
-              additionalProperties: schemaRef('SystemOneAnswer'),
-            },
-            usage: {
-              type: 'object',
-              required: ['input_tokens', 'output_tokens', 'cost'],
-              properties: {
-                input_tokens: { type: 'integer', minimum: 0 },
-                output_tokens: { type: 'integer', minimum: 0 },
-                cost: { type: 'number', minimum: 0 },
-              },
-              additionalProperties: true,
-            },
-          },
-          additionalProperties: true,
-        },
+        ...systemOneSchemas(),
         SystemOneError: {
           type: 'object',
           required: ['message', 'error_type'],

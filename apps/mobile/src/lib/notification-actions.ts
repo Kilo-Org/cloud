@@ -39,6 +39,7 @@ import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import * as Sentry from '@sentry/react-native';
 
+import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { getLanguageSnapshot, i18n } from '@/i18n';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { rememberNeedsInputReplyDraft } from '@/lib/needs-input-reply-draft';
@@ -84,7 +85,7 @@ function needsInputActionFor(actionId: NeedsInputActionId): Notifications.Notifi
       return {
         identifier: actionId,
         buttonTitle: i18n.t('common.approve'),
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       };
     }
     case NEEDS_INPUT_ACTION_IDS.reply: {
@@ -95,7 +96,7 @@ function needsInputActionFor(actionId: NeedsInputActionId): Notifications.Notifi
           submitButtonTitle: i18n.t('common.sendMessage'),
           placeholder: i18n.t('agentChat.questionCard.typeYourOwnAnswerPlaceholder'),
         },
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       };
     }
     case NEEDS_INPUT_ACTION_IDS.openPr: {
@@ -149,6 +150,11 @@ export type NeedsInputActionDeps = {
    * `notification-response-completion.ts`); called once the dispatch settles.
    */
   finishHandlingResponse?: (key: string) => void;
+  /**
+   * Defaults to the Android keyguard query (see `@/glanceable-android/live-update`);
+   * injectable so suites can exercise both lock states without native modules.
+   */
+  isDeviceLocked?: () => boolean;
 };
 
 /** The shape of the s4 entry point, kept as an annotation on the lazy load. */
@@ -275,6 +281,12 @@ async function dispatchNeedsInputResponse(
   switch (response.actionIdentifier) {
     case NEEDS_INPUT_ACTION_IDS.approve:
     case NEEDS_INPUT_ACTION_IDS.reply: {
+      // Answers must not run from a locked device: the OS authentication flag
+      // guards the tap, and this re-check guards a response that reaches the
+      // headless path while the keyguard is still up (or an older surface).
+      if ((deps.isDeviceLocked ?? isDeviceLocked)()) {
+        return true;
+      }
       if (!isRaiseData(data)) {
         // The actionable notification cannot act (no session behind it):
         // nothing is left to show.

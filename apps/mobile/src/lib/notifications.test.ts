@@ -327,7 +327,10 @@ beforeEach(() => {
   mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
   mocks.requestPermissionsAsync.mockResolvedValue({ status: 'denied' });
   mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'expo-token' });
-  mocks.requireOptionalNativeModule.mockReturnValue({ isAgentProgressAllowed: () => true });
+  mocks.requireOptionalNativeModule.mockReturnValue({
+    isAgentProgressAllowed: () => true,
+    isDeviceLocked: () => false,
+  });
   mocks.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.languageResolved = 'en';
   mocks.lastResponse = null;

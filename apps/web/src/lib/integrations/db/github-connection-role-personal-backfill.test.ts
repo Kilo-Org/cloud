@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import {
   github_app_installations,
   kilocode_users,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -490,6 +491,99 @@ describe('personal GitHub installation role backfill', () => {
       .insert(platform_integrations)
       .values(
         personalIntegration('890018', {
+          github_installation_id: canonical.id,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test.each([
+    ['a suspended peer', { integration_status: 'suspended' as const }],
+    [
+      'an auth-invalid peer',
+      { auth_invalid_at: new Date('2026-01-01T00:00:00.000Z').toISOString() },
+    ],
+    [
+      'a locally disconnected peer',
+      { github_disconnected_at: new Date('2026-01-01T00:00:00.000Z').toISOString() },
+    ],
+  ])('keeps an already assigned workflow role alongside %s', async (_label, peerOverrides) => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890019'))
+      .returning();
+    const organization = await createTestOrganization(
+      'Role backfill unhealthy agent-only peer',
+      otherUserId,
+      0
+    );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890019',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      github_installation_id: canonical.id,
+      github_connection_role: 'agent_only',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+      ...peerOverrides,
+    });
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890019', {
+          github_installation_id: canonical.id,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(row.id)).toBe('workflow');
+  });
+
+  test('keeps an already assigned workflow role alongside a peer owned by a soft-deleted organization', async () => {
+    const [canonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890020'))
+      .returning();
+    const organization = await createTestOrganization(
+      'Role backfill deleted organization peer',
+      otherUserId,
+      0
+    );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890020',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      github_installation_id: canonical.id,
+      github_connection_role: 'agent_only',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date('2026-01-01T00:00:00.000Z').toISOString() })
+      .where(eq(organizations.id, organization.id));
+    const [row] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890020', {
           github_installation_id: canonical.id,
           github_connection_role: 'workflow',
         })

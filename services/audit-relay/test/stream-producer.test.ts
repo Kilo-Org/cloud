@@ -2,12 +2,15 @@ import {
   AUDIT_QUEUES,
   AUDIT_SHARD_COUNT,
   CREDENTIAL_ISSUANCE_QUEUES,
+  CREDENTIAL_ISSUANCE_TYPE,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
   auditDeadLetterQueue,
   auditStreamName,
+  credentialIssuanceSource,
+  credentialIssuanceStream,
   internalReadProxyAuditSource,
   utsSource,
   type AuditBatch,
@@ -182,4 +185,109 @@ describe('UTS audit stream producer contracts', () => {
       );
     }
   });
+});
+
+describe('credential-issuance stream producer contracts', () => {
+  type Environment = 'development' | 'production';
+  type ReceiptProducer = 'web' | 'uts';
+  const environments: Environment[] = ['development', 'production'];
+  const producers: ReceiptProducer[] = ['web', 'uts'];
+  for (const environment of environments) {
+    for (const producer of producers) {
+      const queue = CREDENTIAL_ISSUANCE_QUEUES[environment][producer];
+
+      function receiptEvent(): AuditEvent {
+        const attributes =
+          producer === 'web'
+            ? {
+                producer: 'web' as const,
+                route: 'nextauth_session' as const,
+                version: 'dpl_CredentialReceiptTest',
+                family: 'legacy' as const,
+                kind: 'browser_session' as const,
+                flow: 'sign_in' as const,
+                change: 'created' as const,
+              }
+            : {
+                producer: 'uts' as const,
+                route: 'device_token' as const,
+                version: crypto.randomUUID(),
+                family: 'uts' as const,
+                kind: 'refresh' as const,
+                flow: 'device_code' as const,
+                change: 'created' as const,
+              };
+        return {
+          specversion: '1.0',
+          id: crypto.randomUUID(),
+          source: credentialIssuanceSource(environment),
+          type: CREDENTIAL_ISSUANCE_TYPE,
+          time: '2026-12-10T00:00:00.000Z',
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 1,
+            outcome: 'success',
+            actor: { kind: 'system', id: producer },
+            attributes,
+          },
+        };
+      }
+
+      const canonicalStream = credentialIssuanceStream(environment, producer);
+      const validBatch: AuditBatch = {
+        schemaVersion: 1,
+        stream: canonicalStream,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [receiptEvent()],
+      };
+      const otherProducer: ReceiptProducer = producer === 'web' ? 'uts' : 'web';
+      const otherEnvironment: Environment =
+        environment === 'production' ? 'development' : 'production';
+
+      it.each([
+        ['primary', queue],
+        ['dead-letter', auditDeadLetterQueue(queue)],
+      ])(
+        `accepts exact ${producer}/${environment} credential-issuance streams on %s queues`,
+        (_, targetQueue) => {
+          expect(streamRefusal(validBatch, targetQueue, environment)).toBeNull();
+        }
+      );
+
+      it.each([
+        ['primary', queue],
+        ['dead-letter', auditDeadLetterQueue(queue)],
+      ])(
+        `refuses non-exact ${producer}/${environment} credential-issuance streams on %s queues`,
+        (_, targetQueue) => {
+          for (const stream of [
+            credentialIssuanceStream(environment, otherProducer),
+            credentialIssuanceStream(otherEnvironment, producer),
+            `${canonicalStream}:extra`,
+            `${canonicalStream}-v2`,
+            auditStreamName(environment, 0),
+            `sts:${environment}:bundle:web`,
+          ]) {
+            expect(streamRefusal({ ...validBatch, stream }, targetQueue, environment)).toBe(
+              'stream_not_allowed'
+            );
+          }
+        }
+      );
+
+      it.each([
+        ['primary', queue],
+        ['dead-letter', auditDeadLetterQueue(queue)],
+      ])(
+        `refuses cross-environment ${producer}/${environment} deliveries on %s queues`,
+        (_, targetQueue) => {
+          expect(streamRefusal(validBatch, targetQueue, otherEnvironment)).toBe(
+            'environment_mismatch'
+          );
+        }
+      );
+    }
+  }
 });

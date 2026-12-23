@@ -15,9 +15,11 @@ import {
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
-import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
-  assertAuthorityVersionFence,
+  serviceAccountDelegationAdmitted,
+  type ServiceAccountMembership,
+} from '../subjects/service-account';
+import {
   authorityAnswerFenced,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
@@ -28,6 +30,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
+  subjectHoldState,
 } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -239,22 +242,18 @@ export async function refreshThirdParty(
   input: ThirdPartyRefreshInput,
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
-  if (grant && grant.orgId !== null) {
-    // The version fence reads under the shared subject lock, as every refresh store does: a
-    // membership removal holds that lock exclusively, so it either committed before the fence
-    // read or waits for this transaction. The try form never queues behind the removal while
-    // holding the family row lock the removal needs; it refuses retryable instead.
-    if (!(await tryLockSubjectShared(tx, grant.accountId))) orgAuthorityUnavailable();
-    await assertAuthorityVersionFence(
-      tx,
-      grant.accountId,
-      authority === null || authority.kind === 'unavailable'
+  if (grant) {
+    const version =
+      grant.orgId === null || authority === null || authority.kind === 'unavailable'
         ? undefined
-        : authority.authorityVersion
-    );
+        : authority.authorityVersion;
+    const hold = await subjectHoldState(tx, grant.accountId, version);
+    if (hold === 'temporary' || hold === 'fenced') orgAuthorityUnavailable();
+    if (hold === 'held') return { outcome: 'invalid_grant', feedEntries: [] };
   }
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
@@ -325,7 +324,7 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   const role = orgAuthorityRole(authority);
-  if (grant.serviceAccountId !== null && role !== 'owner' && role !== 'admin') {
+  if (!(await serviceAccountDelegationAdmitted(tx, grant.serviceAccountId, role, serviceAccount))) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   const chosen = selectTokenScopes(grant.scopes, input, role);

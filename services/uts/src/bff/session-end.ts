@@ -36,6 +36,8 @@ import {
   liveFeedEntryPredicate,
 } from '../revocation/store';
 
+import type { OrgAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -169,7 +171,11 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
   };
 }
 
-export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
+export async function endAllWebSessions(
+  tx: UtsDb,
+  input: HandleInput,
+  sessionSso?: OrgAuthority | null
+): Promise<EndAllResult> {
   const { handleHash, assertion } = input;
   const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
     tx,
@@ -181,6 +187,13 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
+    if (
+      !originalConnectionLive(sessionSso, {
+        connection: named.ssoConnectionId,
+        organization: named.ssoOrganizationId,
+      })
+    )
+      return { outcome: 'invalid_session' };
     const activeSessions = await tx
       .select({ id: browserSessions.id })
       .from(browserSessions)
@@ -690,7 +703,8 @@ export async function replaceIssuerBrowserSession(
 
 export async function revokeWebDevice(
   tx: UtsDb,
-  input: HandleInput & { sid: string }
+  input: HandleInput & { sid: string },
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
   const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
@@ -702,6 +716,13 @@ export async function revokeWebDevice(
   if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: caller.ssoConnectionId,
+      organization: caller.ssoOrganizationId,
+    })
+  )
+    return { outcome: 'invalid_session' };
   const grantsMatch = and(
     eq(refreshGrants.accountId, caller.accountId),
     or(

@@ -351,6 +351,9 @@ describe('DeleteAccountDialog', () => {
   it('completes the development two-step flow and signs out after success', async () => {
     if (!mounted) throw new Error('dialog was not mounted');
     const restoreNodeEnv = jest.replaceProperty(process.env, 'NODE_ENV', 'development');
+    const revocation = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ revoked: false }));
     try {
       clickButton(mounted.container, 'Delete account');
       const dialog = mounted.container.querySelector('[role="dialog"]');
@@ -372,6 +375,7 @@ describe('DeleteAccountDialog', () => {
       );
       expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/users/sign_in' });
     } finally {
+      revocation.mockRestore();
       restoreNodeEnv.restore();
     }
   });

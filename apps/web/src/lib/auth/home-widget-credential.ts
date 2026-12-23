@@ -104,29 +104,21 @@ async function assertCurrentPrincipal(
     'widgetUserId' | 'apiTokenPepper' | 'deviceSessionId' | 'organizationId'
   >
 ): Promise<void> {
-  const principalPromise = loadWidgetPrincipal(claims);
-  if (claims.organizationId !== null) {
-    // The same effective-membership rule the minting context and UTS use: a role inherited from
-    // a live parent organization reads here exactly as it read when the credential was minted.
-    // The principal lookup and both live policy reads are independent, so overlap them.
-    const [principal, memberships, policy] = await Promise.all([
-      principalPromise,
-      loadEffectiveMembershipRows(claims.widgetUserId, claims.organizationId),
-      // Widget receipt answers to the live organization SSO policy, not only
-      // the SSO method the credential was minted under.
-      resolveEffectiveOrganizationSsoPolicy(claims.organizationId),
-    ]);
-    assertActivePrincipal(principal, claims);
-    if (memberships.length === 0) unauthorized();
-    if (policy.status !== 'not_required') unauthorized();
-    return;
-  }
-  const principal = await principalPromise;
+  const [principal, organization] = await Promise.all([
+    loadWidgetPrincipal(claims),
+    claims.organizationId === null
+      ? null
+      : Promise.all([
+          loadEffectiveMembershipRows(claims.widgetUserId, claims.organizationId),
+          resolveEffectiveOrganizationSsoPolicy(claims.organizationId),
+        ]),
+  ]);
   assertActivePrincipal(principal, claims);
-  // A personal legacy credential carries no SSO provenance, so it answers
-  // to the account domain's live sign-in eligibility exactly as a device
-  // session renewal does: a domain that became SSO-required (or blocked)
-  // after minting refuses it.
+  if (organization !== null) {
+    const [memberships, policy] = organization;
+    if (memberships.length === 0 || policy.status !== 'not_required') unauthorized();
+  }
+  // Legacy credentials carry no SSO provenance, even for an organization.
   const eligibility = await checkDomainSignInEligibility(principal.google_user_email, {
     knownExistingUser: { google_user_email: principal.google_user_email },
   });

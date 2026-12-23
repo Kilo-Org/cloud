@@ -192,9 +192,30 @@ export function coalescedRowPruneAt(earliest: number): number {
   return Math.ceil(earliest / DEPLOY_TOKEN_PRUNE_INTERVAL_MS) * DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
 }
 
+/** The effective groups and zones for a named script, or the base grant for an unscoped mint. */
+function deployTokenScope(grant: CloudflareDeployGrant, script: string | undefined) {
+  const { permissionGroupsByScript, zonesByScript } = grant;
+  const groupIds =
+    script !== undefined &&
+    permissionGroupsByScript !== undefined &&
+    Object.hasOwn(permissionGroupsByScript, script)
+      ? permissionGroupsByScript[script]
+      : undefined;
+  const groups =
+    groupIds === undefined
+      ? grant.permissionGroups
+      : grant.permissionGroups.filter(group => groupIds.includes(group.id));
+  const zones = !groups.some(group => group.scope === 'zone')
+    ? []
+    : script !== undefined && zonesByScript !== undefined && Object.hasOwn(zonesByScript, script)
+      ? zonesByScript[script]
+      : grant.zones;
+  return { groups, zones };
+}
+
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
- * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
+ * zone-scoped groups on each effective zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
  * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
  * and the account policy omits Workers Scripts Write.
  */
@@ -204,21 +225,9 @@ export function deployTokenPolicies(
   options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins; script?: string }
 ): CloudflareTokenPolicy[] {
   const { scriptTags, pins, script } = options;
-  // Per-script narrowing: a mint naming a script the grant narrows carries only the base
-  // groups that script lists; every other mint (no script, unlisted script, no narrowing
-  // map) keeps the base set unchanged.
-  const narrowed =
-    script !== undefined &&
-    grant.permissionGroupsByScript !== undefined &&
-    Object.hasOwn(grant.permissionGroupsByScript, script)
-      ? grant.permissionGroupsByScript[script]
-      : undefined;
-  const effectiveGroups =
-    narrowed === undefined
-      ? grant.permissionGroups
-      : grant.permissionGroups.filter(group => narrowed.includes(group.id));
+  const { groups, zones } = deployTokenScope(grant, script);
   const policies: CloudflareTokenPolicy[] = [];
-  const account = effectiveGroups.filter(
+  const account = groups.filter(
     group =>
       group.scope === 'account' &&
       (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
@@ -241,13 +250,13 @@ export function deployTokenPolicies(
       },
     });
   }
-  const zone = effectiveGroups.filter(group => group.scope === 'zone');
+  const zone = groups.filter(group => group.scope === 'zone');
   if (zone.length > 0) {
     policies.push({
       effect: 'allow',
       permission_groups: zone.map(group => ({ id: group.id })),
       resources: Object.fromEntries(
-        grant.zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
+        zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
       ),
     });
   }
@@ -713,6 +722,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         retryAfterSeconds: retryAfterSeconds(entryHoldUntil - callStartedAt),
       };
     }
+    const { zones } = deployTokenScope(grant, script);
     const forbidden = grant.permissionGroups
       .map(group => group.id)
       .filter(id => pins.forbiddenGroupIds.includes(id));
@@ -729,6 +739,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         )
         .map(group => group.id),
       ...grant.zones.filter(zone => !pins.allowedZones[this.#config.environment].includes(zone)),
+      ...zones.filter(zone => !grant.zones.includes(zone)),
     ];
     if (forbidden.length > 0 || outside.length > 0) {
       // The loader refuses such a grant; this holds even for a grant that did not pass it.
@@ -806,7 +817,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           intendedRoutesByScript: routesByScript === null ? null : JSON.stringify(routesByScript),
           grantFingerprint,
           policyIdentityDigest: computedPolicyIdentityDigest,
-          zones: JSON.stringify(grant.zones),
+          zones: JSON.stringify(zones),
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
@@ -837,7 +848,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           slot,
           caller,
           grant,
-          { script, selectedTags },
+          { script, selectedTags, zones },
           accountId,
           deadline
         );
@@ -866,7 +877,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     slot: number,
     caller: DeployTokenAuditCaller,
     grant: CloudflareDeployGrant,
-    scope: { script?: string; selectedTags?: readonly string[] },
+    scope: { script?: string; selectedTags?: readonly string[]; zones: string[] },
     accountId: string,
     deadline: number
   ): Promise<{ result: DeployTokenMintResult; retryDelayMs: number | null }> {
@@ -1012,7 +1023,7 @@ export class DeployTokenDO extends DurableObject<Env> {
               scope.selectedTags === undefined
                 ? grant.permissionGroups.map(group => group.id)
                 : policies.flatMap(policy => policy.permission_groups.map(group => group.id)),
-            zones: grant.zones,
+            zones: scope.zones,
             intendedScripts: grant.intendedScripts,
             ...(scope.script === undefined ? {} : { script: scope.script }),
           })

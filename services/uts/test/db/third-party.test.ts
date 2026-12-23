@@ -3754,6 +3754,146 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     );
     expect(await outbox.prune(100)).toBeGreaterThanOrEqual(1);
   });
+
+  it('refuses service-account delegated code issue, exchange, and refresh after the approver is demoted or the service account loses standing', async () => {
+    const adminId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const clientId = await client(false, [
+      UTS_GRANT_TYPES.authorizationCode,
+      UTS_GRANT_TYPES.refreshToken,
+    ]);
+    authorityFixture.member(adminId, orgId, 'admin');
+    authorityFixture.member(serviceAccountId, orgId, 'member');
+    const redirectUri = 'https://client.example.com/callback';
+    const consentId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+         VALUES ($1, $2, $3, '{kilo-gateway:inference}', $4, $5)
+         RETURNING id`,
+        [
+          adminId,
+          clientId,
+          orgId,
+          await insertGatePass(owner, adminId, 'third_party_approve'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+
+    // 1. Issue as admin, demote to member before exchange -> invalid_grant with no family row.
+    const demotedCode = token();
+    const demotedChallenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: demotedChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+
+    authorityFixture.member(adminId, orgId, 'member');
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        clientId,
+        redirectUri,
+        codeChallenge: demotedChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_grant_families WHERE consent_id = $1', [
+          consentId,
+        ])
+      ).rowCount
+    ).toBe(0);
+
+    // 2. Issue while demoted -> access_denied.
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(token()),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: sha256(token()).toString('base64url'),
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'access_denied' });
+
+    // 3. Restore admin, exchange to create family, then remove service account -> refresh refuses.
+    authorityFixture.member(adminId, orgId, 'admin');
+    const liveCode = token();
+    const liveChallenge = sha256(token()).toString('base64url');
+    const refreshToken = token();
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(liveCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: liveChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(liveCode),
+        clientId,
+        redirectUri,
+        codeChallenge: liveChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', subjectId: serviceAccountId });
+
+    authorityFixture.removeMember(serviceAccountId, orgId);
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
+  });
 });
 
 describe('relying-party sessions of an issuer browser session', () => {

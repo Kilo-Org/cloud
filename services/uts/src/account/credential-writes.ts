@@ -28,6 +28,7 @@ import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
 import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
+import { serviceAccountUnblocked } from '../subjects/service-account';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -282,7 +283,8 @@ export async function createBotKey(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -317,6 +319,12 @@ export async function createBotKey(
     return { outcome: 'gate_required' };
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  if (input.botUserId !== undefined && input.botUserId !== null) {
+    await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+    if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+      return { outcome: 'bot_user_not_found' };
+    }
+  }
   await tx.execute(
     sql`select ${advisoryLockSql('orgBotKeys', sql`${orgId}::uuid::text`, 'exclusive')}`
   );
@@ -579,7 +587,8 @@ export async function createOidcPolicy(
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
   authorityVersion?: number,
-  botMembershipOk = true
+  botMembershipOk = true,
+  botAuthorityVersion?: number
 ): Promise<CreateOidcPolicyResult> {
   const { accountId, orgId } = input;
   await lockOrganizationAuthorityShared(tx, orgId);
@@ -613,6 +622,10 @@ export async function createOidcPolicy(
     return { outcome: 'gate_required' };
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
+  await assertMembershipAuthorityFence(tx, input.botUserId, botAuthorityVersion);
+  if (!(await serviceAccountUnblocked(tx, input.botUserId))) {
+    return { outcome: 'bot_user_not_found' };
+  }
   const prepared = prepareOidcTrustPolicyInput({
     orgId,
     botUserId: input.botUserId,

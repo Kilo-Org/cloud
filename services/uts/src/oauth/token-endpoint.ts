@@ -105,11 +105,15 @@ export type DeviceGrantState =
   | { status: 'served'; grant: DeviceCodeGrant }
   | { status: 'off' | 'misconfigured' | 'unavailable' };
 
-/** The token endpoint of `kilo-web`, which the BFF slice provides. */
+/**
+ * The token endpoint of `kilo-web`, which the BFF slice provides. It calls `authenticated` once
+ * the client assertion verified.
+ */
 export type WebClientGrant = (
   request: Request,
   grantType: string,
-  params: Params
+  params: Params,
+  authenticated: () => void
 ) => Promise<Response | null>;
 
 /** The home-widget exchange, which src/home-widget/exchange.ts provides. */
@@ -1209,6 +1213,12 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       'Retry-After': String(reservation.retryAfterSeconds),
     });
   }
+  // The slot bounds anonymous callers only: Web and the STS brokers forward many users' requests
+  // from one address, so one user's refused grant must never refuse the others.
+  let callerAuthenticated = false;
+  const onCallerAuthenticated = () => {
+    callerAuthenticated = true;
+  };
   let response: Response;
   try {
     const mixed = mixedClientAttestation(request, form.params);
@@ -1229,7 +1239,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       mixed ??
       (isWorkloadClientCredentials || !hasClientAssertion
         ? null
-        : await deps.webClient(request, grantType.value, form.params));
+        : await deps.webClient(request, grantType.value, form.params, onCallerAuthenticated));
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
@@ -1308,6 +1318,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             response = await handleTokenExchange(request, form.params, {
               ...deps,
               exchange: deps.exchange,
+              onCallerAuthenticated,
               ...(deps.workloadOidcExchange !== undefined
                 ? { workloadOidcExchange: deps.workloadOidcExchange }
                 : {}),
@@ -1336,7 +1347,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
   // DPoP nonce challenge release it and never spend the writer's refusal window. Every other 4xx
   // keeps it, including refusals a grant statement already ran for (`access_denied` from an
-  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
+  // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`). An
+  // authenticated caller's refusal releases it too, except `invalid_client`: a replayed client
+  // assertion verifies but does not authenticate.
   let refusal = false;
   if (response.status >= 400 && response.status < 500) {
     const error = await response
@@ -1346,7 +1359,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
       )
       .catch(() => undefined);
-    refusal = tokenErrorKeepsRefusalSlot(response.status, error);
+    refusal =
+      tokenErrorKeepsRefusalSlot(response.status, error) &&
+      (!callerAuthenticated || error === 'invalid_client');
   }
   if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
   return response;

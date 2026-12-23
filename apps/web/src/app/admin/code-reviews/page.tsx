@@ -323,6 +323,14 @@ export default function CodeReviewsPage() {
           </p>
         </div>
 
+        {dashboardQuery.error && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
+            <p className="text-sm text-red-800">
+              Error loading dashboard data: {dashboardQuery.error.message || 'Unknown error'}
+            </p>
+          </div>
+        )}
+
         {/* Current Queue Health — live snapshot, not affected by the date range below */}
         <section className="bg-background flex flex-col gap-4 rounded-lg border p-4">
           <div>
@@ -350,12 +358,6 @@ export default function CodeReviewsPage() {
           {isQueueHealthLoading ? (
             <div className="flex items-center justify-center py-12">
               <div className="text-muted-foreground">Loading queue health...</div>
-            </div>
-          ) : dashboardQuery.error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <p className="text-sm text-red-800">
-                Error loading queue health: {dashboardQuery.error.message}
-              </p>
             </div>
           ) : (
             queueHealthData && <CodeReviewQueueHealthSummary data={queueHealthData} />
@@ -539,15 +541,6 @@ export default function CodeReviewsPage() {
               {errorData && (
                 <CodeReviewErrorAnalysis data={errorData} filterParams={filterParams} />
               )}
-            </div>
-          )}
-
-          {/* Historical Error State */}
-          {dashboardQuery.error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4">
-              <p className="text-sm text-red-800">
-                Error loading data: {dashboardQuery.error.message || 'Unknown error'}
-              </p>
             </div>
           )}
         </section>

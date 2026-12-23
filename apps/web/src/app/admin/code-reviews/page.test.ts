@@ -24,10 +24,10 @@ const mockDashboardData = {
 
 const mockDashboardRefetch = jest.fn<() => Promise<void>>(() => Promise.resolve());
 const mockDashboardHook = jest.fn((_params: unknown) => ({
-  data: mockDashboardData,
+  data: mockDashboardData as typeof mockDashboardData | undefined,
   isLoading: false,
   isFetching: false,
-  error: null,
+  error: null as Error | null,
   refetch: mockDashboardRefetch,
 }));
 
@@ -290,5 +290,21 @@ describe('CodeReviewsPage dashboard query', () => {
     expect(mockDashboardRefetch).toHaveBeenCalledTimes(1);
     expect(mockIndividualRefetch).not.toHaveBeenCalled();
     expectOnlyDashboardHookUsed();
+  });
+
+  it('renders a single shared dashboard error instead of attributing it to one section', () => {
+    mockDashboardHook.mockImplementationOnce(() => ({
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      error: new Error('dashboard failed'),
+      refetch: mockDashboardRefetch,
+    }));
+
+    render();
+
+    expect(container.textContent).toContain('Error loading dashboard data: dashboard failed');
+    expect(container.textContent).not.toContain('Error loading queue health');
+    expect(container.textContent?.match(/Error loading dashboard data:/g)).toHaveLength(1);
   });
 });

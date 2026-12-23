@@ -145,7 +145,7 @@ describe('adminCodeReviewsRouter', () => {
       reviewValues({
         owner: personalOwner,
         status: 'pending',
-        createdAt: timestamp(840),
+        createdAt: minutesAgo(120),
       }),
       reviewValues({
         owner: personalOwner,
@@ -1069,7 +1069,10 @@ describe('adminCodeReviewsRouter', () => {
       const { oldestPendingAgeSeconds: actualOldestAge, ...actualQueueHealth } =
         dashboard.queueHealth;
       expect(actualQueueHealth).toEqual(expectedQueueHealth);
-      expect(actualOldestAge).toBeCloseTo(expectedOldestAge, 0);
+      // Both procedures evaluate now() during separate concurrent queries, so
+      // allow for scheduling jitter under CI load.
+      expect(actualOldestAge).toBeGreaterThanOrEqual(0);
+      expect(Math.abs(actualOldestAge - expectedOldestAge)).toBeLessThan(60);
       expect(dashboard.overview).toEqual(overview);
       expect(sortRows(dashboard.daily, row => row.day)).toEqual(sortRows(daily, row => row.day));
       expect(sortRows(dashboard.performance, row => row.day)).toEqual(

@@ -763,7 +763,7 @@ async function getErrorAnalysisData(input: FilterInput) {
     top_details AS (
       SELECT error_type, category, error_count, first_occurrence, last_occurrence
       FROM grouped
-      ORDER BY error_count DESC
+      ORDER BY error_count DESC, error_type ASC, category ASC
       LIMIT 50
     )
     SELECT
@@ -1294,9 +1294,10 @@ export const adminCodeReviewsRouter = createTRPCRouter({
             .groupBy(errorCategory)
             .orderBy(desc(sql`COUNT(*)`));
 
+    const errorTypeExpr = sql<string>`COALESCE(SUBSTRING(${errorMessageColumn} FROM 1 FOR 200), 'Unknown Error')`;
     const rawQuery = db
       .select({
-        error_type: sql<string>`COALESCE(SUBSTRING(${errorMessageColumn} FROM 1 FOR 200), 'Unknown Error')`,
+        error_type: errorTypeExpr,
         category: errorCategory,
         count: sql<number>`COUNT(*)`,
         first_occurrence: sql<string>`MIN(${createdAt})::text`,
@@ -1313,12 +1314,12 @@ export const adminCodeReviewsRouter = createTRPCRouter({
             )
             .where(and(...conditions))
             .groupBy(sql`SUBSTRING(${errorMessageColumn} FROM 1 FOR 200)`, errorCategory)
-            .orderBy(desc(sql`COUNT(*)`))
+            .orderBy(desc(sql`COUNT(*)`), errorTypeExpr, errorCategory)
             .limit(50)
         : await rawQuery
             .where(and(...conditions))
             .groupBy(sql`SUBSTRING(${errorMessageColumn} FROM 1 FOR 200)`, errorCategory)
-            .orderBy(desc(sql`COUNT(*)`))
+            .orderBy(desc(sql`COUNT(*)`), errorTypeExpr, errorCategory)
             .limit(50);
 
     return {

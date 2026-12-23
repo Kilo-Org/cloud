@@ -259,6 +259,29 @@ describe('RoleTestingProvider', () => {
     expect(latest.assumedRole).toBeNull();
   });
 
+  it('does not re-render consumers when the provider updates with unchanged exposed state', () => {
+    let renderCount = 0;
+    function CountingProbe() {
+      renderCount += 1;
+      latest = mod.useRoleTesting();
+      return createElement('output', null, latest.assumedRole ?? 'null');
+    }
+    const stableChild = createElement(CountingProbe);
+    const rerenderProvider = () =>
+      act(() => root.render(createElement(mod.RoleTestingProvider, null, stableChild)));
+
+    rerenderProvider();
+    expect(renderCount).toBe(1);
+
+    // Navigation/query updates rerender the root provider with the same exposed values.
+    rerenderProvider();
+    expect(renderCount).toBe(1);
+
+    act(() => latest.setAssumedRole('member'));
+    expect(renderCount).toBe(2);
+    expect(latest.assumedRole).toBe('member');
+  });
+
   it.each(['', null])('returns a null organization id for pathname %p', pathname => {
     mockPathname = pathname;
     act(() => root.render(createElement(OrgIdProbe)));

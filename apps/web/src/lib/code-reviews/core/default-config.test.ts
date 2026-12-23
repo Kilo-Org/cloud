@@ -1,3 +1,4 @@
+import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { createDefaultCodeReviewConfig } from './default-config';
 
 describe('createDefaultCodeReviewConfig', () => {
@@ -5,5 +6,12 @@ describe('createDefaultCodeReviewConfig', () => {
     expect(createDefaultCodeReviewConfig({ reviewAnalyticsEnabled: true })).toMatchObject({
       review_analytics_enabled: true,
     });
+  });
+
+  it('uses the canonical default model and includes all canonical defaults', () => {
+    const config = createDefaultCodeReviewConfig();
+    expect(config.model_slug).toBe(PRIMARY_DEFAULT_MODEL);
+    expect(config.review_analytics_enabled).toBe(false);
+    expect(config.review_guideline_source_repositories).toEqual([]);
   });
 });

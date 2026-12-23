@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import { CloudAgentProvider } from '@/components/cloud-agent-next/CloudAgentProvider';
-import { CloudSidebarLayout } from '@/components/cloud-agent-next/CloudSidebarLayout';
+import { CloudSidebar, CloudSidebarLayout } from '@/components/cloud-agent-next/CloudSidebarLayout';
 import { PrefetchedCloudSidebar } from '@/components/cloud-agent-next/server/PrefetchedCloudSidebar';
 import { readSidebarPreferences } from '@/components/cloud-agent-next/server/read-sidebar-preferences';
 import { sidebarUpdatedSince } from '@/components/cloud-agent-next/hooks/sidebar-queries';
@@ -24,24 +24,29 @@ export default async function OrgCloudAgentLayout({
       userId={user.id}
       organizationId={organizationId}
     >
-      {/* Empty, not a loading message: the page streams in complete. */}
-      <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
-        <PrefetchedCloudSidebar
-          userId={user.id}
-          organizationId={organizationId}
-          updatedSince={updatedSince}
-          preferences={preferences}
-        >
-          <CloudSidebarLayout
-            currentUserId={user.id}
+      <CloudSidebarLayout
+        currentUserId={user.id}
+        organizationId={organizationId}
+        sidebarUpdatedSince={updatedSince}
+        sidebarPreferences={preferences}
+        sidebar={
+          <PrefetchedCloudSidebar
+            userId={user.id}
             organizationId={organizationId}
-            sidebarUpdatedSince={updatedSince}
-            sidebarPreferences={preferences}
+            updatedSince={updatedSince}
+            preferences={preferences}
           >
-            <Suspense fallback={<div className="h-full w-full" />}>{children}</Suspense>
-          </CloudSidebarLayout>
-        </PrefetchedCloudSidebar>
-      </Suspense>
+            <CloudSidebar
+              currentUserId={user.id}
+              organizationId={organizationId}
+              sidebarUpdatedSince={updatedSince}
+              sidebarPreferences={preferences}
+            />
+          </PrefetchedCloudSidebar>
+        }
+      >
+        <Suspense fallback={<div className="h-full w-full" />}>{children}</Suspense>
+      </CloudSidebarLayout>
     </CloudAgentProvider>
   );
 }

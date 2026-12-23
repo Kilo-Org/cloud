@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  Suspense,
   createContext,
   startTransition,
   useCallback,
@@ -9,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -167,7 +169,7 @@ type SidebarLayoutContextValue = WorktreeChatTabs & {
   ) => boolean;
 };
 
-const SidebarLayoutContext = createContext<SidebarLayoutContextValue>({
+const DEFAULT_SIDEBAR_LAYOUT_CONTEXT: SidebarLayoutContextValue = {
   currentSessionId: null,
   selectedWorktreeId: null,
   worktreeChats: [],
@@ -184,7 +186,53 @@ const SidebarLayoutContext = createContext<SidebarLayoutContextValue>({
   discardLocalChat: () => {},
   toggleMobileSidebar: () => {},
   createWorktreeChat: () => false,
-});
+};
+
+const SidebarLayoutContext = createContext<SidebarLayoutContextValue>(
+  DEFAULT_SIDEBAR_LAYOUT_CONTEXT
+);
+
+type SetSidebarLayoutContext = (context: SidebarLayoutContextValue) => void;
+
+type SidebarLayoutStore = {
+  getSnapshot: () => SidebarLayoutContextValue;
+  getServerSnapshot: () => SidebarLayoutContextValue;
+  subscribe: (listener: () => void) => () => void;
+  set: SetSidebarLayoutContext;
+};
+
+function createSidebarLayoutStore(): SidebarLayoutStore {
+  let snapshot = DEFAULT_SIDEBAR_LAYOUT_CONTEXT;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    getServerSnapshot: () => DEFAULT_SIDEBAR_LAYOUT_CONTEXT,
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: context => {
+      if (context === snapshot) return;
+      snapshot = context;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const SetSidebarLayoutContextContext = createContext<SetSidebarLayoutContext>(() => {});
+
+function SidebarLayoutContextProvider({
+  store,
+  children,
+}: {
+  store: SidebarLayoutStore;
+  children: ReactNode;
+}) {
+  const context = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
+  return <SidebarLayoutContext.Provider value={context}>{children}</SidebarLayoutContext.Provider>;
+}
 
 export function useSidebarToggle() {
   return useContext(SidebarLayoutContext);
@@ -199,18 +247,34 @@ export function useWorktreeChatTabs(): WorktreeChatTabs {
   return useContext(SidebarLayoutContext);
 }
 
-type CloudSidebarLayoutProps = {
+type CloudSidebarProps = {
   currentUserId: string;
   organizationId?: string;
   /** Computed on the server, so the sidebar list matches its server prefetch. */
   sidebarUpdatedSince?: string;
   /** Read by the server from the cookie, so the first render uses the saved choices. */
   sidebarPreferences?: SidebarPreferences | null;
+};
+
+type CloudSidebarLayoutProps = CloudSidebarProps & {
   children: ReactNode;
+  /**
+   * The sidebar subtree. Layouts pass their own `<PrefetchedCloudSidebar>`
+   * boundary here so the prefetch can suspend without holding back `children`.
+   */
+  sidebar?: ReactNode;
 };
 
 export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
-  const { currentUserId, organizationId } = props;
+  const {
+    currentUserId,
+    organizationId,
+    sidebarUpdatedSince,
+    sidebarPreferences,
+    sidebar,
+    children,
+  } = props;
+  const [sidebarStore] = useState(createSidebarLayoutStore);
   const router = useRouter();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
@@ -267,18 +331,34 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
       onAdopted={followServerSession}
       onDiscard={releaseDiscardedUploads}
     >
-      <CloudSidebarLayoutContent {...props} />
+      <SetSidebarLayoutContextContext.Provider value={sidebarStore.set}>
+        <div className="flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
+          {/* Keep the sidebar prefetch in its own boundary so child routes stream while it is pending. */}
+          <Suspense fallback={<div className="relative hidden w-80 shrink-0 border-r lg:block" />}>
+            {sidebar ?? (
+              <CloudSidebar
+                currentUserId={currentUserId}
+                organizationId={organizationId}
+                sidebarUpdatedSince={sidebarUpdatedSince}
+                sidebarPreferences={sidebarPreferences}
+              />
+            )}
+          </Suspense>
+          <SidebarLayoutContextProvider store={sidebarStore}>
+            <div className="h-full min-w-0 flex-1 overflow-hidden">{children}</div>
+          </SidebarLayoutContextProvider>
+        </div>
+      </SetSidebarLayoutContextContext.Provider>
     </LocalSessionsProvider>
   );
 }
 
-function CloudSidebarLayoutContent({
+export function CloudSidebar({
   currentUserId,
   organizationId,
   sidebarUpdatedSince,
   sidebarPreferences,
-  children,
-}: CloudSidebarLayoutProps) {
+}: CloudSidebarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -1320,6 +1400,11 @@ function CloudSidebarLayoutContent({
     ]
   );
 
+  const publishSidebarContext = useContext(SetSidebarLayoutContextContext);
+  useEffect(() => {
+    publishSidebarContext(sidebarContext);
+  }, [publishSidebarContext, sidebarContext]);
+
   // Stable so the topbar is not rewritten on every render of this layout.
   const topbarActions = useMemo(
     () => <CloudAgentSettingsButton organizationId={organizationId} />,
@@ -1327,73 +1412,19 @@ function CloudSidebarLayoutContent({
   );
 
   return (
-    <SidebarLayoutContext.Provider value={sidebarContext}>
+    <>
       <SetPageActions>{topbarActions}</SetPageActions>
-      <div className="flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
-        {/* Mobile Sheet */}
-        <Sheet open={mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
-          <SheetContent
-            side="left"
-            className="w-80 p-0 lg:hidden [@media(any-pointer:coarse)]:[&>button]:size-11"
-          >
-            <SheetHeader className="sr-only">
-              <SheetTitle>Sessions</SheetTitle>
-            </SheetHeader>
-            <ChatSidebar
-              key={`mobile:${currentUserId}:${organizationId ?? 'personal'}`}
-              workspaceFolders={sidebarWorkspaceFolders}
-              sessions={sidebarSessions}
-              currentSessionId={currentSessionId}
-              selectedWorktreeId={selectedWorktreeId}
-              onOpenSession={reopenSession}
-              onOpenWorktree={openWorktreeFromSidebar}
-              organizationId={organizationId}
-              onDeleteSession={handleDeleteSession}
-              onRenameSession={handleRenameSession}
-              worktreeDetails={sidebarWorktreeDetails}
-              workspaceGroups={sidebarWorkspaceGroups}
-              workspaceOrder={workspaceOrder}
-              destinationTotals={destinationTotals}
-              workspaceError={workspaceError}
-              onRetryWorkspaces={retryWorkspaces}
-              hasMoreWorkspaces={hasMoreWorkspaces}
-              isLoadingMoreWorkspaces={isLoadingMoreWorkspaces}
-              onLoadMoreWorkspaces={loadMoreWorkspaces}
-              isSearching={isSearching}
-              isLoading={isLoadingSessions}
-              onRenameWorktree={handleRenameWorktree}
-              onDeleteWorktree={handleRequestWorktreeDelete}
-              deletingWorktreeIds={deletingWorktreeIdList}
-              onCreateWorktreeChat={handleCreateWorktreeChat}
-              isInSheet
-              activeSessions={activeSessions}
-              rosterLoading={rosterTenant !== undefined && rosterLoading}
-              rosterError={rosterError}
-              onRetryRoster={retryRoster}
-              onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
-              isInterruptingSession={interruptingRosterSession}
-              foregroundSession={foregroundSession}
-              deletingSessionIds={deletingSessionIds}
-              isDeletionInProgress={isSessionDeleting}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              platformFilter={platformFilter}
-              onPlatformChange={setPlatformFilter}
-              projectFilter={projectFilter}
-              onProjectChange={setProjectFilter}
-              recentProjects={recentProjects}
-              onMobileSheetOpenChange={setMobileSheetOpen}
-            />
-          </SheetContent>
-        </Sheet>
-
-        {/* Desktop Sidebar */}
-        <div
-          className="relative hidden max-w-[max(20rem,calc(100%_-_28rem))] w-(--sessions-sidebar-width) shrink-0 border-r lg:block"
-          style={{ '--sessions-sidebar-width': `${sessionsSidebarWidth}px` } as CSSProperties}
+      {/* Mobile Sheet */}
+      <Sheet open={mobileSheetOpen} onOpenChange={setMobileSheetOpen}>
+        <SheetContent
+          side="left"
+          className="w-80 p-0 lg:hidden [@media(any-pointer:coarse)]:[&>button]:size-11"
         >
+          <SheetHeader className="sr-only">
+            <SheetTitle>Sessions</SheetTitle>
+          </SheetHeader>
           <ChatSidebar
-            key={`desktop:${currentUserId}:${organizationId ?? 'personal'}`}
+            key={`mobile:${currentUserId}:${organizationId ?? 'personal'}`}
             workspaceFolders={sidebarWorkspaceFolders}
             sessions={sidebarSessions}
             currentSessionId={currentSessionId}
@@ -1418,6 +1449,7 @@ function CloudSidebarLayoutContent({
             onDeleteWorktree={handleRequestWorktreeDelete}
             deletingWorktreeIds={deletingWorktreeIdList}
             onCreateWorktreeChat={handleCreateWorktreeChat}
+            isInSheet
             activeSessions={activeSessions}
             rosterLoading={rosterTenant !== undefined && rosterLoading}
             rosterError={rosterError}
@@ -1434,25 +1466,74 @@ function CloudSidebarLayoutContent({
             projectFilter={projectFilter}
             onProjectChange={setProjectFilter}
             recentProjects={recentProjects}
+            onMobileSheetOpenChange={setMobileSheetOpen}
           />
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sessions sidebar"
-            aria-valuemin={SESSIONS_SIDEBAR_MIN_WIDTH}
-            aria-valuemax={SESSIONS_SIDEBAR_MAX_WIDTH}
-            aria-valuenow={sessionsSidebarWidth}
-            aria-valuetext={`Preferred width ${sessionsSidebarWidth} pixels`}
-            tabIndex={0}
-            className="before:bg-border hover:before:bg-ring focus-visible:before:bg-ring absolute inset-y-0 -right-1.5 z-10 w-3 cursor-col-resize before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:content-[''] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            onMouseDown={startSessionsSidebarDrag}
-            onKeyDown={handleSessionsSidebarKeyDown}
-          />
-        </div>
+        </SheetContent>
+      </Sheet>
 
-        {/* Main Content */}
-        <div className="h-full min-w-0 flex-1 overflow-hidden">{children}</div>
+      {/* Desktop Sidebar */}
+      <div
+        className="relative hidden max-w-[max(20rem,calc(100%_-_28rem))] w-(--sessions-sidebar-width) shrink-0 border-r lg:block"
+        style={{ '--sessions-sidebar-width': `${sessionsSidebarWidth}px` } as CSSProperties}
+      >
+        <ChatSidebar
+          key={`desktop:${currentUserId}:${organizationId ?? 'personal'}`}
+          workspaceFolders={sidebarWorkspaceFolders}
+          sessions={sidebarSessions}
+          currentSessionId={currentSessionId}
+          selectedWorktreeId={selectedWorktreeId}
+          onOpenSession={reopenSession}
+          onOpenWorktree={openWorktreeFromSidebar}
+          organizationId={organizationId}
+          onDeleteSession={handleDeleteSession}
+          onRenameSession={handleRenameSession}
+          worktreeDetails={sidebarWorktreeDetails}
+          workspaceGroups={sidebarWorkspaceGroups}
+          workspaceOrder={workspaceOrder}
+          destinationTotals={destinationTotals}
+          workspaceError={workspaceError}
+          onRetryWorkspaces={retryWorkspaces}
+          hasMoreWorkspaces={hasMoreWorkspaces}
+          isLoadingMoreWorkspaces={isLoadingMoreWorkspaces}
+          onLoadMoreWorkspaces={loadMoreWorkspaces}
+          isSearching={isSearching}
+          isLoading={isLoadingSessions}
+          onRenameWorktree={handleRenameWorktree}
+          onDeleteWorktree={handleRequestWorktreeDelete}
+          deletingWorktreeIds={deletingWorktreeIdList}
+          onCreateWorktreeChat={handleCreateWorktreeChat}
+          activeSessions={activeSessions}
+          rosterLoading={rosterTenant !== undefined && rosterLoading}
+          rosterError={rosterError}
+          onRetryRoster={retryRoster}
+          onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
+          isInterruptingSession={interruptingRosterSession}
+          foregroundSession={foregroundSession}
+          deletingSessionIds={deletingSessionIds}
+          isDeletionInProgress={isSessionDeleting}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          platformFilter={platformFilter}
+          onPlatformChange={setPlatformFilter}
+          projectFilter={projectFilter}
+          onProjectChange={setProjectFilter}
+          recentProjects={recentProjects}
+        />
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sessions sidebar"
+          aria-valuemin={SESSIONS_SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SESSIONS_SIDEBAR_MAX_WIDTH}
+          aria-valuenow={sessionsSidebarWidth}
+          aria-valuetext={`Preferred width ${sessionsSidebarWidth} pixels`}
+          tabIndex={0}
+          className="before:bg-border hover:before:bg-ring focus-visible:before:bg-ring absolute inset-y-0 -right-1.5 z-10 w-3 cursor-col-resize before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:content-[''] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          onMouseDown={startSessionsSidebarDrag}
+          onKeyDown={handleSessionsSidebarKeyDown}
+        />
       </div>
+
       <AlertDialog
         open={worktreePendingDeletion !== undefined}
         onOpenChange={open => {
@@ -1480,6 +1561,6 @@ function CloudSidebarLayoutContent({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </SidebarLayoutContext.Provider>
+    </>
   );
 }

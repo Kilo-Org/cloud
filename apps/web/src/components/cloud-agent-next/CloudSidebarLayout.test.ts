@@ -1,5 +1,7 @@
 import React, { act, createElement, type ReactNode } from 'react';
+import { PassThrough } from 'node:stream';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToPipeableStream } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
 import { startOfDay, subDays } from 'date-fns';
 import { skipToken } from '@tanstack/react-query';
@@ -854,4 +856,54 @@ it('does not queue openChatTab when arriving directly at a standalone session', 
   } finally {
     mounted.cleanup();
   }
+});
+
+it('streams child route content while a custom sidebar boundary is pending', async () => {
+  function PendingSidebar(): ReactNode {
+    throw new Promise<never>(() => undefined);
+  }
+  const html = await new Promise<string>((resolve, reject) => {
+    const destination = new PassThrough();
+    let output = '';
+    let settled = false;
+    destination.on('data', chunk => {
+      output += chunk.toString();
+    });
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      abort();
+      reject(new Error('Child route shell did not flush while the sidebar was pending'));
+    }, 1_000);
+    const { pipe, abort } = renderToPipeableStream(
+      createElement(CloudSidebarLayout, {
+        currentUserId,
+        sidebar: createElement(PendingSidebar),
+        children: createElement('main', null, 'child route content'),
+      }),
+      {
+        onShellReady() {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          pipe(destination);
+          setImmediate(() => {
+            abort();
+            resolve(output);
+          });
+        },
+        onShellError(error) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          reject(error);
+        },
+        onError() {},
+      }
+    );
+  });
+
+  expect(html).toContain('child route content');
+  expect(html).toContain('w-80');
+  expect(html).not.toContain('pending sidebar');
 });

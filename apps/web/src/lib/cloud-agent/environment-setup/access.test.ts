@@ -2,12 +2,13 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import { requireAgentScope, requireManageOwner, requireReadOwner } from './access';
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ...jest.requireActual<typeof import('@kilocode/web-shared/routers/organizations/utils')>(
+  ...jest.requireActual<typeof OrganizationsUtilsModule>(
     '@kilocode/web-shared/routers/organizations/utils'
   ),
   ensureOrganizationAccess: jest.fn(),

@@ -4,8 +4,8 @@
 # Only names the Worker reads are granted: its deployment still holds GITHUB_APP_PRIVATE_KEY,
 # GITHUB_LITE_APP_PRIVATE_KEY, SSEC_KEY and R2_SECRET_ACCESS_KEY as unused plain secrets, which are
 # deleted rather than copied (src/secrets.ts).
-# Production pins every shared-key arm to STS: INTERNAL_CREDENTIAL_ACCEPT is `sts-only`, the
-# /internal/* routes take only STS, Session Ingest uses binding identity, and both web senders
+# Production pins every shared-key arm to STS: the /internal/* routes take only STS, Session
+# Ingest uses binding identity, and both web senders
 # (BYOC_LOOKUP_SENDER_AUTH, PR_REFRESH_SENDER_AUTH) are `sts`, so no production path reads
 # INTERNAL_API_SECRET. Local `pnpm dev` and the e2e profiles keep their shared-key arms. A rollback
 # that re-admits the shared key must restore this grant first, because production reads every

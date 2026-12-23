@@ -363,6 +363,15 @@ describe('POST /api/auth/magic-link', () => {
     expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
   });
 
+  it('rejects oversized JSON before the Turnstile check', async () => {
+    const response = await POST(
+      createRequest({ email: 'user@example.com', padding: 'x'.repeat(8 * 1024) })
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+  });
+
   it('should return 400 for malformed JSON body', async () => {
     const request = new NextRequest('http://localhost:3000/api/auth/magic-link', {
       method: 'POST',

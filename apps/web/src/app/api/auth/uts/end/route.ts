@@ -47,6 +47,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders } from '@/lib/auth/auth-audit';
+import { revokeLocalWebSession } from '@/lib/auth/revoke-local-web-session';
 import {
   endUtsBrowserSessionsOf,
   recordSignOut,
@@ -334,6 +335,14 @@ export async function POST(request: Request): Promise<Response> {
         if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
           return retry();
         if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
+      }
+      if (
+        !body.data.revokeAllBrowsers &&
+        auth.webSessionId &&
+        !(await revokeLocalWebSession(auth.user.id, auth.webSessionId))
+      ) {
+        expiryCookies = [];
+        return retry();
       }
       await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         outcome: 'success',

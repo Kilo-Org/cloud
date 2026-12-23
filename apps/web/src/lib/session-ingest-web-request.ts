@@ -25,13 +25,12 @@ type RouteScope =
   | typeof STS_SESSION_INGEST_SESSION_RENAME_NOTIFY
   | typeof STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY;
 
-const senderConfig = {
+const sender = resolveServiceSenderAuth({
+  auth: 'sts',
   url: SESSION_INGEST_WORKER_URL,
   productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
-};
-const sender = resolveServiceSenderAuth(senderConfig);
-const scopedRenameSender = resolveServiceSenderAuth({ ...senderConfig, localSts: true });
+});
 
 /** The origin of one send: the validated production origin, or the configured Worker URL. */
 function sendOrigin(sender: ServiceSenderAuth): string {
@@ -42,7 +41,9 @@ function sendOrigin(sender: ServiceSenderAuth): string {
 
 /** Rejects missing production configuration instead of returning an empty read. */
 export function assertSessionIngestWebDestination(): void {
-  if (sender.kind === 'legacy') return;
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  if (!production && !SESSION_INGEST_WORKER_URL) return;
   throw new Error(
     sender.kind === 'refused'
       ? serviceSenderRefusalMessage('SESSION_INGEST_WORKER_URL', sender.reason)
@@ -54,32 +55,27 @@ async function buildSessionIngestWebRequest(
   path: `/api/${string}`,
   userHeaders: () => Promise<Record<string, string>>,
   request: RouteScope,
-  label: string,
-  sender: ServiceSenderAuth
-): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
+  label: string
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
   const headers = await serviceSenderHeaders({
     sender,
     variable: 'SESSION_INGEST_WORKER_URL',
     label,
     request,
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-    legacyHeaders: userHeaders,
   });
-  if (sender.kind === 'sts') {
-    // The service credential authenticates Web, not the user who owns the session.
-    return {
-      url: `${sendOrigin(sender)}${path}`,
-      init: { headers: { ...(await userHeaders()), ...headers }, redirect: 'error' },
-    };
-  }
-  return { url: `${SESSION_INGEST_WORKER_URL}${path}`, init: { headers } };
+  // The service credential authenticates Web, not the user who owns the session.
+  return {
+    url: `${sendOrigin(sender)}${path}`,
+    init: { headers: { ...(await userHeaders()), ...headers }, redirect: 'error' },
+  };
 }
 
 export async function sessionIngestWebRequest(
   path: `/api/${string}`,
   userId: string,
   request: RouteScope
-): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
   return buildSessionIngestWebRequest(
     path,
     async () => ({
@@ -98,34 +94,24 @@ export async function sessionIngestWebRequest(
       }`,
     }),
     request,
-    'session ingest web routes',
-    sender
+    'session ingest web routes'
   );
 }
 
 /**
  * A scoped browser bearer in `Authorization` plus the route's required STS service credential.
  * The two proofs are independent: the UTS token names the user and their browser session, and the
- * STS token names the Web workload. A deployment whose sender is not `sts` cannot satisfy the
- * selected receiver arm, so the request is refused instead of falling back to the shared secret.
+ * STS token names the Web workload.
  */
 export async function sessionIngestWebRequestWithUserBearer(
   path: `/api/${string}`,
   userBearer: string,
   request: RouteScope
-): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
-  if (scopedRenameSender.kind !== 'sts') {
-    throw new Error(
-      scopedRenameSender.kind === 'refused'
-        ? serviceSenderRefusalMessage('SESSION_INGEST_WORKER_URL', scopedRenameSender.reason)
-        : 'Scoped Session Ingest rename requires STS'
-    );
-  }
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
   return buildSessionIngestWebRequest(
     path,
     async () => ({ Authorization: `Bearer ${userBearer}` }),
     request,
-    'session ingest rename notify',
-    scopedRenameSender
+    'session ingest rename notify'
   );
 }

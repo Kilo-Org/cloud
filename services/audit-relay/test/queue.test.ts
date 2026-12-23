@@ -924,6 +924,55 @@ describe('audit-relay direct hot path', () => {
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
   });
 
+  it('logs the dead-letter-only archive and its range before acking the final DLQ attempt', async () => {
+    const stream = uniqueStream('dead-letter-only');
+    const audit = auditBatch(4, 6, stream);
+    const body = await encoded(audit);
+    const canonicalKey = await directBatchKey(stream, audit);
+    const sink = axiomSink(() => new Response('down', { status: 503 }));
+    vi.stubGlobal('fetch', sink.impl);
+    const order: string[] = [];
+    const log = vi.spyOn(console, 'error').mockImplementation(line => {
+      if (String(line).includes('"event":"audit_relay.dead_letter_archived"')) {
+        order.push('dead-letter-archived');
+      }
+    });
+    const target: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          if (args[0] === canonicalKey) throw new Error('canonical R2 write failed');
+          return env.AUDIT_ARCHIVE.put(...args);
+        },
+      },
+    };
+
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      target,
+      order
+    );
+    const message = batch.messages[0];
+    expect(result.explicitAcks).toEqual([message.id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(await env.AUDIT_ARCHIVE.get(canonicalKey)).toBeNull();
+    expect(await stash(deadLetterKey(stream, message.timestamp, message.id))).toEqual(
+      await canonicalGzip(audit)
+    );
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'audit_relay.dead_letter_archived',
+        queue: 'kilo-audit-dlq',
+        stream,
+        fromSeq: 4,
+        toSeq: 6,
+      })
+    );
+    expect(order).toEqual(['dead-letter-archived', `ack:${message.id}`]);
+  });
+
   it('a terminal put failure on the final DLQ attempt is held in backup even when Axiom fails; retries stay retryable', async () => {
     const stream = uniqueStream('terminal-drop');
     const body = await encoded(auditBatch(1, 1, stream));

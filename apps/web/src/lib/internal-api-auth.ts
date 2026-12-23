@@ -306,8 +306,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  * One receiving edge: how its legacy or external bearer credential travels and the grants STS
  * policy gives its senders.
  * - `legacyHeaders`: every header the route's legacy check reads. Outside production, edges with
- *   `legacyHeaders` accept both legacy and STS credentials unless `nonProductionLegacyOnly` is set.
- * - `nonProductionLegacyOnly`: outside production, accept only the route's legacy credential.
+ *   `legacyHeaders` accept both legacy and STS credentials; all others require STS.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
@@ -315,7 +314,6 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  *   scoped STS token in production.
  */
 type ReceiverEdge = {
-  nonProductionLegacyOnly?: true;
   legacyHeaders?: readonly string[];
   bearerSecret?: true;
   dualPhase?: true;
@@ -497,12 +495,9 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   dispatch_health: {
-    nonProductionLegacyOnly: true,
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   kiloclaw_billing_side_effects: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
@@ -512,8 +507,6 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_instance_ready: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope,
@@ -523,8 +516,6 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_scheduled_action_side_effects: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope,
@@ -571,7 +562,6 @@ function receiverMode(edge: ReceiverEdge): ReceiverMode {
   const production =
     process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
   if (production) return edge.dualPhase === true ? 'dual' : 'sts';
-  if (edge.nonProductionLegacyOnly) return 'legacy';
   return edge.legacyHeaders ? 'dual' : 'sts';
 }
 

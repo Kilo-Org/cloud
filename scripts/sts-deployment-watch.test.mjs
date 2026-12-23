@@ -1895,8 +1895,41 @@ test('Custom Domains are paged to the last page: a sts domain only on page 2 is 
   assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2')));
 });
 
+test('Custom Domains paging derives total_pages from total_count and per_page when total_pages is omitted', async () => {
+  const singlePageStub = stubFetch({
+    domainResultInfo: { count: 1, page: 1, per_page: 100, total_count: 1 },
+  });
+  const singlePageOut = await watch({ env: ENV, fetch: singlePageStub.fetchImpl, now: NOW });
+  assert.equal(singlePageOut.integrity, '0');
+  assert.ok(
+    singlePageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=1'))
+  );
+  assert.ok(
+    !singlePageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2'))
+  );
+
+  const multiPageStub = stubFetch({
+    domainPages: [
+      [{ id: 'dom-kilo', hostname: 'kilo.kiloapps.io', service: 'kilo' }],
+      [{ id: 'dom-sts', hostname: 'sts.kilo-sts.dev', service: 'sts' }],
+    ],
+    domainResultInfo: { count: 1, page: 1, per_page: 1, total_count: 2 },
+  });
+  const multiPageOut = await watch({ env: ENV, fetch: multiPageStub.fetchImpl, now: NOW });
+  assert.equal(multiPageOut.integrity, '0');
+  assert.ok(
+    multiPageStub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2'))
+  );
+});
+
 test('malformed result_info fails closed in the domains and account-tokens paging', async () => {
-  for (const domainResultInfo of [{}, { total_pages: '2' }]) {
+  for (const domainResultInfo of [
+    {},
+    { total_pages: '2' },
+    { total_count: -1, per_page: 100 },
+    { total_count: 1, per_page: 0 },
+    { total_count: '1', per_page: 100 },
+  ]) {
     const stub = stubFetch({ domainResultInfo });
     await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
   }

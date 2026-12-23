@@ -528,12 +528,13 @@ describe('StepUpSignInAgainButton', () => {
     expect(assign).toHaveBeenCalledWith(CALLBACK);
   });
 
-  it('by default under NextAuth signs out locally without any revocation request', async () => {
+  it('by default under NextAuth requests local-only revocation before signing out', async () => {
     const button = await mount('nextauth', [200]);
 
     await press(button);
 
-    expect(posted()).toEqual([]);
+    expect(posted()).toEqual(['/api/auth/revoke-web-session']);
+    expect(sentBodies()).toEqual([{ localOnly: true }]);
     expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
   });
 });

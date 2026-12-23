@@ -1,15 +1,20 @@
 import { UtsPublicJwkSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import { UTS_SIGNING_ALGS, isUtsSigningAlg } from '../../src/keys/ed25519';
+import {
+  UTS_ID_TOKEN_SIGNING_ALGS,
+  UTS_SIGNING_ALGS,
+  isIdTokenSigningAlg,
+  isUtsSigningAlg,
+} from '../../src/keys/ed25519';
 import { openIdProviderMetadata } from '../../src/metadata/authorization-server';
 
 describe('UTS signing algorithms', () => {
-  it('derives the exact allowlist from the public JWK schema without duplicates', () => {
-    const fromSchema = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
-
-    expect(UTS_SIGNING_ALGS).toEqual(['EdDSA', 'ML-DSA-87']);
-    expect(UTS_SIGNING_ALGS).toEqual(fromSchema);
-    expect(new Set(UTS_SIGNING_ALGS).size).toBe(UTS_SIGNING_ALGS.length);
+  it('covers every published key algorithm for ID Tokens, and all but ES384 for access tokens', () => {
+    const published = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
+    expect([...UTS_ID_TOKEN_SIGNING_ALGS].sort()).toEqual([...published].sort());
+    expect([...UTS_SIGNING_ALGS, 'ES384'].sort()).toEqual([...published].sort());
+    expect(isIdTokenSigningAlg('ES384')).toBe(true);
+    expect(isIdTokenSigningAlg('RS256')).toBe(false);
   });
 
   it('accepts every allowlisted algorithm and rejects everything else', () => {
@@ -24,6 +29,7 @@ describe('UTS signing algorithms', () => {
       'HS256',
       'RS256',
       'ES256',
+      'ES384',
       'ML-DSA-65',
       'eddsa',
       'EdDSA ',
@@ -67,15 +73,17 @@ describe('UTS signing algorithms', () => {
       );
 
     const initial = metadata();
-    expect(initial.id_token_signing_alg_values_supported).toEqual([...UTS_SIGNING_ALGS]);
-    expect(initial.id_token_signing_alg_values_supported).not.toBe(UTS_SIGNING_ALGS);
+    // The first value is the default a client library picks.
+    expect(initial.id_token_signing_alg_values_supported).toEqual(['ML-DSA-87', 'ES384', 'EdDSA']);
 
     initial.id_token_signing_alg_values_supported.push('none');
     initial.id_token_signing_alg_values_supported.splice(0, 1);
 
-    expect(UTS_SIGNING_ALGS).toEqual(['EdDSA', 'ML-DSA-87']);
-    expect(isUtsSigningAlg('none')).toBe(false);
-    expect(isUtsSigningAlg('EdDSA')).toBe(true);
-    expect(metadata().id_token_signing_alg_values_supported).toEqual(['EdDSA', 'ML-DSA-87']);
+    expect(isIdTokenSigningAlg('none')).toBe(false);
+    expect(metadata().id_token_signing_alg_values_supported).toEqual([
+      'ML-DSA-87',
+      'ES384',
+      'EdDSA',
+    ]);
   });
 });

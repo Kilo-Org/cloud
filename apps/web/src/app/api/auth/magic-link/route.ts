@@ -6,6 +6,7 @@ import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { safeReturnPath } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
@@ -37,7 +38,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
 
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ success: false, error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {

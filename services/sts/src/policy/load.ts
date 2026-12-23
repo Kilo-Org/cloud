@@ -100,7 +100,11 @@ function dynamicKey(entry: DynamicGrant): string {
     coverage.permissionGroupsByScript === undefined
       ? ''
       : `:groupsByScript:${JSON.stringify(coverage.permissionGroupsByScript)}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}`;
+  const zonesByScript =
+    coverage.zonesByScript === undefined
+      ? ''
+      : `:zonesByScript:${JSON.stringify(coverage.zonesByScript)}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}${zonesByScript}`;
 }
 
 /** The verified token claims that select a policy without parsing every sibling policy. */

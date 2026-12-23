@@ -10,11 +10,10 @@ import {
   type VerifyResult,
 } from '@kilocode/verify';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import {
-  internalCredentialAcceptance,
-  type InternalCredentialAcceptance,
-} from '@kilocode/worker-utils/internal-service-receiver';
 import { waitUntil } from '@vercel/functions';
+
+/** The credentials one accept mode admits: its legacy check and its STS verifier. */
+export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
 
 /**
  * The gateway routes whose STS deployment is production only (the Auto Routing Worker's policy
@@ -73,14 +72,14 @@ export function productionStsRoute(config: {
   const metadataUrl = `${AI_GATEWAY_ORIGIN}${PROTECTED_RESOURCE_PATH}${config.path}`;
   let verifier: Verifier<false> | undefined;
   const isProduction = () => process.env.VERCEL_ENV === 'production';
-  const acceptance = () =>
-    internalCredentialAcceptance(isProduction() ? 'sts-only' : 'legacy-only');
+  const acceptance = (): InternalCredentialAcceptance =>
+    isProduction() ? { legacy: false, sts: true } : { legacy: true, sts: false };
   return {
     scope,
     resource,
     metadataUrl,
     metadata() {
-      if (!acceptance()?.sts || !isProduction()) return new Response(null, { status: 404 });
+      if (!acceptance().sts || !isProduction()) return new Response(null, { status: 404 });
       return Response.json(
         {
           resource,
@@ -93,7 +92,6 @@ export function productionStsRoute(config: {
     },
     async authenticate<T>(request: Request, policy: InternalAuthPolicy<T>): Promise<T | Response> {
       const mode = acceptance();
-      if (mode === null) return policy.refuse({ reason: 'misconfigured' });
       if (!mode.legacy && !mode.sts) return policy.refuse({ reason: 'no_credentials' });
       const authorization = request.headers.get('authorization');
       if (mode.sts && authorization?.includes(',')) return policy.refuse({ reason: 'mixed' });

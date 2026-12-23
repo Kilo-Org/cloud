@@ -48,6 +48,7 @@ export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction'>;
 export const UTS_SIGNER_DO_CLASS = 'UtsSignerDO';
 export const UTS_FEED_DO_CLASS = 'UtsFeedDO';
 export const UTS_MANAGER_AUTH_DO_CLASS = 'UtsManagerAuthDO';
+export const UTS_KEY_SET_DO_CLASS = 'UtsKeySetDO';
 
 export const signerRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
@@ -57,6 +58,10 @@ export const feedRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
   feed: number
 ): string => `${config.environment}:${config.jurisdiction}:feed:${feed}`;
+export const keySetRpcIdentity = (
+  config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
+  shard: number
+): string => `${config.environment}:${config.jurisdiction}:keyset:${shard}`;
 export const managerAuthRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>
 ): string => `${config.environment}:${config.jurisdiction}:manager-auth`;

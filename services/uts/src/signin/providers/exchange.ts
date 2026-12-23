@@ -100,16 +100,17 @@ export function authorizationUrl(
 }
 
 /**
- * WorkOS's authorization URL for one flow. `loginHint`, the address the person already typed,
- * lets WorkOS and the organization's identity provider pre-fill it. `reauthenticate` sends
- * `prompt=login`, which makes the organization's identity provider authenticate the user again
- * (`ForceAuthn` for SAML). The WorkOS profile states no `auth_time`, so UTS relies on that request:
- * an organization that requires SSO admits no other method to fall back to.
+ * WorkOS's authorization URL for one flow, with its PKCE challenge. `loginHint`, the address the
+ * person already typed, lets WorkOS and the organization's identity provider pre-fill it.
+ * `reauthenticate` sends `prompt=login`, which makes the organization's identity provider
+ * authenticate the user again (`ForceAuthn` for SAML). The WorkOS profile states no `auth_time`,
+ * so UTS relies on that request: an organization that requires SSO admits no other method to fall
+ * back to.
  */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
-  state: string,
+  flow: Pick<FlowValues, 'state' | 'challenge'>,
   connection: string,
   { loginHint, reauthenticate = false }: { loginHint?: string; reauthenticate?: boolean } = {}
 ): URL {
@@ -117,7 +118,9 @@ export function workosAuthorizationUrl(
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', sso.clientId);
   url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('state', state);
+  url.searchParams.set('state', flow.state);
+  url.searchParams.set('code_challenge', flow.challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('connection', connection);
   if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
   if (reauthenticate) url.searchParams.set('prompt', 'login');
@@ -895,14 +898,29 @@ export async function verifyIdToken(
   // jose validates the compact JWS and its algorithm allowlist before invoking this resolver, so
   // malformed tokens and disallowed algorithms are refused without an outbound JWKS fetch.
   const resolveKey: JWTVerifyGetKey = async (protectedHeader, token) => {
+    const state = keySetState(jwksUri);
+    // Record whether the key set was already cached before this call: a key missing from a
+    // freshly fetched set is unknown to the provider, whereas a key missing from a cached set
+    // during the refresh cooldown may have rotated in after the last fetch.
+    const cachedBefore = state.keySet !== null && Date.now() < state.expiresAt;
     let keys = await keySetFor(jwksUri, spec.idTokenAlgorithms);
     try {
       return await keys(protectedHeader, token);
     } catch (error) {
       if (!(error instanceof errors.JWKSNoMatchingKey)) throw error;
-      const state = keySetState(jwksUri);
-      // An unknown kid may be a key rotation: refresh once the cooldown offers a fresh fetch.
-      if (state.keySet === null || Date.now() - state.fetchedAt < KEY_SET_COOLDOWN_MS) throw error;
+      const now = Date.now();
+      if (state.keySet === null) throw error;
+      const elapsed = now - state.fetchedAt;
+      if (elapsed < KEY_SET_COOLDOWN_MS) {
+        if (cachedBefore) {
+          const remaining = Math.min(
+            MAX_RETRY_AFTER_SECONDS,
+            Math.max(1, Math.ceil((KEY_SET_COOLDOWN_MS - elapsed) / 1000))
+          );
+          throw new ProviderError('retryable', 'jwks_refresh_cooldown', remaining);
+        }
+        throw error;
+      }
       keys = await keySetFor(jwksUri, spec.idTokenAlgorithms, true);
       return await keys(protectedHeader, token);
     }
@@ -1163,15 +1181,16 @@ const WorkosProfileSchema = z.looseObject({
 });
 
 /**
- * WorkOS SSO: the code buys the profile in one call, authenticated by the API key
- * (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's connection
- * is checked against the flow's by the identity store.
+ * WorkOS SSO: the code and the flow's PKCE verifier buy the profile in one call, authenticated by
+ * the API key (https://workos.com/docs/reference/sso/profile/get-profile-and-token). The profile's
+ * connection is checked against the flow's by the identity store.
  */
 export async function workosIdentity(
   endpoint: string,
   clientId: string,
   apiKey: string,
-  code: string
+  code: string,
+  verifier: string
 ): Promise<IdentityResult> {
   try {
     const body = new URLSearchParams({
@@ -1179,6 +1198,7 @@ export async function workosIdentity(
       client_secret: apiKey,
       grant_type: 'authorization_code',
       code,
+      code_verifier: verifier,
     });
     const { profile } = parse(
       WorkosProfileSchema,

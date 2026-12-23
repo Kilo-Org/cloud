@@ -1184,6 +1184,8 @@ vars:
     description: Cloudflare Worker Wrangler non-secret variable `STS_ENVIRONMENT`.
     production: development
     targets:
+      - target: worker:ai-attribution-dev
+        as: STS_ENVIRONMENT
       - target: worker:cloud-agent-next-dev
         as: STS_ENVIRONMENT
       - target: worker:o11y-local
@@ -1194,6 +1196,7 @@ vars:
     description: Cloudflare Worker Wrangler non-secret variable `STS_ISSUER`.
     production: http://localhost:8825
     targets:
+      - worker:ai-attribution-dev
       - worker:cloud-agent-next-dev
       - worker:o11y-local
       - worker:sts-local
@@ -1263,6 +1266,12 @@ vars:
     production: https://session-sync.kiloapps.io
     targets:
       - target: worker:session-sync
+        as: STS_RESOURCE_ORIGIN
+  STS_RESOURCE_ORIGIN_AI_ATTRIBUTION_DEV:
+    description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
+    production: http://localhost:8787
+    targets:
+      - target: worker:ai-attribution-dev
         as: STS_RESOURCE_ORIGIN
   STS_RESOURCE_ORIGIN_USER_DATA_EXPORT:
     description: Cloudflare Worker Wrangler non-secret variable `STS_RESOURCE_ORIGIN`.
@@ -1358,6 +1367,16 @@ vars:
   UTS_MAIL_FROM:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`.
     production: Kilo Code <hi@app.kilocode.ai>
+    targets:
+      - worker:uts
+  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for MCP organization pending-interactions scope.
+    production: 'on'
+    targets:
+      - worker:uts
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE:
+    description: Enable UTS issuer support for mobile organization pending-interactions scope.
+    production: 'on'
     targets:
       - worker:uts
   UTS_PERSONAL_DOMAIN_SSO_MODE:

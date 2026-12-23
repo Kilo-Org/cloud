@@ -403,12 +403,22 @@ describe('POST /api/auth/apple-notifications', () => {
         events: JSON.stringify({ type: 'account-delete', sub: SUB, event_time: 1_700_000_000 }),
       })
     );
-    mockRevokeWebSessions.mockRejectedValueOnce(new Error('boom'));
+    mockRevokeWebSessions.mockRejectedValueOnce(
+      Object.assign(new Error(`Failed query: update users...\nparams: ${SUB},old-web-pepper`), {
+        name: 'DrizzleQueryError',
+        cause: Object.assign(new Error('Key contains private account data'), { code: '23505' }),
+      })
+    );
 
     const response = await POST(applePost());
 
     expect(response.status).toBe(500);
     expect(mockCaptureException).toHaveBeenCalled();
+    expect(logExceptInTest).toHaveBeenCalledWith('Apple notification error', {
+      errorName: 'DrizzleQueryError',
+      code: '23505',
+    });
+    expect(JSON.stringify(jest.mocked(logExceptInTest).mock.calls)).not.toContain(SUB);
 
     expect(await providerRow(SUB)).toBeDefined();
     expect(await userWebPepper(user.id)).toBe('old-web-pepper');

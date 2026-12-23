@@ -383,10 +383,12 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
       let botMembershipOk = true;
+      let botAuthorityVersion: number | undefined;
       if (botMembershipResult !== null) {
         const botMembership = unwrapSettled(botMembershipResult);
         if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
         botMembershipOk = botMembership.kind === 'ok';
+        botAuthorityVersion = botMembership.authorityVersion;
       }
       return store.transaction(tx =>
         createBotKey(
@@ -395,7 +397,8 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
           admission.sso,
           sessionSso,
           admission.authorityVersion,
-          botMembershipOk
+          botMembershipOk,
+          botAuthorityVersion
         )
       );
     },
@@ -472,7 +475,8 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
             admission.sso,
             sessionSso,
             admission.authorityVersion,
-            botMembership.kind === 'ok'
+            botMembership.kind === 'ok',
+            botMembership.authorityVersion
           )
         );
       } catch (error) {

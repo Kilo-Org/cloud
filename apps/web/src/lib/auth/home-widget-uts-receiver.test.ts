@@ -41,6 +41,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
     userEmailDomain: 'user_email_domain',
   };
 });
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isUserBlacklistedByDomain: jest.fn(async () => false),
+}));
 jest.mock('./email-signin-eligibility', () => ({
   checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
@@ -182,6 +185,58 @@ describe('UTS Home widget receipt', () => {
       grantExpiresAt: claims.grant_exp,
     });
     expect(mockMembershipRows).toHaveBeenCalledWith(userId, organizationId);
+  });
+
+  it('denies organization receipt when the account domain is blacklisted', async () => {
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    });
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('denies non-SSO organization receipt when the account email domain requires SSO', async () => {
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-required-by-domain',
+    });
+    mockDomainAuthority.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
+      workosOrganizationId: 'org-required-by-domain',
+    });
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('accepts organization receipt when SSO proof matches the account email domain authority', async () => {
+    verifyAs({ amr: ['sso'], sso_org: 'org-required-by-domain' }, organizationId);
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-required-by-domain',
+    });
+    mockDomainAuthority.mockResolvedValueOnce({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: '55555555-5555-4555-8555-555555555555',
+      workosOrganizationId: 'org-required-by-domain',
+    });
+
+    await expect(authenticateUtsHomeWidget(authorization, token)).resolves.toMatchObject({
+      userId,
+      organizationId,
+    });
   });
 
   it('denies the receipt when the effective membership is gone', async () => {

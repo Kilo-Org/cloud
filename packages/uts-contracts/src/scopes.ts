@@ -261,6 +261,36 @@ export function isOidcScope(scope: string): scope is UtsOidcScope {
   return scope === UTS_OPENID_SCOPE || scope === UTS_OPENID_EMAIL_SCOPE;
 }
 
+/**
+ * The standard OIDC scope words (OIDC Core 5.4 and 11) UTS serves nothing for. OIDC Core 3.1.2.1
+ * says an OpenID request's scope values that are not understood are ignored, and generic OIDC
+ * libraries send these by default.
+ */
+const UNSERVED_OIDC_WIRE_SCOPES: ReadonlySet<string> = new Set([
+  'profile',
+  'offline_access',
+  'address',
+  'phone',
+]);
+
+export function isUnservedOidcWireScope(word: string): boolean {
+  return UNSERVED_OIDC_WIRE_SCOPES.has(word);
+}
+
+/** The `scope` value a token response names a granted scope by: the wire words of an OIDC scope. */
+export function wireScopeOf(scope: string): string {
+  if (scope === UTS_OPENID_EMAIL_SCOPE) return OIDC_WIRE_SCOPES.join(' ');
+  return scope === UTS_OPENID_SCOPE ? 'openid' : scope;
+}
+
+/** Whether a grant of `allowed` covers `scope`; `openid email` covers the narrower `openid`. */
+export function grantCoversScope(allowed: readonly string[], scope: string): boolean {
+  return (
+    allowed.includes(scope) ||
+    (scope === UTS_OPENID_SCOPE && allowed.includes(UTS_OPENID_EMAIL_SCOPE))
+  );
+}
+
 /** The optional claims an OIDC scope releases in the `id_token` and at `/userinfo`. */
 export function oidcClaimsOf(scope: string): { email: boolean } {
   return { email: scope === UTS_OPENID_EMAIL_SCOPE };

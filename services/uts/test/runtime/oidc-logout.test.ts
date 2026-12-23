@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import {
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   UTS_END_SESSION_PATH,
+  feedKid,
   tokenKid,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -59,19 +60,33 @@ const cimdClients: ThirdPartyClients = async clientId => ({
   },
 });
 
+/** The same client, whose document also names `postLogoutRedirectUris`. */
+const clientsWithPostLogout =
+  (postLogoutRedirectUris: string[]): ThirdPartyClients =>
+  async (clientId, address) => {
+    const resolved = await cimdClients(clientId, address);
+    return resolved.kind === 'client'
+      ? { kind: 'client', client: { ...resolved.client, postLogoutRedirectUris } }
+      : resolved;
+  };
+
 /** An ID Token UTS signed for `CLIENT_ID`, as `/token` returns it. */
-async function idToken(): Promise<string> {
+async function idToken(options?: { alg: 'ES384' }): Promise<string> {
   const iat = Math.floor(Date.now() / 1000);
-  const signed = await idTokenSignerAccess(env, config)(crypto.randomUUID(), {
-    iss: ISSUER,
-    sub: ACCOUNT,
-    aud: CLIENT_ID,
-    iat,
-    exp: iat + 300,
-    auth_time: iat - 60,
-    amr: ['mfa', 'pop', 'user'],
-    at_hash: 'A'.repeat(43),
-  });
+  const signed = await idTokenSignerAccess(env, config)(
+    crypto.randomUUID(),
+    {
+      iss: ISSUER,
+      sub: ACCOUNT,
+      aud: CLIENT_ID,
+      iat,
+      exp: iat + 300,
+      auth_time: iat - 60,
+      amr: ['mfa', 'pop', 'user'],
+      at_hash: 'A'.repeat(options === undefined ? 43 : 32),
+    },
+    options
+  );
   if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
   return signed.token;
 }
@@ -175,6 +190,92 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
       expect(response.headers.get('Set-Cookie')).toBeNull();
     }
     expect(calls).toEqual([]);
+  });
+
+  it('returns only to post_logout_redirect_uris when the document names them', async () => {
+    const signedOut = 'https://client.example.com/signed-out';
+    const { deps } = logoutDeps({ clients: clientsWithPostLogout([signedOut]) });
+    const confirm = await call(
+      browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: signedOut, state: 's' }),
+      deps
+    );
+    expect(confirm.status).toBe(200);
+    const fields = hiddenFields(await confirm.text());
+    const done = await call(pageForm(UTS_END_SESSION_PATH, fields, { cookie: COOKIE }), deps);
+    expect(done.status).toBe(303);
+    expect(done.headers.get('Location')).toBe(`${signedOut}?state=s`);
+
+    // `REDIRECT` is one of the document's `redirect_uris`, which no longer count; an empty list
+    // registers no return at all.
+    for (const registered of [[signedOut], []]) {
+      const refused = await call(
+        browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: REDIRECT }),
+        logoutDeps({ clients: clientsWithPostLogout(registered) }).deps
+      );
+      expect(refused.status).toBe(400);
+      expect(refused.headers.get('Location')).toBeNull();
+    }
+    // Without the member the redirect URIs count, as the first test of this suite shows, and a
+    // post-logout URI that no list names stays refused.
+    const absent = await call(
+      browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: signedOut }),
+      logoutDeps().deps
+    );
+    expect(absent.status).toBe(400);
+
+    // Explicit `post_logout_redirect_uris` require an exact match, including loopback port.
+    const loopbackRegistered = 'http://127.0.0.1:3000/signed-out';
+    const loopbackDeps = logoutDeps({ clients: clientsWithPostLogout([loopbackRegistered]) }).deps;
+    expect(
+      (
+        await call(
+          browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: loopbackRegistered }),
+          loopbackDeps
+        )
+      ).status
+    ).toBe(200);
+    const wrongPort = await call(
+      browserGet({
+        client_id: CLIENT_ID,
+        post_logout_redirect_uri: 'http://127.0.0.1:4000/signed-out',
+      }),
+      loopbackDeps
+    );
+    expect(wrongPort.status).toBe(400);
+    expect(wrongPort.headers.get('Location')).toBeNull();
+  });
+
+  it('takes an ES384 id_token_hint, and refuses one whose alg, signature or key class is wrong', async () => {
+    const hint = await idToken({ alg: 'ES384' });
+    const { kid } = decodeProtectedHeader(hint);
+    expect(kid).toMatch(/^uts-oidc-/);
+    const { deps } = logoutDeps();
+    const genuine = await call(
+      browserGet({ id_token_hint: hint, post_logout_redirect_uri: REDIRECT }),
+      deps
+    );
+    expect(genuine.status).toBe(200);
+    expect(hiddenFields(await genuine.text())).toMatchObject({ client_id: CLIENT_ID });
+
+    const [, payload, signature] = hint.split('.');
+    const header = (value: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    const forged = Buffer.from(
+      JSON.stringify({ ...decodeJwt(hint), aud: 'https://other.example/client.json' })
+    ).toString('base64url');
+    for (const value of [
+      [hint.split('.')[0], forged, signature].join('.'),
+      [header({ alg: 'ML-DSA-87', typ: 'JWT', kid }), payload, signature].join('.'),
+      [
+        header({ alg: 'ES384', typ: 'JWT', kid: feedKid(0, 'F'.repeat(43)) }),
+        payload,
+        signature,
+      ].join('.'),
+    ]) {
+      const refused = await call(browserGet({ id_token_hint: value }), deps);
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toContain('id_token_hint is not an ID Token from Kilo.');
+    }
   });
 
   it('refuses an id_token_hint UTS did not sign as an ID Token', async () => {

@@ -23,7 +23,11 @@ import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
   type BackchannelLogoutTarget,
 } from '../oauth/backchannel-logout-dispatch';
-import { backchannelLogoutUriOfDocument } from '../third-party/metadata';
+import {
+  asksUnservedIdTokenAlg,
+  backchannelLogoutUriOfDocument,
+  signedResponseAlgOfDocument,
+} from '../third-party/metadata';
 import { type FeedEntry, StoredFeedEntrySchema, grantFeedCutoff } from '../revocation/entries';
 import {
   feedEntriesOfTransaction,
@@ -32,6 +36,8 @@ import {
   liveFeedEntryPredicate,
 } from '../revocation/store';
 
+import type { OrgAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
 import {
@@ -165,7 +171,11 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
   };
 }
 
-export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
+export async function endAllWebSessions(
+  tx: UtsDb,
+  input: HandleInput,
+  sessionSso?: OrgAuthority | null
+): Promise<EndAllResult> {
   const { handleHash, assertion } = input;
   const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
     tx,
@@ -177,6 +187,13 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   if (!state) return { outcome: 'invalid_session' };
   const { session: named, sessionLive, accountActive } = state;
   if (sessionLive && accountActive) {
+    if (
+      !originalConnectionLive(sessionSso, {
+        connection: named.ssoConnectionId,
+        organization: named.ssoOrganizationId,
+      })
+    )
+      return { outcome: 'invalid_session' };
     const activeSessions = await tx
       .select({ id: browserSessions.id })
       .from(browserSessions)
@@ -308,7 +325,7 @@ async function backchannelLogoutCandidates(
   tx: UtsDb,
   accountId: string,
   sessionIds: readonly string[]
-): Promise<Array<{ sid: string; clientId: string; uri: string }>> {
+): Promise<Array<{ sid: string; clientId: string; uri: string; document: unknown }>> {
   const family = thirdPartyGrantFamilies;
   // Validate each distinct client's `backchannel_logout_uri` once through the single canonical
   // validator before ranking families: non-canonical valid URIs (e.g. mixed-case scheme) stay
@@ -331,13 +348,13 @@ async function backchannelLogoutCandidates(
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     );
-  const validUriByClient = new Map<string, string>();
+  const validClientById = new Map<string, { uri: string; document: unknown }>();
   for (const client of clients) {
     const uri = backchannelLogoutUriOfDocument(client.document);
-    if (uri !== null) validUriByClient.set(client.clientId, uri);
+    if (uri !== null) validClientById.set(client.clientId, { uri, document: client.document });
   }
-  if (validUriByClient.size === 0) return [];
-  const validClientIds = [...validUriByClient.keys()];
+  if (validClientById.size === 0) return [];
+  const validClientIds = [...validClientById.keys()];
 
   // Families within feed grace must all be revoked. Older families can accumulate while a
   // client reuses remembered consent, so keep only the newest valid ones per issuer session.
@@ -373,8 +390,10 @@ async function backchannelLogoutCandidates(
     .orderBy(desc(candidates.withinGrace), desc(candidates.createdAt), candidates.sid);
 
   return rows.flatMap(row => {
-    const uri = validUriByClient.get(row.clientId);
-    return uri === undefined ? [] : [{ sid: row.sid, clientId: row.clientId, uri }];
+    const valid = validClientById.get(row.clientId);
+    return valid === undefined
+      ? []
+      : [{ sid: row.sid, clientId: row.clientId, uri: valid.uri, document: valid.document }];
   });
 }
 
@@ -466,12 +485,16 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
   let truncated = false;
   for (const row of rows) {
     allRevokeIds.push(row.sid);
+    // The family still ends; the client would refuse any Logout Token UTS can sign.
+    if (asksUnservedIdTokenAlg(row.document)) continue;
     if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      const signedResponseAlg = signedResponseAlgOfDocument(row.document);
       targets.push({
         clientId: row.clientId,
         subject: session.accountId,
         sid: row.sid,
         backchannelLogoutUri: row.uri,
+        ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
       });
     } else {
       truncated = true;
@@ -680,7 +703,8 @@ export async function replaceIssuerBrowserSession(
 
 export async function revokeWebDevice(
   tx: UtsDb,
-  input: HandleInput & { sid: string }
+  input: HandleInput & { sid: string },
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
   const { state, proofAccepted } = await lockWebSessionForWriteWithAssertion(
@@ -692,6 +716,13 @@ export async function revokeWebDevice(
   if (!proofAccepted) return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: caller.ssoConnectionId,
+      organization: caller.ssoOrganizationId,
+    })
+  )
+    return { outcome: 'invalid_session' };
   const grantsMatch = and(
     eq(refreshGrants.accountId, caller.accountId),
     or(

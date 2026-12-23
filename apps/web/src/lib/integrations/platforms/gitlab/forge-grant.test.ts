@@ -744,6 +744,40 @@ it('authorizes a stored decimal-string project id for an unenrolled connection',
   });
 });
 
+it('refuses a bound project removed from the live selection', async () => {
+  const { owner, configId, integrationId, credentialId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({
+      metadata: {
+        gitlab_instance_url: providerBase,
+        uts_forge_grant: {
+          ...binding(owner.id, configId, credentialId, grantId),
+          projects: {
+            ...binding(owner.id, configId, credentialId, grantId).projects,
+            '43': {
+              credential_id: randomUUID(),
+              credential_version: 1,
+              token_digest: 'b'.repeat(64),
+            },
+          },
+        },
+      },
+    })
+    .where(eq(platform_integrations.id, integrationId));
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
+});
+
 it('refuses a bound connection whose grant mint is refused', async () => {
   const { owner, configId, integrationId, credentialId } = await selectedProject();
   await db

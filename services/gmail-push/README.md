@@ -25,15 +25,9 @@ Push requests are authenticated via **Google OIDC JWT** (mandatory). The Pub/Sub
 
 ## Development
 
-### Local Secrets Setup
+### Local Auth Setup
 
-```bash
-cp .dev.vars.example .dev.vars
-```
-
-Set `INTERNAL_API_SECRET` in `.dev.vars` to your local KiloClaw shared secret.
-
-Production sends KiloClaw platform calls with per-route STS bearer tokens (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET`. `.dev.vars` sets `WORKER_ENV=development`, which makes local `wrangler dev` read the plain `INTERNAL_API_SECRET` from `.dev.vars` and send it as the legacy `x-internal-api-key` header by default, since no local STS mint runs. Set `KILOCLAW_PLATFORM_AUTH=sts` locally to mint a bearer token over the `STS` binding instead.
+Every KiloClaw platform call mints a per-route STS bearer token over the `STS` binding (`src/platform-auth.ts`) and never reads `INTERNAL_API_SECRET` or sends `x-internal-api-key`. `pnpm dev` runs `dev/local/auth/worker.ts`, which wires the `sts-local` binding and injects `STS_BROKER_CALLER_HMAC_KEY`, `STS_ENVIRONMENT`, `STS_ISSUER`, and `STS_RESOURCE_ORIGIN` automatically.
 
 ### Running Tests
 
@@ -52,16 +46,16 @@ pnpm typecheck
 
 Requires: kiloclaw worker running locally, a provisioned bot on Fly with the gmail-push controller image, and a Cloudflare Tunnel for public ingress.
 
-**Terminal 1** - Run kiloclaw worker locally:
+**Terminal 1** - Run the local STS broker (`local-auth`) and kiloclaw worker locally:
 
 ```bash
-cd services/kiloclaw && wrangler dev
+pnpm dev:start local-auth kiloclaw
 ```
 
-**Terminal 2** - Run this worker locally (service binding auto-discovers local kiloclaw). It reads the `.dev.vars` from Local Secrets Setup, so it never reads an STS bundle. Pass no `--env`: the config declares no environments, so Wrangler refuses one.
+**Terminal 2** - Run this worker locally via `dev/local/auth/worker.ts` (auto-wires `sts-local`, local broker caller proof, and service bindings to local kiloclaw):
 
 ```bash
-cd services/gmail-push && wrangler dev
+cd services/gmail-push && pnpm dev
 ```
 
 **Terminal 3** - Expose via CF tunnel:
@@ -106,14 +100,14 @@ Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudf
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Legacy shared secret sent as the `x-internal-api-key` header to KiloClaw platform routes in local dev only; production mints per-route STS bearer tokens over the `STS` binding and never reads it |
+| `STS_BROKER_CALLER_HMAC_KEY` | Broker caller proof key used when minting per-route STS bearer tokens over the `STS` binding |
 
 ## Environment Variables
 
 | Variable | Description |
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
-| `WORKER_ENV` | `production` (the deployed Worker) pins STS bearer senders and serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the plain `INTERNAL_API_SECRET` value from `.dev.vars`; any other value refuses every read |
+| `WORKER_ENV` | `production` (the deployed Worker) or `development` (local dev); sets the STS broker proof environment and fails closed on any other value |
 
 ## Service Bindings
 

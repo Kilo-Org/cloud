@@ -153,9 +153,8 @@ describe('the secrets copier table for batch D', () => {
     const gitTokenService = await proveWorker({
       workload: 'git-token-service',
       configPath: 'services/git-token-service/wrangler.jsonc',
-      // Production pins admission to STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only` plus the
-      // production override), so it reads no shared signer; the reader keeps the name for its
-      // non-production arm.
+      // Production pins admission to STS, so it reads no shared signer; the reader keeps the name
+      // for its non-production arm.
       names: [
         'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
         'BITBUCKET_CLIENT_SECRET',

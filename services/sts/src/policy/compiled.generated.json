@@ -783,16 +783,237 @@
           "user-data-export": "1e0c3d78e3504347a8b9a493c6598266",
           "web-health-check": "e4bb9d4283c04cc081136dda49232229"
         },
+        "permissionGroupsByScript": {
+          "auto-routing": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "auto-routing-benchmark": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "bdbcd690c763475a985e8641dddc09f7",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d",
+            "09b2857d1c31407795e75e3fed8617a1"
+          ],
+          "cloudflare-gmail-push": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "cloudflare-scim-sync": [
+            "e086da7e2179491d91ee5f35b3ca210a"
+          ],
+          "cloudflare-security-sync": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "cloudflare-webhook-agent-ingest": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "container-usage-meter": [
+            "e086da7e2179491d91ee5f35b3ca210a"
+          ],
+          "event-service": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "git-token-service": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "kilo-ai-attribution": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "kilo-chat": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
+          "kilo-code-review-worker": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "kilo-mcp": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "kiloclaw": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "kiloclaw-billing": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "kiloclaw-inbound-email": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "latency-ingest": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "model-eval-ingest": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "models-health-check": [
+            "e086da7e2179491d91ee5f35b3ca210a"
+          ],
+          "notifications": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "nteract-pages-outputs": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "o11y": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f"
+          ],
+          "pages-dev": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "09b2857d1c31407795e75e3fed8617a1",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
+          "security-auto-analysis": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "session-ingest": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
+          "session-sync": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
+          "usage-ingest": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d"
+          ],
+          "user-data-export": [
+            "e086da7e2179491d91ee5f35b3ca210a",
+            "28f4b596e7d643029c524985477ae49a",
+            "c8fed203ed3043cba015a93ad1616f1f",
+            "366f57075ffc42689627bcf8242a1b6d",
+            "bf7481a1826f439697cb59a20b22293e"
+          ],
+          "web-health-check": [
+            "e086da7e2179491d91ee5f35b3ca210a"
+          ]
+        },
+        "zonesByScript": {
+          "auto-routing": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "auto-routing-benchmark": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "cloudflare-gmail-push": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "cloudflare-security-sync": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "cloudflare-webhook-agent-ingest": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "event-service": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "git-token-service": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "kilo-ai-attribution": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "kilo-chat": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "kilo-code-review-worker": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "kilo-mcp": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "kiloclaw": [
+            "3edc43fcb932d0f7678af035a2dc1faf",
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "latency-ingest": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "model-eval-ingest": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "notifications": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "nteract-pages-outputs": [
+            "c37507f74abf24160449831e998a03cc"
+          ],
+          "o11y": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "pages-dev": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "security-auto-analysis": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "session-ingest": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ],
+          "session-sync": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "usage-ingest": [
+            "9f7103cbcadbe93a052c120f231e8507"
+          ],
+          "user-data-export": [
+            "947a49e543b03ac79e48ac4d37159165"
+          ]
+        },
         "intendedRoutes": [
           "ai-attribution.kiloapps.io/*",
           "*.kiloclaw.ai/*"
         ],
-        "permissionGroupsByScript": {
-          "o11y": [
-            "28f4b596e7d643029c524985477ae49a",
-            "c8fed203ed3043cba015a93ad1616f1f"
-          ]
-        },
         "intendedRoutesByScript": {
           "kilo-ai-attribution": [
             "ai-attribution.kiloapps.io/*"
@@ -989,6 +1210,11 @@
           {
             "id": "09b2857d1c31407795e75e3fed8617a1",
             "name": "D1 Write",
+            "scope": "account"
+          },
+          {
+            "id": "bf7481a1826f439697cb59a20b22293e",
+            "name": "Workers R2 Storage Write",
             "scope": "account"
           },
           {
@@ -1746,11 +1972,6 @@
       "OSX_BUILD_CERTIFICATE_BASE64",
       "OSX_P12_PASSWORD",
       "OSX_NOTARIZATION_KEY"
-    ],
-    "localOnlySecrets": [
-      "OSX_BUILD_CERTIFICATE_BASE64",
-      "OSX_P12_PASSWORD",
-      "OSX_NOTARIZATION_KEY"
     ]
   },
   "ci-kilo-desktop-release-preview.yaml": {
@@ -1780,12 +2001,6 @@
       ]
     },
     "secrets": [
-      "OSX_BUILD_CERTIFICATE_BASE64",
-      "OSX_P12_PASSWORD",
-      "OSX_NOTARIZATION_KEY",
-      "DESKTOP_SENTRY_AUTH_TOKEN"
-    ],
-    "localOnlySecrets": [
       "OSX_BUILD_CERTIFICATE_BASE64",
       "OSX_P12_PASSWORD",
       "OSX_NOTARIZATION_KEY",
@@ -1851,9 +2066,6 @@
       ]
     },
     "secrets": [
-      "DESKTOP_SENTRY_AUTH_TOKEN"
-    ],
-    "localOnlySecrets": [
       "DESKTOP_SENTRY_AUTH_TOKEN"
     ]
   },
@@ -1946,6 +2158,7 @@
       "refs": [
         "refs/heads/v2"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2"
       ],
@@ -2075,6 +2288,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main"
       ],
@@ -2132,6 +2346,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
       ],
@@ -2158,6 +2373,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "release-jetbrains",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/publish-jetbrains.yml@refs/heads/main",
         "Kilo-Org/kilocode/.github/workflows/publish-jetbrains-bundled.yml@refs/heads/main"
@@ -2199,6 +2415,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "release-macos",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
       ],
@@ -2223,6 +2440,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "release-commit-push",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
       ],
@@ -2258,6 +2476,7 @@
       "repositoryOwnerId": "201822503",
       "legacySubject": true,
       "environment": "release-keys",
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main"
       ],
@@ -2337,6 +2556,7 @@
       "refs": [
         "refs/heads/main"
       ],
+      "requireRefProtected": true,
       "jobWorkflowRefs": [
         "Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main"
       ],

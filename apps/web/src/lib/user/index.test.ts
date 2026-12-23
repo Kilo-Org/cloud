@@ -225,8 +225,11 @@ import {
   settleWorkosMethod,
   unlinkAuthProviderFromUser,
   SsoRequiredDomainError,
+  type CreateOrUpdateUserResult,
 } from '@/lib/user';
+import * as impactReferral from '@/lib/impact/referral';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
 import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
@@ -352,6 +355,18 @@ const { mockCapture } = jest.requireMock('@kilocode/web-shared/lib/posthog') as 
 jest.mock('@/lib/impact/affiliate-events', () => ({
   recordAffiliateAttributionAndQueueParentEvent: jest.fn(async () => null),
 }));
+
+jest.mock('@/lib/impact/referral', () => {
+  const actual = jest.requireActual<typeof impactReferral>('@/lib/impact/referral');
+  return {
+    ...actual,
+    recordImpactAffiliateTouch: jest.fn(actual.recordImpactAffiliateTouch),
+    recordImpactReferralTouch: jest.fn(actual.recordImpactReferralTouch),
+    queueImpactAdvocateParticipantRegistration: jest.fn(
+      actual.queueImpactAdvocateParticipantRegistration
+    ),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual<typeof EmailModule>('@kilocode/web-shared/lib/email'),
@@ -2322,12 +2337,191 @@ describe('User', () => {
       ).toBeDefined();
       expect(consoleError).toHaveBeenCalledWith(
         '[user] failed to persist affiliate attribution during signup',
-        expect.objectContaining({
+        {
           userId: result.user.id,
-          error: 'affiliate attribution unavailable',
-        })
+          errorName: 'Error',
+          code: null,
+        }
       );
       consoleError.mockRestore();
+    });
+
+    it('logs only error name and SQLSTATE when signup impact persistence faults', async () => {
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const secretEmail = 'advocate-secret@example.com';
+      const secretClick = 'impact-secret-click-999';
+      const drizzleFailure = () =>
+        Object.assign(
+          new Error(`Failed query: insert into impact\nparams: ${secretEmail},${secretClick}`),
+          {
+            name: 'DrizzleQueryError',
+            cause: Object.assign(new Error(`Key (email)=(${secretEmail}) fails`), {
+              code: '23505',
+            }),
+          }
+        );
+
+      mockRecordAffiliateAttributionAndQueueParentEvent.mockRejectedValueOnce(drizzleFailure());
+      jest
+        .mocked(impactReferral.recordImpactAffiliateTouch)
+        .mockRejectedValueOnce(drizzleFailure());
+      jest.mocked(impactReferral.recordImpactReferralTouch).mockRejectedValueOnce(drizzleFailure());
+      jest
+        .mocked(impactReferral.queueImpactAdvocateParticipantRegistration)
+        .mockRejectedValueOnce(drizzleFailure());
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 60_000);
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: secretEmail,
+          google_user_name: 'Impact Secret',
+          google_user_image_url: 'https://example.com/avatar.png',
+          hosted_domain: null,
+          provider: 'google',
+          provider_account_id: 'google-impact-secret',
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.67' }),
+        secretClick,
+        {
+          anonymousId: 'anon-1',
+          affiliateTouch: {
+            trackingId: secretClick,
+            trackingValueLength: secretClick.length,
+            isTrackingValueAccepted: true,
+            landingPath: '/signup?token=secret',
+            utmSource: null,
+            utmMedium: null,
+            utmCampaign: null,
+            utmTerm: null,
+            utmContent: null,
+            touchedAt: now,
+            expiresAt,
+          },
+          referralTouch: {
+            opaqueTrackingValue: secretClick,
+            trackingValueLength: secretClick.length,
+            isTrackingValueAccepted: true,
+            rsCode: 'ref-code',
+            rsShareMedium: null,
+            rsEngagementMedium: null,
+            landingPath: '/signup?token=secret',
+            utmSource: null,
+            utmMedium: null,
+            utmCampaign: null,
+            utmTerm: null,
+            utmContent: null,
+            touchedAt: now,
+            expiresAt,
+          },
+        }
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      const impactCalls = consoleError.mock.calls.filter(
+        ([msg]) => typeof msg === 'string' && !msg.includes('OPENROUTER_ORG_ID')
+      );
+      expect(impactCalls).toHaveLength(4);
+      for (const [, meta] of impactCalls) {
+        expect(meta).toEqual({
+          userId: result.user.id,
+          errorName: 'DrizzleQueryError',
+          code: '23505',
+        });
+      }
+      const serialized = JSON.stringify(impactCalls);
+      expect(serialized).not.toContain(secretEmail);
+      expect(serialized).not.toContain(secretClick);
+      consoleError.mockRestore();
+    });
+
+    it('serializes ssoSignup behind the SSO domain authority lock so a concurrent release refuses signup', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `sso-lock-race@${domain}`;
+      const owner = await insertTestUser({
+        google_user_email: `owner-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(`SSO lock race ${domain}`, owner.id, 0);
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: organization.id, domain });
+
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: releaseGate, resolve: allowRelease } = Promise.withResolvers<void>();
+      let signupPromise: Promise<CreateOrUpdateUserResult> | undefined;
+
+      try {
+        const holder = db.transaction(async tx => {
+          await lockSsoDomainAuthorities(tx, [domain]);
+          const backend = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
+          );
+          const pid = backend.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          signalLockHeld(pid);
+          await tx
+            .delete(organization_sso_domains)
+            .where(eq(organization_sso_domains.organization_id, organization.id));
+          await releaseGate;
+        });
+
+        const holderPid = await lockHeld;
+        signupPromise = createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'SSO Lock Race',
+            google_user_image_url: '',
+            hosted_domain: domain,
+            provider: 'workos',
+            provider_account_id: `workos-lock-race-${randomUUID()}`,
+          },
+          undefined,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.68' }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            newAccountOnly: true,
+            ssoSignup: {
+              organizationId: organization.id,
+              domain,
+              proof: { observedAt: new Date().toISOString() },
+            },
+          }
+        );
+
+        let blocked = false;
+        for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+
+        allowRelease();
+        const [, signupResult] = await Promise.all([holder, signupPromise]);
+
+        expect(signupResult).toEqual({ success: false, error: 'SYSTEM_ERROR' });
+        const created = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.google_user_email, email),
+        });
+        expect(created).toBeUndefined();
+      } finally {
+        allowRelease();
+        await signupPromise?.catch(() => undefined);
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+      }
     });
 
     it('rotates web sessions and announces a WorkOS link onto an account with no sign-in method', async () => {

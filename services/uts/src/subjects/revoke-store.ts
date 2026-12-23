@@ -1059,7 +1059,10 @@ export async function applySubjectOperation(
               ? UTS_REFUSAL_ACCOUNT_DELETED
               : UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
         }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+      : {
+          outcome: effect.outcome,
+          feedEntries: await replayFeedEntries(tx, subject, effect.feedEntries),
+        };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
   if (effect.kind === 'held') {

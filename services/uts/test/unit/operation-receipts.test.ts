@@ -237,4 +237,42 @@ describe('replayCredentialOperation', () => {
       }),
     ]);
   });
+
+  it('drops stale blocked_account entries on settled authority-effect replays when the account is active', async () => {
+    const { tx } = fakeDb({ ref: REF, recovery: false });
+    const staleBlocked = {
+      kind: 'blocked_account' as const,
+      id: SUBJECT,
+      revokedAt: 1_700_000_000,
+      expiresAt: 1_700_003_600,
+      revokedBefore: null,
+    };
+    const keepSession = {
+      kind: 'session' as const,
+      id: 'sess-1',
+      revokedAt: 1_700_000_000,
+      expiresAt: 1_700_003_600,
+      revokedBefore: null,
+    };
+    const result = await replayCredentialOperation(
+      tx,
+      'op-1',
+      'credential_removal_sync',
+      SUBJECT,
+      VERSION,
+      {
+        ...input,
+        status: 'active',
+        effect: {
+          kind: 'replay',
+          outcome: 'already_applied',
+          error: null,
+          mailboxAction: undefined,
+          feedEntries: [staleBlocked, keepSession],
+        },
+        effectKind: 'credential-removal',
+      }
+    );
+    expect(result).toEqual({ outcome: 'already_applied', feedEntries: [keepSession] });
+  });
 });

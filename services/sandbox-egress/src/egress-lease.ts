@@ -84,8 +84,9 @@ export function secretHost(policy: Pick<EgressPolicy, 'networkSecretHosts'>, hos
 /**
  * A live connection must close when the new policy would admit it in a different way.
  * Callers must verify both policies belong to the same allocation (`allocationId`, `instanceId`,
- * and `sandboxId`) before relying on this check: a grant from a different allocation replaces the
- * entry and closes all of its connections.
+ * and `sandboxId`) on the full grants before calling this helper: `EgressPolicy` does not expose
+ * `instanceId`, and a grant from a different allocation replaces the entry and closes all of its
+ * connections.
  */
 export function connectionInvalidated(
   previous: EgressPolicy,

@@ -128,7 +128,7 @@ describe('Discord installation lifecycle', () => {
     expect(updated.integration.id).toBe(created.integration.id);
     expect(updated.previousGuildId).toBe(firstGuild);
     expect(updated.integration.platform_installation_id).toBe(selectedGuild);
-    expect(updated.integration.platform_account_id).toBe(selectedGuild);
+    expect(updated.integration.platform_account_id).toBeNull();
     expect(updated.integration.metadata).toEqual({
       model_slug: 'configured-model',
       custom_setting: true,

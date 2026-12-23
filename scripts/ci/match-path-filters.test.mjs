@@ -43,7 +43,7 @@ test('docs-only PR matches zero filters', () => {
   assert.equal(out.manifests, 'false');
 });
 
-test('scoped PR and merge_group web source changes select related web test mode while push selects full 6 shards', () => {
+test('scoped PR and merge_group web source changes select related web test mode while push selects full 12 shards', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
       changedFiles: ['apps/web/src/routers/user-router.ts'],
@@ -193,7 +193,7 @@ test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII 
   assert.equal(matchesFilterPattern('apps/web/src/app/café/page.tsx', 'apps/web/src/**'), true);
 });
 
-test('PR touching both web source and another workspace falls back to full 6-shard web-test', () => {
+test('PR touching both web source and another workspace falls back to full 12-shard web-test', () => {
   const mixed = evaluateFilters({
     changedFiles: [
       'apps/web/src/lib/utils.ts',

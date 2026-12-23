@@ -88,7 +88,7 @@ export function evaluateFilters({
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // non-neutral change is a web/web-shared/ai-gateway source file and no shared input changed.
-  // Every other event and condition fails closed to the six full shards.
+  // Every other event and condition fails closed to the twelve full shards.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const forceFullWeb =
     !canRunRelated ||

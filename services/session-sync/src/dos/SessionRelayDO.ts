@@ -169,14 +169,16 @@ export class SessionRelayDO extends DurableObject<Env> {
     const server = pair[1];
     const state: Attachment = { ticket, subscribed: false, reauthNotified: false, closed: false };
     this.ctx.acceptWebSocket(server);
-    this.saveAttachment(server, state);
-    this.control(server, 'hello', {
-      seq: this.seq,
-      runnerConnected: Boolean(this.runner()),
-      reconnectAfterMs: reconnectHint(),
-      reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
-      expiresAt: new Date(ticket.exp * 1000).toISOString(),
-    });
+    if (!this.saveAttachment(server, state))
+      this.close(server, state, 1011, 'Transport unavailable');
+    if (!state.closed)
+      this.control(server, 'hello', {
+        seq: this.seq,
+        runnerConnected: Boolean(this.runner()),
+        reconnectAfterMs: reconnectHint(),
+        reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
+        expiresAt: new Date(ticket.exp * 1000).toISOString(),
+      });
     if (ticket.role === 'runner') {
       if (!state.closed) this.deliverMailbox(server);
       if (!state.closed) this.broadcastControl('runner_status', { runnerConnected: true });
@@ -326,12 +328,15 @@ export class SessionRelayDO extends DurableObject<Env> {
           const ticket = fresh.data;
           current.ticket = ticket;
           current.reauthNotified = false;
-          this.saveAttachment(ws, current);
-          this.control(ws, 'reauthorized', {
-            expiresAt: new Date(ticket.exp * 1000).toISOString(),
-            reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
-          });
-          if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+          if (!this.saveAttachment(ws, current)) {
+            this.close(ws, current, 1011, 'Transport unavailable');
+          } else {
+            this.control(ws, 'reauthorized', {
+              expiresAt: new Date(ticket.exp * 1000).toISOString(),
+              reauthAt: new Date(ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs).toISOString(),
+            });
+            if (ticket.role !== 'runner') this.ctx.waitUntil(this.notifyWatch(ticket));
+          }
         }
       } else if (frame.data.type === 'ack' && state.ticket.role === 'runner') {
         this.ack(frame.data.commandID);
@@ -386,7 +391,10 @@ export class SessionRelayDO extends DurableObject<Env> {
         state.ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs <= now
       ) {
         state.reauthNotified = true;
-        this.saveAttachment(ws, state);
+        if (!this.saveAttachment(ws, state)) {
+          this.close(ws, state, 1011, 'Transport unavailable');
+          continue;
+        }
         this.control(ws, 'reauth_required', {
           expiresAt: new Date(state.ticket.exp * 1000).toISOString(),
         });
@@ -448,24 +456,21 @@ export class SessionRelayDO extends DurableObject<Env> {
     return parsed.data;
   }
 
-  private saveAttachment(ws: WebSocket, state: Attachment): void {
+  private saveAttachment(ws: WebSocket, state: Attachment): boolean {
+    let saved = false;
     try {
-      if (state.closed) {
-        try {
-          ws.serializeAttachment(state);
-        } catch {
-          // A socket that already disconnected may reject attachment writes during cleanup.
-        }
-        this.attachments.delete(ws);
-      } else {
-        ws.serializeAttachment(state);
-        this.attachments.set(ws, state);
-      }
-    } finally {
-      // Callers may mutate the cached attachment before persisting it; keep deadlines coherent even
-      // when persistence rejects because the peer just disconnected.
-      this.recomputeSocketDeadlines();
+      ws.serializeAttachment(state);
+      saved = true;
+    } catch {
+      // A dead or already disconnected socket may reject attachment writes during cleanup.
+      saved = false;
     }
+    if (state.closed) this.attachments.delete(ws);
+    else if (saved) this.attachments.set(ws, state);
+    // Callers may mutate the cached attachment before persisting it; keep deadlines coherent even
+    // when persistence rejects because the peer just disconnected.
+    this.recomputeSocketDeadlines();
+    return saved;
   }
 
   private hydrateSockets(): void {
@@ -719,6 +724,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     replaced = false,
     deferredCleanup = false
   ): void {
+    if (state.closed) {
+      if (this.attachments.delete(ws)) this.recomputeSocketDeadlines();
+      return;
+    }
     state.closed = true;
     this.saveAttachment(ws, state);
     // A peer's 1004/1005/out-of-range code or an over-long reason would throw from close()
@@ -860,7 +869,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.trimRing(Date.now());
     const wasSubscribed = state.subscribed;
     state.subscribed = afterSeq >= this.replayFloor && afterSeq <= this.seq;
-    this.saveAttachment(ws, state);
+    if (!this.saveAttachment(ws, state)) {
+      this.close(ws, state, 1011, 'Transport unavailable');
+      return false;
+    }
     if (afterSeq < this.replayFloor || afterSeq > this.seq) {
       this.control(ws, 'reset_required', { seq: this.seq });
       return wasSubscribed;

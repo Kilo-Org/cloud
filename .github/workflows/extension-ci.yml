@@ -18,7 +18,7 @@ permissions: {}
 
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     # dorny/paths-filter lists a pull request's changed files through the API.
